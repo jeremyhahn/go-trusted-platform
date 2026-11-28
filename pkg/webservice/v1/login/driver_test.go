@@ -836,6 +836,112 @@ func TestDriverRefusesABrowserLoginWithNoWorkspace(t *testing.T) {
 	}
 }
 
+// fakeResumingWorkspaces is a workspace resolver that also resumes an
+// unfinished invitation redemption (#2490). It records the credential ID
+// the login verified and can be told to fail.
+type fakeResumingWorkspaces struct {
+	fakeWorkspaces
+	resumeCalls   int
+	resumeSubject string
+	resumeCred    string
+	resumeErr     error
+}
+
+func (f *fakeResumingWorkspaces) ResumeRedemption(_ context.Context, subject, credentialID string) error {
+	f.resumeCalls++
+	f.resumeSubject = subject
+	f.resumeCred = credentialID
+	return f.resumeErr
+}
+
+// finishFIDO2WithClient runs a FIDO2 login finish against the given
+// backbone client.
+func finishFIDO2WithClient(t *testing.T, issuer *fakeIssuer, workspaces WorkspaceResolver, client *fakeClient) *httptest.ResponseRecorder {
+	t.Helper()
+	fido2, err := NewFIDO2Binder("tenant-a", workspaces)
+	if err != nil {
+		t.Fatalf("NewFIDO2Binder: %v", err)
+	}
+	logger, writer := testDeps()
+	driver, err := NewDriver(DriverParams{
+		Client:         client,
+		Binders:        []Binder{fido2},
+		SessionIssuer:  issuer,
+		Logger:         logger,
+		ResponseWriter: writer,
+	})
+	if err != nil {
+		t.Fatalf("NewDriver: %v", err)
+	}
+	request := httptest.NewRequest(http.MethodPost, "/login/finish", strings.NewReader(assertionBody("Q1JFRC1JRA")))
+	request.Header.Set(SessionIDHeader, "sess-1")
+	recorder := httptest.NewRecorder()
+	driver.Finish(recorder, request, quicbaas.FactorTypeFIDO2)
+	return recorder
+}
+
+// TestDriverResumesARedemptionWithTheVerifiedCredential: after a verified
+// ceremony the resumer receives the credential the assertion named, before
+// the workspace is resolved (#2490).
+func TestDriverResumesARedemptionWithTheVerifiedCredential(t *testing.T) {
+	issuer := newTestIssuer()
+	workspaces := &fakeResumingWorkspaces{fakeWorkspaces: fakeWorkspaces{workspace: "workspace-a"}}
+
+	recorder, _ := finishFIDO2(t, issuer, workspaces)
+
+	if recorder.Code != http.StatusOK {
+		t.Fatalf("expected 200, got %d: %s", recorder.Code, recorder.Body.String())
+	}
+	if workspaces.resumeCalls != 1 || workspaces.resumeCred != "Q1JFRC1JRA" {
+		t.Fatalf("resumer must get the verified credential once, got %d calls with %q", workspaces.resumeCalls, workspaces.resumeCred)
+	}
+	if workspaces.resumeSubject != workspaces.subject {
+		t.Fatalf("resumer and workspace must see the same subject, got %q and %q", workspaces.resumeSubject, workspaces.subject)
+	}
+}
+
+// TestDriverRefusesALoginWhoseRedemptionResumeFails: a resume error is a
+// 403 with no session minted.
+func TestDriverRefusesALoginWhoseRedemptionResumeFails(t *testing.T) {
+	issuer := newTestIssuer()
+	workspaces := &fakeResumingWorkspaces{
+		fakeWorkspaces: fakeWorkspaces{workspace: "workspace-a"},
+		resumeErr:      errors.New("accept failed"),
+	}
+
+	recorder, _ := finishFIDO2(t, issuer, workspaces)
+
+	if recorder.Code != http.StatusForbidden {
+		t.Fatalf("expected 403, got %d: %s", recorder.Code, recorder.Body.String())
+	}
+	if issuer.calls != 0 {
+		t.Fatalf("no session may be minted when the resume fails, got %+v", issuer.identity)
+	}
+	if strings.Contains(recorder.Body.String(), "platform.session.token") {
+		t.Fatalf("no credential may reach the client, got %s", recorder.Body.String())
+	}
+}
+
+// TestDriverNeverResumesOnABackboneRefusal: a ceremony the backbone
+// refused verified no credential, so nothing is resumed.
+func TestDriverNeverResumesOnABackboneRefusal(t *testing.T) {
+	issuer := newTestIssuer()
+	workspaces := &fakeResumingWorkspaces{fakeWorkspaces: fakeWorkspaces{workspace: "workspace-a"}}
+	client := &fakeClient{finishErr: errors.New("assertion refused")}
+
+	recorder := finishFIDO2WithClient(t, issuer, workspaces, client)
+
+	if recorder.Code == http.StatusOK {
+		t.Fatalf("a refused ceremony must not succeed: %s", recorder.Body.String())
+	}
+	if workspaces.resumeCalls != 0 {
+		t.Fatalf("a refused ceremony must resume nothing, got %d calls", workspaces.resumeCalls)
+	}
+	if issuer.calls != 0 {
+		t.Fatalf("no session may be minted, got %+v", issuer.identity)
+	}
+}
+
 func TestNoWorkspaceErrorNamesThePrincipalAndUnwrapsItsCause(t *testing.T) {
 	cause := errors.New("user not in tenant")
 	err := &NoWorkspaceError{Subject: "ann@example.com", Cause: cause}
