@@ -336,10 +336,10 @@ export class KMSService extends BaseService {
    * @param request - HMAC request
    * @returns HMAC value
    */
-  async hmac(_request: HMACRequest): Promise<ApiResponse<HMACResponse>> {
+  hmac(_request: HMACRequest): Promise<ApiResponse<HMACResponse>> {
     // The backend makes a fresh MAC key per call, so a tag never verifies:
     // withheld until it uses a stable MAC key.
-    return hmacUnavailable<HMACResponse>();
+    return Promise.resolve(hmacUnavailable<HMACResponse>());
   }
 
   /**
@@ -353,8 +353,8 @@ export class KMSService extends BaseService {
    * @param request - HMAC verification request
    * @returns Verification result
    */
-  async verifyHMAC(_request: VerifyHMACRequest): Promise<ApiResponse<VerifyHMACResponse>> {
-    return hmacUnavailable<VerifyHMACResponse>();
+  verifyHMAC(_request: VerifyHMACRequest): Promise<ApiResponse<VerifyHMACResponse>> {
+    return Promise.resolve(hmacUnavailable<VerifyHMACResponse>());
   }
 
   /**
