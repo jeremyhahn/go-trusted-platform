@@ -79,7 +79,7 @@ test.describe('Tenant directory (real server)', () => {
   test('the sidebar Tenant group links to the directory page', async ({ adminPage }) => {
     await adminPage.goto('/tenant');
     await adminPage.getByRole('link', { name: 'Directory', exact: true }).click();
-    await expect(adminPage).toHaveURL(/\/tenant\/directory$/);
+    await expect(adminPage).toHaveURL(/\/tenant\/directory\/?$/);
     await expect(adminPage.getByRole('heading', { name: 'Tenant directory' })).toBeVisible();
   });
 

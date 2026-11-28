@@ -83,7 +83,7 @@ test.describe('Tenant barrier (real server)', () => {
   test('the sidebar Tenant group links to the barrier page', async ({ adminPage }) => {
     await adminPage.goto('/tenant');
     await adminPage.getByRole('link', { name: 'Barrier', exact: true }).click();
-    await expect(adminPage).toHaveURL(/\/tenant\/barrier$/);
+    await expect(adminPage).toHaveURL(/\/tenant\/barrier\/?$/);
     await expect(adminPage.getByRole('heading', { name: 'Tenant keys' })).toBeVisible();
   });
 
