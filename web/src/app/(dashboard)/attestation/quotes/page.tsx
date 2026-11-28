@@ -314,7 +314,10 @@ export default function QuotesPage() {
       </div>
 
       {/* One quote card: it gets and verifies quotes (E2E attestation-quotes.spec.ts). */}
-      <AttestationQuoteCard />
+      {/* Get and verify quote: one card, one control each (attestation-quotes.spec.ts). */}
+      <div data-testid="quote-verify">
+        <AttestationQuoteCard />
+      </div>
 
       {/* Statistics Cards */}
       <div className="grid gap-4 md:grid-cols-2 lg:grid-cols-4">

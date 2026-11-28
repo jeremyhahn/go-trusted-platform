@@ -78,6 +78,11 @@ describe('QuotesPage quote verify', () => {
     await screen.findByTestId('attestation-quote-nonce');
     await waitFor(() => expect(screen.getAllByRole('button', { name: 'Get quote' })).toHaveLength(1));
     expect(screen.getAllByRole('button', { name: 'Verify quote' })).toHaveLength(1);
+    // E2E attestation.spec.ts:86 finds the get and verify quote controls
+    // under the quote-verify testid.
+    const region = screen.getByTestId('quote-verify');
+    expect(within(region).getByRole('button', { name: 'Get quote' })).toBeTruthy();
+    expect(within(region).getByRole('button', { name: 'Verify quote' })).toBeTruthy();
   });
 
   it('asks for a quote with the config and nonce', async () => {
