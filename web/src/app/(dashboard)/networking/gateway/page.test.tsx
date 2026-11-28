@@ -43,7 +43,9 @@ vi.mock("@/components/features/networking/gateway-mode-card", () => ({
 }));
 // The BGP cards read through the SDK client; page.bgp-cards.test.tsx covers their mount.
 vi.mock("@/components/features/networking/bgp-peers-card", () => ({ BGPPeersCard: () => null }));
-vi.mock("@/components/features/networking/bgp-prefixes-card", () => ({ BGPPrefixesCard: () => null }));
+vi.mock("@/components/features/networking/bgp-prefixes-card", () => ({
+  BGPPrefixesCard: () => <button type="button">Announce</button>,
+}));
 vi.mock("@/components/features/networking/gateway-snapshots-card", () => ({
   GatewaySnapshotsCard: () => <div data-testid="gateway-snapshots-card-stub" />,
 }));
@@ -275,6 +277,33 @@ describe("APIGatewayPage", () => {
 
     expect(await screen.findByText(/This node does not run gatewayd/)).toBeTruthy();
     expect(screen.queryByTestId("gateway-mode-card")).toBeNull();
+  });
+
+  // Real-server E2E items 3/4: the SDK retries a 503 for several seconds, so
+  // the status answer decides alone; the other three may still be in flight.
+  it("shows the gatewayd-absent state from a not-configured status alone", async () => {
+    gateway.getStatus.mockResolvedValue(notConfigured);
+    gateway.getBGPStatus.mockReturnValue(new Promise(() => {}));
+    gateway.listAnnouncedPrefixes.mockReturnValue(new Promise(() => {}));
+    gateway.listIPAMPools.mockReturnValue(new Promise(() => {}));
+    render(<APIGatewayPage />);
+
+    expect(await screen.findByText(/This node does not run gatewayd/)).toBeTruthy();
+    expect(screen.queryByTestId("gateway-mode-card")).toBeNull();
+    expect(screen.queryByRole("button", { name: "Announce" })).toBeNull();
+    expect(screen.queryByText("BGP Peers")).toBeNull();
+  });
+
+  it("shows no local controls while the first status read is in flight", async () => {
+    gateway.getStatus.mockReturnValue(new Promise(() => {}));
+    gateway.getBGPStatus.mockResolvedValue(notConfigured);
+    gateway.listAnnouncedPrefixes.mockResolvedValue(notConfigured);
+    gateway.listIPAMPools.mockResolvedValue(notConfigured);
+    render(<APIGatewayPage />);
+
+    expect(await screen.findByTestId("gateway-local-loading")).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Announce" })).toBeNull();
+    expect(screen.queryByText(/This node does not run gatewayd/)).toBeNull();
   });
 
   it("mounts the gateway snapshots card", async () => {
