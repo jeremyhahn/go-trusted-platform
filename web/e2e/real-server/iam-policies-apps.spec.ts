@@ -31,7 +31,7 @@ test.describe('IAM policies and apps (real server)', () => {
     const create = adminPage.getByRole('button', { name: 'Create Policy' });
     await expect(create).toHaveAttribute('data-capability-enabled', 'true');
     await create.click();
-    await expect(adminPage).toHaveURL(/\/iam\/policies$/, { timeout: 15_000 });
+    await expect(adminPage).toHaveURL(/\/iam\/policies\/?$/, { timeout: 15_000 });
 
     // GetPolicy
     await adminPage.goto(`/iam/policies/${encodeURIComponent(name)}`);
