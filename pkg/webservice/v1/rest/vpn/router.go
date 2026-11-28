@@ -21,10 +21,13 @@ import (
 	"net/http"
 
 	"github.com/gorilla/mux"
+	"github.com/jeremyhahn/go-quicbaas/sdk/go/platformtoken"
 	"google.golang.org/protobuf/proto"
 
+	grpcapi "github.com/jeremyhahn/go-trusted-platform/pkg/api/grpc"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/logging"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/webservice/v1/middleware"
+	mwiam "github.com/jeremyhahn/go-trusted-platform/pkg/webservice/v1/middleware/iam"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/webservice/v1/response"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/webservice/v1/rest/internal/protorest"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/webservice/v1/router"
@@ -105,10 +108,41 @@ func (r *VPNRouter) RegisterRoutes(parent *mux.Router) {
 
 // requireScope wraps handler in the scope check when one is configured.
 func (r *VPNRouter) requireScope(scope string, handler http.HandlerFunc) http.Handler {
+	bound := r.bindCaller(handler)
 	if r.scopeAuthorizer == nil {
-		return handler
+		return bound
 	}
-	return r.scopeAuthorizer.RequireScope(scope)(handler)
+	return r.scopeAuthorizer.RequireScope(scope)(bound)
+}
+
+// ErrNoCaller is answered with 401 when a VPN request carries neither a
+// platform token nor an IAM session, so the service cannot tell its tenant.
+type ErrNoCaller struct{}
+
+// Error implements the error interface.
+func (ErrNoCaller) Error() string {
+	return "vpn: the request has no authenticated caller"
+}
+
+// bindCaller puts the authenticated caller into the request context the VPN
+// service reads, so its tenant rule holds a tenant-bound REST caller to its
+// own tenant (#2411): the platform token first, else the IAM session. A
+// request with neither is answered 401 and never reaches the service.
+func (r *VPNRouter) bindCaller(handler http.HandlerFunc) http.HandlerFunc {
+	return func(w http.ResponseWriter, req *http.Request) {
+		if authCtx, ok := mwiam.AuthorizedContextFromRequest(req); ok && authCtx != nil {
+			handler(w, req.WithContext(grpcapi.ContextWithAuthorizedContext(req.Context(), authCtx)))
+			return
+		}
+		if session, ok := mwiam.GetSessionFromContext(req.Context()); ok && session != nil {
+			handler(w, req.WithContext(grpcapi.ContextWithAuthorizedContext(req.Context(), &platformtoken.AuthorizedContext{
+				Subject:  session.UserID(),
+				TenantID: session.TenantID(),
+			})))
+			return
+		}
+		r.respWriter.Error401(w, req, ErrNoCaller{})
+	}
 }
 
 // ensure reports whether the backing service is configured, writing a 503
