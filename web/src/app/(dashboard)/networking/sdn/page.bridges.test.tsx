@@ -71,6 +71,13 @@ async function renderPage() {
 }
 
 describe('SDN page bridge actions', () => {
+  it('names the bridge list card once', async () => {
+    // E2E sdn-bridges.spec.ts: getByText('Virtual Networks') matches text
+    // case-insensitively by substring; the page subtitle matched it too.
+    await renderPage();
+    expect(screen.getAllByText(/virtual networks/i)).toHaveLength(1);
+  });
+
   it('offers Details and Delete per bridge, each gated on its route', async () => {
     const details = await renderPage();
     const del = screen.getByRole('button', { name: 'Delete br-int' });

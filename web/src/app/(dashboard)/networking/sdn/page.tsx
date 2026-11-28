@@ -230,7 +230,7 @@ export default function SDNPage() {
         <div>
           <h1 className="text-3xl font-bold">Software-Defined Networking</h1>
           <p className="text-muted-foreground mt-1">
-            Manage virtual networks and flow rules
+            Manage SDN bridges, topology and flow rules
           </p>
         </div>
         <div className="flex gap-2">
