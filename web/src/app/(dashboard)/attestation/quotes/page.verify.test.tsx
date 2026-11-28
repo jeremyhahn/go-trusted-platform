@@ -4,7 +4,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { ok, refused, stubControlPlane, withControlPlane, type Answer } from '@/test/control-plane-fetch';
 import QuotesPage from './page';
-import { parseAkHandle, parsePcrIndices } from './quote-verify-card';
+import { parseAkHandle, parsePcrIndices, QuoteVerifyCard } from './quote-verify-card';
 
 // #2038: the quotes page asks a node for a TPM quote (GetAttestationQuote) and
 // verifies it (VerifyAttestationQuote) through useAttestationVerify and the
@@ -69,9 +69,20 @@ describe('QuotesPage quote verify', () => {
     vi.unstubAllGlobals();
   });
 
+  it('the page renders one Get quote and one Verify quote control', async () => {
+    // E2E attestation-quotes.spec.ts:125/:135: the page rendered both the
+    // quote card and this card, so getByRole('button', { name: 'Get quote' })
+    // found two buttons for POST /api/v1/attestation/quote.
+    stubControlPlane(routes({}));
+    render(withControlPlane(<QuotesPage />));
+    await screen.findByTestId('attestation-quote-nonce');
+    await waitFor(() => expect(screen.getAllByRole('button', { name: 'Get quote' })).toHaveLength(1));
+    expect(screen.getAllByRole('button', { name: 'Verify quote' })).toHaveLength(1);
+  });
+
   it('asks for a quote with the config and nonce', async () => {
     const sent = stubControlPlane(routes({ [QUOTE]: ok({ status: STATUS, quote: Q, channelBinding: 'Y2I=' }) }));
-    render(withControlPlane(<QuotesPage />));
+    render(withControlPlane(<QuoteVerifyCard />));
     await askForQuote();
 
     const result = await screen.findByTestId('quote-result');
@@ -92,7 +103,7 @@ describe('QuotesPage quote verify', () => {
         [QUOTE_VERIFY]: ok({ status: STATUS, verified: true }),
       })
     );
-    render(withControlPlane(<QuotesPage />));
+    render(withControlPlane(<QuoteVerifyCard />));
     const card = await askForQuote();
     await screen.findByTestId('quote-result');
 
@@ -113,7 +124,7 @@ describe('QuotesPage quote verify', () => {
         [QUOTE_VERIFY]: ok({ status: STATUS, verified: true }),
       })
     );
-    render(withControlPlane(<QuotesPage />));
+    render(withControlPlane(<QuoteVerifyCard />));
     const card = await askForQuote();
     await screen.findByTestId('quote-result');
 
@@ -131,7 +142,7 @@ describe('QuotesPage quote verify', () => {
       [QUOTE_VERIFY]: ok({ status: STATUS, verified: true }),
     });
     stubControlPlane(r);
-    render(withControlPlane(<QuotesPage />));
+    render(withControlPlane(<QuoteVerifyCard />));
     const card = await askForQuote();
     await screen.findByTestId('quote-result');
 
@@ -154,7 +165,7 @@ describe('QuotesPage quote verify', () => {
       [QUOTE_VERIFY]: ok({ status: STATUS, verified: false, message: 'nonce mismatch' }),
     });
     stubControlPlane(r);
-    render(withControlPlane(<QuotesPage />));
+    render(withControlPlane(<QuoteVerifyCard />));
     const card = await askForQuote();
     await screen.findByTestId('quote-result');
 
@@ -174,7 +185,7 @@ describe('QuotesPage quote verify', () => {
 
   it('withholds get and verify quote the server does not offer', async () => {
     stubControlPlane(routes({ 'GET /api/v1/capabilities': caps([QUOTE, QUOTE_VERIFY]) }));
-    render(withControlPlane(<QuotesPage />));
+    render(withControlPlane(<QuoteVerifyCard />));
     const card = await screen.findByTestId('quote-verify');
 
     for (const [name, op] of [
