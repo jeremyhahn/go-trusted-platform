@@ -159,12 +159,15 @@ export default function APIGatewayPage() {
 
   const isLoading = statusLoading || bgpStatusLoading || prefixesLoading || ipamPoolsLoading;
   // The gateway service can be deployed without a backing controller
-  // (gatewayd not running). When all four endpoints return the typed
-  // 503 "gateway not configured" we want to render the empty page
-  // shell, not block on it forever. Treat that specific error as an
-  // empty state so the user sees the page and can navigate away.
-  const allUnavailable = [statusError, bgpStatusError, prefixesError, ipamPoolsError]
-    .every((e) => isServiceNotConfigured(e));
+  // (gatewayd not running). The status endpoint's typed 503 "gateway
+  // not configured" decides that alone: the SDK retries a 503 for
+  // several seconds, so the other three may still be in flight, and
+  // the local cards (mode, BGP announce, IPAM) must not render for a
+  // service that is absent.
+  const allUnavailable = isServiceNotConfigured(statusError);
+  // Until the first status answer arrives the page cannot tell an absent
+  // gatewayd from a running one, so it shows no local controls yet.
+  const statusPending = statusLoading && !statusData && !statusError;
   const localError = allUnavailable ? undefined : (statusError || bgpStatusError || prefixesError || ipamPoolsError);
 
   const status = statusData?.status || null;
@@ -288,7 +291,12 @@ export default function APIGatewayPage() {
 
       <GatewaySnapshotsCard />
 
-      {allUnavailable ? (
+      {statusPending ? (
+        <p data-testid="gateway-local-loading" className="text-sm text-muted-foreground py-4">
+          <Loader2 className="inline-block h-4 w-4 animate-spin mr-2" />
+          Loading the local gateway service…
+        </p>
+      ) : allUnavailable ? (
         <Card>
           <CardContent className="py-6">
             <p className="text-sm text-muted-foreground">

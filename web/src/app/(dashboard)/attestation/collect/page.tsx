@@ -129,7 +129,7 @@ function HostCard() {
           <ErrorLine message={error} />
           <div>
             <Gated op="POST /api/v1/attestation/host">
-              <Button type="submit" variant="outline" disabled={busy}>
+              <Button type="submit" variant="outline" disabled={busy} data-testid="collect-host-submit">
                 Collect host attestation
               </Button>
             </Gated>
@@ -219,7 +219,7 @@ function VMCard() {
           <ErrorLine message={error} />
           <div>
             <Gated op="POST /api/v1/attestation/vm/{id}">
-              <Button type="submit" variant="outline" disabled={busy || !ready}>
+              <Button type="submit" variant="outline" disabled={busy || !ready} data-testid="collect-vm-submit">
                 Collect VM attestation
               </Button>
             </Gated>
@@ -288,7 +288,7 @@ function ContainerCard() {
           <ErrorLine message={error} />
           <div>
             <Gated op="POST /api/v1/attestation/container/{id}">
-              <Button type="submit" variant="outline" disabled={busy || !ready}>
+              <Button type="submit" variant="outline" disabled={busy || !ready} data-testid="collect-container-submit">
                 Collect container attestation
               </Button>
             </Gated>
