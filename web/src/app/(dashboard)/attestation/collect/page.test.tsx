@@ -156,6 +156,16 @@ describe('CollectAttestationPage', () => {
     expect(result.textContent).not.toContain('erified');
   });
 
+  // Real-server E2E item 2 (attestation.spec.ts) finds the submits by testid.
+  it('marks each submit with its testid', async () => {
+    stubControlPlane(routes());
+    render(withControlPlane(<CollectAttestationPage />));
+
+    expect((await screen.findByTestId('collect-host-submit')).textContent).toContain('Collect host attestation');
+    expect(screen.getByTestId('collect-vm-submit').textContent).toContain('Collect VM attestation');
+    expect(screen.getByTestId('collect-container-submit').textContent).toContain('Collect container attestation');
+  });
+
   it('needs an id and a nonce before it sends', async () => {
     const sent = stubControlPlane(routes());
     render(withControlPlane(<CollectAttestationPage />));
