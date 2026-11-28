@@ -104,6 +104,11 @@ func (f *fakeTenantServer) SealTenantBarrier(_ context.Context, r *platformv1.Se
 func (f *fakeTenantServer) GetTenantBarrierStatus(_ context.Context, r *platformv1.GetTenantBarrierStatusRequest) (*platformv1.GetTenantBarrierStatusResponse, error) {
 	return &platformv1.GetTenantBarrierStatusResponse{}, f.reply(r)
 }
+func (f *fakeTenantServer) CreateInitialAdminInvitation(_ context.Context, r *platformv1.CreateInitialAdminInvitationRequest) (*platformv1.CreateInitialAdminInvitationResponse, error) {
+	return &platformv1.CreateInitialAdminInvitationResponse{
+		Invitation: &platformv1.Invitation{TenantId: r.GetTenantId(), Email: r.GetEmail()},
+	}, f.reply(r)
+}
 
 func newRouterWithServer(t *testing.T, srv platformv1.TenantServiceServer) *mux.Router {
 	t.Helper()
@@ -143,6 +148,7 @@ var tenantRoutes = []tenantRoute{
 	{http.MethodPost, "/api/v1/tenants/t1/barrier/unseal", `{}`, false, "t1"},
 	{http.MethodPost, "/api/v1/tenants/t1/barrier/seal", "", false, "t1"},
 	{http.MethodGet, "/api/v1/tenants/t1/barrier", "", false, "t1"},
+	{http.MethodPost, "/api/v1/tenants/t1/initial-admin-invitation", `{"email":"owner@example.com"}`, true, "t1"},
 }
 
 func serve(router *mux.Router, method, path, body string) *httptest.ResponseRecorder {
@@ -247,6 +253,27 @@ func TestHandlers_RotateDEKCarriesBackground(t *testing.T) {
 			require.True(t, ok, "server received %T", srv.last)
 			assert.Equal(t, "t1", req.GetTenantId())
 			assert.Equal(t, tc.want, req.GetBackground())
+		})
+	}
+}
+
+func TestHandlers_ListTenantsForwardsLimitOffset(t *testing.T) {
+	srv := &fakeTenantServer{}
+	rec := serve(newRouterWithServer(t, srv), http.MethodGet, "/api/v1/tenants?limit=100&offset=200", "")
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	req, ok := srv.last.(*platformv1.ListTenantsRequest)
+	require.True(t, ok, "server received %T", srv.last)
+	assert.Equal(t, int32(100), req.GetLimit())
+	assert.Equal(t, int32(200), req.GetOffset())
+}
+
+func TestHandlers_ListTenantsRejectsBadPaging(t *testing.T) {
+	for _, query := range []string{"?offset=-1", "?limit=abc", "?limit=-5", "?offset=1.5"} {
+		t.Run(query, func(t *testing.T) {
+			srv := &fakeTenantServer{}
+			rec := serve(newRouterWithServer(t, srv), http.MethodGet, "/api/v1/tenants"+query, "")
+			assert.Equal(t, http.StatusBadRequest, rec.Code, rec.Body.String())
+			assert.Nil(t, srv.last, "bad paging must not reach the server")
 		})
 	}
 }

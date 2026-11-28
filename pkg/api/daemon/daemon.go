@@ -56,6 +56,7 @@ import (
 	"github.com/jeremyhahn/go-trusted-platform/pkg/util/peercred"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/vpn"
 	bmcwebsvc "github.com/jeremyhahn/go-trusted-platform/pkg/webservice/v1/bmc"
+	"github.com/jeremyhahn/go-trusted-platform/pkg/webservice/v1/device"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/webservice/v1/jwt"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/webservice/v1/response"
 	restiam "github.com/jeremyhahn/go-trusted-platform/pkg/webservice/v1/rest/iam"
@@ -260,7 +261,10 @@ type Daemon struct {
 	zoneSvc     gateway.ZoneService
 
 	// Concrete server references for accessor methods (set only for real servers)
-	concreteRestServer    *RESTServer
+	concreteRestServer *RESTServer
+	// restGuard is the REST scope guard every daemon REST route runs behind;
+	// MountSwitchREST mounts the switch routes behind it after construction.
+	restGuard             *restapi.ScopeGuard
 	concreteMcpServer     *mcp.Server
 	concreteGrpcUDSServer *grpc.Server // Store concrete gRPC UDS server for service registration
 
@@ -948,6 +952,7 @@ func New(config *Config, opts ...DaemonOption) (*Daemon, error) {
 		})
 	}
 	eabGRPCService := NewEABGRPCService(logger, eabServicer, eabDeliveryServicer)
+	eabGRPCService.SetSystemTenant(config.PlatformTenantID)
 	if grpcServer != nil {
 		platformv1.RegisterEABServiceServer(grpcServer, eabGRPCService)
 	}
@@ -1059,9 +1064,11 @@ func New(config *Config, opts ...DaemonOption) (*Daemon, error) {
 	}
 	logger.Info("Cache, Scheduler, Messaging and ObjectStorage gRPC services registered")
 
-	// Create the Switch gRPC service. It has no switch backend yet, so every
-	// method answers Unavailable (not configured); the QUIC opcodes, the MCP
-	// tools and the embedded transport call this same servicer.
+	// Create the Switch gRPC service. It starts with no backend; serve builds
+	// the switch service from the switches config block and wires it in
+	// through SetSwitchService. When no switch is configured every method
+	// answers Unavailable (not configured). The QUIC opcodes, the MCP tools
+	// and the embedded transport call this same servicer.
 	switchGRPCService := NewSwitchGRPCService(logger, nil)
 	if grpcServer != nil {
 		platformv1.RegisterSwitchServiceServer(grpcServer, switchGRPCService)
@@ -1475,6 +1482,20 @@ func New(config *Config, opts ...DaemonOption) (*Daemon, error) {
 			if daemon.invitationGRPCService != nil {
 				daemon.invitationGRPCService.SetService(svc)
 			}
+			// The owner-invitation path reaches the tenant server through
+			// its own narrow capability; InvitationServicer stays unwidened.
+			if inv, ok := svc.(initialAdminInviter); ok && daemon.TenantGRPCServer() != nil {
+				tenantServer := daemon.TenantGRPCServer()
+				tenantServer.SetInitialAdminInviter(inv)
+				// A session or certificate subject is a login email that
+				// IAM resolves to the inviter's user id: the platform-local
+				// user store has no record of the unclaimed /init admin or
+				// of an IAM-only system administrator (#2362).
+				if iamService != nil {
+					tenantServer.SetInviterResolver(
+						newIAMInviterResolver(restiam.NewQuicBaaSIAMAdapter(iamService.Client()), config.PlatformTenantID))
+				}
+			}
 		}
 	}
 
@@ -1509,6 +1530,7 @@ func New(config *Config, opts ...DaemonOption) (*Daemon, error) {
 			logger.Error(constructErr, "component", "rest_server")
 			return nil, constructErr
 		}
+		daemon.restGuard = restGuard
 		if ntpGRPCService != nil {
 			daemon.concreteRestServer.SetNTPHandlers(ntpGRPCService, restGuard)
 		}
@@ -1627,6 +1649,7 @@ func New(config *Config, opts ...DaemonOption) (*Daemon, error) {
 				iamRESTPEP = restiam.NewQuicBaaSPEPAdapter(sdkPEP)
 				daemon.concreteRestServer.SetAuthFactorPEP(sdkPEP)
 			}
+			daemon.concreteRestServer.SetIAMTokenService(iamTokenService)
 			iamErr := daemon.concreteRestServer.SetIAMHandlers(logger, restiam.NewQuicBaaSIAMAdapter(iamService.Client()), iamRESTPEP, restGuard, config.PlatformTenantID)
 			if iamErr != nil {
 				constructErr := ErrTransportConstructionFailed{Transport: transportREST, Cause: iamErr}
@@ -1637,19 +1660,28 @@ func New(config *Config, opts ...DaemonOption) (*Daemon, error) {
 	}
 
 	if config.PlatformTenantManager != nil {
+		tenantServer := daemon.TenantGRPCServer()
 		if daemon.concreteRestServer != nil {
-			daemon.concreteRestServer.SetTenantHandlers(config.PlatformTenantManager, restGuard, config.PlatformTenantID)
+			var tenantOpts []restapi.TenantHandlersOption
+			// The owner-invitation route runs the tenant gRPC server's RPC, so
+			// REST shares its system-tenant check and inviter identity. The
+			// tenant server exists without a gRPC listener, so REST-only
+			// daemons serve owner invitations too.
+			if tenantServer != nil {
+				tenantOpts = append(tenantOpts, restapi.WithTenantInitialAdmin(newTenantRESTInitialAdmin(tenantServer)))
+			}
+			daemon.concreteRestServer.SetTenantHandlers(config.PlatformTenantManager, restGuard, config.PlatformTenantID, tenantOpts...)
 		}
-		if daemon.tenantService != nil && daemon.tenantService.grpcServer != nil {
-			daemon.tenantService.grpcServer.SetManager(config.PlatformTenantManager)
-			daemon.tenantService.grpcServer.SetSystemTenant(config.PlatformTenantID)
+		if tenantServer != nil {
+			tenantServer.SetManager(config.PlatformTenantManager)
+			tenantServer.SetSystemTenant(config.PlatformTenantID)
 			logger.Info("Platform tenant manager wired into gRPC TenantService")
 
 			// Share the same *TenantGRPCServer delegate with the QUIC handler so
 			// tenant QUIC operations dispatch through the pb service instead of
 			// returning Unavailable.
 			if daemon.quicHandler != nil {
-				daemon.quicHandler.SetTenantGRPCServer(daemon.tenantService.grpcServer)
+				daemon.quicHandler.SetTenantGRPCServer(tenantServer)
 				logger.Info("Platform tenant manager wired into QUIC handler")
 			}
 		}
@@ -3358,13 +3390,13 @@ func (d *Daemon) VPNControlPlane() *vpn.Service {
 }
 
 // TenantGRPCServer returns the Tenant gRPC server backing /api/v1/tenants.
-// Returns nil if the tenant service is not configured or has not registered
-// its gRPC server yet.
+// Returns nil only if the tenant service is not configured; the server exists
+// whether or not a gRPC listener registered it.
 func (d *Daemon) TenantGRPCServer() *TenantGRPCServer {
 	if d.tenantService == nil {
 		return nil
 	}
-	return d.tenantService.grpcServer
+	return d.tenantService.tenantServer()
 }
 
 // RESTServer returns the REST server for direct access.
@@ -3901,6 +3933,16 @@ func (d *Daemon) SwitchService() *SwitchGRPCService {
 	d.mu.RLock()
 	defer d.mu.RUnlock()
 	return d.switchGRPCService
+}
+
+// MountSwitchREST mounts the switch port routes on the daemon REST listener
+// behind the REST scope guard. It is a no-op without a REST listener or a
+// switch service; a refused mount is returned so startup stops.
+func (d *Daemon) MountSwitchREST(svc device.SwitchServiceProvider) error {
+	if d.concreteRestServer == nil || svc == nil {
+		return nil
+	}
+	return d.concreteRestServer.SetSwitchHandlers(svc, d.restGuard)
 }
 
 // BMCService returns the BMC gRPC service, or nil when not wired.
