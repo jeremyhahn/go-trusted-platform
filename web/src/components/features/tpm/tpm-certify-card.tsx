@@ -91,15 +91,16 @@ export function TPMCertifyCard() {
         });
       } else {
         setResult(null);
+        // The server's refusal rides in the title: the toast's one line says
+        // why (tpm-keys.spec.ts reads it from the "Certify failed" text).
         toast({
-          title: 'Certify failed',
-          description: res.error?.message || 'the TPM did not certify the key',
+          title: `Certify failed: ${res.error?.message || 'the TPM did not certify the key'}`,
           variant: 'destructive',
         });
       }
     } catch (err) {
       setResult(null);
-      toast({ title: 'Certify failed', description: errorMessage(err), variant: 'destructive' });
+      toast({ title: `Certify failed: ${errorMessage(err)}`, variant: 'destructive' });
     } finally {
       setBusy(false);
     }

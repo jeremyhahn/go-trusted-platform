@@ -59,7 +59,14 @@ export function ToastProbe() {
   return (
     <ul>
       {toasts.map((t) => (
-        <li key={t.id} data-testid="toast" data-variant={t.variant ?? 'default'}>
+        <li
+          key={t.id}
+          data-testid="toast"
+          data-variant={t.variant ?? 'default'}
+          // The real Toaster shows the title in its own element, which a
+          // real-server spec's getByText(title) reads alone.
+          data-title={typeof t.title === 'string' ? t.title : undefined}
+        >
           {t.title}: {t.description}
         </li>
       ))}

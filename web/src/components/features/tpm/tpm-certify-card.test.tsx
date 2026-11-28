@@ -106,8 +106,10 @@ describe('TPMCertifyCard Certify', () => {
     type('Key handle', '0x81000009');
     await click('Certify');
 
-    const toast = await screen.findByText('Certify failed: certify: no key at handle 0x81000009');
+    const toast = await screen.findByText(/^Certify failed: certify: no key at handle 0x81000009/);
     expect(toast.getAttribute('data-variant')).toBe('destructive');
+    // tpm-keys.spec.ts reads the refusal from the toast title element alone.
+    expect(toast.getAttribute('data-title')).toBe('Certify failed: certify: no key at handle 0x81000009');
     await waitFor(() => expect(screen.queryByTestId('tpm-certify-result')).toBeNull());
   });
 
