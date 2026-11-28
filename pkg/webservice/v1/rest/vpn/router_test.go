@@ -23,11 +23,16 @@ import (
 	"testing"
 
 	"github.com/gorilla/mux"
+	"github.com/jeremyhahn/go-quicbaas/sdk/go/platformtoken"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 	"google.golang.org/protobuf/proto"
 
+	grpcapi "github.com/jeremyhahn/go-trusted-platform/pkg/api/grpc"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/logging"
+	mwiam "github.com/jeremyhahn/go-trusted-platform/pkg/webservice/v1/middleware/iam"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/webservice/v1/response"
 	platformv1 "github.com/jeremyhahn/go-trusted-platform/sdk/go/gen"
 )
@@ -38,45 +43,46 @@ type recordingServer struct {
 	platformv1.UnimplementedVPNServiceServer
 	err  error
 	last proto.Message
+	ctx  context.Context
 }
 
-func (s *recordingServer) EnrolPeer(_ context.Context, req *platformv1.EnrolVPNPeerRequest) (*platformv1.EnrolVPNPeerResponse, error) {
-	s.last = req
+func (s *recordingServer) EnrolPeer(ctx context.Context, req *platformv1.EnrolVPNPeerRequest) (*platformv1.EnrolVPNPeerResponse, error) {
+	s.last, s.ctx = req, ctx
 	return &platformv1.EnrolVPNPeerResponse{Peer: req.GetPeer()}, s.err
 }
 
-func (s *recordingServer) ListPeers(_ context.Context, req *platformv1.ListVPNPeersRequest) (*platformv1.ListVPNPeersResponse, error) {
-	s.last = req
+func (s *recordingServer) ListPeers(ctx context.Context, req *platformv1.ListVPNPeersRequest) (*platformv1.ListVPNPeersResponse, error) {
+	s.last, s.ctx = req, ctx
 	return &platformv1.ListVPNPeersResponse{}, s.err
 }
 
-func (s *recordingServer) RevokePeer(_ context.Context, req *platformv1.RevokeVPNPeerRequest) (*platformv1.RevokeVPNPeerResponse, error) {
-	s.last = req
+func (s *recordingServer) RevokePeer(ctx context.Context, req *platformv1.RevokeVPNPeerRequest) (*platformv1.RevokeVPNPeerResponse, error) {
+	s.last, s.ctx = req, ctx
 	return &platformv1.RevokeVPNPeerResponse{}, s.err
 }
 
-func (s *recordingServer) GetStatus(_ context.Context, req *platformv1.GetVPNStatusRequest) (*platformv1.GetVPNStatusResponse, error) {
-	s.last = req
+func (s *recordingServer) GetStatus(ctx context.Context, req *platformv1.GetVPNStatusRequest) (*platformv1.GetVPNStatusResponse, error) {
+	s.last, s.ctx = req, ctx
 	return &platformv1.GetVPNStatusResponse{}, s.err
 }
 
-func (s *recordingServer) GetPosturePolicy(_ context.Context, req *platformv1.GetVPNPosturePolicyRequest) (*platformv1.GetVPNPosturePolicyResponse, error) {
-	s.last = req
+func (s *recordingServer) GetPosturePolicy(ctx context.Context, req *platformv1.GetVPNPosturePolicyRequest) (*platformv1.GetVPNPosturePolicyResponse, error) {
+	s.last, s.ctx = req, ctx
 	return &platformv1.GetVPNPosturePolicyResponse{}, s.err
 }
 
-func (s *recordingServer) SetPosturePolicy(_ context.Context, req *platformv1.SetVPNPosturePolicyRequest) (*platformv1.SetVPNPosturePolicyResponse, error) {
-	s.last = req
+func (s *recordingServer) SetPosturePolicy(ctx context.Context, req *platformv1.SetVPNPosturePolicyRequest) (*platformv1.SetVPNPosturePolicyResponse, error) {
+	s.last, s.ctx = req, ctx
 	return &platformv1.SetVPNPosturePolicyResponse{Policy: req.GetPolicy()}, s.err
 }
 
-func (s *recordingServer) DeletePosturePolicy(_ context.Context, req *platformv1.DeleteVPNPosturePolicyRequest) (*platformv1.DeleteVPNPosturePolicyResponse, error) {
-	s.last = req
+func (s *recordingServer) DeletePosturePolicy(ctx context.Context, req *platformv1.DeleteVPNPosturePolicyRequest) (*platformv1.DeleteVPNPosturePolicyResponse, error) {
+	s.last, s.ctx = req, ctx
 	return &platformv1.DeleteVPNPosturePolicyResponse{}, s.err
 }
 
-func (s *recordingServer) ListPosturePolicies(_ context.Context, req *platformv1.ListVPNPosturePoliciesRequest) (*platformv1.ListVPNPosturePoliciesResponse, error) {
-	s.last = req
+func (s *recordingServer) ListPosturePolicies(ctx context.Context, req *platformv1.ListVPNPosturePoliciesRequest) (*platformv1.ListVPNPosturePoliciesResponse, error) {
+	s.last, s.ctx = req, ctx
 	return &platformv1.ListVPNPosturePoliciesResponse{}, s.err
 }
 
@@ -100,10 +106,62 @@ type envelope struct {
 	Payload json.RawMessage `json:"payload"`
 }
 
+// serve sends a request from an authenticated acme caller.
 func serve(router *mux.Router, verb, path, body string) *httptest.ResponseRecorder {
+	return serveWithContext(router, verb, path, body, func(ctx context.Context) context.Context {
+		return mwiam.SetAuthorizedContext(ctx, &platformtoken.AuthorizedContext{Subject: "op", TenantID: "acme"})
+	})
+}
+
+// serveWithContext sends a request whose context bind returns.
+func serveWithContext(router *mux.Router, verb, path, body string, bind func(context.Context) context.Context) *httptest.ResponseRecorder {
+	req := httptest.NewRequest(verb, path, strings.NewReader(body))
+	req = req.WithContext(bind(req.Context()))
 	rec := httptest.NewRecorder()
-	router.ServeHTTP(rec, httptest.NewRequest(verb, path, strings.NewReader(body)))
+	router.ServeHTTP(rec, req)
 	return rec
+}
+
+// tenantSession is an IAM session for one tenant's user; only the caller
+// fields the router reads are implemented.
+type tenantSession struct {
+	mwiam.IAMSession
+	user, tenant string
+}
+
+func (s tenantSession) UserID() string   { return s.user }
+func (s tenantSession) TenantID() string { return s.tenant }
+
+// The router hands the authenticated caller to the VPN service, so the
+// service's tenant rule sees a tenant-bound REST caller (#2411); a request
+// with no caller is refused before the service is called.
+func TestVPNRouterPassesTheCallerToTheService(t *testing.T) {
+	binds := map[string]func(context.Context) context.Context{
+		"platform token": func(ctx context.Context) context.Context {
+			return mwiam.SetAuthorizedContext(ctx, &platformtoken.AuthorizedContext{Subject: "op", TenantID: "acme"})
+		},
+		"IAM session": func(ctx context.Context) context.Context {
+			return mwiam.SetSessionInContext(ctx, tenantSession{user: "op", tenant: "acme"})
+		},
+	}
+	for name, bind := range binds {
+		t.Run(name, func(t *testing.T) {
+			server := &recordingServer{}
+			rec := serveWithContext(mountRouter(server), http.MethodGet, "/api/v1/vpn/peers?tenant_id=acme", "", bind)
+			require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+			require.NotNil(t, server.ctx, "the service was called")
+			caller, ok := grpcapi.AuthorizedContextFromContext(server.ctx)
+			require.True(t, ok, "the service sees the caller")
+			assert.Equal(t, "acme", caller.TenantID)
+			assert.Equal(t, "op", caller.Subject)
+		})
+	}
+
+	server := &recordingServer{}
+	rec := serveWithContext(mountRouter(server), http.MethodGet, "/api/v1/vpn/peers?tenant_id=acme", "",
+		func(ctx context.Context) context.Context { return ctx })
+	assert.Equal(t, http.StatusUnauthorized, rec.Code)
+	assert.Nil(t, server.last, "a request with no caller never reaches the service")
 }
 
 // vpnProbe is one route, the scope it requires, the HTTP status it answers
