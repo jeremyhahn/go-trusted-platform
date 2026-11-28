@@ -224,6 +224,24 @@ func TestQuicBaaSDAO_FindByKeyID(t *testing.T) {
 		assert.Equal(t, entity.ID, found.ID)
 	})
 
+	t.Run("returns the query result whose KeyID matches, not the first", func(t *testing.T) {
+		dao, mockStorage := testDAO(t)
+		ctx := context.Background()
+
+		other, _ := json.Marshal(&EABCredential{ID: 2, KeyID: "other-key"})
+		want, _ := json.Marshal(&EABCredential{ID: 1, KeyID: "want-key"})
+
+		mockStorage.SetQueryResult(entityTypeEABCredential, "KeyID", []byte("want-key"), []*service.Entity{
+			{ID: 2, Data: other},
+			{ID: 1, Data: want},
+		})
+
+		found, err := dao.FindByKeyID(ctx, "want-key")
+		require.NoError(t, err)
+		assert.Equal(t, uint64(1), found.ID)
+		assert.Equal(t, "want-key", found.KeyID)
+	})
+
 	t.Run("returns error for non-existent KeyID", func(t *testing.T) {
 		dao, _ := testDAO(t)
 		ctx := context.Background()

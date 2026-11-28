@@ -19,6 +19,7 @@ import (
 	"testing"
 	"time"
 
+	qbservice "github.com/jeremyhahn/go-quicbaas/sdk/go/service"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/logging"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/storage/quicbaas"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/store/datastore"
@@ -327,6 +328,34 @@ func TestService_Validate(t *testing.T) {
 		assert.Error(t, err)
 		var invalidErr ErrInvalidCredential
 		assert.ErrorAs(t, err, &invalidErr)
+	})
+
+	t.Run("validates the credential whose key ID was asked when the index returns another first", func(t *testing.T) {
+		service, mockStorage := testService(t)
+		ctx := context.Background()
+
+		a, err := service.Generate(ctx, GenerateParams{ProfileID: 100, TenantID: "tenant-1"})
+		require.NoError(t, err)
+		b, err := service.Generate(ctx, GenerateParams{ProfileID: 100, TenantID: "tenant-1"})
+		require.NoError(t, err)
+
+		data := mockStorage.GetAllData(entityTypeEABCredential)
+		mockStorage.SetQueryResult(entityTypeEABCredential, "KeyID", []byte(a.KeyID), []*qbservice.Entity{
+			{ID: b.ID, Data: data[b.ID]},
+			{ID: a.ID, Data: data[a.ID]},
+		})
+
+		got, err := service.Validate(ctx, a.KeyID, a.HMACKey)
+		require.NoError(t, err)
+		assert.Equal(t, a.ID, got.ID)
+
+		_, err = service.Validate(ctx, a.KeyID, b.HMACKey)
+		var invalidErr ErrInvalidCredential
+		assert.ErrorAs(t, err, &invalidErr)
+
+		found, err := service.GetByKeyID(ctx, a.KeyID)
+		require.NoError(t, err)
+		assert.Equal(t, a.KeyID, found.KeyID)
 	})
 
 	t.Run("returns error for revoked credential", func(t *testing.T) {
