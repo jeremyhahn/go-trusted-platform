@@ -53,6 +53,7 @@ var tenantScopeProbes = []struct{ method, path, scope string }{
 	{http.MethodGet, "/api/v1/tenants", "tenant:read"},
 	{http.MethodPost, "/api/v1/tenants", "tenant:write"},
 	{http.MethodPost, "/api/v1/tenants/sync", "tenant:write"},
+	{http.MethodPost, "/api/v1/tenants/system/initial-admin-invitation", "tenant:write"},
 	{http.MethodGet, "/api/v1/tenants/by-name/acme", "tenant:read"},
 	{http.MethodGet, "/api/v1/tenants/system", "tenant:read"},
 	{http.MethodPut, "/api/v1/tenants/system", "tenant:write"},
@@ -139,5 +140,5 @@ func TestTenantRoutes_EveryRouteHasACatalogScope(t *testing.T) {
 			"%s %s: %s has no scope in the gRPC catalog", route.method, route.path, route.rpc)
 	}
 	assert.Len(t, tenantScopeProbes, len(routes), "a scope probe per tenant route")
-	assert.Len(t, routes, 19)
+	assert.Len(t, routes, 20)
 }
