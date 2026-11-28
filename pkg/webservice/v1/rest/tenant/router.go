@@ -256,6 +256,7 @@ func (r *TenantRouter) ownNameOrSystem(h http.HandlerFunc) http.Handler {
 //	POST   /api/v1/tenants/{id}/barrier/unseal      - UnsealTenantBarrier
 //	POST   /api/v1/tenants/{id}/barrier/seal        - SealTenantBarrier
 //	GET    /api/v1/tenants/{id}/barrier             - GetTenantBarrierStatus
+//	POST   /api/v1/tenants/{id}/initial-admin-invitation - CreateInitialAdminInvitation (system tenant only)
 func (r *TenantRouter) RegisterRoutes(parent *mux.Router) {
 	sr := parent.PathPrefix(basePath).Subrouter()
 	features := map[string][]scopedTenantRoute{}
@@ -309,5 +310,7 @@ func (r *TenantRouter) routeTable() []scopedTenantRoute {
 		{"POST", "/{id}/barrier/unseal", "UnsealTenantBarrier", r.tenantScoped, h.UnsealBarrier, FeatureTenantBarrier},
 		{"POST", "/{id}/barrier/seal", "SealTenantBarrier", r.tenantScoped, h.SealBarrier, FeatureTenantBarrier},
 		{"GET", "/{id}/barrier", "GetTenantBarrierStatus", r.tenantScoped, h.GetBarrierStatus, FeatureTenantBarrier},
+		// The owner invitation is minted by the system tenant for another tenant.
+		{"POST", "/{id}/initial-admin-invitation", "CreateInitialAdminInvitation", r.systemOnly, h.CreateInitialAdminInvitation, ""},
 	}
 }
