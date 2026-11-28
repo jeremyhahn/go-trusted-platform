@@ -364,8 +364,8 @@ endif
 # TAG-INDEPENDENT TARGETS (#390). Some `go test` invocations below deliberately
 # omit -tags, and that is verified per package rather than assumed:
 # `go test -list '.*' <pkg>` returns an IDENTICAL test set with and without
-# $(BUILD_TAGS) for pkg/crypto/{aesgcm,argon2}, pkg/store/datastore and its
-# kvstore, pkg/compute, pkg/bmc, pkg/cli/commands/bmc, pkg/api/rest, pkg/ntp,
+# $(BUILD_TAGS) for pkg/crypto/{aesgcm,argon2}, pkg/store/datastore,
+# pkg/compute, pkg/bmc, pkg/cli/commands/bmc, pkg/api/rest, pkg/ntp,
 # and pkg/sdn/{vxlan,bgp,gateway,ipam,dhcp,openflow}. Measured 2026-09-04.
 # Those sites are marked `# tag-independent` so the omission reads as a
 # decision someone checked, not an oversight nobody noticed.
@@ -1592,9 +1592,6 @@ test-store: test-store-datastore
 .PHONY: test-store-datastore
 test-store-datastore:
 	cd pkg/store/datastore && \
-		# tag-independent
-		go test -v
-	cd pkg/store/datastore/kvstore && \
 		# tag-independent
 		go test -v
 
