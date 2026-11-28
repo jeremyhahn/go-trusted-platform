@@ -99,9 +99,12 @@ describe("VerifyPage verifier verdicts", () => {
     fireEvent.click(screen.getByRole("button", { name: /Run Verification/ }));
 
     await vi.waitFor(() =>
-      expect(within(row("node-a")).getByText("Passed")).toBeTruthy()
+      expect(within(row("node-b")).getByText("Failed")).toBeTruthy()
     );
-    expect(within(row("node-b")).getByText("Failed")).toBeTruthy();
+    // A manifest-only VerifyManifest (no expected nonce or PCRs) is an
+    // inspection, not an attestation verdict: VERIFIED is not "Passed".
+    expect(within(row("node-a")).getByText("Not verified")).toBeTruthy();
+    expect(within(row("node-a")).queryByText("Passed")).toBeNull();
     expect(service.verifyManifest).toHaveBeenCalledTimes(2);
     expect(service.verifyManifest).toHaveBeenCalledWith({ manifest: manifestA });
     expect(service.verifyManifest).toHaveBeenCalledWith({ manifest: manifestB });

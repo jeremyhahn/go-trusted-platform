@@ -36,13 +36,12 @@ describe('KMSService data keys', () => {
   });
 
   it('generateDataKey POSTs the snake_case body to /v1/kms/data-keys', async () => {
-    await service.generateDataKey({ keyId: 'kek-1', algorithm: 'AES_256', keySize: 256, context: 'Y3R4' });
+    await service.generateDataKey({ keyId: 'kek-1', algorithm: 'AES_256', keySize: 256 });
     expect(mockClient.post).toHaveBeenCalledTimes(1);
     expect(mockClient.post).toHaveBeenCalledWith('/v1/kms/data-keys', {
       key_id: 'kek-1',
       algorithm: 'AES_256',
       key_size: 256,
-      context: 'Y3R4',
     });
   });
 
@@ -51,19 +50,39 @@ describe('KMSService data keys', () => {
     expect(mockClient.post).toHaveBeenCalledWith('/v1/kms/data-keys', { key_id: 'kek-1' });
   });
 
+  it('generateDataKey sends no context field for an empty context', async () => {
+    await service.generateDataKey({ keyId: 'kek-1', context: '' });
+    expect(mockClient.post).toHaveBeenCalledWith('/v1/kms/data-keys', { key_id: 'kek-1' });
+  });
+
+  // The backend does not bind a context to the key, so a key generated with
+  // one would unwrap without it: the SDK refuses it before any request.
+  it('generateDataKey refuses a nonempty context without a request', async () => {
+    const res = await service.generateDataKey({ keyId: 'kek-1', context: 'Y3R4' });
+    expect(res.success).toBe(false);
+    expect(res.error?.code).toBe('CONTEXT_UNSUPPORTED');
+    expect(mockClient.post).not.toHaveBeenCalled();
+  });
+
+  it('generateWrappedDataKey refuses a nonempty context without a request', async () => {
+    const res = await service.generateWrappedDataKey({ wrappingKeyId: 'wk-1', context: 'Y3R4' });
+    expect(res.success).toBe(false);
+    expect(res.error?.code).toBe('CONTEXT_UNSUPPORTED');
+    expect(mockClient.post).not.toHaveBeenCalled();
+  });
+
   it('generateWrappedDataKey POSTs the snake_case body to /v1/kms/data-keys/wrapped', async () => {
     await service.generateWrappedDataKey({
       wrappingKeyId: 'wk-1',
       keyAlgorithm: 'AES_256',
       keySize: 256,
-      context: 'Y3R4',
+      context: '',
     });
     expect(mockClient.post).toHaveBeenCalledTimes(1);
     expect(mockClient.post).toHaveBeenCalledWith('/v1/kms/data-keys/wrapped', {
       wrapping_key_id: 'wk-1',
       key_algorithm: 'AES_256',
       key_size: 256,
-      context: 'Y3R4',
     });
   });
 
