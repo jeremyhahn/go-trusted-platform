@@ -633,6 +633,99 @@ func TestCompileMatrixRules_ServiceScopedPairDeniesOtherTraffic(t *testing.T) {
 	assert.Equal(t, 1, drops, "one destination drop for the service-scoped pair")
 }
 
+// Owner ruling Q6 (c): a service-scoped pair whose declared services
+// include one with no port mapping keeps main's behaviour — the mapped
+// permits are emitted but no destination deny drops the unmapped
+// service (#2488).
+func TestCompileMatrixRules_UnmappedServicePairKeepsAllowance(t *testing.T) {
+	zones := []zone.ZoneConfig{
+		{
+			Name:    zone.ZoneProvisioning,
+			Isolate: true,
+			AllowTo: []zone.ZonePath{
+				{Zone: zone.ZoneControlPlane, Services: []string{"dns", "http"}},
+			},
+		},
+		{Name: zone.ZoneControlPlane},
+	}
+	nets := map[zone.Zone]zoneflows.NetworkSummary{
+		zone.ZoneProvisioning: {VLAN: 201, Subnet: "192.0.2.0/24"},
+		zone.ZoneControlPlane: {VLAN: 200, Subnet: "10.4.6.0/24"},
+	}
+	flows := zoneflows.CompileMatrixRules(zoneflows.MatrixRuleConfig{
+		Matrix:         zone.CompileMatrix(zones),
+		Zones:          zones,
+		NetworksByZone: nets,
+	})
+
+	dst := "nw_dst=10.4.6.0/24"
+	var dnsPermits int
+	for _, f := range flows {
+		fields := strings.Split(f.Match, ",")
+		if !slices.Contains(fields, dst) {
+			continue
+		}
+		assert.NotEqual(t, "drop", f.Actions, "unmapped http must keep its allowance, got drop: %+v", f)
+		if slices.Contains(fields, "tp_dst=53") && f.Actions == "normal" {
+			dnsPermits++
+		}
+	}
+	assert.Positive(t, dnsPermits, "mapped dns permits are still emitted")
+}
+
+// Q6 (c): when every declared service maps to permits, the pair keeps
+// its priority-200 destination deny on each address family (#2488).
+func TestCompileMatrixRules_AllMappedServicePairKeepsDestinationDeny(t *testing.T) {
+	zones := []zone.ZoneConfig{
+		{
+			Name:    zone.ZoneProvisioning,
+			Isolate: true,
+			AllowTo: []zone.ZonePath{
+				{Zone: zone.ZoneControlPlane, Services: []string{"dns", "tftp"}},
+			},
+		},
+		{Name: zone.ZoneControlPlane},
+	}
+	nets := map[zone.Zone]zoneflows.NetworkSummary{
+		zone.ZoneProvisioning: {VLAN: 201, Subnet: "192.0.2.0/24", Subnet6: "2001:db8:1::/64"},
+		zone.ZoneControlPlane: {VLAN: 200, Subnet: "10.4.6.0/24", Subnet6: "2001:db8:6::/64"},
+	}
+	flows := zoneflows.CompileMatrixRules(zoneflows.MatrixRuleConfig{
+		Matrix:         zone.CompileMatrix(zones),
+		Zones:          zones,
+		NetworksByZone: nets,
+	})
+
+	const deny = 200
+	dst4 := "nw_dst=10.4.6.0/24"
+	dst6 := "ipv6_dst=2001:db8:6::/64"
+	var drops4, drops6 int
+	for _, f := range flows {
+		fields := strings.Split(f.Match, ",")
+		to4, to6 := slices.Contains(fields, dst4), slices.Contains(fields, dst6)
+		if !to4 && !to6 {
+			continue
+		}
+		switch f.Actions {
+		case "drop":
+			if f.Priority != deny {
+				continue
+			}
+			assert.NotContains(t, f.Match, "tp_dst=", "drop must not be service-scoped: %s", f.Match)
+			if to4 {
+				drops4++
+			}
+			if to6 {
+				drops6++
+			}
+		case "normal":
+			assert.Greater(t, f.Priority, deny, "permit must sit above the destination drop: %s", f.Match)
+		}
+	}
+	assert.Equal(t, 1, drops4, "one IPv4 destination drop")
+	assert.Equal(t, 1, drops6, "one IPv6 destination drop")
+}
+
 // TestCompileMatrixRules_AllowedWithServices_ACME covers the acme service path.
 func TestCompileMatrixRules_AllowedWithServices_ACME(t *testing.T) {
 	zones := []zone.ZoneConfig{
