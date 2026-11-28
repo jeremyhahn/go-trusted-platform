@@ -19,6 +19,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
@@ -27,6 +28,7 @@ import (
 	"testing"
 	"time"
 
+	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 	quicbaassdk "github.com/jeremyhahn/go-quicbaas/sdk/go"
 	sdktransport "github.com/jeremyhahn/go-quicbaas/sdk/go/transport"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/logging"
@@ -1288,6 +1290,15 @@ func TestIsNotFoundError_AllShapes(t *testing.T) {
 	assert.True(t, isNotFoundError(quicbaas.ErrNotFound{EntityType: "user", ID: 1}))
 	assert.False(t, isNotFoundError(errors.New("kv backend unavailable")))
 	assert.False(t, isNotFoundError(nil))
+
+	// The go-quicbaas SDK DAO answers a missing record with the qrdb DAO
+	// not-found error; only the quicbaassdk.IsDAONotFound branch knows it.
+	daoNotFound := qrdbsdk.DAONotFoundError{EntityType: "user", ID: 1}
+	require.True(t, quicbaassdk.IsDAONotFound(daoNotFound))
+	assert.True(t, isNotFoundError(daoNotFound), "bare SDK DAO not-found")
+	assert.True(t, isNotFoundError(&daoNotFound), "pointer SDK DAO not-found")
+	assert.True(t, isNotFoundError(fmt.Errorf("lookup user: %w", daoNotFound)), "wrapped SDK DAO not-found")
+	assert.False(t, isNotFoundError(fmt.Errorf("lookup: %w", errors.New("kv backend unavailable"))), "wrapped backend error")
 }
 
 func TestResolveTenantID_NilResult(t *testing.T) {
