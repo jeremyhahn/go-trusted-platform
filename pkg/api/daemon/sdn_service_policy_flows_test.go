@@ -17,6 +17,7 @@ import (
 	"context"
 	"testing"
 
+	"github.com/jeremyhahn/go-trusted-platform/pkg/sdn/ovs"
 	platformv1 "github.com/jeremyhahn/go-trusted-platform/sdk/go/gen"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -57,6 +58,49 @@ func TestSDNServiceUnit_FlushFlowsRejectsTable(t *testing.T) {
 	assert.Zero(t, m.GetCallCount("DeleteAllFlows"))
 
 	resp, err := svc.FlushFlows(context.Background(), &platformv1.FlushFlowsRequest{BridgeId: "br0", Table: platformv1.FlowTable_FLOW_TABLE_UNSPECIFIED})
+	require.NoError(t, err)
+	assert.True(t, resp.GetStatus().GetSuccess())
+	assert.Equal(t, 1, m.GetCallCount("DeleteAllFlows"))
+}
+
+// A flush would remove an ACTIVE policy's flows and leave it unenforced
+// (#1955): FlushFlows refuses a bridge that carries policy flows, like
+// DeleteFlow refuses a policy-owned cookie, until DeletePolicy withdraws it.
+func TestSDNService_FlushFlows_RefusesPolicyOwnedBridge(t *testing.T) {
+	m := NewConfigurableMockOVSClient()
+	fs := newFakeSwitch(m)
+	m.OnAddFlow(func(ctx context.Context, bridgeName string, flow *ovs.FlowMod) error {
+		fs.add(t, bridgeName, flow)
+		return nil
+	})
+	m.OnDeleteAllFlows(func(ctx context.Context, bridgeName string) error {
+		fs.mu.Lock()
+		defer fs.mu.Unlock()
+		fs.rules = make(map[string]uint64)
+		return nil
+	})
+	svc := newDeleteCleanupSDNService(t, m)
+	ctx := context.Background()
+	const id = "a"
+	_, err := svc.ApplyPolicy(ctx, &platformv1.ApplyPolicyRequest{PolicyId: id, Config: vlanPolicyConfig("pa", 10)})
+	require.NoError(t, err)
+	installed := len(fs.snapshot())
+	require.NotZero(t, installed)
+
+	_, err = svc.FlushFlows(ctx, &platformv1.FlushFlowsRequest{BridgeId: "br0"})
+	require.Error(t, err)
+	assert.Equal(t, codes.FailedPrecondition, status.Code(err))
+	assert.Contains(t, err.Error(), "DeletePolicy")
+	assert.Zero(t, m.GetCallCount("DeleteAllFlows"))
+	assert.Len(t, fs.snapshot(), installed, "the policy's flows must stay installed")
+
+	got, err := svc.GetPolicy(ctx, &platformv1.GetPolicyRequest{PolicyId: id})
+	require.NoError(t, err)
+	assert.Equal(t, platformv1.PolicyStatus_POLICY_STATUS_ACTIVE, got.GetPolicy().GetStatus())
+
+	_, err = svc.DeletePolicy(ctx, &platformv1.DeletePolicyRequest{PolicyId: id})
+	require.NoError(t, err)
+	resp, err := svc.FlushFlows(ctx, &platformv1.FlushFlowsRequest{BridgeId: "br0"})
 	require.NoError(t, err)
 	assert.True(t, resp.GetStatus().GetSuccess())
 	assert.Equal(t, 1, m.GetCallCount("DeleteAllFlows"))

@@ -360,6 +360,69 @@ func TestSDNService_DeleteFlow_WaitsForPolicyApply(t *testing.T) {
 	assert.Len(t, fs.snapshot(), 1, "the policy's flow must stay installed")
 }
 
+// A FlushFlows started while an ApplyPolicy holds policyMu must wait for the
+// apply to publish its record and then refuse the bridge, not flush the
+// flows the apply is about to report as enforced.
+func TestSDNService_FlushFlows_WaitsForPolicyApply(t *testing.T) {
+	mock := NewConfigurableMockOVSClient()
+	fs := newFakeSwitch(mock)
+	installed := make(chan struct{}, 1)
+	release := make(chan struct{})
+	mock.OnAddFlow(func(ctx context.Context, bridgeName string, flow *ovs.FlowMod) error {
+		fs.add(t, bridgeName, flow)
+		select {
+		case installed <- struct{}{}:
+		default:
+		}
+		// Hold the apply after its install, before it publishes.
+		waitBounded(release)
+		return nil
+	})
+	mock.OnDeleteAllFlows(func(ctx context.Context, bridgeName string) error {
+		fs.mu.Lock()
+		defer fs.mu.Unlock()
+		fs.rules = make(map[string]uint64)
+		return nil
+	})
+	svc := newDeleteCleanupSDNService(t, mock)
+	ctx := context.Background()
+
+	applyDone := make(chan struct{})
+	var applyErr error
+	go func() {
+		defer close(applyDone)
+		_, applyErr = svc.ApplyPolicy(ctx, &platformv1.ApplyPolicyRequest{PolicyId: "a", Config: vlanPolicyConfig("pa", 10)})
+	}()
+
+	select {
+	case <-installed:
+	case <-time.After(raceBound):
+		close(release)
+		t.Fatal("the apply installed no flow")
+	}
+
+	flushDone := make(chan struct{})
+	var flushErr error
+	go func() {
+		defer close(flushDone)
+		_, flushErr = svc.FlushFlows(ctx, &platformv1.FlushFlowsRequest{BridgeId: "br0"})
+	}()
+	// Give an unserialized FlushFlows the time to finish first.
+	select {
+	case <-flushDone:
+	case <-time.After(200 * time.Millisecond):
+	}
+	close(release)
+	waitBounded(applyDone)
+	waitBounded(flushDone)
+
+	require.NoError(t, applyErr)
+	require.Error(t, flushErr)
+	assert.Equal(t, codes.FailedPrecondition, status.Code(flushErr))
+	assert.Zero(t, mock.GetCallCount("DeleteAllFlows"))
+	assert.Len(t, fs.snapshot(), 1, "the policy's flow must stay installed")
+}
+
 // Each rule of a policy gets its own flow ID, and GetFlowStats on it
 // returns that rule's counters, not another rule's (#1955).
 func TestSDNService_GetFlowStats_TwoRuleFlowsKeepTheirOwnCounters(t *testing.T) {
