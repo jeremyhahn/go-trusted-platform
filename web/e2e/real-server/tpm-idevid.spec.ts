@@ -105,7 +105,9 @@ test.describe('TPM status IDevID', () => {
       await expect(adminPage.getByTestId('activate-secret')).toBeVisible();
     } else {
       const text = refusalText(await res.json().catch(() => null));
-      const toast = adminPage.getByText(/Activate credential failed/).first();
+      // The toast's title and description are separate elements: match the
+      // toast itself, so the server's refusal text is found in it.
+      const toast = adminPage.getByRole('alert').filter({ hasText: 'Activate credential failed' }).first();
       await expect(toast).toBeVisible();
       if (text) {
         await expect(toast).toContainText(text);

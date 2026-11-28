@@ -32,6 +32,13 @@ test.describe('TPM event log', () => {
   test('shows the event count the server answered', async ({ adminPage }) => {
     const logRes = apiResponse(adminPage, 'GET', /\/api\/v1\/tpm\/eventlog$/);
     await adminPage.goto('/tpm/eventlog');
+    const logResponse = await logRes;
+    if (logResponse.status() === 404) {
+      // A TPM with no measured-boot log (the simulator) answers NotFound:
+      // the page shows the server's refusal, not an event count.
+      await expect(adminPage.getByText('Error', { exact: true })).toBeVisible();
+      return;
+    }
     const log = await json<{ eventCount?: number | string; entries?: unknown[] }>(await logRes);
     const count = log.eventCount === undefined ? 0 : wireCount(log.eventCount);
     const total = count || (log.entries?.length ?? 0);
@@ -89,18 +96,15 @@ test.describe('TPM credential and random', () => {
     const ak = await sdk.tpm.getAK();
     expect(ak.success, JSON.stringify(ak.error)).toBeTruthy();
     // GetAKResponse carries the AK's TPM name once the server reports it
-    // (PR #2373); the page's Use attestation key control fills it.
+    // (PR #2373); the page's Use platform AK control fills it.
     const akName = ak.data?.name;
 
     await adminPage.goto('/tpm/credential');
-    const useAK = adminPage.getByRole('button', { name: 'Use attestation key' });
+    const useAK = adminPage.getByRole('button', { name: 'Use platform AK' });
     await expect(useAK).toHaveAttribute('data-capability-enabled', 'true');
     await useAK.click();
-    if (!akName) {
-      await expect(adminPage.getByTestId('ak-name-missing')).toBeVisible();
-      test.skip(true, 'GetAK answers no AK name until PR #2373 is on this branch (#2069 gap)');
-      return;
-    }
+    // #2373 is merged: GetAK answers the name, so the field must fill.
+    expect(akName, 'GetAK answered no AK name').toBeTruthy();
     await expect(adminPage.getByLabel('AK name (base64)')).toHaveValue(akName);
     await adminPage.getByLabel('Secret (optional)').fill('e2e-secret');
     const make = adminPage.getByRole('button', { name: 'Make Credential' });
