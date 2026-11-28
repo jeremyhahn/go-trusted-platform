@@ -1,0 +1,76 @@
+import * as React from "react";
+import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { afterEach, describe, expect, it, vi } from "vitest";
+
+import AppDetailClient from "./app-detail-client";
+
+// The real-server E2E (iam-policies-apps.spec.ts) renames an app on
+// /iam/apps/<clientId> and waits for the new name as page text. The page
+// must show the name UpdateApp returned, even when a later GetApp read
+// still answers the old name.
+const iam = {
+  getApp: vi.fn(async () => ({
+    success: true,
+    data: { app: { client_id: "app-1", name: "old-name" } },
+  })),
+  updateApp: vi.fn(async () => ({
+    success: true,
+    data: { app: { client_id: "app-1", name: "new-name" }, timestamp: "" },
+  })),
+  deleteApp: vi.fn(async () => ({ success: true, data: {} })),
+};
+const routerResult = { push: vi.fn() };
+const authResult = { tenantId: "t1" };
+const toastResult = { toast: vi.fn() };
+
+vi.mock("next/navigation", () => ({
+  useRouter: () => routerResult,
+  useParams: () => ({ clientId: "app-1" }),
+  usePathname: () => "/iam/apps/app-1",
+}));
+
+vi.mock("@/contexts/AuthContext", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/contexts/AuthContext")>()),
+  useAuth: () => authResult,
+}));
+
+vi.mock("@/hooks", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/hooks")>()),
+  useIAM: () => iam,
+  useToast: () => toastResult,
+}));
+
+vi.mock("@/hooks/use-capabilities", () => ({
+  useCapabilities: () => ({
+    loading: false,
+    error: undefined,
+    capability: () => ({ enabled: true }),
+  }),
+}));
+
+afterEach(() => {
+  cleanup();
+  vi.clearAllMocks();
+});
+
+describe("AppDetailClient Save", () => {
+  it("shows the name UpdateApp returned after Save", async () => {
+    render(<AppDetailClient />);
+    await screen.findByText("old-name");
+
+    fireEvent.change(screen.getByLabelText("Application name"), {
+      target: { value: "new-name" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Save" }));
+
+    await waitFor(() =>
+      expect(iam.updateApp).toHaveBeenCalledWith({
+        tenantId: "t1",
+        clientId: "app-1",
+        name: "new-name",
+      }),
+    );
+    expect(await screen.findByText("new-name")).toBeTruthy();
+    await waitFor(() => expect(screen.queryByText("old-name")).toBeNull());
+  });
+});
