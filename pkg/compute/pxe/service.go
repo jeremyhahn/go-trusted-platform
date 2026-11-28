@@ -1281,11 +1281,16 @@ func (s *service) failClosed(ctx context.Context, device *DeviceInfo, step strin
 	// Quarantine could not be installed, and a flow manager may have rolled
 	// the failed install back to a wider placement: drop all of the port's
 	// traffic rather than leave that access in place (#2081 Codex round 11).
+	// The block gets its own deadline, because the quarantine attempt may
+	// have spent fctx and the port lookups behind it need a live context
+	// (#2081 Codex round 15).
 	bErr := errors.New("VLAN integration cannot block a port")
+	bctx, bcancel := context.WithTimeout(context.WithoutCancel(ctx), failClosedTimeout)
+	defer bcancel()
 	if b, ok := s.vlanManager.(interface {
 		BlockPort(context.Context, string) error
 	}); ok {
-		bErr = b.BlockPort(fctx, device.PortID)
+		bErr = b.BlockPort(bctx, device.PortID)
 	}
 	if bErr != nil {
 		s.logger.Error(&WrappedError{Msg: "failed to quarantine or block device after a failed flow rollback; the device may keep wider access", Err: errors.Join(qErr, bErr)},
