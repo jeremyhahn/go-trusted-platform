@@ -268,16 +268,28 @@ func compileMatrix(cfg MatrixRuleConfig, onlyFrom zone.Zone, ingress func(Networ
 				// above the matrix deny, then the destination deny, so
 				// only the listed services reach the destination and a
 				// template catch-all below 200 forwards nothing else
-				// (#1896). Pairs without a service scope (nil/empty
-				// Services) need no additional matrix rule — the
-				// template's normal action covers them.
+				// (#1896). The destination deny is emitted only when
+				// every listed service compiled to permits: a pair with
+				// a service that has no port mapping keeps the
+				// pre-#1896 behaviour (permits, no deny) until every
+				// service has a mapping (owner ruling Q6 (c), #2488).
+				// Pairs without a service scope (nil/empty Services)
+				// need no additional matrix rule — the template's
+				// normal action covers them.
 				if len(verdict.Services) == 0 {
 					continue
 				}
+				unmapped := false
 				for _, svc := range verdict.Services {
-					flows = append(flows, serviceFlowRules(f, in, toSubnet, svc, prioMatrixServiceAllow)...)
+					rules := serviceFlowRules(f, in, toSubnet, svc, prioMatrixServiceAllow)
+					if len(rules) == 0 {
+						unmapped = true
+					}
+					flows = append(flows, rules...)
 				}
-				flows = append(flows, deny)
+				if !unmapped {
+					flows = append(flows, deny)
+				}
 			}
 		}
 	}
