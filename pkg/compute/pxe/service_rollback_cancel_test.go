@@ -226,3 +226,82 @@ func TestService_FailClosedGetsFreshContextAfterRollbackDeadline(t *testing.T) {
 			"a restore that ran out its deadline must still fail closed to the quarantine flows")
 	})
 }
+
+// blockRecordingVLAN runs every quarantine attempt out to its deadline once
+// slowQuarantine is set, and records the BlockPort calls that arrive on a
+// live context, as the production DropPort's OVSDB lookups need one.
+type blockRecordingVLAN struct {
+	*ctxHonouringVLAN
+	slowQuarantine bool
+	quarantinePort string
+	blockCalls     int
+	blockLive      int
+	blockedPort    string
+}
+
+func (b *blockRecordingVLAN) ApplyQuarantineFlows(ctx context.Context, portID string, mac net.HardwareAddr) error {
+	b.mu.Lock()
+	slow := b.slowQuarantine
+	b.quarantinePort = portID
+	b.mu.Unlock()
+	if slow {
+		<-ctx.Done()
+		return ctx.Err()
+	}
+	return b.ctxHonouringVLAN.ApplyQuarantineFlows(ctx, portID, mac)
+}
+
+func (b *blockRecordingVLAN) BlockPort(ctx context.Context, portID string) error {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.blockCalls++
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	b.blockLive++
+	b.blockedPort = portID
+	return nil
+}
+
+func shortenFailClosedTimeout(t *testing.T) {
+	t.Helper()
+	old := failClosedTimeout
+	failClosedTimeout = 20 * time.Millisecond
+	t.Cleanup(func() { failClosedTimeout = old })
+}
+
+func TestService_FailClosedBlockPortGetsFreshContextAfterQuarantineDeadline(t *testing.T) {
+	shortenRollbackTimeout(t)
+	shortenFailClosedTimeout(t)
+	svc, rec, store, id := newStoreBackedService(t, StateQuarantined)
+	vlan := &blockRecordingVLAN{ctxHonouringVLAN: &ctxHonouringVLAN{recordingFlowsVLAN: rec}}
+	svc.vlanManager = vlan
+	setStoredDevice(t, svc, store, id, StateDiscovered, svc.config.QuarantineVLAN,
+		func(d *DeviceInfo) bool { return d.State == StateBooting })
+
+	store.mu.Lock()
+	hook := store.failPut
+	store.failPut = func(d *DeviceInfo) bool {
+		if !hook(d) {
+			return false
+		}
+		// The provisioning move already succeeded; every quarantine
+		// attempt from here on runs out its deadline.
+		vlan.mu.Lock()
+		vlan.slowQuarantine = true
+		vlan.mu.Unlock()
+		return true
+	}
+	store.mu.Unlock()
+
+	err := svc.UpdateDeviceState(context.Background(), id, StateBooting, "pxe boot")
+	require.Error(t, err, "a failed state write whose restore and quarantine both failed must be reported")
+
+	vlan.mu.Lock()
+	defer vlan.mu.Unlock()
+	assert.Equal(t, 1, vlan.blockCalls, "failClosed must try the final port block once")
+	assert.Equal(t, 1, vlan.blockLive,
+		"the final port block must run on a live context, not the one the quarantine attempt spent")
+	assert.NotEmpty(t, vlan.blockedPort)
+	assert.Equal(t, vlan.quarantinePort, vlan.blockedPort, "the device's own port must be blocked")
+}
