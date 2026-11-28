@@ -108,7 +108,7 @@ test.describe('Tenant directory (real server)', () => {
     const res = await listRes;
     if (!res.ok()) {
       // ListTenants is the system tenant's: a refusal is shown, not a list.
-      await expect(adminPage.getByRole('alert')).toBeVisible();
+      await expect(adminPage.getByRole('alert').filter({ hasText: /\S/ })).toBeVisible();
       await expect(rows).toHaveCount(0);
       return;
     }
@@ -185,7 +185,7 @@ test.describe('Tenant directory (real server)', () => {
       const created = await createRes;
       if (!created.ok()) {
         // CreateTenant is the system tenant's: the refusal is shown.
-        await expect(adminPage.getByRole('alert')).toBeVisible();
+        await expect(adminPage.getByRole('alert').filter({ hasText: /\S/ })).toBeVisible();
         test.skip(true, `the server refused CreateTenant (${created.status()})`);
         return;
       }
