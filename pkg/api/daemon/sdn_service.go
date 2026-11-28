@@ -660,6 +660,21 @@ func (s *SDNService) policyOwningCookie(bridgeName string, cookie uint64) (strin
 	return "", false
 }
 
+// policyOwningBridge returns the ID of a recorded policy with a flow on
+// bridgeName. The caller holds policyMu so no apply publishes meanwhile.
+func (s *SDNService) policyOwningBridge(bridgeName string) (string, bool) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	for id, p := range s.policies {
+		for _, flow := range s.recordFlows(*p) {
+			if flow.bridge == bridgeName {
+				return id, true
+			}
+		}
+	}
+	return "", false
+}
+
 // ListFlows lists flows on a bridge
 func (s *SDNService) ListFlows(ctx context.Context, req *platformv1.ListFlowsRequest) (*platformv1.ListFlowsResponse, error) {
 	if req.GetBridgeId() == "" {
@@ -706,9 +721,18 @@ func (s *SDNService) FlushFlows(ctx context.Context, req *platformv1.FlushFlowsR
 		return nil, status.Error(codes.InvalidArgument, "flushing one table is not supported; omit table to flush every flow of the bridge")
 	}
 
+	// A flush removes every flow of the bridge, an ACTIVE policy's too,
+	// which would leave it unenforced (#1955). Serialize with ApplyPolicy
+	// and DeletePolicy, and refuse while a policy has flows here.
+	s.policyMu.Lock()
+	defer s.policyMu.Unlock()
+	if policyID, owned := s.policyOwningBridge(bridgeName); owned {
+		return nil, status.Errorf(codes.FailedPrecondition, "bridge %s carries flows of policy %s: remove it with DeletePolicy", bridgeName, policyID)
+	}
+
 	client := s.getOVSClient()
 
-	// Get current flow count before deletion (without holding the lock)
+	// Get current flow count before deletion
 	flows, err := client.ListFlows(ctx, bridgeName)
 	if err != nil {
 		return nil, status.Error(codes.Internal, fmt.Sprintf("failed to list flows: %v", err))
