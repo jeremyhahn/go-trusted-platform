@@ -1218,7 +1218,8 @@ func (s *service) undoFlows(ctx context.Context, before *DeviceInfo) {
 		err = s.vlanManager.ApplyProvisioningFlows(cctx, before.PortID, before.MACAddress)
 	}
 	if err != nil {
-		s.failClosed(ctx, before, "undo", err)
+		// failClosed logs its own outcome; undoFlows has no caller to tell.
+		_ = s.failClosed(ctx, before, "undo", err)
 	}
 }
 
