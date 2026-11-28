@@ -24,7 +24,7 @@ import {
 } from "@/components/features/ca/eab-credential-detail";
 
 // The server's op strings (METHOD + the mux path template, router.go).
-export const EAB_OPS = {
+const EAB_OPS = {
   get: "GET /api/v1/eab/credentials/{id:[0-9]+}",
   revoke: "POST /api/v1/eab/credentials/{id:[0-9]+}/revoke",
   delete: "DELETE /api/v1/eab/credentials/{id:[0-9]+}",
