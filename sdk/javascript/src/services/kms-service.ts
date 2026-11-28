@@ -82,6 +82,32 @@ import type {
  * });
  * ```
  */
+/**
+ * The KMS backend does not bind an encryption context to a data key yet,
+ * so a key generated with one would unwrap without it. Same text as the
+ * web console's refusal.
+ */
+const CONTEXT_UNSUPPORTED =
+  'An encryption context is not supported: the KMS backend does not bind it to the key yet';
+
+function contextUnsupported<T>(): ApiResponse<T> {
+  return {
+    success: false,
+    error: { code: 'CONTEXT_UNSUPPORTED', status: 400, message: CONTEXT_UNSUPPORTED },
+  } as unknown as ApiResponse<T>;
+}
+
+function hmacUnavailable<T>(): ApiResponse<T> {
+  return {
+    success: false,
+    error: {
+      code: 'HMAC_UNAVAILABLE',
+      status: 501,
+      message: 'HMAC is not available until the backend uses a stable MAC key',
+    },
+  } as unknown as ApiResponse<T>;
+}
+
 export class KMSService extends BaseService {
   /**
    * Creates a new KMS service instance
@@ -310,15 +336,10 @@ export class KMSService extends BaseService {
    * @param request - HMAC request
    * @returns HMAC value
    */
-  async hmac(request: HMACRequest): Promise<ApiResponse<HMACResponse>> {
-    const body: { data: string; hash?: string } = { data: request.message };
-    if (request.hashAlgorithm !== undefined) {
-      body.hash = request.hashAlgorithm;
-    }
-    return this.client.post<HMACResponse>(
-      this.buildUrl(`/hmac/${this.encodePathSegment(request.keyId)}`),
-      body
-    );
+  async hmac(_request: HMACRequest): Promise<ApiResponse<HMACResponse>> {
+    // The backend makes a fresh MAC key per call, so a tag never verifies:
+    // withheld until it uses a stable MAC key.
+    return hmacUnavailable<HMACResponse>();
   }
 
   /**
@@ -332,18 +353,8 @@ export class KMSService extends BaseService {
    * @param request - HMAC verification request
    * @returns Verification result
    */
-  async verifyHMAC(request: VerifyHMACRequest): Promise<ApiResponse<VerifyHMACResponse>> {
-    const body: { data: string; hmac: string; hash?: string } = {
-      data: request.message,
-      hmac: request.hmac,
-    };
-    if (request.hashAlgorithm !== undefined) {
-      body.hash = request.hashAlgorithm;
-    }
-    return this.client.post<VerifyHMACResponse>(
-      this.buildUrl(`/hmac/${this.encodePathSegment(request.keyId)}/verify`),
-      body
-    );
+  async verifyHMAC(_request: VerifyHMACRequest): Promise<ApiResponse<VerifyHMACResponse>> {
+    return hmacUnavailable<VerifyHMACResponse>();
   }
 
   /**
@@ -435,7 +446,10 @@ export class KMSService extends BaseService {
    * @returns Plaintext and encrypted data key
    */
   async generateDataKey(request: GenerateDataKeyRequest): Promise<ApiResponse<GenerateDataKeyResponse>> {
-    const body: { key_id: string; algorithm?: string; key_size?: number; context?: string } = {
+    if (request.context !== undefined && request.context !== '') {
+      return contextUnsupported<GenerateDataKeyResponse>();
+    }
+    const body: { key_id: string; algorithm?: string; key_size?: number } = {
       key_id: request.keyId,
     };
     if (request.algorithm !== undefined) {
@@ -443,9 +457,6 @@ export class KMSService extends BaseService {
     }
     if (request.keySize !== undefined) {
       body.key_size = request.keySize;
-    }
-    if (request.context !== undefined) {
-      body.context = request.context;
     }
     const res = await this.client.post<{ key_id?: string; plaintext_key?: string; encrypted_key?: string }>(
       this.buildUrl('/data-keys'),
@@ -475,7 +486,10 @@ export class KMSService extends BaseService {
   async generateWrappedDataKey(request: GenerateWrappedDataKeyRequest): Promise<ApiResponse<GenerateWrappedDataKeyResponse>> {
     // The server's request has no wrapping algorithm, so wrappingAlgorithm is
     // not sent.
-    const body: { wrapping_key_id: string; key_algorithm?: string; key_size?: number; context?: string } = {
+    if (request.context !== undefined && request.context !== '') {
+      return contextUnsupported<GenerateWrappedDataKeyResponse>();
+    }
+    const body: { wrapping_key_id: string; key_algorithm?: string; key_size?: number } = {
       wrapping_key_id: request.wrappingKeyId,
     };
     if (request.keyAlgorithm !== undefined) {
@@ -483,9 +497,6 @@ export class KMSService extends BaseService {
     }
     if (request.keySize !== undefined) {
       body.key_size = request.keySize;
-    }
-    if (request.context !== undefined) {
-      body.context = request.context;
     }
     const res = await this.client.post<{ wrapping_key_id?: string; wrapped_key?: string }>(
       this.buildUrl('/data-keys/wrapped'),

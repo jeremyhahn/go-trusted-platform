@@ -215,6 +215,9 @@ export default function VerifyPage() {
   // Transform manifests into verification records. A manifest's signature
   // and merkle root are evidence, not a verdict: the status comes only from
   // the verifier's result, and a manifest with none is "unverified".
+  // VerifyManifest is sent only the manifest, with no expected nonce or
+  // PCRs, so it performs an inspection, not an attestation verdict: VERIFIED
+  // stays "unverified" and only FAILED is shown as a result.
   const verifications = React.useMemo<Verification[]>(() => {
     if (!manifestsData?.manifests) return [];
 
@@ -232,7 +235,7 @@ export default function VerifyPage() {
         )
       ) {
         case "VERIFIED":
-          status = "passed";
+          status = "unverified";
           break;
         case "FAILED":
           status = "failed";
