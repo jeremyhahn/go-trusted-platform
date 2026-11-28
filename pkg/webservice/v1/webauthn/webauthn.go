@@ -196,6 +196,11 @@ func (h *WebAuthnRestHandler) FinishRegistration(w http.ResponseWriter, r *http.
 		h.responseWriter.Error500(w, r, err)
 		return
 	}
+	if registration.InvitationToken != "" {
+		// The continuation record of the redemption: a login with this
+		// credential resumes an Accept that fails after the ceremony (#2490).
+		user.InvitationCredentialID = credential.CredentialID
+	}
 	tenantID, err := h.orchestrateTenant(r, user, registration.InvitationToken)
 	if err != nil {
 		h.writeRegistrationError(w, r, err)

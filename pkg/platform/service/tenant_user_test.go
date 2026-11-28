@@ -1703,7 +1703,7 @@ func TestTenantUserService_ResumeRedemption(t *testing.T) {
 				UserService:       users,
 				InvitationService: invitations,
 				TenantManager:     new(MockTenantManager),
-			})
+			}).(*TenantUserService)
 			var user *entities.User
 			if tc.user != nil {
 				user = tc.user()
@@ -1748,7 +1748,7 @@ func TestTenantUserService_ResumeRedemption(t *testing.T) {
 			UserService:       users,
 			InvitationService: invitations,
 			TenantManager:     new(MockTenantManager),
-		})
+		}).(*TenantUserService)
 		release, ok := service.claimRedemption(email)
 		require.True(t, ok)
 		defer release()

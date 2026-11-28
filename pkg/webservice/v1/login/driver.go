@@ -203,7 +203,10 @@ func (d *Driver) finish(w http.ResponseWriter, r *http.Request, binder Binder, s
 	// ceremony ran in: a browser login authenticates into the user's own
 	// workspace (#662). The identity is copied so the backbone's answer is
 	// never edited in place.
-	tenantID, err := binder.Tenant(r.Context(), finish.Identity)
+	// The verified credential rides on the context so a binder can
+	// resume an unfinished invitation redemption bound to it (#2490).
+	ctx := withVerifiedCredential(r.Context(), string(finishReq.LookupKey))
+	tenantID, err := binder.Tenant(ctx, finish.Identity)
 	if err != nil {
 		d.fail(w, r, err)
 		return
@@ -214,7 +217,7 @@ func (d *Driver) finish(w http.ResponseWriter, r *http.Request, binder Binder, s
 		// the workspace they would make an operating-tenant admin an admin
 		// of a workspace they are only a member of, so the session takes
 		// the workspace's roles instead, or none.
-		roles, err := d.workspaceRoles(r.Context(), tenantID, identity.Subject)
+		roles, err := d.workspaceRoles(ctx, tenantID, identity.Subject)
 		if err != nil {
 			d.fail(w, r, err)
 			return

@@ -644,7 +644,9 @@ func (s *TenantUserService) GetUserTenant(ctx context.Context, userID uint64) (*
 // A user whose originating invitation was never accepted (an Accept that
 // failed after the user was saved, #2362) has no workspace until the
 // redemption completes: it is refused with ErrRedemptionUnfinished. Users
-// with no originating invitation are unaffected.
+// with no originating invitation are unaffected. A passkey login with the
+// credential the redemption registered completes it first through
+// ResumeRedemption (#2490).
 func (s *TenantUserService) Workspace(ctx context.Context, email string) (string, error) {
 	if email == "" {
 		return "", ErrInvalidEmail{Email: email}
@@ -670,6 +672,67 @@ func (s *TenantUserService) Workspace(ctx context.Context, email string) (string
 		return "", ErrTenantNotFound{ID: user.TenantID}
 	}
 	return workspace.ID, nil
+}
+
+// ResumeRedemption completes an invitation redemption whose Accept failed
+// after the passkey ceremony (owner ruling Q2 (b), #2490). go-xkms consumed
+// that ceremony, so the invitee cannot register again; a login whose
+// assertion verified credentialID resumes the Accept instead, but only when
+// the saved user recorded that very credential (User.InvitationCredentialID)
+// and its originating invitation is still pending, unexpired and names the
+// user's email and workspace.
+//
+// Every other case resumes nothing and returns nil, so Workspace's
+// ErrRedemptionUnfinished refusal stays in force and the login fails closed.
+// A concurrent registration or redemption of the email is refused with
+// ErrInvitationRedemptionInProgress, and an Accept error is returned. Once
+// accepted, the recorded credential is cleared; a failure to save that is
+// logged, not returned, since the invitation is already accepted.
+func (s *TenantUserService) ResumeRedemption(ctx context.Context, email, credentialID string) error {
+	if email == "" || credentialID == "" {
+		return nil
+	}
+	release, ok := s.claimRedemption(email)
+	if !ok {
+		return ErrInvitationRedemptionInProgress{Email: email}
+	}
+	defer release()
+
+	user, err := s.userService.GetByEmail(ctx, email)
+	if err != nil || user == nil || user.InvitationID == 0 || user.InvitationCredentialID == "" {
+		return nil
+	}
+	if user.InvitationCredentialID != credentialID {
+		return nil
+	}
+	inv, err := s.invitationService.GetByID(ctx, user.InvitationID)
+	if err != nil || inv == nil {
+		return nil
+	}
+	if inv.Status != entities.InvitationStatusPending ||
+		inv.IsExpired(time.Now().UTC()) ||
+		inv.Email != user.Email ||
+		inv.TenantID != user.TenantID {
+		return nil
+	}
+	if err := s.invitationService.Accept(ctx, inv.Token, user.ID); err != nil {
+		s.logger.Error(err, "failed to resume invitation accept on login",
+			"user_id", user.ID,
+			"tenant_id", user.TenantID,
+		)
+		return err
+	}
+	user.InvitationCredentialID = ""
+	if err := s.userService.Save(ctx, user); err != nil {
+		s.logger.Error(err, "invitation accepted on login, but clearing the recorded credential failed",
+			"user_id", user.ID,
+		)
+	}
+	s.logger.Info("invitation redemption resumed on login",
+		"user_id", user.ID,
+		"tenant_id", user.TenantID,
+	)
+	return nil
 }
 
 // IsTenantOwner checks if a user owns the tenant.

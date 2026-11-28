@@ -81,6 +81,15 @@ func NewFIDO2Binder(tenantID string, workspaces WorkspaceResolver) (*FIDO2Binder
 // operating tenant itself — is refused, never landed in the operating
 // tenant.
 func (b *FIDO2Binder) Tenant(ctx context.Context, identity *quicbaas.Identity) (string, error) {
+	// A login with the credential an unfinished invitation redemption
+	// registered completes that redemption first (#2490).
+	if resumer, ok := b.workspaces.(RedemptionResumer); ok {
+		if credentialID := verifiedCredential(ctx); credentialID != "" {
+			if err := resumer.ResumeRedemption(ctx, identity.Subject, credentialID); err != nil {
+				return "", &NoWorkspaceError{Subject: identity.Subject, Cause: err}
+			}
+		}
+	}
 	workspace, err := b.workspaces.Workspace(ctx, identity.Subject)
 	if err != nil {
 		return "", &NoWorkspaceError{Subject: identity.Subject, Cause: err}

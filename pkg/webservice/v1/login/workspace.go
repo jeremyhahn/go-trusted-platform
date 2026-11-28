@@ -31,6 +31,31 @@ type WorkspaceResolver interface {
 	Workspace(ctx context.Context, subject string) (string, error)
 }
 
+// RedemptionResumer is implemented by a WorkspaceResolver that can complete
+// an invitation redemption whose Accept failed after the passkey ceremony
+// (#2490). The login calls it with the credential the backbone verified,
+// before the workspace is resolved; it resumes nothing unless that
+// credential is the one the redemption registered.
+type RedemptionResumer interface {
+	ResumeRedemption(ctx context.Context, subject, credentialID string) error
+}
+
+// verifiedCredentialKey carries the credential ID of a verified login
+// ceremony on the context.
+type verifiedCredentialKey struct{}
+
+// withVerifiedCredential returns ctx carrying the credential ID the
+// backbone verified for this login.
+func withVerifiedCredential(ctx context.Context, id string) context.Context {
+	return context.WithValue(ctx, verifiedCredentialKey{}, id)
+}
+
+// verifiedCredential returns the verified credential ID on ctx, or "".
+func verifiedCredential(ctx context.Context) string {
+	id, _ := ctx.Value(verifiedCredentialKey{}).(string)
+	return id
+}
+
 // RoleResolver answers which roles a principal holds in one tenant. A
 // session the driver lands in a workspace carries these roles and only
 // these: the roles the backbone resolved belong to the operating tenant the
