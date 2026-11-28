@@ -105,7 +105,7 @@ test.describe('TPM credential and random', () => {
     await useAK.click();
     // #2373 is merged: GetAK answers the name, so the field must fill.
     expect(akName, 'GetAK answered no AK name').toBeTruthy();
-    await expect(adminPage.getByLabel('AK name (base64)')).toHaveValue(akName);
+    await expect(adminPage.getByLabel('AK name (base64)')).toHaveValue(akName ?? '');
     await adminPage.getByLabel('Secret (optional)').fill('e2e-secret');
     const make = adminPage.getByRole('button', { name: 'Make Credential' });
     await expect(make).toHaveAttribute('data-capability-enabled', 'true');
