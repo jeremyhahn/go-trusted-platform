@@ -38,7 +38,7 @@ export default function AppDetailClient() {
   // Apps use `clientId` not `id` as the path param.
   const clientId = resolveDynamicId(params, pathname, 'apps', 'clientId');
 
-  const { data: app, isLoading, error, refetch } = useApi(
+  const { data: app, isLoading, error, mutate: setApp } = useApi(
     () => {
       if (!tenantId) return Promise.reject(new Error('No tenant ID'));
       return iam.getApp(tenantId, clientId);
@@ -72,9 +72,18 @@ export default function AppDetailClient() {
       return iam.updateApp({ tenantId, clientId, name });
     },
     {
-      onSuccess: () => {
+      onSuccess: (updated, name) => {
         toast({ title: 'Application updated', variant: 'success' });
-        refetch();
+        // Show the app UpdateApp answered (the submitted name when the answer
+        // carries none): a GetApp re-read can still return the old name.
+        const raw = updated as unknown as (AppWire & { app?: AppWire }) | null | undefined;
+        const returned: AppWire | null = raw?.app ?? raw ?? null;
+        setApp((prev) => {
+          const prevRaw = prev as unknown as (AppWire & { app?: AppWire }) | null | undefined;
+          const current: AppWire = prevRaw?.app ?? prevRaw ?? {};
+          const next: AppWire = { ...current, ...returned, name: returned?.name || name };
+          return { app: next } as unknown as NonNullable<typeof prev>;
+        });
       },
       onError: (err) => {
         toast({
