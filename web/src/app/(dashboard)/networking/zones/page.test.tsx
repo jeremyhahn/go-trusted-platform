@@ -1,5 +1,5 @@
 import { cleanup, render, screen } from "@testing-library/react";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi, type MockInstance } from "vitest";
 import type { ReactNode } from "react";
 
 // #2043 (folded from #2167): the zones page lists zones through the SDK SDN
@@ -62,7 +62,7 @@ vi.mock("@/components/ui/data-table-row-actions", () => ({
 import ZonesPage from "./page";
 
 describe("ZonesPage", () => {
-  let fetchSpy: ReturnType<typeof vi.spyOn>;
+  let fetchSpy: MockInstance<typeof fetch>;
 
   beforeEach(() => {
     vi.clearAllMocks();
