@@ -69,6 +69,7 @@ vi.mock("@/components/ui/dropdown-menu", async (importOriginal) => {
 const bucketsListOp = "GET /api/v1/quicbaas/storage/buckets";
 const bucketCreateOp = "POST /api/v1/quicbaas/storage/buckets";
 const bucketDeleteOp = "DELETE /api/v1/quicbaas/storage/buckets/{name}";
+const objectsListOp = "GET /api/v1/quicbaas/storage/buckets/{name}/objects";
 const objectDeleteOp = "DELETE /api/v1/quicbaas/storage/buckets/{name}/objects/{object:.*}";
 const reason = "blocked: integration";
 
@@ -92,6 +93,12 @@ function rowFor(key: string): HTMLElement {
   const row = screen.getByText(key).closest("tr");
   if (!row) throw new Error(`no table row for ${key}`);
   return row;
+}
+
+/** The big number on the statistics card with this title. */
+function statValue(title: string): string | null | undefined {
+  const header = screen.getByText(title).parentElement;
+  return header?.nextElementSibling?.querySelector(".text-2xl")?.textContent;
 }
 
 async function renderPage() {
@@ -133,6 +140,19 @@ describe("ObjectStoragePage capability gate", () => {
     const refresh = button(/Refresh/);
     expect(refresh.disabled).toBe(true);
     expect(refresh.getAttribute("title")).toBe(reason);
+  });
+
+  it("shows the objects reason and no empty-bucket text when the objects op is off", async () => {
+    offOnly(objectsListOp);
+    await renderPage();
+
+    expect(admin.listBuckets).toHaveBeenCalled();
+    expect(store.listObjects).not.toHaveBeenCalled();
+    expect(screen.getByTestId("objects-not-enabled").textContent).toContain(reason);
+    expect(screen.queryByText("No objects found in this bucket")).toBeNull();
+    expect(screen.queryByTestId("buckets-not-enabled")).toBeNull();
+    expect(statValue("Total Objects")).toBe("—");
+    expect(statValue("Total Size")).toBe("—");
   });
 
   it("withholds Create Bucket with the server reason", async () => {
