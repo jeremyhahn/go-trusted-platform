@@ -406,9 +406,15 @@ export class KMSService extends BaseService {
    */
   async generateDataKey(request: GenerateDataKeyRequest): Promise<ApiResponse<GenerateDataKeyResponse>> {
     const body: Record<string, unknown> = { key_id: request.keyId };
-    if (request.algorithm !== undefined) body.algorithm = request.algorithm;
-    if (request.keySize !== undefined) body.key_size = request.keySize;
-    if (request.context !== undefined) body.context = request.context;
+    if (request.algorithm !== undefined) {
+      body.algorithm = request.algorithm;
+    }
+    if (request.keySize !== undefined) {
+      body.key_size = request.keySize;
+    }
+    if (request.context !== undefined) {
+      body.context = request.context;
+    }
     const resp = await this.client.post<WireGenerateDataKeyResponse>(this.buildUrl('/data-keys'), body);
     return mapAnswer(resp, (w) => ({
       status: OK_STATUS,
@@ -429,9 +435,15 @@ export class KMSService extends BaseService {
    */
   async generateWrappedDataKey(request: GenerateWrappedDataKeyRequest): Promise<ApiResponse<GenerateWrappedDataKeyResponse>> {
     const body: Record<string, unknown> = { wrapping_key_id: request.wrappingKeyId };
-    if (request.keyAlgorithm !== undefined) body.key_algorithm = request.keyAlgorithm;
-    if (request.keySize !== undefined) body.key_size = request.keySize;
-    if (request.context !== undefined) body.context = request.context;
+    if (request.keyAlgorithm !== undefined) {
+      body.key_algorithm = request.keyAlgorithm;
+    }
+    if (request.keySize !== undefined) {
+      body.key_size = request.keySize;
+    }
+    if (request.context !== undefined) {
+      body.context = request.context;
+    }
     const resp = await this.client.post<WireGenerateWrappedDataKeyResponse>(
       this.buildUrl('/data-keys/wrapped'),
       body,
