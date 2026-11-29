@@ -11,6 +11,7 @@ import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Gated } from '@/components/features/capabilities/gated';
 import { useCompute } from '@/hooks';
 import { useToast } from '@/hooks/use-toast';
+import { useCapabilities } from '@/hooks/use-capabilities';
 import { vmStateName } from '@/lib/compute-state';
 import { resolveDynamicId } from '@/utils/dynamic-route';
 
@@ -49,9 +50,13 @@ export default function SnapshotDetailClient() {
   const [loading, setLoading] = useState(false);
   // Set when the server answers that compute is not configured on this node.
   const [unavailable, setUnavailable] = useState(false);
+  const { loading: capsLoading, capability } = useCapabilities();
+  const getCap = capability(GET_SNAPSHOT_OP);
+  const canGet = !capsLoading && getCap.enabled;
 
   const load = useCallback(async () => {
-    if (!vmId || !snapshotId) return;
+    // The server does not offer GetSnapshot (or has not said yet): no read.
+    if (!vmId || !snapshotId || !canGet) return;
     setLoading(true);
     let failure: ErrorLike | undefined;
     let found: Snapshot | undefined;
@@ -87,12 +92,12 @@ export default function SnapshotDetailClient() {
     }
     setSnapshot(found ?? null);
     setNotFound(!found);
-  }, [compute, snapshotId, toast, vmId]);
+  }, [canGet, compute, snapshotId, toast, vmId]);
 
   useEffect(() => {
     void load();
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [vmId, snapshotId]);
+  }, [vmId, snapshotId, canGet]);
 
   if (!vmId) {
     return (
@@ -118,6 +123,17 @@ export default function SnapshotDetailClient() {
           </Button>
         </Gated>
       </div>
+
+      {!capsLoading && !getCap.enabled && (
+        <Card data-testid="snapshot-detail-off">
+          <CardHeader>
+            <CardTitle>Reading snapshots is not enabled on this server</CardTitle>
+          </CardHeader>
+          <CardContent>
+            <p className="text-sm text-muted-foreground">{getCap.reason}</p>
+          </CardContent>
+        </Card>
+      )}
 
       {unavailable && (
         <ServiceUnavailableState

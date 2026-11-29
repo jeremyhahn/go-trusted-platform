@@ -137,7 +137,7 @@ describe('VMTable capability gate', () => {
 
 describe('VMTable Delete confirm', () => {
   async function clickDelete(answer: boolean) {
-    const confirm = vi.fn(() => answer);
+    const confirm = vi.fn((message?: string) => (message === undefined ? answer : answer));
     vi.stubGlobal('confirm', confirm);
     const sent = stubControlPlane({
       'GET /api/v1/capabilities': caps(),

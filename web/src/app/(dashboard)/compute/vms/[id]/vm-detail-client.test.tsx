@@ -384,7 +384,7 @@ describe('VMDetailPage Delete confirm', () => {
     [false, false],
     [true, true],
   ])('confirm answering %s sends DELETE: %s', async (answer, sends) => {
-    const confirm = vi.fn(() => answer);
+    const confirm = vi.fn((message?: string) => (message === undefined ? answer : answer));
     vi.stubGlobal('confirm', confirm);
     const sent = stubControlPlane({
       'GET /api/v1/capabilities': caps(),
