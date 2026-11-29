@@ -126,7 +126,7 @@ func (d *Driver) Begin(w http.ResponseWriter, r *http.Request, factorType quicba
 	begin, err := d.client.BeginLogin(r.Context(), beginReq)
 	if err != nil {
 		d.logger.Error(err, "unified BeginLogin failed")
-		d.writer.Error401(w, r, err)
+		d.writer.Error401(w, r, errLoginRefused)
 		return
 	}
 	if begin == nil {
@@ -188,7 +188,7 @@ func (d *Driver) finish(w http.ResponseWriter, r *http.Request, binder Binder, s
 	finish, err := d.client.FinishLogin(r.Context(), finishReq)
 	if err != nil {
 		d.logger.Error(err, "unified FinishLogin failed")
-		d.writer.Error401(w, r, err)
+		d.writer.Error401(w, r, errLoginRefused)
 		return
 	}
 	// Fail closed: an error-free response is not authentication. The

@@ -52,6 +52,10 @@ type MockBGPPeer struct {
 	stateChangeCh    chan StateChangeEvent
 	routeReceivedCh  chan *ReceivedRoute
 	routeWithdrawnCh chan *ReceivedRoute
+	// eventChMu guards eventChClosed: senders hold it for reading, Stop
+	// holds it for writing while it closes the event channels.
+	eventChMu     sync.RWMutex
+	eventChClosed bool
 
 	// Shutdown coordination
 	shutdownCh chan struct{}
@@ -200,10 +204,15 @@ func (p *MockBGPPeer) Stop(ctx context.Context) error {
 	p.server.Stop()
 	p.started.Store(false)
 
-	// Close channels
+	// Close channels. The GoBGP watch callback can still deliver an
+	// event after the watcher goroutine returned; senders check
+	// eventChClosed under eventChMu and drop the event.
+	p.eventChMu.Lock()
+	p.eventChClosed = true
 	close(p.stateChangeCh)
 	close(p.routeReceivedCh)
 	close(p.routeWithdrawnCh)
+	p.eventChMu.Unlock()
 
 	p.logger.Info("mock BGP peer stopped")
 
@@ -544,10 +553,14 @@ func (p *MockBGPPeer) handlePeerEvent(event *api.WatchEventResponse_PeerEvent) {
 		p.stateChangesMu.Unlock()
 
 		// Non-blocking send to channel
-		select {
-		case p.stateChangeCh <- change:
-		default:
+		p.eventChMu.RLock()
+		if !p.eventChClosed {
+			select {
+			case p.stateChangeCh <- change:
+			default:
+			}
 		}
+		p.eventChMu.RUnlock()
 
 		p.logger.Info("peer state changed",
 			slog.String("address", address),
@@ -569,10 +582,14 @@ func (p *MockBGPPeer) handleTableEvent(event *api.WatchEventResponse_TableEvent)
 			p.receivedRoutes.Remove(route)
 
 			// Non-blocking send
-			select {
-			case p.routeWithdrawnCh <- route:
-			default:
+			p.eventChMu.RLock()
+			if !p.eventChClosed {
+				select {
+				case p.routeWithdrawnCh <- route:
+				default:
+				}
 			}
+			p.eventChMu.RUnlock()
 
 			p.logger.Debug("route withdrawn",
 				slog.String("prefix", route.Prefix.String()),
@@ -581,10 +598,14 @@ func (p *MockBGPPeer) handleTableEvent(event *api.WatchEventResponse_TableEvent)
 			p.receivedRoutes.Add(route)
 
 			// Non-blocking send
-			select {
-			case p.routeReceivedCh <- route:
-			default:
+			p.eventChMu.RLock()
+			if !p.eventChClosed {
+				select {
+				case p.routeReceivedCh <- route:
+				default:
+				}
 			}
+			p.eventChMu.RUnlock()
 
 			p.logger.Debug("route received",
 				slog.String("prefix", route.Prefix.String()),

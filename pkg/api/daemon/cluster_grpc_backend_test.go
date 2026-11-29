@@ -31,6 +31,7 @@ import (
 	"google.golang.org/grpc/credentials"
 	"google.golang.org/grpc/credentials/local"
 	"google.golang.org/grpc/status"
+	"google.golang.org/protobuf/proto"
 
 	grpcapi "github.com/jeremyhahn/go-trusted-platform/pkg/api/grpc"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/logging"
@@ -206,6 +207,82 @@ func TestDaemonSetClusterService_ReachesGRPCBackend(t *testing.T) {
 	d.SetClusterService(nil)
 	_, err = service.GetStatus(ctx, &platformv1.GetClusterStatusRequest{})
 	assert.Equal(t, codes.Unavailable, status.Code(err))
+}
+
+// One SetClusterService call serves the gRPC cluster service and the MCP
+// cluster server from the same servicer: both answer GetStatus and ListNodes
+// with its results, Join and Leave answer Unavailable (the recorded upstream
+// gaps) and not Unimplemented, and clearing the servicer turns both off.
+func TestDaemonSetClusterService_GRPCAndMCPShareServicer(t *testing.T) {
+	cert := sharedTestTLSCertificate()
+	leaf, err := x509.ParseCertificate(cert.Certificate[0])
+	require.NoError(t, err)
+	roots := x509.NewCertPool()
+	roots.AddCert(leaf)
+	grpcServer := grpc.NewServer(grpc.Creds(credentials.NewServerTLSFromCert(&cert)))
+	service, backend := registerClusterGRPCService(logging.DefaultLogger(), grpcServer)
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	require.NoError(t, err)
+	grpcClient := dialClusterGRPC(t, grpcServer, listener, listener.Addr().String(),
+		credentials.NewTLS(&tls.Config{RootCAs: roots, MinVersion: tls.VersionTLS13}))
+	d := &Daemon{clusterGRPCService: service, clusterBackend: backend}
+
+	methods := []string{
+		platformv1.ClusterService_GetStatus_FullMethodName,
+		platformv1.ClusterService_ListNodes_FullMethodName,
+		platformv1.ClusterService_Join_FullMethodName,
+		platformv1.ClusterService_Leave_FullMethodName,
+	}
+	scopes := make([]string, 0, len(methods))
+	for _, method := range methods {
+		scopes = append(scopes, grpcapi.ScopeForMethod(method))
+	}
+	mcpConn := connectClusterMCP(t, d.clusterGRPCService, scopes...)
+	ctx := context.Background()
+
+	d.SetClusterService(&fakeClusterServicer{
+		statusInfo: runningStatus(),
+		nodes:      stockNodes(),
+		nodeID:     1,
+		leader:     true,
+		joinErr:    grpcapi.ErrClusterServiceUnavailable{},
+		leaveErr:   grpcapi.ErrClusterServiceUnavailable{},
+	})
+
+	statusReq := &platformv1.GetClusterStatusRequest{IncludeNodes: true}
+	viaGRPC, err := grpcClient.GetStatus(ctx, statusReq)
+	require.NoError(t, err)
+	assert.Equal(t, platformv1.ClusterState_CLUSTER_STATE_HEALTHY, viaGRPC.GetCluster().GetState())
+	viaMCP := &platformv1.GetClusterStatusResponse{}
+	require.NoError(t, mcpConn.Invoke(ctx, platformv1.ClusterService_GetStatus_FullMethodName, statusReq, viaMCP))
+	assert.True(t, proto.Equal(viaGRPC, viaMCP), "MCP status %v, gRPC status %v", viaMCP, viaGRPC)
+
+	nodesReq := &platformv1.ListClusterNodesRequest{}
+	nodesGRPC, err := grpcClient.ListNodes(ctx, nodesReq)
+	require.NoError(t, err)
+	require.Len(t, nodesGRPC.GetNodes(), 2)
+	nodesMCP := &platformv1.ListClusterNodesResponse{}
+	require.NoError(t, mcpConn.Invoke(ctx, platformv1.ClusterService_ListNodes_FullMethodName, nodesReq, nodesMCP))
+	assert.True(t, proto.Equal(nodesGRPC, nodesMCP), "MCP nodes %v, gRPC nodes %v", nodesMCP, nodesGRPC)
+
+	joinReq := &platformv1.JoinClusterRequest{NodeName: "node-2", SeedAddresses: []string{"seed.example:7001"}}
+	_, err = grpcClient.Join(ctx, joinReq)
+	assert.Equal(t, codes.Unavailable, status.Code(err), "gRPC Join: %v", err)
+	err = mcpConn.Invoke(ctx, platformv1.ClusterService_Join_FullMethodName,
+		joinReq, &platformv1.JoinClusterResponse{})
+	assert.Equal(t, codes.Unavailable, status.Code(err), "MCP Join: %v", err)
+
+	_, err = grpcClient.Leave(ctx, &platformv1.LeaveClusterRequest{})
+	assert.Equal(t, codes.Unavailable, status.Code(err), "gRPC Leave: %v", err)
+	err = mcpConn.Invoke(ctx, platformv1.ClusterService_Leave_FullMethodName,
+		&platformv1.LeaveClusterRequest{}, &platformv1.LeaveClusterResponse{})
+	assert.Equal(t, codes.Unavailable, status.Code(err), "MCP Leave: %v", err)
+
+	d.SetClusterService(nil)
+	_, err = grpcClient.GetStatus(ctx, statusReq)
+	assert.Equal(t, codes.Unavailable, status.Code(err), "gRPC after clear: %v", err)
+	err = mcpConn.Invoke(ctx, platformv1.ClusterService_GetStatus_FullMethodName, statusReq, &platformv1.GetClusterStatusResponse{})
+	assert.Equal(t, codes.Unavailable, status.Code(err), "MCP after clear: %v", err)
 }
 
 // =============================================================================
