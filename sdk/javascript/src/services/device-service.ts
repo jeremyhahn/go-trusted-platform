@@ -403,9 +403,15 @@ export class DeviceService extends BaseService {
     // The server decodes FindMatchingProfileRequest with encoding/json
     // (pkg/webservice/v1/device/types.go): mac_address, serial, model.
     const body: Record<string, string> = {};
-    if (request.macAddress !== undefined) body.mac_address = request.macAddress;
-    if (request.serial !== undefined) body.serial = request.serial;
-    if (request.model !== undefined) body.model = request.model;
+    if (request.macAddress !== undefined) {
+      body.mac_address = request.macAddress;
+    }
+    if (request.serial !== undefined) {
+      body.serial = request.serial;
+    }
+    if (request.model !== undefined) {
+      body.model = request.model;
+    }
     return this.client.post<FindMatchingProfileResponse>(
       this.singularUrl('/profiles/match'),
       body
@@ -564,10 +570,32 @@ export class DeviceService extends BaseService {
   async assignProfileToDevice(
     request: AssignProfileToDeviceRequest
   ): Promise<ApiResponse<DeviceProfile>> {
+    // template_types.go AssignProfileToDeviceRequest decodes snake_case
+    // keys; the profile id travels in the path (#2049).
+    const body: Record<string, string> = {};
+    if (request.ekSerial) {
+      body.ek_serial = request.ekSerial;
+    }
+    if (request.macAddress) {
+      body.mac_address = request.macAddress;
+    }
+    if (request.deviceId) {
+      body.device_id = request.deviceId;
+    }
     return this.client.post<DeviceProfile>(
       this.singularUrl(`/profiles/${request.profileId}/assign`),
-      request
+      body
     );
+  }
+
+  /**
+   * Clear a profile's device binding
+   *
+   * @param profileId - Profile ID
+   * @returns The unassigned profile
+   */
+  async unassignProfileFromDevice(profileId: number): Promise<ApiResponse<DeviceProfile>> {
+    return this.client.post<DeviceProfile>(this.singularUrl(`/profiles/${profileId}/unassign`));
   }
 
   // =========================================================================

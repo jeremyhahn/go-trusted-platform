@@ -35,8 +35,11 @@ const OPS = [
   UNASSIGN,
 ];
 
-const { toast } = vi.hoisted(() => ({ toast: vi.fn() }));
-vi.mock('@/hooks/use-toast', () => ({ useToast: () => ({ toast }) }));
+async function findToast(title: string) {
+  await waitFor(() =>
+    expect(screen.getAllByTestId('toast').some((t) => t.textContent?.startsWith(`${title}:`))).toBe(true),
+  );
+}
 
 function caps(off: string[] = []): Answer {
   const capabilities = OPS.map((op) =>
@@ -215,7 +218,6 @@ describe('DeviceLookupPage', () => {
   });
 
   it('assigns the found profile after a confirm and toasts', async () => {
-    toast.mockReset();
     vi.stubGlobal('confirm', vi.fn(() => true));
     const { sent } = await findConfig({ ['POST /api/v1/device/profiles/7/assign']: ok(configProfile) });
 
@@ -230,11 +232,10 @@ describe('DeviceLookupPage', () => {
       }),
     );
     expect(window.confirm).toHaveBeenCalled();
-    await waitFor(() => expect(toast).toHaveBeenCalledWith(expect.objectContaining({ title: 'Profile assigned' })));
+    await findToast('Profile assigned');
   });
 
   it('unassigns the found profile after a confirm and toasts', async () => {
-    toast.mockReset();
     vi.stubGlobal('confirm', vi.fn(() => true));
     const { sent } = await findConfig({ ['POST /api/v1/device/profiles/7/unassign']: ok(configProfile) });
 
@@ -244,7 +245,7 @@ describe('DeviceLookupPage', () => {
     await waitFor(() =>
       expect(sent.some((r) => r.method === 'POST' && r.path === '/api/v1/device/profiles/7/unassign')).toBe(true),
     );
-    await waitFor(() => expect(toast).toHaveBeenCalledWith(expect.objectContaining({ title: 'Profile unassigned' })));
+    await findToast('Profile unassigned');
   });
 
   it('does not assign or unassign when the confirm is declined', async () => {

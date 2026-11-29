@@ -946,6 +946,8 @@ export interface AssignProfileToDeviceRequest {
   ekSerial?: string;
   /** MAC address */
   macAddress?: string;
+  /** Device ID */
+  deviceId?: string;
 }
 
 // =============================================================================

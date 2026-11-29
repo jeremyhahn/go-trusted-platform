@@ -7,6 +7,8 @@
  * - FindDeviceBySerial + FindProfileBySerial: "Find by serial"
  * - FindProfileByMACAddress: "Find profile by MAC"
  * - FindMatchingProfile: "Match profile" (MAC, serial, model)
+ * - FindConfigForDevice / AssignProfileToDevice / UnassignProfileFromDevice:
+ *   the "Device config" card (assign and unassign behind a confirm)
  *
  * Every read and control is gated on the server's capabilities listing: a
  * read whose op is off is not fetched, and its control is disabled with the
@@ -29,6 +31,7 @@ import { Loader2 } from "lucide-react";
 import { Gated } from "@/components/features/capabilities/gated";
 import { useCapabilities } from "@/hooks/use-capabilities";
 import { useDevice } from "@/hooks";
+import { useToast } from "@/hooks/use-toast";
 
 const OP_COUNT_DEVICES = "GET /api/v1/devices/count";
 const OP_COUNT_PROFILES = "GET /api/v1/device/profiles/count";
@@ -36,6 +39,9 @@ const OP_DEVICE_SERIAL = "GET /api/v1/devices/serial/{serial}";
 const OP_PROFILE_SERIAL = "GET /api/v1/device/profiles/serial/{serial}";
 const OP_PROFILE_MAC = "GET /api/v1/device/profiles/mac/{mac}";
 const OP_PROFILE_MATCH = "POST /api/v1/device/profiles/match";
+const FIND_CONFIG_OP = "GET /api/v1/device/profiles/find-config";
+const ASSIGN_OP = "POST /api/v1/device/profiles/{id:[0-9]+}/assign";
+const UNASSIGN_OP = "POST /api/v1/device/profiles/{id:[0-9]+}/unassign";
 
 /** One lookup's outcome: what the server found, or why it found nothing. */
 type Lookup<T> =
@@ -198,7 +204,13 @@ export default function DeviceLookupPage() {
   const [matchBusy, setMatchBusy] = React.useState(false);
   const [matchProfile, setMatchProfile] = React.useState<Lookup<DeviceProfile>>();
 
+  const [configEk, setConfigEk] = React.useState("");
+  const [configMac, setConfigMac] = React.useState("");
+  const [configBusy, setConfigBusy] = React.useState(false);
+  const [configProfile, setConfigProfile] = React.useState<Lookup<DeviceProfile>>();
+
   const { capability } = useCapabilities();
+  const { toast } = useToast();
 
   const onFindSerial = async () => {
     const value = serial.trim();
@@ -240,7 +252,57 @@ export default function DeviceLookupPage() {
     setMatchBusy(false);
   };
 
-  const busy = serialBusy || macBusy || matchBusy;
+  const onFindConfig = async () => {
+    if (!capability(FIND_CONFIG_OP).enabled) return;
+    const ekSerial = configEk.trim();
+    const macAddress = configMac.trim();
+    if (!ekSerial && !macAddress) return;
+    setConfigBusy(true);
+    setConfigProfile(
+      await settle<DeviceProfile>(
+        device.findConfigForDevice({ ekSerial: ekSerial || undefined, macAddress: macAddress || undefined }),
+        "profile",
+      ),
+    );
+    setConfigBusy(false);
+  };
+
+  const foundConfig = configProfile?.state === "found" ? configProfile.value : undefined;
+  const configId = foundConfig ? Number(foundConfig.id) : NaN;
+
+  const onAssign = async () => {
+    if (!foundConfig || !Number.isInteger(configId)) return;
+    if (!window.confirm(`Assign profile "${foundConfig.name}" to this device?`)) return;
+    setConfigBusy(true);
+    try {
+      const resp = await device.assignProfileToDevice({
+        profileId: configId,
+        ekSerial: configEk.trim() || undefined,
+        macAddress: configMac.trim() || undefined,
+      });
+      if (resp.success) toast({ title: "Profile assigned", description: foundConfig.name, variant: "success" });
+      else toast({ title: "Error assigning profile", description: resp.error?.message ?? "request failed", variant: "destructive" });
+    } catch (err) {
+      toast({ title: "Error assigning profile", description: errorMessage(err), variant: "destructive" });
+    }
+    setConfigBusy(false);
+  };
+
+  const onUnassign = async () => {
+    if (!foundConfig || !Number.isInteger(configId)) return;
+    if (!window.confirm(`Unassign profile "${foundConfig.name}" from its device?`)) return;
+    setConfigBusy(true);
+    try {
+      const resp = await device.unassignProfileFromDevice(configId);
+      if (resp.success) toast({ title: "Profile unassigned", description: foundConfig.name, variant: "success" });
+      else toast({ title: "Error unassigning profile", description: resp.error?.message ?? "request failed", variant: "destructive" });
+    } catch (err) {
+      toast({ title: "Error unassigning profile", description: errorMessage(err), variant: "destructive" });
+    }
+    setConfigBusy(false);
+  };
+
+  const busy = serialBusy || macBusy || matchBusy || configBusy;
 
   return (
     <div className="space-y-6">
@@ -342,6 +404,50 @@ export default function DeviceLookupPage() {
             testId="match-profile-result"
             lookup={matchProfile}
             render={(p) => <ProfileLine profile={p} testId="match-profile-name" />}
+          />
+        </CardContent>
+      </Card>
+
+      <Card data-testid="device-config-card">
+        <CardHeader>
+          <CardTitle>Device config</CardTitle>
+          <CardDescription>
+            The config profile for a device&apos;s EK serial or MAC address, and its assignment
+          </CardDescription>
+        </CardHeader>
+        <CardContent className="space-y-4">
+          <div className="grid gap-4 md:grid-cols-2">
+            <div className="space-y-2">
+              <Label htmlFor="config-ek">EK serial</Label>
+              <Input id="config-ek" value={configEk} onChange={(e) => setConfigEk(e.target.value)} />
+            </div>
+            <div className="space-y-2">
+              <Label htmlFor="config-mac">Config MAC address</Label>
+              <Input id="config-mac" value={configMac} onChange={(e) => setConfigMac(e.target.value)} />
+            </div>
+          </div>
+          <div className="flex flex-wrap gap-2">
+            <Gated op={FIND_CONFIG_OP}>
+              <Button onClick={onFindConfig} disabled={(!configEk.trim() && !configMac.trim()) || configBusy}>
+                {configBusy && <Loader2 className="mr-2 h-4 w-4 animate-spin" />}
+                Find config
+              </Button>
+            </Gated>
+            <Gated op={ASSIGN_OP}>
+              <Button variant="outline" onClick={onAssign} disabled={!foundConfig || configBusy}>
+                Assign
+              </Button>
+            </Gated>
+            <Gated op={UNASSIGN_OP}>
+              <Button variant="outline" onClick={onUnassign} disabled={!foundConfig || configBusy}>
+                Unassign
+              </Button>
+            </Gated>
+          </div>
+          <LookupResult
+            testId="device-config-result"
+            lookup={configProfile}
+            render={(p) => <ProfileLine profile={p} testId="device-config-profile-name" />}
           />
         </CardContent>
       </Card>
