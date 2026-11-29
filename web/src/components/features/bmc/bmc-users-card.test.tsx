@@ -146,13 +146,48 @@ describe('BMCUsersCard', () => {
     const sent = stubControlPlane({
       [CAPS_PATH]: caps(),
       [`GET ${USERS_PATH}`]: users,
+      [`PUT ${USERS_PATH}/2/privilege`]: ok({ status: 'ok' }),
+    });
+    renderCard();
+
+    const admin = await row(2);
+    fireEvent.change(admin.getByLabelText('Privilege for slot 2'), { target: { value: 'operator' } });
+    await click(await enabledButton(admin, 'Set privilege'));
+
+    await waitFor(() =>
+      expect(sent).toContainEqual({
+        method: 'PUT',
+        path: `${USERS_PATH}/2/privilege`,
+        body: { privilege: 'operator', channel: 1 },
+      }),
+    );
+    expect(await screen.findByText('Privilege set: slot 2 operator')).toBeDefined();
+  });
+
+  it('asks before a privilege change re-enables a disabled user', async () => {
+    const sent = stubControlPlane({
+      [CAPS_PATH]: caps(),
+      [`GET ${USERS_PATH}`]: users,
       [`PUT ${USERS_PATH}/3/privilege`]: ok({ status: 'ok' }),
     });
     renderCard();
 
-    const ops = await row(3);
+    // Cancel sends nothing.
+    let ops = await row(3);
     fireEvent.change(ops.getByLabelText('Privilege for slot 3'), { target: { value: 'administrator' } });
     await click(await enabledButton(ops, 'Set privilege'));
+    await screen.findByText('Enable user ops?');
+    expect(sent.some((r) => r.method === 'PUT')).toBe(false);
+    await click(screen.getByRole('button', { name: 'Cancel' }));
+    await waitFor(() => expect(screen.queryByText('Enable user ops?')).toBeNull());
+    expect(sent.some((r) => r.method === 'PUT')).toBe(false);
+
+    // Confirming sends the write.
+    ops = await row(3);
+    await click(await enabledButton(ops, 'Set privilege'));
+    await screen.findByText('Enable user ops?');
+    expect(sent.some((r) => r.method === 'PUT')).toBe(false);
+    await click(screen.getByRole('button', { name: 'Enable and set privilege' }));
 
     await waitFor(() =>
       expect(sent).toContainEqual({
@@ -162,6 +197,28 @@ describe('BMCUsersCard', () => {
       }),
     );
     expect(await screen.findByText('Privilege set: slot 3 administrator')).toBeDefined();
+  });
+
+  it('sets no-access on a disabled user without the enable dialog', async () => {
+    const sent = stubControlPlane({
+      [CAPS_PATH]: caps(),
+      [`GET ${USERS_PATH}`]: users,
+      [`PUT ${USERS_PATH}/3/privilege`]: ok({ status: 'ok' }),
+    });
+    renderCard();
+
+    const ops = await row(3);
+    fireEvent.change(ops.getByLabelText('Privilege for slot 3'), { target: { value: 'no-access' } });
+    await click(await enabledButton(ops, 'Set privilege'));
+
+    await waitFor(() =>
+      expect(sent).toContainEqual({
+        method: 'PUT',
+        path: `${USERS_PATH}/3/privilege`,
+        body: { privilege: 'no-access', channel: 1 },
+      }),
+    );
+    expect(screen.queryByText('Enable user ops?')).toBeNull();
   });
 
   it("shows the server's refusal of the list verbatim", async () => {
