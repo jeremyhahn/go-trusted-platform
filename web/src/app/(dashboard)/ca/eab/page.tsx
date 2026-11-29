@@ -1,12 +1,15 @@
 "use client";
 
 /**
- * EAB Credentials Page (#2050, EABService slice 1)
+ * EAB Credentials Page (#2050, EABService slices 1 and 2)
  *
  * - ListCredentials: the credentials table, filtered by status
  * - CreateCredential: a dialog; the returned HMAC key is shown once
  * - GetCredential: a row opens its detail
  * - RevokeCredential / DeleteCredential: behind window.confirm
+ * - GetCredentialByKeyID: the Key ID lookup
+ * - ValidateCredential: key ID + HMAC key check (the key is never echoed)
+ * - GetCredentialQRCode / GetEnrollmentURL: buttons in the detail panel
  *
  * Every control is gated on the server's capabilities listing, and the list
  * is not fetched when its op is off.
@@ -38,7 +41,12 @@ import type {
   EABCredential,
   EABCredentialStatus,
   EABCredentialSummary,
+  GetEABCredentialByKeyIdResponse,
   GetEABCredentialResponse,
+  GetEABQRCodeResponse,
+  GetEnrollmentURLResponse,
+  ValidateEABCredentialRequest,
+  ValidateEABCredentialResponse,
 } from "trusted-platform-sdk";
 
 const LIST_OP = "GET /api/v1/eab/credentials";
@@ -46,6 +54,12 @@ const CREATE_OP = "POST /api/v1/eab/credentials";
 const GET_OP = "GET /api/v1/eab/credentials/{id:[0-9]+}";
 const REVOKE_OP = "POST /api/v1/eab/credentials/{id:[0-9]+}/revoke";
 const DELETE_OP = "DELETE /api/v1/eab/credentials/{id:[0-9]+}";
+const KEY_OP = "GET /api/v1/eab/credentials/key/{key}";
+const VALIDATE_OP = "POST /api/v1/eab/credentials/validate";
+const QRCODE_OP = "GET /api/v1/eab/credentials/{id:[0-9]+}/qrcode";
+const URL_OP = "GET /api/v1/eab/credentials/{id:[0-9]+}/url";
+
+const QR_SIZE = 256;
 
 const STATUSES: EABCredentialStatus[] = ["ACTIVE", "REVOKED", "EXPIRED", "USED"];
 
@@ -71,6 +85,22 @@ export default function EABCredentialsPage() {
   });
 
   const getCredential = useMutation<GetEABCredentialResponse, number>((id: number) => service.get(id));
+  const getByKey = useMutation<GetEABCredentialByKeyIdResponse, string>((keyId: string) =>
+    service.getByKeyId(keyId),
+  );
+  const validateCredential = useMutation<ValidateEABCredentialResponse, ValidateEABCredentialRequest>(
+    (request: ValidateEABCredentialRequest) => service.validate(request),
+  );
+  const getQRCode = useMutation<GetEABQRCodeResponse, number>((id: number) => service.getQRCode(id, QR_SIZE));
+  const getURL = useMutation<GetEnrollmentURLResponse, number>((id: number) => service.getEnrollmentURL(id));
+
+  const [lookupKey, setLookupKey] = React.useState("");
+  const [found, setFound] = React.useState<EABCredentialSummary | undefined>(undefined);
+  const [validateKey, setValidateKey] = React.useState("");
+  const [validateHmac, setValidateHmac] = React.useState("");
+  const [validation, setValidation] = React.useState<ValidateEABCredentialResponse | undefined>(undefined);
+  const [qrCode, setQRCode] = React.useState<GetEABQRCodeResponse | undefined>(undefined);
+  const [enrollmentURL, setEnrollmentURL] = React.useState<string | undefined>(undefined);
 
   const [createOpen, setCreateOpen] = React.useState(false);
   const [profileId, setProfileId] = React.useState("");
@@ -123,8 +153,47 @@ export default function EABCredentialsPage() {
     try {
       const resp = await getCredential.mutateAsync(id);
       setDetail(resp.credential);
+      setQRCode(undefined);
+      setEnrollmentURL(undefined);
     } catch (err) {
       fail("GetCredential failed", err);
+    }
+  };
+
+  const onLookup = async () => {
+    setFound(undefined);
+    try {
+      const resp = await getByKey.mutateAsync(lookupKey.trim());
+      setFound(resp.credential);
+    } catch (err) {
+      fail("GetCredentialByKeyID failed", err);
+    }
+  };
+
+  const onValidate = async () => {
+    setValidation(undefined);
+    try {
+      const resp = await validateCredential.mutateAsync({ keyId: validateKey.trim(), hmacKey: validateHmac });
+      setValidation(resp);
+    } catch (err) {
+      fail("ValidateCredential failed", err);
+    }
+  };
+
+  const onQRCode = async (id: number) => {
+    try {
+      setQRCode(await getQRCode.mutateAsync(id));
+    } catch (err) {
+      fail("GetCredentialQRCode failed", err);
+    }
+  };
+
+  const onEnrollmentURL = async (id: number) => {
+    try {
+      const resp = await getURL.mutateAsync(id);
+      setEnrollmentURL(resp.url);
+    } catch (err) {
+      fail("GetEnrollmentURL failed", err);
     }
   };
 
@@ -264,6 +333,58 @@ export default function EABCredentialsPage() {
         </CardContent>
       </Card>
 
+      <Card>
+        <CardHeader>
+          <CardTitle>Look up and validate</CardTitle>
+          <CardDescription>Find a credential by its key ID, or check a key ID and HMAC key pair</CardDescription>
+        </CardHeader>
+        <CardContent className="grid gap-6 md:grid-cols-2">
+          <div data-testid="eab-lookup" className="space-y-2">
+            <Label htmlFor="eab-lookup-key-id">Key ID</Label>
+            <Input id="eab-lookup-key-id" value={lookupKey} onChange={(e) => setLookupKey(e.target.value)} />
+            <Gated op={KEY_OP}>
+              <Button onClick={onLookup} disabled={!lookupKey.trim() || getByKey.isLoading}>
+                Look up
+              </Button>
+            </Gated>
+            {found && (
+              <p data-testid="eab-lookup-result" className="text-sm">
+                <span className="font-mono">{found.keyId}</span> profile {found.profileId}, {found.status}, expires{" "}
+                {found.expiresAt}
+              </p>
+            )}
+          </div>
+          <div data-testid="eab-validate" className="space-y-2">
+            <Label htmlFor="eab-validate-key-id">Key ID</Label>
+            <Input id="eab-validate-key-id" value={validateKey} onChange={(e) => setValidateKey(e.target.value)} />
+            <Label htmlFor="eab-validate-hmac">HMAC key</Label>
+            <Input
+              id="eab-validate-hmac"
+              type="password"
+              autoComplete="off"
+              value={validateHmac}
+              onChange={(e) => setValidateHmac(e.target.value)}
+            />
+            <Gated op={VALIDATE_OP}>
+              <Button
+                onClick={onValidate}
+                disabled={!validateKey.trim() || !validateHmac || validateCredential.isLoading}
+              >
+                Validate
+              </Button>
+            </Gated>
+            {validation && (
+              <p
+                data-testid="eab-validate-result"
+                className={validation.valid ? "text-sm" : "text-sm text-destructive"}
+              >
+                {validation.valid ? "Valid" : validation.errorMessage || "Invalid"}
+              </p>
+            )}
+          </div>
+        </CardContent>
+      </Card>
+
       {detail && (
         <Card>
           <CardHeader>
@@ -284,6 +405,38 @@ export default function EABCredentialsPage() {
               <dt>Created</dt>
               <dd>{detail.createdAt}</dd>
             </dl>
+            <div className="flex gap-2">
+              <Gated op={QRCODE_OP}>
+                <Button variant="outline" size="sm" onClick={() => onQRCode(detail.id)} disabled={getQRCode.isLoading}>
+                  Show QR code
+                </Button>
+              </Gated>
+              <Gated op={URL_OP}>
+                <Button
+                  variant="outline"
+                  size="sm"
+                  onClick={() => onEnrollmentURL(detail.id)}
+                  disabled={getURL.isLoading}
+                >
+                  Get enrollment URL
+                </Button>
+              </Gated>
+            </div>
+            {qrCode && (
+              // eslint-disable-next-line @next/next/no-img-element -- a data: URL from the server
+              <img
+                data-testid="eab-qrcode"
+                alt={`QR code for ${detail.keyId}`}
+                width={QR_SIZE}
+                height={QR_SIZE}
+                src={`data:${qrCode.contentType};base64,${qrCode.qrCode}`}
+              />
+            )}
+            {enrollmentURL && (
+              <code data-testid="eab-enrollment-url" className="block text-xs break-all">
+                {enrollmentURL}
+              </code>
+            )}
           </CardContent>
         </Card>
       )}

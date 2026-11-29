@@ -238,18 +238,14 @@ export interface RevokeEABCredentialResponse {
  * Validate EAB credential response
  */
 export interface ValidateEABCredentialResponse {
-  /** Operation status */
-  status: EABStatus;
-  /** Whether credential is valid */
+  /** Whether the key ID and HMAC key match a usable credential */
   valid: boolean;
-  /** Validation details */
-  details?: {
-    keyId: string;
-    profileId: number;
-    tenantId: string;
-    expiresAt: string;
-    status: EABCredentialStatus;
-  };
+  /** The matched credential (without HMAC key) when valid */
+  credential?: EABCredentialSummary;
+  /** Why validation failed; empty when valid */
+  errorMessage?: string;
+  /** Server timestamp of the check */
+  timestamp?: string;
 }
 
 /**
@@ -266,10 +262,10 @@ export interface DeleteEABCredentialResponse {
 export interface GetEABQRCodeResponse {
   /** Base64-encoded QR code image */
   qrCode: string;
-  /** Image format (e.g., "png") */
-  format: string;
-  /** Image size in pixels */
-  size: number;
+  /** Image MIME type (e.g., "image/png") */
+  contentType: string;
+  /** Server timestamp */
+  timestamp?: string;
 }
 
 /**
@@ -278,6 +274,6 @@ export interface GetEABQRCodeResponse {
 export interface GetEnrollmentURLResponse {
   /** Enrollment URL */
   url: string;
-  /** URL expiration timestamp */
-  expiresAt: string;
+  /** Server timestamp */
+  timestamp?: string;
 }

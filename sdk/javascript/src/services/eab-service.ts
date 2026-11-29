@@ -181,11 +181,12 @@ export class EABService extends BaseService {
    * Get enrollment URL for an EAB credential
    *
    * @param id - Credential ID
-   * @returns Enrollment URL with expiration
+   * @returns Enrollment URL
    */
   async getEnrollmentURL(id: number): Promise<ApiResponse<GetEnrollmentURLResponse>> {
+    // The route is /credentials/{id}/url (#2050).
     return this.client.get<GetEnrollmentURLResponse>(
-      this.buildUrl(`/credentials/${id}/enrollment-url`)
+      this.buildUrl(`/credentials/${id}/url`)
     );
   }
 }
