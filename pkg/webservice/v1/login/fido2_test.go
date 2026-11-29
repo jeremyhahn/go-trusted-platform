@@ -37,6 +37,8 @@ func TestFIDO2BinderFinishRequiresTheAssertionIDToMatchRawID(t *testing.T) {
 		{"rawId not base64url", assertionWithRawID("Q1JFRC1JRA", "not base64url!")},
 		{"rawId padded", assertionWithRawID("Q1JFRC1JRA", "Q1JFRC1JRA==")},
 		{"id not the canonical encoding", assertionWithRawID("Q1JFRC1JRB", "Q1JFRC1JRA")},
+		{"rawId not canonical base64url", assertionWithRawID("Q1JFRC1JRA", "Q1JFRC1JRB")},
+		{"rawId with a line break", assertionWithRawID("Q1JFRC1JRA", `Q1JFRC1J\r\nRA`)},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
