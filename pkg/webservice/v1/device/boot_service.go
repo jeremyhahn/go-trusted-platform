@@ -230,6 +230,12 @@ func (s *BootService) Deliver(ctx context.Context, in BootDeliveryInput) (*BootD
 	if err != nil {
 		return nil, err
 	}
+	// The window runs from the handshake to the end of quote verification:
+	// check it again now that verification is done, so a slow verifier
+	// cannot carry a delivery past it.
+	if err := conn.Within(now(), s.window); err != nil {
+		return nil, ErrBootRefused{Serial: dev.Serial, Reason: "boot delivery window exceeded", Cause: err}
+	}
 
 	profile, err := s.profiles.FindProfileForDevice(ctx, dev)
 	if err != nil {
