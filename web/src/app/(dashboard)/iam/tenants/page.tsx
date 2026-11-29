@@ -1,0 +1,243 @@
+'use client';
+
+/**
+ * IAM Tenants Page (#2053)
+ *
+ * Lists, creates and deletes IAM tenants. Connects to:
+ * - GET /api/v1/iam/tenants
+ * - POST /api/v1/iam/tenants
+ * - DELETE /api/v1/iam/tenants/{tenant}
+ * Each control sits behind its op's capability gate; delete asks first.
+ */
+
+import React from 'react';
+import { useIAM, useApi, useToast } from '@/hooks';
+import { useCapabilities } from '@/hooks/use-capabilities';
+import { Gated } from '@/components/features/capabilities/gated';
+import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
+import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert';
+import { Button } from '@/components/ui/button';
+import { Input } from '@/components/ui/input';
+import { Label } from '@/components/ui/label';
+import {
+  Table,
+  TableBody,
+  TableCell,
+  TableHead,
+  TableHeader,
+  TableRow,
+} from '@/components/ui/table';
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from '@/components/ui/dialog';
+import { AlertCircle, Building2, Loader2, Trash2 } from 'lucide-react';
+
+const LIST_OP = 'GET /api/v1/iam/tenants';
+const CREATE_OP = 'POST /api/v1/iam/tenants';
+const DELETE_OP = 'DELETE /api/v1/iam/tenants/{tenant}';
+
+function failureMessage(err: unknown): string {
+  if (err instanceof Error) return err.message;
+  if (err !== null && typeof err === 'object' && typeof (err as { message?: unknown }).message === 'string') {
+    return (err as { message: string }).message;
+  }
+  return 'Request failed';
+}
+
+/**
+ * Tenants list page component
+ */
+export default function TenantsPage() {
+  const iam = useIAM();
+  const { toast } = useToast();
+  const { loading: capsLoading, capability } = useCapabilities();
+  const listCap = capability(LIST_OP);
+
+  const { data, isLoading, error, refetch } = useApi(
+    () => iam.listTenants(),
+    [],
+    { enabled: !capsLoading && listCap.enabled }
+  );
+
+  const [newId, setNewId] = React.useState('');
+  const [newName, setNewName] = React.useState('');
+  const [creating, setCreating] = React.useState(false);
+  const [toDelete, setToDelete] = React.useState<string | null>(null);
+  const [deleting, setDeleting] = React.useState(false);
+
+  const tenants = data?.tenants || [];
+
+  const onCreate = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setCreating(true);
+    try {
+      await iam.createTenant({ id: newId, name: newName });
+      toast({ title: 'Tenant created', description: newId });
+      setNewId('');
+      setNewName('');
+      refetch();
+    } catch (err) {
+      toast({ title: 'Create tenant failed', description: failureMessage(err), variant: 'destructive' });
+    } finally {
+      setCreating(false);
+    }
+  };
+
+  const onConfirmDelete = async () => {
+    if (!toDelete) return;
+    setDeleting(true);
+    try {
+      await iam.deleteTenant(toDelete);
+      toast({ title: 'Tenant deleted', description: toDelete });
+      setToDelete(null);
+      refetch();
+    } catch (err) {
+      toast({ title: 'Delete tenant failed', description: failureMessage(err), variant: 'destructive' });
+    } finally {
+      setDeleting(false);
+    }
+  };
+
+  if (!capsLoading && !listCap.enabled) {
+    return (
+      <div className="container mx-auto py-6">
+        <Card data-testid="iam-tenants-not-enabled">
+          <CardHeader>
+            <CardTitle>Tenants are not enabled on this server</CardTitle>
+          </CardHeader>
+          <CardContent>
+            <p className="text-sm text-muted-foreground">{listCap.reason}</p>
+          </CardContent>
+        </Card>
+      </div>
+    );
+  }
+
+  return (
+    <div className="container mx-auto py-6 space-y-6">
+      <div className="space-y-1">
+        <h1 className="text-3xl font-bold tracking-tight">Tenants</h1>
+        <p className="text-muted-foreground">Create, list and delete IAM tenants</p>
+      </div>
+
+      <Card>
+        <CardHeader>
+          <CardTitle>Create tenant</CardTitle>
+        </CardHeader>
+        <CardContent>
+          <form onSubmit={onCreate} className="grid gap-4 md:grid-cols-3 items-end">
+            <div className="space-y-1">
+              <Label htmlFor="tenant-new-id">Tenant ID</Label>
+              <Input id="tenant-new-id" value={newId} onChange={(e) => setNewId(e.target.value)} required />
+            </div>
+            <div className="space-y-1">
+              <Label htmlFor="tenant-new-name">Name</Label>
+              <Input id="tenant-new-name" value={newName} onChange={(e) => setNewName(e.target.value)} required />
+            </div>
+            <Gated op={CREATE_OP}>
+              <Button type="submit" disabled={creating || !newId || !newName}>
+                {creating && <Loader2 className="mr-2 h-4 w-4 animate-spin" />}
+                Create tenant
+              </Button>
+            </Gated>
+          </form>
+        </CardContent>
+      </Card>
+
+      {error ? (
+        <Alert variant="destructive">
+          <AlertCircle className="h-4 w-4" />
+          <AlertTitle>Error Loading Tenants</AlertTitle>
+          <AlertDescription>{failureMessage(error)}</AlertDescription>
+        </Alert>
+      ) : (
+        <Card>
+          <CardHeader>
+            <CardTitle>Tenants ({tenants.length})</CardTitle>
+          </CardHeader>
+          <CardContent>
+            {capsLoading || isLoading ? (
+              <div className="flex items-center gap-2 text-muted-foreground">
+                <Loader2 className="h-4 w-4 animate-spin" />
+                <span>Loading tenants...</span>
+              </div>
+            ) : (
+              <Table data-testid="iam-tenants-table">
+                <TableHeader>
+                  <TableRow>
+                    <TableHead>Tenant ID</TableHead>
+                    <TableHead>Name</TableHead>
+                    <TableHead>Created</TableHead>
+                    <TableHead className="w-16" />
+                  </TableRow>
+                </TableHeader>
+                <TableBody>
+                  {tenants.map((t) => (
+                    <TableRow key={t.id}>
+                      <TableCell>
+                        <div className="flex items-center gap-2">
+                          <Building2 className="h-4 w-4 text-muted-foreground" />
+                          <span className="font-medium">{t.id}</span>
+                        </div>
+                      </TableCell>
+                      <TableCell>{t.name || '-'}</TableCell>
+                      <TableCell className="text-sm text-muted-foreground">
+                        {t.createdAt ? new Date(t.createdAt).toLocaleString() : '-'}
+                      </TableCell>
+                      <TableCell>
+                        <Gated op={DELETE_OP}>
+                          <Button
+                            variant="ghost"
+                            size="icon"
+                            aria-label={`Delete tenant ${t.id}`}
+                            onClick={() => setToDelete(t.id)}
+                          >
+                            <Trash2 className="h-4 w-4" />
+                          </Button>
+                        </Gated>
+                      </TableCell>
+                    </TableRow>
+                  ))}
+                  {tenants.length === 0 && (
+                    <TableRow>
+                      <TableCell colSpan={4} className="text-center text-muted-foreground">
+                        No tenants
+                      </TableCell>
+                    </TableRow>
+                  )}
+                </TableBody>
+              </Table>
+            )}
+          </CardContent>
+        </Card>
+      )}
+
+      <Dialog open={toDelete !== null} onOpenChange={(open) => !open && setToDelete(null)}>
+        <DialogContent>
+          <DialogHeader>
+            <DialogTitle>Delete tenant {toDelete}?</DialogTitle>
+            <DialogDescription>
+              This removes the tenant from IAM. It cannot be undone.
+            </DialogDescription>
+          </DialogHeader>
+          <DialogFooter>
+            <Button variant="outline" onClick={() => setToDelete(null)} disabled={deleting}>
+              Cancel
+            </Button>
+            <Gated op={DELETE_OP}>
+              <Button variant="destructive" onClick={onConfirmDelete} disabled={deleting}>
+                {deleting && <Loader2 className="mr-2 h-4 w-4 animate-spin" />}
+                Delete
+              </Button>
+            </Gated>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+    </div>
+  );
+}
