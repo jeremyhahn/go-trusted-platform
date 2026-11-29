@@ -48,6 +48,14 @@ type mockBMCService struct {
 	deleteUserFn        func(ctx context.Context, profileID uint64, slot uint8) error
 	setUserPasswordFn   func(ctx context.Context, profileID uint64, slot uint8, password string) error
 	setUserPrivilegeFn  func(ctx context.Context, profileID uint64, slot, channel uint8, privilege bmcpkg.Privilege) error
+	setUserEnabledFn    func(ctx context.Context, profileID uint64, slot uint8, enabled bool) error
+}
+
+func (m *mockBMCService) SetUserEnabled(ctx context.Context, profileID uint64, slot uint8, enabled bool) error {
+	if m.setUserEnabledFn != nil {
+		return m.setUserEnabledFn(ctx, profileID, slot, enabled)
+	}
+	return nil
 }
 
 func (m *mockBMCService) PowerOn(ctx context.Context, profileID uint64) error {
@@ -809,6 +817,66 @@ func TestUnmountISO(t *testing.T) {
 			t.Errorf("expected status 500, got %d", rw.lastStatus)
 		}
 	})
+}
+
+// runSetUserEnabled POSTs to an enable or disable route with no body and
+// returns the status written and what the service saw (#2489).
+func runSetUserEnabled(t *testing.T, path string, enable bool) (status int, calls int, gotProfile uint64, gotSlot uint8, gotEnabled bool) {
+	t.Helper()
+	rw := &mockResponseWriter{}
+	svc := &mockBMCService{
+		setUserEnabledFn: func(_ context.Context, profileID uint64, slot uint8, enabled bool) error {
+			calls++
+			gotProfile, gotSlot, gotEnabled = profileID, slot, enabled
+			return nil
+		},
+	}
+	h, err := NewHandler(HandlerParams{
+		Logger:         newTestLogger(),
+		BMCService:     svc,
+		ResponseWriter: rw,
+	})
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	fn, tmpl := h.DisableUser, "/bmc/{profileID}/users/{slot}/disable"
+	if enable {
+		fn, tmpl = h.EnableUser, "/bmc/{profileID}/users/{slot}/enable"
+	}
+	req := httptest.NewRequest("POST", path, nil)
+	rec := httptest.NewRecorder()
+	newTestRouter("POST", tmpl, fn).ServeHTTP(rec, req)
+	return rw.lastStatus, calls, gotProfile, gotSlot, gotEnabled
+}
+
+func TestEnableUser_Returns200(t *testing.T) {
+	status, calls, profile, slot, enabled := runSetUserEnabled(t, "/bmc/42/users/3/enable", true)
+	if status != http.StatusOK {
+		t.Errorf("expected status 200, got %d", status)
+	}
+	if calls != 1 || profile != 42 || slot != 3 || !enabled {
+		t.Errorf("service saw calls=%d profile=%d slot=%d enabled=%v, want 1/42/3/true", calls, profile, slot, enabled)
+	}
+}
+
+func TestDisableUser_Returns200(t *testing.T) {
+	status, calls, profile, slot, enabled := runSetUserEnabled(t, "/bmc/42/users/3/disable", false)
+	if status != http.StatusOK {
+		t.Errorf("expected status 200, got %d", status)
+	}
+	if calls != 1 || profile != 42 || slot != 3 || enabled {
+		t.Errorf("service saw calls=%d profile=%d slot=%d enabled=%v, want 1/42/3/false", calls, profile, slot, enabled)
+	}
+}
+
+func TestEnableUser_BadSlot(t *testing.T) {
+	status, calls, _, _, _ := runSetUserEnabled(t, "/bmc/42/users/999/enable", true)
+	if status != http.StatusBadRequest {
+		t.Errorf("expected status 400, got %d", status)
+	}
+	if calls != 0 {
+		t.Errorf("service called %d times, want 0", calls)
+	}
 }
 
 func TestVirtualMediaStatus(t *testing.T) {

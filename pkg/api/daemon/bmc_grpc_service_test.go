@@ -80,6 +80,7 @@ type fakeBMCService struct {
 	deleteUserErr  error
 	setPasswordErr error
 	setPrivErr     error
+	setEnabledErr  error
 }
 
 // bmcCalls is what fakeBMCService records of the calls it serves.
@@ -97,6 +98,9 @@ type bmcCalls struct {
 	lastPassword     string
 	lastDeletedSlot  uint8
 	lastPasswordSlot uint8
+	lastEnabledSlot  uint8
+	lastEnabled      bool
+	enabledCalls     int
 	lastPrivilege    bmc.Privilege
 	lastPrivSlot     uint8
 	lastPrivChannel  uint8
@@ -232,6 +236,15 @@ func (f *fakeBMCService) SetUserPassword(ctx context.Context, profileID uint64, 
 		c.lastPassword = password
 	})
 	return f.setPasswordErr
+}
+
+func (f *fakeBMCService) SetUserEnabled(ctx context.Context, profileID uint64, slot uint8, enabled bool) error {
+	f.record(profileID, func(c *bmcCalls) {
+		c.lastEnabledSlot = slot
+		c.lastEnabled = enabled
+		c.enabledCalls++
+	})
+	return f.setEnabledErr
 }
 
 func (f *fakeBMCService) SetUserPrivilege(ctx context.Context, profileID uint64, slot, channel uint8, privilege bmc.Privilege) error {
@@ -1417,6 +1430,62 @@ func TestBMCSetUserPassword_InvalidProfileID(t *testing.T) {
 	_, err := svc.SetUserPassword(context.Background(), &platformv1.BMCSetUserPasswordRequest{})
 	if got := statusCode(err); got != codes.InvalidArgument {
 		t.Fatalf("code = %v, want InvalidArgument", got)
+	}
+}
+
+func TestBMCEnableUser_HappyPath(t *testing.T) {
+	fake := &fakeBMCService{}
+	svc := newTestService(fake, nil)
+	_, err := svc.EnableUser(context.Background(), &platformv1.BMCEnableUserRequest{
+		ProfileId: 1, Slot: 3,
+	})
+	if err != nil {
+		t.Fatalf("EnableUser: %v", err)
+	}
+	if fake.enabledCalls != 1 || fake.lastEnabledSlot != 3 || !fake.lastEnabled {
+		t.Errorf("fake received calls=%d slot=%d enabled=%v, want 1/3/true",
+			fake.enabledCalls, fake.lastEnabledSlot, fake.lastEnabled)
+	}
+}
+
+func TestBMCDisableUser_HappyPath(t *testing.T) {
+	fake := &fakeBMCService{}
+	svc := newTestService(fake, nil)
+	_, err := svc.DisableUser(context.Background(), &platformv1.BMCDisableUserRequest{
+		ProfileId: 1, Slot: 3,
+	})
+	if err != nil {
+		t.Fatalf("DisableUser: %v", err)
+	}
+	if fake.enabledCalls != 1 || fake.lastEnabledSlot != 3 || fake.lastEnabled {
+		t.Errorf("fake received calls=%d slot=%d enabled=%v, want 1/3/false",
+			fake.enabledCalls, fake.lastEnabledSlot, fake.lastEnabled)
+	}
+}
+
+func TestBMCEnableUser_SlotOverflow(t *testing.T) {
+	fake := &fakeBMCService{}
+	svc := newTestService(fake, nil)
+	_, err := svc.EnableUser(context.Background(), &platformv1.BMCEnableUserRequest{
+		ProfileId: 1, Slot: math.MaxUint8 + 1,
+	})
+	if got := statusCode(err); got != codes.InvalidArgument {
+		t.Fatalf("code = %v, want InvalidArgument", got)
+	}
+	if fake.enabledCalls != 0 {
+		t.Errorf("service called %d times, want 0", fake.enabledCalls)
+	}
+}
+
+func TestBMCDisableUser_InvalidProfileID(t *testing.T) {
+	fake := &fakeBMCService{}
+	svc := newTestService(fake, nil)
+	_, err := svc.DisableUser(context.Background(), &platformv1.BMCDisableUserRequest{Slot: 3})
+	if got := statusCode(err); got != codes.InvalidArgument {
+		t.Fatalf("code = %v, want InvalidArgument", got)
+	}
+	if fake.enabledCalls != 0 {
+		t.Errorf("service called %d times, want 0", fake.enabledCalls)
 	}
 }
 

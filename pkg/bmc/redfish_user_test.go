@@ -412,6 +412,35 @@ func TestRedfishUM_SetUserPrivilege(t *testing.T) {
 	}
 }
 
+// TestRedfishUM_SetUserEnabled_PatchesEnabledOnly checks that SetUserEnabled
+// changes only the account's Enabled field (#2489).
+func TestRedfishUM_SetUserEnabled_PatchesEnabledOnly(t *testing.T) {
+	bmc := newFakeBMC(t)
+	defer bmc.close()
+	um, _ := NewRedfishUserManager(bmc.cfg(), nil)
+	defer um.Close()
+
+	role := bmc.accounts[1].RoleID
+	if err := um.SetUserEnabled(context.Background(), 1, false); err != nil {
+		t.Fatalf("SetUserEnabled(false): %v", err)
+	}
+	if bmc.accounts[1].Enabled {
+		t.Error("account should be disabled")
+	}
+	if bmc.accounts[1].RoleID != role {
+		t.Errorf("RoleID = %q, want %q (unchanged)", bmc.accounts[1].RoleID, role)
+	}
+	if err := um.SetUserEnabled(context.Background(), 1, true); err != nil {
+		t.Fatalf("SetUserEnabled(true): %v", err)
+	}
+	if !bmc.accounts[1].Enabled {
+		t.Error("account should be enabled again")
+	}
+	if bmc.accounts[1].RoleID != role {
+		t.Errorf("RoleID = %q, want %q (unchanged)", bmc.accounts[1].RoleID, role)
+	}
+}
+
 func TestRedfishUM_SetUserPrivilege_NoAccessDisables(t *testing.T) {
 	bmc := newFakeBMC(t)
 	defer bmc.close()
