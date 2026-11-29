@@ -20,10 +20,11 @@ Two command-line surfaces reach it, and they are for different audiences:
 | `platformctl iso test pxe` | An engineer | A test harness that stands up an isolated network, runs a PXE server on it, and boots a QEMU client. |
 
 What an operator does to a PXE device belongs to provisioning:
-`platformctl pxe` lists, inspects, authorizes, quarantines and retries devices
-and reads their events
-([`docs/provisioning/cli.md`](../provisioning/cli.md) §5). Registering or
-removing a device and starting or stopping the service stay **API-only**.
+`platformctl pxe` registers, lists, inspects, authorizes, quarantines, retries
+and removes devices, sets their state and enrolment, reads their events, and
+reports, starts and stops the PXE service
+([`docs/provisioning/cli.md`](../provisioning/cli.md) §5). Only the
+install-complete webhook stays **API-only**.
 
 ---
 

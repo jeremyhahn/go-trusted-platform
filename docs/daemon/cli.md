@@ -223,9 +223,11 @@ and 39 feature groups. A build with the `pkcs11` tag adds `pkcs11`
 | `pkcs11` (`pkcs11` tag) | this document, §6 |
 | `dns` | [`dns/cli.md`](../dns/cli.md) |
 
-`pxe` lists, inspects, authorizes, quarantines and retries PXE devices and
-reads their events ([`provisioning/cli.md`](../provisioning/cli.md) §5);
-registration, removal and service start/stop stay API-only.
+`pxe` registers, lists, inspects (by ID or by MAC), authorizes, quarantines,
+retries and removes PXE devices, sets their state and their enrolment, reads
+their events, and reports, starts and stops the PXE service
+([`provisioning/cli.md`](../provisioning/cli.md) §5). Only the install-complete
+webhook stays API-only.
 
 **There is no `gateway` and no `cluster` top-level group.** The gateway lives
 under `platformctl sdn gateway`. The secure-boot group is spelled `secure-boot`.
