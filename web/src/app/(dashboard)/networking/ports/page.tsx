@@ -20,6 +20,7 @@ import {
 } from '@/components/ui/dialog';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
+import { Textarea } from '@/components/ui/textarea';
 import {
   Select,
   SelectContent,
@@ -32,6 +33,19 @@ import { useSDN, useApi } from '@/hooks';
 import type { Port, PortStats, PortType } from 'trusted-platform-sdk';
 import { portState, readUint64, type SDNPortState } from '@/lib/sdn-wire';
 import { useSDNPortState } from '@/hooks/use-sdn-port-state';
+import { useSDNPortAuth } from '@/hooks/use-sdn-port-auth';
+import { useCapabilities } from '@/hooks/use-capabilities';
+import { Gated } from '@/components/features/capabilities/gated';
+
+// The ops each port control calls (#2064); a control is disabled with the
+// server's reason while its op is not offered.
+const PORT_OPS = {
+  getState: 'GET /api/v1/sdn/bridges/{name}/ports/{port}/state',
+  setState: 'PUT /api/v1/sdn/bridges/{name}/ports/{port}/state',
+  stats: 'GET /api/v1/sdn/bridges/{name}/ports/{port}/stats',
+  authenticate: 'POST /api/v1/sdn/bridges/{name}/ports/{port}/auth',
+  revokeAuth: 'DELETE /api/v1/sdn/bridges/{name}/ports/{port}/auth',
+} as const;
 
 // Types for SDN Port management
 interface SDNPort {
@@ -77,6 +91,18 @@ export default function SDNPortsPage() {
   const [togglePort, setTogglePort] = useState<SDNPort | null>(null);
   const [toggleBusy, setToggleBusy] = useState(false);
   const portStateApi = useSDNPortState(selectedBridgeId, togglePort?.id ?? '');
+  const [detailsPort, setDetailsPort] = useState<SDNPort | null>(null);
+  const [detailsState, setDetailsState] = useState<Port | null>(null);
+  const [detailsError, setDetailsError] = useState<string | null>(null);
+  // detailsRequest is the generation of the current state read.
+  const detailsRequest = useRef(0);
+  const [authPort, setAuthPort] = useState<SDNPort | null>(null);
+  const [authPem, setAuthPem] = useState('');
+  const [authBusy, setAuthBusy] = useState(false);
+  const [revokePort, setRevokePort] = useState<SDNPort | null>(null);
+  const [revokeBusy, setRevokeBusy] = useState(false);
+  const authApi = useSDNPortAuth(selectedBridgeId, authPort?.id ?? revokePort?.id ?? '');
+  const { capability } = useCapabilities();
 
   // Fetch bridges to get the first bridge ID
   const {
@@ -156,11 +182,90 @@ export default function SDNPortsPage() {
     }
   }, [refetchBridges, refetchPorts, selectedBridgeId]);
 
-  const handleViewPort = (port: SDNPort) => {
-    toast({
-      title: 'View Port',
-      description: `Viewing details for port ${port.name}`,
-    });
+  /**
+   * handleViewPort reads the port's state from the switch through GetPort
+   * (GET /sdn/bridges/{name}/ports/{port}/state) and shows it in a dialog; a
+   * refusal is shown in the dialog. An answer for a closed read is dropped.
+   */
+  const handleViewPort = async (port: SDNPort) => {
+    if (!capability(PORT_OPS.getState).enabled) return;
+    const generation = ++detailsRequest.current;
+    setDetailsPort(port);
+    setDetailsState(null);
+    setDetailsError(null);
+    try {
+      const response = await sdn.getPort(selectedBridgeId, port.id);
+      if (generation !== detailsRequest.current) return;
+      if (response.error !== undefined) {
+        setDetailsError(response.error.message);
+        return;
+      }
+      setDetailsState(response.data?.port ?? null);
+    } catch (err) {
+      if (generation !== detailsRequest.current) return;
+      setDetailsError(err instanceof Error ? err.message : String(err));
+    }
+  };
+
+  const handleAuthenticatePort = (port: SDNPort) => {
+    if (!capability(PORT_OPS.authenticate).enabled) return;
+    setAuthPem('');
+    setAuthPort(port);
+  };
+
+  /** confirmAuthenticate posts the PEM certificate through AuthenticatePort (POST .../auth). */
+  const confirmAuthenticate = async () => {
+    if (!authPort || !authPem.trim()) return;
+    setAuthBusy(true);
+    try {
+      const res = await authApi.authenticatePEM(authPem);
+      if (res.error) {
+        toast({ title: 'Port authentication refused', description: res.error.message, variant: 'destructive' });
+        return;
+      }
+      toast({ title: 'Port authenticated', description: res.data?.status?.message });
+      setAuthPort(null);
+      setAuthPem('');
+      refetchPorts();
+    } catch (err) {
+      toast({
+        title: 'Port authentication refused',
+        description: err instanceof Error ? err.message : String(err),
+        variant: 'destructive',
+      });
+    } finally {
+      setAuthBusy(false);
+    }
+  };
+
+  /** handleRevokeAuth asks the operator to confirm before the port's authentication is dropped. */
+  const handleRevokeAuth = (port: SDNPort) => {
+    if (!capability(PORT_OPS.revokeAuth).enabled) return;
+    setRevokePort(port);
+  };
+
+  /** confirmRevoke drops the port's authentication through RevokePortAuth (DELETE .../auth). */
+  const confirmRevoke = async () => {
+    if (!revokePort) return;
+    setRevokeBusy(true);
+    try {
+      const res = await authApi.revoke();
+      if (res.error) {
+        toast({ title: 'Revoke refused', description: res.error.message, variant: 'destructive' });
+        return;
+      }
+      toast({ title: 'Port authentication revoked', description: res.data?.status?.message });
+      setRevokePort(null);
+      refetchPorts();
+    } catch (err) {
+      toast({
+        title: 'Revoke refused',
+        description: err instanceof Error ? err.message : String(err),
+        variant: 'destructive',
+      });
+    } finally {
+      setRevokeBusy(false);
+    }
   };
 
   /**
@@ -171,6 +276,7 @@ export default function SDNPortsPage() {
    * closed or replaced is dropped.
    */
   const handlePortStats = async (port: SDNPort) => {
+    if (!capability(PORT_OPS.stats).enabled) return;
     const generation = ++statsRequest.current;
     setStatsPort(port);
     setPortStats(null);
@@ -198,6 +304,7 @@ export default function SDNPortsPage() {
 
   /** handleTogglePort asks the operator to confirm before the port's admin state changes. */
   const handleTogglePort = (port: SDNPort) => {
+    if (!capability(PORT_OPS.setState).enabled) return;
     setTogglePort(port);
   };
 
@@ -253,6 +360,12 @@ export default function SDNPortsPage() {
         variant: 'destructive',
       });
     }
+  };
+
+  /** gate gives a row action its disabled state and reason from the op's capability. */
+  const gate = (op: string): { disabled: boolean; title?: string } => {
+    const cap = capability(op);
+    return { disabled: !cap.enabled, title: cap.enabled ? undefined : cap.reason };
   };
 
   const columns: ColumnDef<SDNPort>[] = [
@@ -368,13 +481,16 @@ export default function SDNPortsPage() {
         <DataTableRowActions
           row={row.original}
           actions={[
-            { label: 'View Details', onClick: handleViewPort },
-            { label: 'Port Statistics', onClick: handlePortStats },
+            { label: 'View Details', onClick: handleViewPort, ...gate(PORT_OPS.getState) },
+            { label: 'Port Statistics', onClick: handlePortStats, ...gate(PORT_OPS.stats) },
             { label: 'Edit', onClick: handleEditPort },
             {
               label: row.original.status === 'up' ? 'Disable' : 'Enable',
               onClick: handleTogglePort,
+              ...gate(PORT_OPS.setState),
             },
+            { label: 'Authenticate', onClick: handleAuthenticatePort, ...gate(PORT_OPS.authenticate) },
+            { label: 'Revoke Auth', onClick: handleRevokeAuth, ...gate(PORT_OPS.revokeAuth) },
             {
               label: 'Delete',
               onClick: handleDeletePort,
@@ -608,14 +724,131 @@ export default function SDNPortsPage() {
             <Button variant="outline" onClick={() => setTogglePort(null)}>
               Cancel
             </Button>
-            <Button
-              variant={togglePort?.status === 'up' ? 'destructive' : 'default'}
-              disabled={toggleBusy}
-              onClick={confirmToggle}
-            >
-              {toggleBusy && <Loader2 className="mr-2 h-4 w-4 animate-spin" />}
-              {togglePort?.status === 'up' ? 'Disable port' : 'Enable port'}
+            <Gated op={PORT_OPS.setState}>
+              <Button
+                variant={togglePort?.status === 'up' ? 'destructive' : 'default'}
+                disabled={toggleBusy}
+                onClick={confirmToggle}
+              >
+                {toggleBusy && <Loader2 className="mr-2 h-4 w-4 animate-spin" />}
+                {togglePort?.status === 'up' ? 'Disable port' : 'Enable port'}
+              </Button>
+            </Gated>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
+      <Dialog
+        open={detailsPort !== null}
+        onOpenChange={(open) => {
+          if (!open) {
+            detailsRequest.current += 1;
+            setDetailsPort(null);
+            setDetailsState(null);
+            setDetailsError(null);
+          }
+        }}
+      >
+        <DialogContent>
+          <DialogHeader>
+            <DialogTitle>Port details: {detailsPort?.name}</DialogTitle>
+            <DialogDescription>
+              The state the switch reports for this port on bridge {selectedBridgeId || 'unknown'}.
+            </DialogDescription>
+          </DialogHeader>
+          {detailsError !== null ? (
+            <Alert variant="destructive">
+              <AlertCircle className="h-4 w-4" />
+              <AlertDescription>
+                The switch returned no state for {detailsPort?.name}: {detailsError}
+              </AlertDescription>
+            </Alert>
+          ) : detailsState !== null ? (
+            <dl className="grid grid-cols-2 gap-2 text-sm">
+              {[
+                ['ID', detailsState.id],
+                ['Name', detailsState.config?.name ?? detailsPort?.name ?? ''],
+                ['MAC address', detailsState.config?.macAddress ?? 'N/A'],
+                ['Status', portState(detailsState.status)],
+                ['VLAN', detailsState.config?.vlan !== undefined ? String(detailsState.config.vlan) : '-'],
+                ['Updated', detailsState.updatedAt ?? '-'],
+              ].map(([label, value]) => (
+                <div key={label} className="contents">
+                  <dt className="text-muted-foreground">{label}</dt>
+                  <dd className="font-mono text-right">{value}</dd>
+                </div>
+              ))}
+            </dl>
+          ) : (
+            <div className="flex items-center gap-2 text-sm text-muted-foreground">
+              <Loader2 className="h-4 w-4 animate-spin" />
+              Loading state...
+            </div>
+          )}
+        </DialogContent>
+      </Dialog>
+
+      <Dialog
+        open={authPort !== null}
+        onOpenChange={(open) => {
+          if (!open) setAuthPort(null);
+        }}
+      >
+        <DialogContent>
+          <DialogHeader>
+            <DialogTitle>Authenticate port {authPort?.name}</DialogTitle>
+            <DialogDescription>
+              Present a PEM certificate for this port on bridge {selectedBridgeId || 'unknown'}.
+            </DialogDescription>
+          </DialogHeader>
+          <div className="space-y-2">
+            <Label htmlFor="port-auth-pem">Certificate (PEM)</Label>
+            <Textarea
+              id="port-auth-pem"
+              value={authPem}
+              onChange={(e) => setAuthPem(e.target.value)}
+              placeholder="-----BEGIN CERTIFICATE-----"
+              rows={8}
+              className="font-mono text-xs"
+            />
+          </div>
+          <DialogFooter>
+            <Button variant="outline" onClick={() => setAuthPort(null)}>
+              Cancel
             </Button>
+            <Gated op={PORT_OPS.authenticate}>
+              <Button disabled={authBusy || !authPem.trim()} onClick={confirmAuthenticate}>
+                {authBusy && <Loader2 className="mr-2 h-4 w-4 animate-spin" />}
+                Authenticate port
+              </Button>
+            </Gated>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
+      <Dialog
+        open={revokePort !== null}
+        onOpenChange={(open) => {
+          if (!open) setRevokePort(null);
+        }}
+      >
+        <DialogContent>
+          <DialogHeader>
+            <DialogTitle>Revoke authentication for port {revokePort?.name}?</DialogTitle>
+            <DialogDescription>
+              Revoking drops the port&apos;s authentication on bridge {selectedBridgeId || 'unknown'}.
+            </DialogDescription>
+          </DialogHeader>
+          <DialogFooter>
+            <Button variant="outline" onClick={() => setRevokePort(null)}>
+              Cancel
+            </Button>
+            <Gated op={PORT_OPS.revokeAuth}>
+              <Button variant="destructive" disabled={revokeBusy} onClick={confirmRevoke}>
+                {revokeBusy && <Loader2 className="mr-2 h-4 w-4 animate-spin" />}
+                Revoke
+              </Button>
+            </Gated>
           </DialogFooter>
         </DialogContent>
       </Dialog>

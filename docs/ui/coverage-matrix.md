@@ -591,9 +591,9 @@ Issue #1666, slice 1 of the UI epic #1665. One row per gRPC operation (`Service.
 | `SDNService.ListBridges` | `GET /bridges` | `(dashboard)/networking/flows/page.tsx`<br>`(dashboard)/networking/ports/page.tsx`<br>`(dashboard)/networking/sdn/page.tsx` (+1) | - | `networking.spec.ts` | covered |
 | `SDNService.AddPort` | `POST /bridges/{name}/ports` | `(dashboard)/networking/ports/page.tsx` | - | `networking.spec.ts` | covered |
 | `SDNService.DeletePort` | `DELETE /bridges/{name}/ports/{port}` | `(dashboard)/networking/ports/page.tsx` | - | `networking.spec.ts` | covered |
-| `SDNService.GetPort` | `GET /bridges/{name}/ports/{port}/state` | - | - | - | missing |
+| `SDNService.GetPort` | `GET /bridges/{name}/ports/{port}/state` | `(dashboard)/networking/ports/page.tsx` | - | `real-server/sdn-ports.spec.ts` | covered |
 | `SDNService.ListPorts` | `GET /bridges/{name}/ports` | `(dashboard)/networking/ports/page.tsx` | - | `networking.spec.ts` | covered |
-| `SDNService.SetPortState` | `PUT /bridges/{name}/ports/{port}/state` | - | - | - | missing |
+| `SDNService.SetPortState` | `PUT /bridges/{name}/ports/{port}/state` | `(dashboard)/networking/ports/page.tsx` | - | `real-server/sdn-ports.spec.ts` | covered |
 | `SDNService.AddFlow` | `POST /flows` | `(dashboard)/networking/flows/page.tsx` | - | `networking.spec.ts` | covered |
 | `SDNService.DeleteFlow` | `DELETE /flows` | `(dashboard)/networking/flows/page.tsx` | - | `networking.spec.ts` | covered |
 | `SDNService.ListFlows` | `GET /flows` | `(dashboard)/networking/flows/page.tsx`<br>`(dashboard)/networking/sdn/page.tsx` | - | `networking.spec.ts` | covered |
@@ -601,9 +601,9 @@ Issue #1666, slice 1 of the UI epic #1665. One row per gRPC operation (`Service.
 | `SDNService.CreateVLAN` | `POST /vlans` | `(dashboard)/networking/vlans/page.tsx` | - | `networking.spec.ts` | covered |
 | `SDNService.DeleteVLAN` | - | `(dashboard)/networking/vlans/page.tsx` | - | `networking.spec.ts` | covered |
 | `SDNService.ListVLANs` | `GET /vlans` | `(dashboard)/networking/vlans/page.tsx` | - | `networking.spec.ts` | covered |
-| `SDNService.AuthenticatePort` | `POST /bridges/{name}/ports/{port}/auth` | - | - | - | missing |
-| `SDNService.RevokePortAuth` | `DELETE /bridges/{name}/ports/{port}/auth` | - | - | - | missing |
-| `SDNService.GetPortStats` | `GET /bridges/{name}/ports/{port}/stats` | - | - | - | missing |
+| `SDNService.AuthenticatePort` | `POST /bridges/{name}/ports/{port}/auth` | `(dashboard)/networking/ports/page.tsx` | - | `real-server/sdn-ports.spec.ts` | covered |
+| `SDNService.RevokePortAuth` | `DELETE /bridges/{name}/ports/{port}/auth` | `(dashboard)/networking/ports/page.tsx` | - | `real-server/sdn-ports.spec.ts` | covered |
+| `SDNService.GetPortStats` | `GET /bridges/{name}/ports/{port}/stats` | `(dashboard)/networking/ports/page.tsx` | - | `real-server/sdn-ports.spec.ts` | covered |
 | `SDNService.GetFlowStats` | - | - | - | - | missing |
 | `SDNService.ApplyPolicy` | `POST /policies` | - | - | - | missing |
 | `SDNService.GetPolicy` | `GET /policies/{id}` | - | - | - | missing |
@@ -798,7 +798,7 @@ Each slice builds the missing pages and the missing specs for at most 15 operati
 24. **ProxyService: Route, Pool, ProxyConfig, ProxyStatus, ZoneMatrix**: 14 operations (14 missing, 0 partial): CreateRoute, GetRoute, UpdateRoute, DeleteRoute, ListRoutes, CreatePool, GetPool, UpdatePool, DeletePool, ListPools, GetProxyConfig, ReloadProxyConfig, GetProxyStatus, GetZoneMatrix.
 25. **PXEService: Device, DeviceByMAC, State, DeviceEnrolled, Authorize, Quarantine…**: 12 operations (11 missing, 1 partial): GetDevice, RemoveDevice, GetDeviceByMAC, UpdateState, SetDeviceEnrolled, Authorize, Quarantine, Retry, GetEvents, StartService, StopService, WebhookComplete.
 26. **RegistryService: List, Inspect, Delete, Status**: 4 operations (4 missing, 0 partial): List, Inspect, Delete, Status.
-27. **SDNService (1/2): Bridge, Port, PortState, Flow, PortAuth, PortStat…**: 13 operations (12 missing, 1 partial): DeleteBridge, GetBridge, GetPort, AuthenticatePort, SetPortState, FlushFlows, RevokePortAuth, GetPortStats, GetFlowStats, ApplyPolicy, GetPolicy, ListPolicies, DeletePolicy.
+27. **SDNService (1/2): Bridge, Port, PortState, Flow, PortAuth, PortStat…**: 8 operations (7 missing, 1 partial): DeleteBridge, GetBridge, FlushFlows, GetFlowStats, ApplyPolicy, GetPolicy, ListPolicies, DeletePolicy.
 28. **SDNService (2/2): NetworkZone**: 4 operations (4 missing, 0 partial): CreateNetworkZone, UpdateNetworkZone, DeleteNetworkZone, ListNetworkZones.
 29. **SwitchService: Port, PortStatus, PortVLAN**: 5 operations (5 missing, 0 partial): ListPorts, EnablePort, DisablePort, GetPortStatus, SetPortVLAN.
 30. **TenantService: Tenant, TenantByName, Quota, Sync, TenantDEK, TenantDEKStatus…**: 15 operations (11 missing, 4 partial): ListTenants, CreateTenant, UpdateTenant, DeleteTenant, SuspendTenant, ResumeTenant, GetTenantByName, UpdateQuotas, CheckQuota, Sync, RotateTenantDEK, GetTenantDEKStatus, InitTenantBarrier, UnsealTenantBarrier, SealTenantBarrier.

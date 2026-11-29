@@ -5,15 +5,15 @@
  * `GET|PUT /api/v1/sdn/bridges/{name}/ports/{port}/state`
  * (pkg/webservice/v1/rest/sdn/handlers.go lines 184-205).
  *
- * Calls the SDK API client directly: the SDK `SDNService.getPort` path has no
- * server route, and the SDK has no SetPortState.
+ * The hook calls the SDK SDNService from `useSDN()` (`getPort`,
+ * `setPortState`), never a hand-written fetch.
  *
  * Setting a port down cuts its traffic, so a control that does it must ask
  * the operator to confirm first.
  */
 
 import { useMemo } from "react";
-import { usePlatformClient, type Port } from "trusted-platform-sdk";
+import { useSDN, type ApiResponse, type Port } from "trusted-platform-sdk";
 
 export type PortAdminState = "up" | "down";
 
@@ -54,13 +54,17 @@ export function portStateBody(input: PortStateInput): Record<string, unknown> {
 }
 
 export function useSDNPortState(bridgeId: string, portId: string) {
-  const client = usePlatformClient();
-  return useMemo(() => {
-    const api = client.getApiClient();
-    const path = portStatePath(bridgeId, portId);
-    return {
-      getPort: () => api.get<GetPortStateResult>(path),
-      setPortState: (input: PortStateInput) => api.put<SetPortStateResult>(path, portStateBody(input)),
-    };
-  }, [client, bridgeId, portId]);
+  const sdn = useSDN();
+  return useMemo(
+    () => ({
+      getPort: (): Promise<ApiResponse<GetPortStateResult>> => sdn.getPort(bridgeId, portId),
+      setPortState: (input: PortStateInput): Promise<ApiResponse<SetPortStateResult>> =>
+        sdn.setPortState({
+          bridgeId,
+          portId,
+          ...(portStateBody(input) as unknown as PortStateInput),
+        }),
+    }),
+    [sdn, bridgeId, portId]
+  );
 }
