@@ -9,6 +9,7 @@
  * - /api/v1/iam/tenants/{tenant}/groups
  * - /api/v1/iam/tenants/{tenant}/policies
  * - /api/v1/iam/tenants/{tenant}/roles (for extracting permission strings)
+ * - POST /api/v1/iam/tenants/{tenant}/permissions/check (Check permission card)
  */
 
 import React, { useMemo } from 'react';
@@ -23,7 +24,109 @@ import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert';
 import { Badge } from '@/components/ui/badge';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
+import { Button } from '@/components/ui/button';
+import { Input } from '@/components/ui/input';
+import { Label } from '@/components/ui/label';
+import { Gated } from '@/components/features/capabilities/gated';
 import { Shield, Key, FileText, AlertCircle, Loader2, Users } from 'lucide-react';
+
+const CHECK_OP = 'POST /api/v1/iam/tenants/{tenant}/permissions/check';
+
+interface CheckResult {
+  allowed: boolean;
+  matchedPolicy?: string | undefined;
+  reason?: string | undefined;
+}
+
+/**
+ * Check permission card: asks the server whether a subject may take an action
+ * on a resource (POST /api/v1/iam/tenants/{tenant}/permissions/check).
+ */
+function CheckPermissionCard({ tenantId }: { tenantId: string }) {
+  const iam = useIAM();
+  const [subject, setSubject] = React.useState('');
+  const [resource, setResource] = React.useState('');
+  const [action, setAction] = React.useState('');
+  const [busy, setBusy] = React.useState(false);
+  const [result, setResult] = React.useState<CheckResult | null>(null);
+  const [failure, setFailure] = React.useState<string | null>(null);
+
+  const onCheck = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setBusy(true);
+    setFailure(null);
+    setResult(null);
+    try {
+      const res = await iam.checkPermission({ tenantId, subjectId: subject, resource, action });
+      if (!res.data) {
+        setFailure('The server returned no answer');
+        return;
+      }
+      setResult({
+        allowed: res.data.allowed,
+        matchedPolicy: res.data.matchedPolicy,
+        reason: res.data.reason,
+      });
+    } catch (err) {
+      setFailure(err instanceof Error ? err.message : 'Permission check failed');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <Card data-testid="iam-permission-check">
+      <CardHeader>
+        <CardTitle>Check permission</CardTitle>
+        <p className="text-sm text-muted-foreground">
+          Ask the server whether a subject may take an action on a resource
+        </p>
+      </CardHeader>
+      <CardContent>
+        <form onSubmit={onCheck} className="grid gap-4 md:grid-cols-4 items-end">
+          <div className="space-y-1">
+            <Label htmlFor="perm-check-subject">Subject</Label>
+            <Input id="perm-check-subject" value={subject} onChange={(e) => setSubject(e.target.value)} required />
+          </div>
+          <div className="space-y-1">
+            <Label htmlFor="perm-check-resource">Resource</Label>
+            <Input id="perm-check-resource" value={resource} onChange={(e) => setResource(e.target.value)} required />
+          </div>
+          <div className="space-y-1">
+            <Label htmlFor="perm-check-action">Action</Label>
+            <Input id="perm-check-action" value={action} onChange={(e) => setAction(e.target.value)} required />
+          </div>
+          <Gated op={CHECK_OP}>
+            <Button type="submit" disabled={busy || !subject || !resource || !action}>
+              {busy && <Loader2 className="mr-2 h-4 w-4 animate-spin" />}
+              Check permission
+            </Button>
+          </Gated>
+        </form>
+        {result && (
+          <div data-testid="iam-permission-check-result" className="mt-4 flex items-center gap-2">
+            <Badge variant={result.allowed ? 'default' : 'destructive'}>
+              {result.allowed ? 'Allowed' : 'Denied'}
+            </Badge>
+            {result.matchedPolicy && (
+              <span className="text-sm">Policy: {result.matchedPolicy}</span>
+            )}
+            {result.reason && (
+              <span className="text-sm text-muted-foreground">{result.reason}</span>
+            )}
+          </div>
+        )}
+        {failure && (
+          <Alert variant="destructive" className="mt-4">
+            <AlertCircle className="h-4 w-4" />
+            <AlertTitle>Permission check failed</AlertTitle>
+            <AlertDescription>{failure}</AlertDescription>
+          </Alert>
+        )}
+      </CardContent>
+    </Card>
+  );
+}
 
 /**
  * Permissions list page component
@@ -376,6 +479,8 @@ export default function PermissionsPage() {
           </CardContent>
         </Card>
       </div>
+
+      <CheckPermissionCard tenantId={tenantId} />
 
       {/* Tabs for Groups, Policies, and Permissions */}
       <Tabs defaultValue="groups" className="space-y-4">
