@@ -224,6 +224,46 @@ describe('BMCService', () => {
     ]);
   });
 
+  it('replaceWebCertificate puts the certificate and key to /v1/bmc/{id}/cert with retries off', async () => {
+    vi.mocked(mockClient.put).mockResolvedValue({ success: true, data: { status: 'ok' } });
+
+    const result = await service.replaceWebCertificate(7, { cert_pem: 'C', key_pem: 'K' });
+
+    expect(result.data?.status).toBe('ok');
+    expect(mockClient.put).toHaveBeenCalledTimes(1);
+    expect(mockClient.put).toHaveBeenCalledWith('/v1/bmc/7/cert', { cert_pem: 'C', key_pem: 'K' }, noRetry);
+  });
+
+  it('enrollBMC posts the options, or an empty object, to /v1/bmc/{id}/enroll with retries off', async () => {
+    vi.mocked(mockClient.post).mockResolvedValue({
+      success: true,
+      data: { device_id: 'd1', steps: [{ name: 'capture', ok: true }] },
+    });
+
+    // An empty body is a 400 at the handler (json.Decoder EOF): always send {}.
+    const result = await service.enrollBMC(7);
+    await service.enrollBMC(7, { rotate_password: true });
+
+    expect(result.data?.steps[0]?.name).toBe('capture');
+    expect(vi.mocked(mockClient.post).mock.calls).toEqual([
+      ['/v1/bmc/7/enroll', {}, noRetry],
+      ['/v1/bmc/7/enroll', { rotate_password: true }, noRetry],
+    ]);
+  });
+
+  it('restoreFactoryCert posts to /v1/bmc/{id}/cert/restore with retries off', async () => {
+    vi.mocked(mockClient.post).mockResolvedValue({
+      success: true,
+      data: { device_id: 'd1', steps: [{ name: 'restore', ok: true }] },
+    });
+
+    await service.restoreFactoryCert(7);
+
+    expect(mockClient.post).toHaveBeenCalledTimes(1);
+    expect(vi.mocked(mockClient.post).mock.calls[0]?.[0]).toBe('/v1/bmc/7/cert/restore');
+    expect(vi.mocked(mockClient.post).mock.calls[0]?.[2]).toEqual(noRetry);
+  });
+
   it('escapes a string profile id in the path', async () => {
     vi.mocked(mockClient.post).mockResolvedValue({ success: true, data: { status: 'ok', action: 'on' } });
 
