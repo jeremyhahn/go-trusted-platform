@@ -353,4 +353,45 @@ describe('IAKPage', () => {
     await screen.findByText('none');
     expect(screen.queryByText('installed')).toBeNull();
   });
+
+  it('hides the stale key info when the refresh after DeleteIAKCertificate fails', async () => {
+    vi.spyOn(window, 'confirm').mockReturnValue(true);
+    const routes: Record<string, Answer> = {
+      [CAPS_PATH]: caps(),
+      [EXISTS_PATH]: ok({ exists: true }),
+      [INFO_PATH]: keyInfo(true),
+      [DELETE_CERT_PATH]: ok({ status: 'IDEVID_STATUS_SUCCESS' }),
+    };
+    stubControlPlane(routes);
+    renderPage();
+
+    await screen.findByText('installed');
+    routes[INFO_PATH] = refused(400, 'tpm busy');
+    await waitEnabled('Delete certificate');
+    await click('Delete certificate');
+
+    expect((await screen.findByTestId('iak-error')).textContent).toBe('GetIAKInfo failed: tpm busy');
+    expect(screen.queryByText('installed')).toBeNull();
+  });
+
+  it('hides the stale key info when the refresh after InstallIAKCertificate fails', async () => {
+    const routes: Record<string, Answer> = {
+      [CAPS_PATH]: caps(),
+      [EXISTS_PATH]: ok({ exists: true }),
+      [INFO_PATH]: keyInfo(false),
+      [INSTALL_PATH]: ok({ status: 'IDEVID_STATUS_SUCCESS' }),
+    };
+    stubControlPlane(routes);
+    renderPage();
+
+    await screen.findByText('none');
+    routes[INFO_PATH] = refused(400, 'tpm busy');
+    fireEvent.change(screen.getByLabelText('IAK certificate (PEM)'), { target: { value: CERT_PEM } });
+    await waitEnabled('Install certificate');
+    await click('Install certificate');
+
+    expect((await screen.findByTestId('iak-error')).textContent).toBe('GetIAKInfo failed: tpm busy');
+    expect(screen.queryByTestId('iak-handle')).toBeNull();
+    expect(screen.queryByText('none')).toBeNull();
+  });
 });
