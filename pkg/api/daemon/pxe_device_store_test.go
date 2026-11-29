@@ -84,6 +84,42 @@ func TestPXEDeviceStoreFor_NoDatastore(t *testing.T) {
 	}
 }
 
+// pxeTestDeviceStore is a PXE device store over a started mock datastore,
+// for tests that run an enabled backend.
+func pxeTestDeviceStore(t *testing.T) pxe.DeviceStore {
+	t.Helper()
+	ctx := context.Background()
+	storage := quicbaas.NewMockStorage()
+	require.NoError(t, storage.Start(ctx))
+	t.Cleanup(func() { _ = storage.Stop(ctx) })
+	store, err := quicbaas.NewPXEDeviceStore(storage, app.SystemTenantID, logging.NewLogger(slog.LevelError, io.Discard))
+	require.NoError(t, err)
+	return store
+}
+
+// TestPXEBackend_EnabledWithoutDatastoreFailsStart: an enabled PXE backend
+// with no deployment datastore would lose every device and its identity
+// binding on restart, so it fails start with a configuration error
+// (#2028 Codex round 18).
+func TestPXEBackend_EnabledWithoutDatastoreFailsStart(t *testing.T) {
+	ctx := context.Background()
+	logger := logging.NewLogger(slog.LevelError, io.Discard)
+
+	svc, err := pxeGRPCServiceFromConfig(ctx, logger, pxeSectionApp(), pxeEnabledSection(t),
+		pxeTestFlowManager(t, &pxeRecordingPort{}))
+	require.Error(t, err)
+	require.Nil(t, svc)
+	var cfgErr pxe.ErrInvalidConfiguration
+	require.True(t, errors.As(err, &cfgErr), "want pxe.ErrInvalidConfiguration, got %T: %v", err, err)
+
+	svc, err = pxeGRPCServiceWithStore(ctx, logger, pxeSectionApp(), pxeEnabledSection(t),
+		pxeTestFlowManager(t, &pxeRecordingPort{}), nil)
+	require.Error(t, err)
+	require.Nil(t, svc)
+	require.True(t, errors.As(err, &cfgErr), "want pxe.ErrInvalidConfiguration, got %T: %v", err, err)
+	require.Equal(t, "pxe.enabled", cfgErr.Field)
+}
+
 // fakePXEDatastoreClient is a quicbaas.Storage that reports its transport.
 type fakePXEDatastoreClient struct {
 	quicbaas.Storage
