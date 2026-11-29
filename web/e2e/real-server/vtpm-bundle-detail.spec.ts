@@ -12,8 +12,10 @@ import { enabledOpsFrom } from './fixtures/vtpm-wire';
  *    GetNVRAMPath are listed in GET /api/v1/capabilities;
  *  - on a bundle the server creates, the detail page (/devices/vtpm/{id})
  *    shows the bundle id as its heading (the REST BundleResponse carries no
- *    name), the Validate button carries its capability op and shows a
- *    result, and the Paths card shows three non-empty paths.
+ *    name), the Validate button carries its capability op and shows the
+ *    exact verdict `valid` (an untouched new bundle validates: its
+ *    checksums are generated at creation), and the Paths card shows three
+ *    non-empty paths.
  *
  * Not covered, and why (gaps):
  *  - bundle creation is not skipped: the harness needs swtpm on PATH and writes its
@@ -60,7 +62,7 @@ test.describe('vTPM bundle detail page against the real server', () => {
       await validate.click();
       const result = adminPage.getByTestId('vtpm-validate-result');
       await expect(result).toBeVisible();
-      await expect(result).toContainText(/valid|invalid/);
+      await expect(result.getByText('valid', { exact: true })).toHaveText('valid');
 
       for (const [testId, op] of PATH_OPS) {
         const row = adminPage.getByTestId(testId);
