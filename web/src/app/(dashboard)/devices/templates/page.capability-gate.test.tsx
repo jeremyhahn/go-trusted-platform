@@ -99,13 +99,11 @@ function item(name: string) {
 }
 
 describe('DeviceTemplatesPage capability gate', () => {
-  let confirmSpy: ReturnType<typeof vi.spyOn>;
-
   beforeEach(() => {
     caps.capability.mockReset();
     caps.capability.mockImplementation(() => ({ enabled: true }));
     for (const fn of [h.toast, h.refetch, h.create, h.remove, router.push]) fn.mockReset();
-    confirmSpy = vi.spyOn(window, 'confirm').mockReturnValue(true);
+    vi.spyOn(window, 'confirm').mockReturnValue(true);
   });
 
   afterEach(() => {
@@ -161,7 +159,7 @@ describe('DeviceTemplatesPage capability gate', () => {
     expect(del.getAttribute('title')).toBe(reason);
 
     fireEvent.click(del);
-    expect(confirmSpy).not.toHaveBeenCalled();
+    expect(window.confirm).not.toHaveBeenCalled();
     expect(h.remove).not.toHaveBeenCalled();
   });
 
