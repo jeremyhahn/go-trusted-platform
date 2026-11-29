@@ -355,17 +355,19 @@ export class IAMService extends BaseService {
       return res as unknown as ApiResponse<CheckIAMPermissionResponse>;
     }
     const w = res.data;
-    return {
-      ...res,
-      data: {
-        allowed: w.allowed === true,
-        matchedPolicy: w.matched_policy ?? w.matchedPolicy,
-        matchedRule: w.matched_rule ?? w.matchedRule,
-        reason: w.reason,
-        evaluationTimeNs: w.evaluation_time_ns ?? w.evaluationTimeNs,
-        timestamp: w.timestamp ?? '',
-      },
+    // exactOptionalPropertyTypes: set the optional fields only when present.
+    const data: CheckIAMPermissionResponse = {
+      allowed: w.allowed === true,
+      timestamp: w.timestamp ?? '',
     };
+    const matchedPolicy = w.matched_policy ?? w.matchedPolicy;
+    const matchedRule = w.matched_rule ?? w.matchedRule;
+    const evaluationTimeNs = w.evaluation_time_ns ?? w.evaluationTimeNs;
+    if (matchedPolicy !== undefined) data.matchedPolicy = matchedPolicy;
+    if (matchedRule !== undefined) data.matchedRule = matchedRule;
+    if (w.reason !== undefined) data.reason = w.reason;
+    if (evaluationTimeNs !== undefined) data.evaluationTimeNs = evaluationTimeNs;
+    return { ...res, data };
   }
 
   /**
