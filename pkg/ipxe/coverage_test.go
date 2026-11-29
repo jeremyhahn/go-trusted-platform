@@ -307,7 +307,7 @@ func TestTFTPServer_loadFirmwareFile_CacheSaveError(t *testing.T) {
 	// (only works if we're not root)
 	if os.Geteuid() != 0 {
 		invalidCacheDir := "/root/nonexistent/cache"
-		err := server.loadFirmwareFile("test.efi", mockServer.URL, invalidCacheDir)
+		err := server.loadFirmwareFile(context.Background(), "test.efi", mockServer.URL, invalidCacheDir)
 
 		// Should succeed loading to memory even if caching fails
 		// (caching failure is logged but doesn't cause error)
@@ -823,7 +823,7 @@ func TestTFTPServer_loadFirmwareFile_FromCache(t *testing.T) {
 	server := NewTFTPServer(config, net.ParseIP("192.168.1.1"), logger)
 
 	// Load from cache (no HTTP server needed)
-	err := server.loadFirmwareFile("cached.efi", "http://unreachable/firmware", cacheDir)
+	err := server.loadFirmwareFile(context.Background(), "cached.efi", "http://unreachable/firmware", cacheDir)
 	assert.NoError(t, err)
 
 	// Verify loaded from cache

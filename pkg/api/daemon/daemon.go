@@ -3209,7 +3209,7 @@ func (d *Daemon) Stop(ctx context.Context) error {
 
 	// Close the PXE backend only after every transport has stopped and
 	// drained, so no PXE request is still in flight against it.
-	d.closePXEBackend("stop")
+	d.closePXEBackend("stop", 0)
 
 	// Trigger shutdown through the service
 	_, err := d.service.Shutdown(ctx, &platformv1.ShutdownRequest{
@@ -3228,12 +3228,30 @@ const forceStopTimeoutSeconds = 5
 // closePXEBackend stops the PXE backend named in the pxe: section, if any,
 // releasing its iPXE listener and VLAN integration (#1694). A failure is
 // logged; the rest of the shutdown goes on.
-func (d *Daemon) closePXEBackend(phase string) {
+func (d *Daemon) closePXEBackend(phase string, timeout time.Duration) {
 	if d.pxeGRPCService == nil {
 		return
 	}
-	if err := d.pxeGRPCService.Close(); err != nil {
-		d.logger.Warn(phase+": PXE backend close failed", "error", err)
+	if timeout <= 0 {
+		if err := d.pxeGRPCService.Close(); err != nil {
+			d.logger.Warn(phase+": PXE backend close failed", "error", err)
+		}
+		return
+	}
+	// A forced stop bounds the close: a backend stuck in Close must not
+	// hold the daemon's shutdown past the deadline (#1694).
+	done := make(chan error, 1)
+	svc := d.pxeGRPCService
+	go func() { done <- svc.Close() }()
+	timer := time.NewTimer(timeout)
+	defer timer.Stop()
+	select {
+	case err := <-done:
+		if err != nil {
+			d.logger.Warn(phase+": PXE backend close failed", "error", err)
+		}
+	case <-timer.C:
+		d.logger.Warn(phase+": PXE backend close did not finish before the deadline", "timeout", timeout)
 	}
 }
 
@@ -3328,7 +3346,7 @@ func (d *Daemon) ForceStop() error {
 
 	// Close the PXE backend only after every transport has stopped; the
 	// backend's Close also waits for any PXE call still in flight.
-	d.closePXEBackend("force stop")
+	d.closePXEBackend("force stop", forceStopTimeoutSeconds*time.Second)
 
 	// Force shutdown through the service
 	_, _ = d.service.Shutdown(context.Background(), &platformv1.ShutdownRequest{
