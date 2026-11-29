@@ -716,6 +716,8 @@ export type {
   ExecContainerResponse,
   AttestVMResponse,
   VerifyVMAttestationResponse,
+  AttestContainerRequest,
+  AttestContainerResponse,
 } from './types/compute.js';
 
 // IAM types
