@@ -63,7 +63,7 @@ const allPorts = [
   'attestation-reports',
   'auth-port',
   'ca-port',
-  'compute',
+  'compute-port',
   'dashboard-port',
   ...ports,
 ];

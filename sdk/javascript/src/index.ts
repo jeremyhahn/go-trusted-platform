@@ -84,6 +84,11 @@ export {
   DeviceService,
   DNSService,
   NTPService,
+  BMCService,
+  CapabilitiesService,
+  CAPABILITY_REASON_NOT_CONFIGURED,
+  CAPABILITY_REASON_UNIMPLEMENTED,
+  CAPABILITY_REASON_BLOCKED_INTEGRATION,
   GatewayService,
   IAMService,
   IDevIDService,
@@ -97,6 +102,7 @@ export {
   type RegistryTagList,
   type RegistryComponentHealth,
   SDNService,
+  SwitchService,
   TenantService,
   TPMService,
   VTPMService,
@@ -148,6 +154,29 @@ export type {
   ListNTPSourcesResponse,
   StepNTPClockResponse,
 } from './services/ntp-service.js';
+export type {
+  BMCPowerAction,
+  BMCPowerActionResponse,
+  BMCPowerStatusResponse,
+  BMCSetBootDeviceRequest,
+  BMCSetBootDeviceResponse,
+  BMCBootDeviceResponse,
+  BMCVirtualMediaStatus,
+  BMCMountISOResponse,
+  BMCStatusResponse,
+  BMCSensorReading,
+  BMCSystemInfo,
+  BMCWebCertificate,
+  BMCProvisionRequest,
+  BMCProvisionResult,
+} from './services/bmc-service.js';
+
+export type {
+  SwitchPortMode,
+  SwitchPortStatus,
+  SwitchPortActionResponse,
+  SetSwitchPortVLANResponse,
+} from './services/switch-service.js';
 
 export type { Capability, CapabilitiesResponse } from './services/capabilities-service.js';
 
@@ -298,10 +327,15 @@ export type {
   ListDeviceReportsResponse,
   RefreshDeviceReportResponse,
   CallerPolicyDescription,
+  PollDeviceVerdictsRequest,
+  PollDeviceVerdictsResponse,
+  DeviceVerdictEvent,
 } from './types/attestation.js';
 
 // Attestation values: the response-shape gate for a device report route
 export { classifyDeviceReport } from './types/attestation.js';
+// Attestation values: the server's cap on a device verdicts poll wait
+export { POLL_DEVICE_VERDICTS_MAX_WAIT_MS } from './types/attestation.js';
 
 // CA types
 export type {
@@ -640,6 +674,7 @@ export type {
   CreateSnapshotRequest,
   RestoreSnapshotRequest,
   DeleteSnapshotRequest,
+  GetSnapshotRequest,
   ListSnapshotsRequest,
   MigrateVMRequest,
   CreateContainerRequest,
@@ -656,6 +691,8 @@ export type {
   StartVMResponse,
   StopVMResponse,
   RebootVMResponse,
+  SuspendVMResponse,
+  ResumeVMResponse,
   DeleteVMResponse,
   GetVMResponse,
   ListVMsResponse,
@@ -667,6 +704,7 @@ export type {
   RestoreSnapshotResponse,
   DeleteSnapshotResponse,
   ListSnapshotsResponse,
+  GetSnapshotResponse,
   MigrateVMResponse,
   CreateContainerResponse,
   StartContainerResponse,
@@ -1048,6 +1086,7 @@ export type {
   ExtendBundlePCRRequest,
   ExtendBundlePCRResponse,
   ReadBundlePCRResponse,
+  GetBundleStateResponse,
 } from './types/vtpm.js';
 
 // VPN types
@@ -1141,4 +1180,5 @@ export type {
   UseEABListOptions,
   UseDeviceTemplateResult,
   UseProvisioningSessionResult,
+  UseProvisioningSessionsOptions,
 } from './react/index.js';
