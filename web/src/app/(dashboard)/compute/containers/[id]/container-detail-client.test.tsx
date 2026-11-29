@@ -113,11 +113,16 @@ describe('ContainerDetailPage', () => {
     expect(post?.body).toMatchObject({ id: 'ct-1', command: ['echo', 'hello'], workingDir: '/srv' });
   });
 
-  it('attests the container over a fresh nonce and shows the quote result', async () => {
+  it('attests the container without promising a nonce-bound quote', async () => {
     const sent = stubControlPlane(routes());
     render(withControlPlane(<ContainerDetailPage />));
 
     const attest = await enabledButton('Attest');
+    expect(
+      screen.getByText(
+        'Request a TPM quote of this container. The server takes it from its own evidence; it is not bound to a nonce from this page.',
+      ),
+    ).toBeDefined();
     await act(async () => {
       fireEvent.click(attest);
     });
@@ -126,9 +131,9 @@ describe('ContainerDetailPage', () => {
     expect(result.textContent).toContain('container attested');
     expect(result.textContent).toContain('feedbeef42');
     const post = sent.find((r) => r.method === 'POST' && r.path === '/api/v1/compute/containers/ct-1/attest');
-    const body = post?.body as { nonce?: string };
-    expect(body.nonce).toMatch(/^[A-Za-z0-9+/]+=*$/);
-    expect(atob(body.nonce ?? '').length).toBe(32);
+    expect(post).toBeDefined();
+    const body = (post?.body ?? {}) as Record<string, unknown>;
+    expect(body).not.toHaveProperty('nonce');
   });
 
   it('disables each control with the reason and reads nothing when the ops are off', async () => {
