@@ -362,6 +362,17 @@ export interface VerifyCertificateRequest {
 }
 
 /**
+ * Sign CSR request (proto SignCSRRequest: csr_pem, valid_days).
+ * The answer has the IssueCertificateResponse shape.
+ */
+export interface SignCSRRequest {
+  /** PKCS#10 certificate signing request in PEM format */
+  csrPem: string;
+  /** Validity period in days (0 or omitted: the CA default) */
+  validDays?: number;
+}
+
+/**
  * List certificates request options
  */
 export interface ListCertificatesOptions {

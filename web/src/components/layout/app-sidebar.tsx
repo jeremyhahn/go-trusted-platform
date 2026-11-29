@@ -81,6 +81,7 @@ const navigation = [
     children: [
       { title: "Certificates", href: "/ca/certificates" },
       { title: "Certificate Requests", href: "/ca/requests" },
+      { title: "CA Info", href: "/ca/info" },
       { title: "CA Bundle", href: "/ca/bundle" },
       { title: "CRL", href: "/ca/crl" },
       { title: "Key Management", href: "/kms" },

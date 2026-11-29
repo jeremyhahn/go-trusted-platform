@@ -16,6 +16,7 @@ import type {
   RevokeCertificateRequest,
   RenewCertificateRequest,
   VerifyCertificateRequest,
+  SignCSRRequest,
   GetCAInfoResponse,
   IssueCertificateResponse,
   GetCertificateResponse,
@@ -175,6 +176,17 @@ export class CAService extends BaseService {
    */
   async verifyCertificate(request: VerifyCertificateRequest): Promise<ApiResponse<VerifyCertificateResponse>> {
     return this.client.post<VerifyCertificateResponse>(this.buildUrl('/certificates/verify'), request);
+  }
+
+  /**
+   * Sign a PEM-encoded CSR with this CA (POST /api/v1/ca/sign-csr).
+   * The server refuses every request when the daemon has no KMS.
+   */
+  async signCSR(request: SignCSRRequest): Promise<ApiResponse<IssueCertificateResponse>> {
+    return this.client.post<IssueCertificateResponse>(this.buildUrl('/sign-csr'), {
+      csrPem: request.csrPem,
+      validDays: request.validDays,
+    });
   }
 
   /**
