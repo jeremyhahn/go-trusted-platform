@@ -69,7 +69,19 @@ export default function AppDetailClient() {
   const updateMutation = useMutation(
     async (name: string) => {
       if (!tenantId) throw new Error('No tenant ID');
-      return iam.updateApp({ tenantId, clientId, name });
+      // The PUT hands the server the whole record: keep the app's redirect
+      // URIs and grant types rather than sending them empty with the name.
+      const raw = app as unknown as (AppWire & { app?: AppWire }) | null | undefined;
+      const current: AppWire = raw?.app ?? raw ?? {};
+      const redirectUris = current.redirect_uris ?? current.redirectUris ?? [];
+      const grantTypes = current.grant_types ?? current.grantTypes ?? [];
+      return iam.updateApp({
+        tenantId,
+        clientId,
+        name,
+        ...(redirectUris.length > 0 ? { redirectUris } : {}),
+        ...(grantTypes.length > 0 ? { grantTypes } : {}),
+      });
     },
     {
       onSuccess: (updated, name) => {
