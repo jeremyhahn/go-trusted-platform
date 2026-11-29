@@ -143,6 +143,69 @@ describe('BMCSystemCard', () => {
     expect(screen.queryByTestId('bmc-power-stale')).toBeNull();
   });
 
+  it('keeps the newer reading when an older overlapping read resolves last', async () => {
+    // Every request is held until the test releases it, with the answer it
+    // would get at the time it was sent.
+    const sent: { method: string; path: string }[] = [];
+    let answers: Record<string, Answer> = baseRoutes();
+    const held: { release: () => void }[] = [];
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = new URL(input instanceof Request ? input.url : String(input));
+        const method = (init?.method ?? 'GET').toUpperCase();
+        sent.push({ method, path: url.pathname });
+        const route = `${method} ${url.pathname}`;
+        const answer = answers[route] ?? refused(404, `no route for ${route}`);
+        await new Promise<void>((resolve) => {
+          held.push({ release: resolve });
+        });
+        return new Response(JSON.stringify(answer.body), {
+          status: answer.status,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      })
+    );
+    function Harness() {
+      const [key, setKey] = useState(0);
+      return (
+        <>
+          <button type="button" onClick={() => setKey((k) => k + 1)}>
+            Bump
+          </button>
+          <BMCSystemCard profileID="42" refreshKey={key} />
+        </>
+      );
+    }
+    render(withControlPlane(<Harness />));
+    // The mount read (power on) is pending.
+    await waitFor(() => expect(held.length).toBe(2));
+
+    answers = { [POWER]: ok({ state: 'off' }), [SYSTEM_INFO]: systemInfo() };
+    await click('Bump');
+    // The post-action read (power off) is pending too.
+    await waitFor(() => expect(held.length).toBe(4));
+
+    // The newer read resolves first.
+    await act(async () => {
+      held[2].release();
+      held[3].release();
+    });
+    await waitFor(() => expect(screen.getByTestId('bmc-power-state').textContent).toContain('Off'));
+    expect(screen.queryByTestId('bmc-power-stale')).toBeNull();
+
+    // The older read resolves last and must not overwrite it.
+    await act(async () => {
+      held[0].release();
+      held[1].release();
+    });
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    });
+    expect(screen.getByTestId('bmc-power-state').textContent).toContain('Off');
+    expect(screen.queryByTestId('bmc-power-stale')).toBeNull();
+  });
+
   it('shows an unknown profile verbatim', async () => {
     stubControlPlane({
       [POWER]: refused(404, 'bmc: profile not found: 42'),
