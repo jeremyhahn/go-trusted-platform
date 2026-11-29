@@ -213,6 +213,41 @@ func TestBootService_Deliver_AfterTheWindowIsRefused(t *testing.T) {
 	assert.Nil(t, f.attestor.gotEvidence, "a stale delivery must not reach the verifier")
 }
 
+// slowBootAttestor runs before on every AttestDevice call, then defers to the
+// wrapped stub: it stands for a verifier whose storage lookups and quote
+// checks take time.
+type slowBootAttestor struct {
+	before  func()
+	wrapped BootAttestor
+}
+
+func (a slowBootAttestor) AttestDevice(ctx context.Context, req *platformv1.AttestDeviceRequest) (*platformv1.AttestDeviceResponse, error) {
+	a.before()
+	return a.wrapped.AttestDevice(ctx, req)
+}
+
+// The window runs from the handshake to the end of quote verification: a
+// delivery inside the window when verification starts but outside it when
+// verification ends is refused, and no credentials are returned.
+func TestBootService_Deliver_VerificationFinishingAfterTheWindowIsRefused(t *testing.T) {
+	f := newBootFixture(t)
+	clock := time.Now()
+	ctx := channelbind.WithBootConn(context.Background(), channelbind.NewBootConn(clock))
+	wrapper := slowBootAttestor{
+		before:  func() { clock = clock.Add(channelbind.DefaultBootDeliverWindow + time.Second) },
+		wrapped: f.attestor,
+	}
+	svc := NewBootService(f.devices, f.profiles, wrapper, f.ca)
+	svc.now = func() time.Time { return clock }
+
+	resp, err := svc.Deliver(ctx, f.input(t))
+	var refused ErrBootRefused
+	require.ErrorAs(t, err, &refused)
+	assert.ErrorIs(t, err, channelbind.ErrBootDeliverStale)
+	assert.Nil(t, resp)
+	assert.NotNil(t, f.attestor.gotEvidence, "the verifier ran before the window closed")
+}
+
 // A request on a connection with no boot record is refused (fail closed).
 func TestBootService_Deliver_UntrackedConnectionIsRefused(t *testing.T) {
 	f := newBootFixture(t)
