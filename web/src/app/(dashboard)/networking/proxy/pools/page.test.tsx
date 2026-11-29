@@ -127,6 +127,15 @@ describe('ProxyPoolsPage', () => {
     expect(within(matrix).getByText('all')).toBeTruthy();
   });
 
+  it('gives each pool row a stable test id', async () => {
+    stubControlPlane(shared());
+    await renderPage();
+
+    const row = within(screen.getByTestId('proxy-pools')).getByTestId('proxy-pool-p1');
+    expect(row.tagName).toBe('TR');
+    expect(within(row).getByText('p1')).toBeTruthy();
+  });
+
   it('creates a pool', async () => {
     const sent = stubControlPlane({
       ...shared(),
