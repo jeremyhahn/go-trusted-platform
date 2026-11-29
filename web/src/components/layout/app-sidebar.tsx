@@ -84,7 +84,7 @@ const navigation = [
       { title: "CA Bundle", href: "/ca/bundle" },
       { title: "CRL", href: "/ca/crl" },
       { title: "Key Management", href: "/kms" },
-      { title: "Key Encryption", href: "/kms/encrypt" },
+      { title: "Crypto Tools", href: "/kms/encrypt" },
     ],
   },
   {
