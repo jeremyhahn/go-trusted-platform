@@ -386,9 +386,10 @@ jobs:
       OBJSTORE_SEAMS: ''      # CUSTOMIZE: no seam here
     outputs:
       docs_only: ${{ steps.diff.outputs.docs_only }}
-      # Tenant 15:45Z 11-28: true on a pull request that changes web/, so
-      # Web Console E2E runs in that PR's own run (#2369 merged on a run
-      # that skipped it).
+      # Tenant 15:45Z 11-28: true on a pull request that changes web/,
+      # pkg/api/rest/, pkg/api/daemon/ or pkg/webservice/, so Web Console
+      # E2E runs in that PR's own run (#2369 merged on a run that skipped
+      # it; Tenant 04:56Z 11-29: #2487 was Go only and skipped it).
       web_changed: ${{ steps.diff.outputs.web_changed }}
       verdict: ${{ steps.guard.outputs.verdict }}
       proof: ${{ steps.guard.outputs.proof }}   # v1.30
@@ -710,7 +711,7 @@ jobs:
                 && ! printf '%s\n' "$files" | grep -qE "$DOCS_TESTED_PATTERN"; then
                 docs_only=true
               fi
-              if printf '%s\n' "$files" | grep -qE '^web/'; then
+              if printf '%s\n' "$files" | grep -qE '^(web/|pkg/api/rest/|pkg/api/daemon/|pkg/webservice/)'; then
                 web_changed=true
               fi
               printf '%s\n' "$files"

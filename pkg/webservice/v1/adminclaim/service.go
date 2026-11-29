@@ -530,7 +530,6 @@ type replacedFactor struct {
 func (s *Service) recordClaim(ctx context.Context, history claimHistory, credentialID string) {
 	if history.known && len(history.revoked) == 0 {
 		s.logger.Info("adminclaim: system admin claimed",
-			"credential_id", credentialID,
 			"tenant_id", s.tenantID)
 		return
 	}
