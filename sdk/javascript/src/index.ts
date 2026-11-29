@@ -347,10 +347,15 @@ export type {
   ListDeviceReportsResponse,
   RefreshDeviceReportResponse,
   CallerPolicyDescription,
+  PollDeviceVerdictsRequest,
+  PollDeviceVerdictsResponse,
+  DeviceVerdictEvent,
 } from './types/attestation.js';
 
 // Attestation values: the response-shape gate for a device report route
 export { classifyDeviceReport } from './types/attestation.js';
+// Attestation values: the server's cap on a device verdicts poll wait
+export { POLL_DEVICE_VERDICTS_MAX_WAIT_MS } from './types/attestation.js';
 
 // CA types
 export type {
@@ -689,6 +694,7 @@ export type {
   CreateSnapshotRequest,
   RestoreSnapshotRequest,
   DeleteSnapshotRequest,
+  GetSnapshotRequest,
   ListSnapshotsRequest,
   MigrateVMRequest,
   CreateContainerRequest,
@@ -705,6 +711,8 @@ export type {
   StartVMResponse,
   StopVMResponse,
   RebootVMResponse,
+  SuspendVMResponse,
+  ResumeVMResponse,
   DeleteVMResponse,
   GetVMResponse,
   ListVMsResponse,
@@ -716,6 +724,7 @@ export type {
   RestoreSnapshotResponse,
   DeleteSnapshotResponse,
   ListSnapshotsResponse,
+  GetSnapshotResponse,
   MigrateVMResponse,
   CreateContainerResponse,
   StartContainerResponse,

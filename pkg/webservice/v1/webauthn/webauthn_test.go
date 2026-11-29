@@ -31,9 +31,9 @@ import (
 	sdktransport "github.com/jeremyhahn/go-quicbaas/sdk/go/transport"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/logging"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/platform/service"
+	"github.com/jeremyhahn/go-trusted-platform/pkg/storage/quicbaas"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/store/datastore"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/store/datastore/entities"
-	"github.com/jeremyhahn/go-trusted-platform/pkg/store/datastore/kvstore"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/tenant"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/util"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/webservice/v1/login"
@@ -1281,12 +1281,11 @@ func TestReadCredentialBody_Boundaries(t *testing.T) {
 	assert.ErrorIs(t, err, ErrInvalidRequestBody)
 }
 
-// TestIsNotFoundError_AllShapes pins the classifier across the three
-// not-found error families the platform stores speak.
+// TestIsNotFoundError_AllShapes pins the classifier across the not-found
+// error families the platform stores speak.
 func TestIsNotFoundError_AllShapes(t *testing.T) {
 	assert.True(t, isNotFoundError(datastore.ErrRecordNotFound))
-	assert.True(t, isNotFoundError(kvstore.ErrNotFound{EntityType: "user", ID: 1}))
-	assert.True(t, isNotFoundError(kvstore.ErrNotFoundByIndex{EntityType: "user", IndexField: "Email", Value: "x"}))
+	assert.True(t, isNotFoundError(quicbaas.ErrNotFound{EntityType: "user", ID: 1}))
 	assert.False(t, isNotFoundError(errors.New("kv backend unavailable")))
 	assert.False(t, isNotFoundError(nil))
 }
