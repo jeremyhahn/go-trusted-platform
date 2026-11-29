@@ -27,7 +27,7 @@ import type {
  * CA Info Page (#2041, CAService slice 4)
  *
  * Shows GET /api/v1/ca/info, verifies a pasted certificate against this CA
- * (POST /api/v1/ca/certificates/verify) and signs a pasted CSR
+ * (POST /api/v1/ca/certificates/verify, asking for the revocation check) and signs a pasted CSR
  * (POST /api/v1/ca/sign-csr). Each control sits behind the server's
  * capability for its op; the info read is not fetched when its op is off.
  * Certificate PEM fields are protobuf bytes, so the page sends them base64
@@ -128,7 +128,7 @@ export default function CAInfoPage() {
     setVerdict(undefined);
     setVerifyError(undefined);
     try {
-      const res = (await ca.verifyCertificate({ certificatePem: pemToWire(certPem) })) as SdkAnswer<VerifyCertificateResponse>;
+      const res = (await ca.verifyCertificate({ certificatePem: pemToWire(certPem), verifyRevocation: true })) as SdkAnswer<VerifyCertificateResponse>;
       const msg = answerError(res);
       if (msg) setVerifyError(msg);
       else setVerdict(res.data);

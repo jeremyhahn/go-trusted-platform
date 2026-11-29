@@ -298,6 +298,13 @@ type CertificateVerifyRequest struct {
 	TrustedRoots     [][]byte `json:"trusted_roots,omitempty"`
 	VerifyExpiration bool     `json:"verify_expiration,omitempty"`
 	VerifyRevocation bool     `json:"verify_revocation,omitempty"`
+
+	// The SDK and the proto webservice send protobuf JSON names with base64 bytes; both spellings are accepted.
+	CertificatePEMProto   []byte   `json:"certificatePem,omitempty"`
+	CertificateDERProto   []byte   `json:"certificateDer,omitempty"`
+	TrustedRootsProto     [][]byte `json:"trustedRoots,omitempty"`
+	VerifyExpirationProto bool     `json:"verifyExpiration,omitempty"`
+	VerifyRevocationProto bool     `json:"verifyRevocation,omitempty"`
 }
 
 // CACertificateResponse represents a certificate in API responses.
@@ -946,6 +953,17 @@ func (h *CAHandlers) handleVerifyCertificate(w http.ResponseWriter, r *http.Requ
 		h.writeError(w, http.StatusBadRequest, ErrInvalidRequestBody{Reason: err.Error()})
 		return
 	}
+	if req.CertificatePEM == "" && len(req.CertificatePEMProto) > 0 {
+		req.CertificatePEM = string(req.CertificatePEMProto)
+	}
+	if len(req.CertificateDER) == 0 {
+		req.CertificateDER = req.CertificateDERProto
+	}
+	if len(req.TrustedRoots) == 0 {
+		req.TrustedRoots = req.TrustedRootsProto
+	}
+	req.VerifyExpiration = req.VerifyExpiration || req.VerifyExpirationProto
+	req.VerifyRevocation = req.VerifyRevocation || req.VerifyRevocationProto
 
 	if req.CertificatePEM == "" && len(req.CertificateDER) == 0 {
 		h.writeError(w, http.StatusBadRequest, ErrInvalidCertificateRequest{Reason: "certificate (PEM or DER) is required"})
