@@ -5,8 +5,11 @@
  *
  * - HasIAK / GetIAKInfo: whether the Initial Attestation Key exists, and its key info
  * - GenerateIAK / DeleteIAK (delete behind a confirm dialog)
- * - CreateIAKCSR: the IAK CSR, shown as PEM
+ * - CreateIAKCSR: the IAK CSR, a TCG-CSR-IDEVID structure shown as base64 and downloadable as binary
  * - InstallIAKCertificate / DeleteIAKCertificate (delete behind a confirm dialog)
+ *
+ * The certificate PEM is protobuf bytes on the wire, so the page sends the
+ * pasted PEM text base64-encoded.
  *
  * Every control is gated on the server's capabilities listing, and the reads
  * are not fetched when the server does not offer them. A refusal (for example
@@ -14,7 +17,7 @@
  */
 import * as React from "react";
 import Link from "next/link";
-import { ArrowLeft, Copy, Loader2 } from "lucide-react";
+import { ArrowLeft, Copy, Download, Loader2 } from "lucide-react";
 import {
   Card,
   CardContent,
@@ -49,6 +52,16 @@ function failureMessage(err: unknown): string {
 function handleHex(handle: number | undefined): string {
   if (handle === undefined || handle === null) return "";
   return `0x${handle.toString(16).padStart(8, "0")}`;
+}
+
+/**
+ * pemToWire encodes the PEM text for a protobuf bytes field: the UTF-8 bytes
+ * of the whole PEM, base64 (protojson), which the daemon pem-decodes.
+ */
+function pemToWire(pem: string): string {
+  let binary = "";
+  for (const b of new TextEncoder().encode(pem)) binary += String.fromCharCode(b);
+  return btoa(binary);
 }
 
 export default function IAKPage() {
@@ -104,7 +117,7 @@ export default function IAKPage() {
     });
 
   const onInstall = () =>
-    run("InstallIAKCertificate", () => install.mutateAsync(certificatePem.trim()), "IAK certificate installed");
+    run("InstallIAKCertificate", () => install.mutateAsync(pemToWire(certificatePem.trim())), "IAK certificate installed");
 
   const onDeleteCert = () => {
     if (!window.confirm("Delete the IAK certificate?")) return;
@@ -117,6 +130,28 @@ export default function IAKPage() {
       toast({ title: "CSR copied", variant: "success" });
     } catch (err) {
       setActionError(`Copy failed: ${failureMessage(err)}`);
+    }
+  };
+
+  // onDownloadCSR saves the decoded TCG-CSR-IDEVID bytes as iak-csr.tcg.
+  const onDownloadCSR = () => {
+    try {
+      const binary = atob(csrPem);
+      const bytes = new Uint8Array(binary.length);
+      for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
+      const url = URL.createObjectURL(new Blob([bytes], { type: "application/octet-stream" }));
+      try {
+        const a = document.createElement("a");
+        a.href = url;
+        a.download = "iak-csr.tcg";
+        document.body.appendChild(a);
+        a.click();
+        a.remove();
+      } finally {
+        URL.revokeObjectURL(url);
+      }
+    } catch (err) {
+      setActionError(`Download failed: ${failureMessage(err)}`);
     }
   };
 
@@ -228,11 +263,17 @@ export default function IAKPage() {
           {csrPem && (
             <div className="space-y-2">
               <div className="flex items-center justify-between">
-                <Label htmlFor="iak-csr">IAK CSR (PEM)</Label>
-                <Button variant="ghost" size="sm" onClick={() => void onCopyCSR()}>
-                  <Copy className="mr-1 h-4 w-4" />
-                  Copy
-                </Button>
+                <Label htmlFor="iak-csr">IAK CSR (TCG-CSR-IDEVID, base64)</Label>
+                <div className="flex gap-1">
+                  <Button variant="ghost" size="sm" onClick={() => void onCopyCSR()}>
+                    <Copy className="mr-1 h-4 w-4" />
+                    Copy
+                  </Button>
+                  <Button variant="ghost" size="sm" onClick={onDownloadCSR}>
+                    <Download className="mr-1 h-4 w-4" />
+                    Download
+                  </Button>
+                </div>
               </div>
               <Textarea id="iak-csr" readOnly rows={8} className="font-mono text-xs" value={csrPem} />
             </div>

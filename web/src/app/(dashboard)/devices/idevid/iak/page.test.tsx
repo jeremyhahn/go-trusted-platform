@@ -164,7 +164,7 @@ describe('IAKPage', () => {
       ...present,
       [CSR_PATH]: ok({ status: 'IDEVID_STATUS_SUCCESS', csrPem: CSR_B64 }),
     });
-    const createObjectURL = vi.fn((_blob: Blob) => 'blob:iak');
+    const createObjectURL = vi.fn<(blob: Blob) => string>(() => 'blob:iak');
     const revokeObjectURL = vi.fn();
     const saved = { createObjectURL: URL.createObjectURL, revokeObjectURL: URL.revokeObjectURL };
     Object.assign(URL, { createObjectURL, revokeObjectURL });
