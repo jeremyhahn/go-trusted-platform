@@ -539,6 +539,38 @@ func TestTenantDEKStatusIncludesProgress(t *testing.T) {
 	assert.Equal(t, true, progress["in_progress"])
 }
 
+// prefixBarrierTenantServer answers barrier status for a prefix-isolated
+// tenant: no real barrier, so it is neither sealed nor initialized.
+type prefixBarrierTenantServer struct {
+	*recordingTenantServer
+}
+
+func (s *prefixBarrierTenantServer) GetTenantBarrierStatus(_ context.Context, req *platformv1.GetTenantBarrierStatusRequest) (*platformv1.GetTenantBarrierStatusResponse, error) {
+	return &platformv1.GetTenantBarrierStatusResponse{BarrierStatus: &platformv1.TenantBarrierStatus{
+		TenantId:  req.GetTenantId(),
+		Isolation: "prefix",
+	}}, nil
+}
+
+func TestTenantBarrierStatusReportsIsolation(t *testing.T) {
+	result, err := newTenantToolRegistry(&prefixBarrierTenantServer{newRecordingTenantServer()}).ExecuteTool(boundContext("t1"),
+		"platform_tenant_barrier_status", map[string]interface{}{"tenant_id": "t1"})
+	require.NoError(t, err)
+
+	out := result.(map[string]interface{})
+	assert.Equal(t, "prefix", out["isolation"])
+	assert.Equal(t, false, out["sealed"])
+	assert.Equal(t, false, out["initialized"])
+
+	result, err = newTenantToolRegistry(newRecordingTenantServer()).ExecuteTool(boundContext("t1"),
+		"platform_tenant_barrier_status", map[string]interface{}{"tenant_id": "t1"})
+	require.NoError(t, err)
+	out = result.(map[string]interface{})
+	isolation, ok := out["isolation"]
+	require.True(t, ok, "barrier status result must carry an isolation key")
+	assert.Equal(t, "", isolation)
+}
+
 func TestFormatTenant(t *testing.T) {
 	assert.Nil(t, formatTenant(nil))
 
