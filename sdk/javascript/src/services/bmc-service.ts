@@ -190,6 +190,16 @@ export interface BMCProvisionResult {
 const NO_RETRY = { retry: { enabled: false } } as const;
 
 /**
+ * Request timeout of the certificate operations (enroll, factory restore).
+ * The Redfish backend resets the BMC and waits up to 5 minutes for it to be
+ * ready again, so the client's 30-second default would abort the request
+ * after the certificate already changed.
+ */
+export const BMC_CERT_OPERATION_TIMEOUT_MS = 6 * 60 * 1000;
+
+const CERT_OP = { ...NO_RETRY, timeout: BMC_CERT_OPERATION_TIMEOUT_MS } as const;
+
+/**
  * BMC Service class
  *
  * @example
@@ -332,7 +342,7 @@ export class BMCService extends BaseService {
     profileID: string | number,
     options: BMCEnrollRequest = {},
   ): Promise<ApiResponse<BMCEnrollResponse>> {
-    return this.client.post<BMCEnrollResponse>(this.profilePath(profileID, '/enroll'), options, NO_RETRY);
+    return this.client.post<BMCEnrollResponse>(this.profilePath(profileID, '/enroll'), options, CERT_OP);
   }
 
   /**
@@ -343,7 +353,7 @@ export class BMCService extends BaseService {
     return this.client.post<BMCRestoreFactoryCertResponse>(
       this.profilePath(profileID, '/cert/restore'),
       undefined,
-      NO_RETRY,
+      CERT_OP,
     );
   }
 
