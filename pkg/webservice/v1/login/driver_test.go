@@ -942,6 +942,83 @@ func TestDriverNeverResumesOnABackboneRefusal(t *testing.T) {
 	}
 }
 
+// credentialCheckingClient models the pinned WebAuthn factor verifier: it
+// compares the factor's credential with the asserted one only when the
+// request carries MethodMetadata["credential_id"], and otherwise answers
+// success for whatever credential it verified.
+type credentialCheckingClient struct {
+	*fakeClient
+	verified string
+}
+
+func (c *credentialCheckingClient) FinishLogin(ctx context.Context, req quicbaas.FinishLoginRequest) (*quicbaas.FinishLoginResponse, error) {
+	if id, ok := req.MethodMetadata["credential_id"]; ok && id != c.verified {
+		c.finishCalls++
+		c.finishReq = req
+		return nil, errors.New("credential id does not match the verified factor")
+	}
+	return c.fakeClient.FinishLogin(ctx, req)
+}
+
+// TestDriverBindsTheInviteContinuationToTheVerifiedCredential: the
+// continuation resumes only for the credential the factor verifier
+// checked. An assertion naming one credential while the backbone verified
+// another must not resume anything (Codex P1 on #2491).
+func TestDriverBindsTheInviteContinuationToTheVerifiedCredential(t *testing.T) {
+	const asserted = "Q1JFRC1JRA"
+	cases := []struct {
+		name       string
+		verified   string
+		wantCode   int
+		wantResume int
+	}{
+		{name: "mismatched credential", verified: "T1RIRVItQ1JFRA", wantCode: http.StatusUnauthorized, wantResume: 0},
+		{name: "matching credential", verified: asserted, wantCode: http.StatusOK, wantResume: 1},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			issuer := newTestIssuer()
+			workspaces := &fakeResumingWorkspaces{fakeWorkspaces: fakeWorkspaces{workspace: "workspace-a"}}
+			client := &credentialCheckingClient{
+				fakeClient: &fakeClient{finish: finishResponse(t, "bearer-xyz", "refresh-xyz")},
+				verified:   tc.verified,
+			}
+			fido2, err := NewFIDO2Binder("tenant-a", workspaces)
+			if err != nil {
+				t.Fatalf("NewFIDO2Binder: %v", err)
+			}
+			logger, writer := testDeps()
+			driver, err := NewDriver(DriverParams{
+				Client: client, Binders: []Binder{fido2}, SessionIssuer: issuer,
+				Logger: logger, ResponseWriter: writer,
+			})
+			if err != nil {
+				t.Fatalf("NewDriver: %v", err)
+			}
+			request := httptest.NewRequest(http.MethodPost, "/login/finish", strings.NewReader(assertionBody(asserted)))
+			request.Header.Set(SessionIDHeader, "sess-1")
+			recorder := httptest.NewRecorder()
+			driver.Finish(recorder, request, quicbaas.FactorTypeFIDO2)
+
+			if recorder.Code != tc.wantCode {
+				t.Fatalf("expected %d, got %d: %s", tc.wantCode, recorder.Code, recorder.Body.String())
+			}
+			if got := client.finishReq.MethodMetadata["credential_id"]; got != asserted {
+				t.Fatalf("the verifier must be handed the asserted credential id, got %q", got)
+			}
+			if workspaces.resumeCalls != tc.wantResume {
+				t.Fatalf("expected %d resumes, got %d", tc.wantResume, workspaces.resumeCalls)
+			}
+			if tc.wantResume == 1 && workspaces.resumeCred != asserted {
+				t.Fatalf("expected the verified credential resumed, got %q", workspaces.resumeCred)
+			}
+			if tc.wantResume == 0 && issuer.calls != 0 {
+				t.Fatalf("no session may be minted for a mismatched credential, got %+v", issuer.identity)
+			}
+		})
+	}
+}
+
 func TestNoWorkspaceErrorNamesThePrincipalAndUnwrapsItsCause(t *testing.T) {
 	cause := errors.New("user not in tenant")
 	err := &NoWorkspaceError{Subject: "ann@example.com", Cause: cause}
