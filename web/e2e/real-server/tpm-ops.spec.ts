@@ -93,6 +93,7 @@ test.describe('TPM event log', () => {
     const answered = apiResponse(adminPage, 'GET', /^\/api\/v1\/tpm\/eventlog$/);
     await adminPage.goto('/tpm/eventlog');
     const resp = await answered;
+    await expect(adminPage.getByRole('heading', { name: 'TPM Event Log' })).toBeVisible();
 
     if (resp.ok()) {
       const log = unwrapPayload<{ eventCount?: number; entries?: unknown[] }>(await resp.json());
@@ -126,10 +127,44 @@ test.describe('TPM PCR extend', () => {
     const resp = await answered;
 
     expect(resp.ok(), `extend answered ${resp.status()}`).toBeTruthy();
-    expect(resp.request().postDataJSON()).toMatchObject({ index: PCR_INDEX });
+    expect(resp.request().postDataJSON()).toMatchObject({
+      index: PCR_INDEX,
+      hashAlg: 'sha256',
+      data: btoa('real-server e2e measurement'),
+    });
     const after = await pcrValue(sdk, PCR_INDEX);
     expect(after).toBeDefined();
     expect(after).not.toBe(before);
+  });
+
+  test('a cancelled extend sends nothing and leaves the PCR unchanged', async ({ adminPage, sdk }) => {
+    const sent = tpmRequests(adminPage);
+    await adminPage.goto('/tpm/pcrs');
+    await adminPage.getByLabel('PCR index').fill(String(PCR_INDEX));
+    await adminPage.getByLabel('Data', { exact: true }).fill('real-server e2e cancelled');
+
+    const extend = adminPage.getByRole('button', { name: 'Extend PCR', exact: true });
+    if (!(await assertGate(sdk, extend, 'POST /api/v1/tpm/pcrs/extend'))) {
+      await assertWithheld(adminPage, extend, sent, 'POST /api/v1/tpm/pcrs/extend');
+      return;
+    }
+
+    const before = await pcrValue(sdk, PCR_INDEX);
+    await extend.click();
+    const dialog = adminPage.getByRole('dialog');
+    await expect(dialog.getByText(`Extend PCR ${PCR_INDEX}?`)).toBeVisible();
+    await dialog.getByRole('button', { name: 'Cancel' }).click();
+    await expect(dialog).toBeHidden();
+    await adminPage.waitForLoadState('networkidle');
+
+    expect(sent).not.toContain('POST /api/v1/tpm/pcrs/extend');
+    expect(await pcrValue(sdk, PCR_INDEX)).toBe(before);
+  });
+
+  test('links the credential page from the TPM nav', async ({ adminPage }) => {
+    await adminPage.goto('/tpm/pcrs');
+    const link = adminPage.getByRole('link', { name: 'Credential / Random' });
+    await expect(link).toHaveAttribute('href', '/tpm/credential');
   });
 });
 
@@ -165,6 +200,8 @@ test.describe('TPM credential and random', () => {
     await expect(wrapped).toBeVisible();
     const madeSecret = (await wrapped.textContent()) ?? '';
     expect(madeSecret).not.toBe('');
+    await expect(adminPage.getByLabel('Credential blob (base64)')).toHaveValue(/.+/);
+    await expect(adminPage.getByLabel('Encrypted secret (base64)')).toHaveValue(/.+/);
 
     const activate = adminPage.getByRole('button', { name: 'Activate Credential', exact: true });
     if (!(await assertGate(sdk, activate, 'POST /api/v1/tpm/activate-credential'))) {
