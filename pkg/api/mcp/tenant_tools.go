@@ -523,7 +523,7 @@ func (r *ToolRegistry) registerTenantTools() {
 	// platform_tenant_barrier_status - Report per-tenant barrier status
 	r.addTool(mcpwire.ToolDefinition{
 		Name:        "platform_tenant_barrier_status",
-		Description: "Return the current sealed/initialized state and active strategy metadata of a per-tenant barrier.",
+		Description: "Return the current sealed/initialized state, isolation (\"prefix\" means no real barrier) and active strategy metadata of a per-tenant barrier.",
 		InputSchema: map[string]interface{}{
 			"type": "object",
 			"properties": map[string]interface{}{
@@ -1013,6 +1013,7 @@ func (r *ToolRegistry) executeTenantBarrierStatus(ctx context.Context, args map[
 		"initialized":     barrier.GetInitialized(),
 		"strategy":        barrier.GetStrategy(),
 		"hardware_backed": barrier.GetHardwareBacked(),
+		"isolation":       barrier.GetIsolation(),
 	}, nil
 }
 
