@@ -17,6 +17,12 @@ import { useBMCStatus, type BMCSystemInfo } from '@/hooks/use-bmc-status';
 
 export interface BMCSystemCardProps {
   profileID: string;
+  /**
+   * Changes when the page knows the power state moved (a power action
+   * succeeded); a change after mount re-reads power and marks the old
+   * reading stale until the new one arrives.
+   */
+  refreshKey?: number;
 }
 
 /** The label for a PowerStatus state: 'on', 'off', anything else is unknown. */
@@ -36,14 +42,18 @@ function orDash(value: string | undefined): string {
   return value ? value : '-';
 }
 
-export function BMCSystemCard({ profileID }: BMCSystemCardProps) {
+export function BMCSystemCard({ profileID, refreshKey }: BMCSystemCardProps) {
   const ops = useBMCStatus(profileID);
   const [power, setPower] = useState<string | null>(null);
   const [info, setInfo] = useState<BMCSystemInfo | null>(null);
   const [powerError, setPowerError] = useState<string | null>(null);
   const [infoError, setInfoError] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
+  // The refreshKey the shown reading answers; a newer refreshKey marks it stale.
+  const [readKey, setReadKey] = useState(refreshKey);
+  const stale = readKey !== refreshKey;
 
+  // reload depends on refreshKey, so the read effect below re-runs on a change.
   const reload = useCallback(async () => {
     setLoading(true);
     try {
@@ -63,9 +73,10 @@ export function BMCSystemCard({ profileID }: BMCSystemCardProps) {
         setInfoError(infoRes.error?.message ?? 'request failed');
       }
     } finally {
+      setReadKey(refreshKey);
       setLoading(false);
     }
-  }, [ops]);
+  }, [ops, refreshKey]);
 
   useEffect(() => {
     void reload();
@@ -102,6 +113,11 @@ export function BMCSystemCard({ profileID }: BMCSystemCardProps) {
               <Badge variant={powerVariant(power)}>{powerStateLabel(power)}</Badge>
             ) : null}
           </span>
+          {stale && (
+            <span data-testid="bmc-power-stale" className="text-xs text-muted-foreground">
+              Updating…
+            </span>
+          )}
         </div>
         {infoError !== null ? (
           <p role="alert" className="text-sm text-destructive">
