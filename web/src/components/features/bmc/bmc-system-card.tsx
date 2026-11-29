@@ -9,7 +9,7 @@
  * verbatim in place of the value it stopped.
  */
 
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
@@ -54,10 +54,17 @@ export function BMCSystemCard({ profileID, refreshKey }: BMCSystemCardProps) {
   const stale = readKey !== refreshKey;
 
   // reload depends on refreshKey, so the read effect below re-runs on a change.
+  // Each read takes a generation; only the latest read commits its results, so
+  // an older read that resolves late cannot overwrite a newer reading.
+  const generation = useRef(0);
   const reload = useCallback(async () => {
+    const gen = ++generation.current;
     setLoading(true);
     try {
       const [powerRes, infoRes] = await Promise.all([ops.getPower(), ops.getSystemInfo()]);
+      if (gen !== generation.current) {
+        return;
+      }
       if (powerRes.success && powerRes.data) {
         setPower(powerRes.data.state);
         setPowerError(null);
@@ -73,8 +80,10 @@ export function BMCSystemCard({ profileID, refreshKey }: BMCSystemCardProps) {
         setInfoError(infoRes.error?.message ?? 'request failed');
       }
     } finally {
-      setReadKey(refreshKey);
-      setLoading(false);
+      if (gen === generation.current) {
+        setReadKey(refreshKey);
+        setLoading(false);
+      }
     }
   }, [ops, refreshKey]);
 
