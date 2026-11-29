@@ -224,14 +224,8 @@ describe('BMCService', () => {
     ]);
   });
 
-  it('replaceWebCertificate puts the certificate and key to /v1/bmc/{id}/cert with retries off', async () => {
-    vi.mocked(mockClient.put).mockResolvedValue({ success: true, data: { status: 'ok' } });
-
-    const result = await service.replaceWebCertificate(7, { cert_pem: 'C', key_pem: 'K' });
-
-    expect(result.data?.status).toBe('ok');
-    expect(mockClient.put).toHaveBeenCalledTimes(1);
-    expect(mockClient.put).toHaveBeenCalledWith('/v1/bmc/7/cert', { cert_pem: 'C', key_pem: 'K' }, noRetry);
+  it('has no replaceWebCertificate method (the replace workflow does not update the BMC trust records)', () => {
+    expect('replaceWebCertificate' in service).toBe(false);
   });
 
   it('enrollBMC posts the options, or an empty object, to /v1/bmc/{id}/enroll with retries off', async () => {

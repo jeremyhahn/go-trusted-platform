@@ -118,10 +118,9 @@ test.describe('BMC page', () => {
   test('the certificate writes are gated as the server answers their ops', async ({ adminPage }) => {
     const enabled = await openBMCPage(adminPage);
 
-    // Gates only: Replace, Enroll and Restore change the BMC's certificate,
-    // so none is ever clicked here.
+    // Gates only: Enroll and Restore change the BMC's certificate,
+    // so neither is ever clicked here.
     for (const [name, op] of [
-      ['Replace certificate', 'PUT /api/v1/bmc/{profileID:[0-9]+}/cert'],
       ['Enroll BMC', 'POST /api/v1/bmc/{profileID:[0-9]+}/enroll'],
       ['Restore factory certificate', 'POST /api/v1/bmc/{profileID:[0-9]+}/cert/restore'],
     ] as const) {
@@ -133,5 +132,6 @@ test.describe('BMC page', () => {
         await expect(button).toBeDisabled();
       }
     }
+    await expect(adminPage.getByRole('button', { name: 'Replace certificate', exact: true })).toHaveCount(0);
   });
 });
