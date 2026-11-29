@@ -66,6 +66,11 @@ const GET_SNAPSHOT_OP = 'GET /api/v1/compute/vms/{id}/snapshots/{snapshotId}';
 /** The reads the VM list, VM detail and snapshot detail pages gate. */
 const GATED_READS = [LIST_VMS_OP, GET_VM_OP, LIST_SNAPSHOTS_OP, GET_SNAPSHOT_OP];
 
+/** Whether the server lists op as off; an op the listing omits (a node without compute registers only a catch-all) is off. */
+function isOff(cap: Capability | undefined): boolean {
+  return !cap || !cap.enabled;
+}
+
 /** The server's capability list, keyed by op. */
 async function capabilityMap(sdk: PlatformClient): Promise<Capabilities> {
   const res = await sdk.capabilities.list();
@@ -103,22 +108,25 @@ async function notConfigured(res: Response): Promise<boolean> {
 }
 
 test.describe('Compute pages', () => {
-  test('GET /api/v1/capabilities lists every read the compute pages gate', async ({ sdk }) => {
+  test('GET /api/v1/capabilities gives every listed compute read an enabled flag', async ({ sdk }) => {
     const listed = await capabilityMap(sdk);
     for (const op of GATED_READS) {
-      expect(listed.get(op), `${op} is not in GET /api/v1/capabilities`).toBeDefined();
+      // An op the listing omits (a node without compute) is off; the pages withhold its read.
+      const cap = listed.get(op);
+      if (!cap) continue;
+      expect(typeof cap.enabled, `${op} in GET /api/v1/capabilities has no boolean enabled`).toBe('boolean');
     }
   });
 
   test('the VM list shows what GET /api/v1/compute/vms answered', async ({ adminPage, sdk }) => {
     const listed = await capabilityMap(sdk);
     const listCap = listed.get(LIST_VMS_OP);
-    if (listCap && !listCap.enabled) {
+    if (isOff(listCap)) {
       // ListVMs off: the reason, and no read.
       const sent = countGets(adminPage, '/api/v1/compute/vms');
       await adminPage.goto('/compute/vms');
       await expect(adminPage.getByTestId('vm-list-off')).toBeVisible();
-      if (listCap.reason) await expect(adminPage.getByTestId('vm-list-off')).toContainText(listCap.reason);
+      if (listCap?.reason) await expect(adminPage.getByTestId('vm-list-off')).toContainText(listCap.reason);
       expect(sent()).toBe(0);
       return;
     }
@@ -173,12 +181,12 @@ test.describe('Compute pages', () => {
     const listed = await capabilityMap(sdk);
     const snapPath = '/api/v1/compute/vms/vm-absent/snapshots/snap-absent';
     const getCap = listed.get(GET_SNAPSHOT_OP);
-    if (getCap && !getCap.enabled) {
+    if (isOff(getCap)) {
       // GetSnapshot off: the reason, a disabled Refresh, and no read.
       const sent = countGets(adminPage, snapPath);
       await adminPage.goto('/compute/snapshots/snap-absent?vm=vm-absent');
       await expect(adminPage.getByTestId('snapshot-detail-off')).toBeVisible();
-      if (getCap.reason) await expect(adminPage.getByTestId('snapshot-detail-off')).toContainText(getCap.reason);
+      if (getCap?.reason) await expect(adminPage.getByTestId('snapshot-detail-off')).toContainText(getCap.reason);
       await expectGated(adminPage.getByRole('button', { name: 'Refresh' }), GET_SNAPSHOT_OP, listed);
       expect(sent()).toBe(0);
       return;
@@ -218,17 +226,17 @@ test.describe('Compute pages', () => {
     const snapshotsCap = listed.get(LIST_SNAPSHOTS_OP);
     const snapshotsSent = countGets(adminPage, `${vmPath}/snapshots`);
 
-    if (getCap && !getCap.enabled) {
+    if (isOff(getCap)) {
       // GetVM off: the reason, and neither the VM nor its snapshots are read.
       const vmSent = countGets(adminPage, vmPath);
       await adminPage.goto(`/compute/vms/${encodeURIComponent(id)}`);
       await expect(adminPage.getByTestId('vm-detail-off')).toBeVisible();
-      if (getCap.reason) await expect(adminPage.getByTestId('vm-detail-off')).toContainText(getCap.reason);
+      if (getCap?.reason) await expect(adminPage.getByTestId('vm-detail-off')).toContainText(getCap.reason);
       expect(vmSent()).toBe(0);
       expect(snapshotsSent()).toBe(0);
       return;
     }
-    const snapshotsOff = !!snapshotsCap && !snapshotsCap.enabled;
+    const snapshotsOff = isOff(snapshotsCap);
 
     const vmRes = apiResponse(adminPage, vmPath);
     await adminPage.goto(`/compute/vms/${encodeURIComponent(id)}`);
