@@ -7,6 +7,10 @@ import { expect, test } from './fixtures';
  *
  * Each page reads the capabilities from the daemon itself, and every control
  * carries its op's answer in data-capability-op / data-capability-enabled.
+ * Add member, Remove and Check permission are held off for the embedded SDK
+ * gap (no Group AddMember/RemoveMember, IAM decision point not configured;
+ * docs/SPEC.md, #949): they keep their op, are disabled and carry
+ * data-integration-gap="true" whatever the server answers.
  * The spec only reads: it never submits a form, clicks a write control or
  * makes a write call, so it creates and deletes nothing.
  */
@@ -43,7 +47,7 @@ function entry(caps: CapabilityEntry[], op: string): CapabilityEntry {
 }
 
 test.describe('IAM group members, permission check and tenants against the real platformd', () => {
-  test('group detail member controls follow the server answer for add and remove', async ({
+  test('group detail member controls are held off for the embedded SDK gap', async ({
     adminPage,
     sdk,
     tenant,
@@ -63,21 +67,22 @@ test.describe('IAM group members, permission check and tenants against the real 
 
     await adminPage.goto(`/iam/groups/${encodeURIComponent(group.id)}`);
     const add = adminPage.getByRole('button', { name: 'Add member', exact: true });
+    // Held off for the embedded SDK gap, whatever the server enables.
     await expect(add).toHaveAttribute('data-capability-op', MEMBER_ADD_OP);
-    await expect(add).toHaveAttribute(
-      'data-capability-enabled',
-      String(entry(caps, MEMBER_ADD_OP).enabled),
-    );
+    await expect(add).toHaveAttribute('data-capability-enabled', 'false');
+    await expect(add).toHaveAttribute('data-integration-gap', 'true');
+    await expect(add).toBeDisabled();
 
-    const removeEnabled = String(entry(caps, MEMBER_REMOVE_OP).enabled);
     const removes = adminPage.getByRole('button', { name: 'Remove', exact: true });
     for (const remove of await removes.all()) {
       await expect(remove).toHaveAttribute('data-capability-op', MEMBER_REMOVE_OP);
-      await expect(remove).toHaveAttribute('data-capability-enabled', removeEnabled);
+      await expect(remove).toHaveAttribute('data-capability-enabled', 'false');
+      await expect(remove).toHaveAttribute('data-integration-gap', 'true');
+      await expect(remove).toBeDisabled();
     }
   });
 
-  test('permissions page Check permission follows the server answer for its op', async ({
+  test('permissions page Check permission is held unavailable for the embedded SDK gap', async ({
     adminPage,
     sdk,
   }) => {
@@ -92,10 +97,9 @@ test.describe('IAM group members, permission check and tenants against the real 
     await expect(card).toBeVisible();
     const check = card.getByRole('button', { name: 'Check permission', exact: true });
     await expect(check).toHaveAttribute('data-capability-op', PERMISSION_CHECK_OP);
-    await expect(check).toHaveAttribute(
-      'data-capability-enabled',
-      String(entry(caps, PERMISSION_CHECK_OP).enabled),
-    );
+    await expect(check).toHaveAttribute('data-integration-gap', 'true');
+    await expect(check).toBeDisabled();
+    await expect(card.getByTestId('iam-permission-check-unavailable')).toBeVisible();
   });
 
   test('tenants page shows rows or the refusal and gates create and delete', async ({
