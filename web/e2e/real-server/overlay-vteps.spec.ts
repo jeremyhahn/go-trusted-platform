@@ -91,6 +91,56 @@ test.describe('Overlay VTEPs (real server)', () => {
     }
   });
 
+  test('the VTEP detail and tunnel stats routes answer the admin', async ({ adminPage }) => {
+    await adminPage.goto(PAGE);
+
+    // GetVTEP and GetTunnelStats: served routes that do not refuse the admin.
+    const routes = [
+      '/api/v1/overlay/vteps/e2e-no-such-node',
+      '/api/v1/overlay/tunnels/stats?remote_vtep=e2e-no-such-vtep&vni=1',
+    ];
+    for (const path of routes) {
+      const res = await adminPage.request.get(path);
+      const status = res.status();
+      expect(status, `${path} must not refuse the admin`).not.toBe(401);
+      expect(status, `${path} must not refuse the admin`).not.toBe(403);
+      expect(status, `${path} must be a served route`).not.toBe(404);
+      expect(status, `${path} must be a served route`).not.toBe(405);
+      if (!res.ok()) {
+        expect(status, `${path} without an overlay controller`).toBe(503);
+        const body = (await res.json()) as { error?: unknown; message?: unknown };
+        const err = body.error;
+        const text =
+          typeof err === 'string' && err !== ''
+            ? err
+            : typeof err === 'object' && err !== null && typeof (err as { message?: unknown }).message === 'string'
+              ? (err as { message: string }).message
+              : typeof body.message === 'string'
+                ? body.message
+                : '';
+        expect(text, `${path} answered ${status} with ${JSON.stringify(body)}`).not.toBe('');
+      }
+    }
+
+    // With rows, the row buttons open the detail dialogs (read-only views).
+    const details = adminPage.getByTestId('vteps-table').getByRole('button', { name: /^Details / });
+    if ((await details.count()) > 0) {
+      await details.first().click();
+      const dialog = adminPage.getByRole('dialog');
+      await expect(dialog.getByRole('heading', { name: /^VTEP / })).toBeVisible();
+      await adminPage.keyboard.press('Escape');
+      await expect(dialog).toHaveCount(0);
+    }
+    const stats = adminPage.getByTestId('tunnels-table').getByRole('button', { name: /^Stats / });
+    if ((await stats.count()) > 0) {
+      await stats.first().click();
+      const dialog = adminPage.getByRole('dialog');
+      await expect(dialog.getByRole('heading', { name: /^Tunnel statistics/ })).toBeVisible();
+      await adminPage.keyboard.press('Escape');
+      await expect(dialog).toHaveCount(0);
+    }
+  });
+
   test('delete and forget follow the server capability and send nothing', async ({ adminPage }) => {
     const sent: string[] = [];
     adminPage.on('request', (req) => {
