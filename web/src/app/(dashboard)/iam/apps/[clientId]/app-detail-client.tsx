@@ -75,13 +75,20 @@ export default function AppDetailClient() {
       const current: AppWire = raw?.app ?? raw ?? {};
       const redirectUris = current.redirect_uris ?? current.redirectUris ?? [];
       const grantTypes = current.grant_types ?? current.grantTypes ?? [];
-      return iam.updateApp({
+      const response = await iam.updateApp({
         tenantId,
         clientId,
         name,
         ...(redirectUris.length > 0 ? { redirectUris } : {}),
         ...(grantTypes.length > 0 ? { grantTypes } : {}),
       });
+      // A PUT the server answers with an empty body is still a success:
+      // without data the mutation would fail as an empty response and the
+      // page would keep showing the old name.
+      if (response.error === undefined && response.data === undefined) {
+        return { ...response, data: {} as NonNullable<typeof response.data> };
+      }
+      return response;
     },
     {
       onSuccess: (updated, name) => {
