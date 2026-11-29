@@ -31,7 +31,9 @@ import (
 	"time"
 
 	"github.com/gorilla/mux"
+	qberrors "github.com/jeremyhahn/go-quicbaas/pkg/errors"
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/client/objectstorage"
+	sdkerrors "github.com/jeremyhahn/go-quicbaas/sdk/go/errors"
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/platformtoken"
 	xkmssdk "github.com/jeremyhahn/go-quicbaas/sdk/go/xkms"
 	quicbaasca "github.com/jeremyhahn/go-quicbaas/sdk/go/xkms/ca"
@@ -1044,18 +1046,28 @@ func (h *CAHandlers) handleVerifyCertificate(w http.ResponseWriter, r *http.Requ
 		type revokeChecker interface {
 			IsRevoked(serial *big.Int) (bool, error)
 		}
+		var checkErr, storeErr error
 		if checker, ok := h.ca.(revokeChecker); ok {
-			revoked, _ = checker.IsRevoked(cert.SerialNumber)
+			revoked, checkErr = checker.IsRevoked(cert.SerialNumber)
 		}
 		// Workaround: go-trusted-ca's IsRevoked() delegates to go-xkms's
 		// in-memory map which is not updated by Revoke(). Check the object store
 		// directly using the same key pattern that Revoke() uses to persist
 		// revocation information.
 		if !revoked {
-			revoked = h.checkRevocationViaObjectStore(cert)
+			revoked, storeErr = h.checkRevocationViaObjectStore(cert)
 		}
-		if revoked {
+		switch {
+		case revoked:
 			errors = append(errors, "certificate has been revoked")
+		case checkErr != nil || storeErr != nil:
+			// Neither lookup found the certificate revoked, but one failed:
+			// the status is unknown, so the verdict must not be Valid.
+			h.logger.Warn("CA verify: revocation status could not be determined",
+				"serial", cert.SerialNumber.Text(10),
+				"ca_error", checkErr,
+				"store_error", storeErr)
+			errors = append(errors, "revocation status could not be determined")
 		}
 	}
 
@@ -1305,13 +1317,21 @@ func (h *CAHandlers) findCertificateBySerial(identifier string) *x509.Certificat
 // checkRevocationViaObjectStore checks if a certificate has been revoked by
 // querying the QuicBaaS ObjectStorage directly. Revocation records are written
 // by go-xkms CA at "revocations/<serial-decimal>.json".
-func (h *CAHandlers) checkRevocationViaObjectStore(cert *x509.Certificate) bool {
+func (h *CAHandlers) checkRevocationViaObjectStore(cert *x509.Certificate) (bool, error) {
 	if h.objStorage == nil {
-		return false
+		return false, nil
 	}
 	key := fmt.Sprintf("revocations/%s.json", cert.SerialNumber.Text(10))
 	_, err := h.objStorage.GetObject(context.Background(), &objectstorage.GetObjectRequest{Key: key})
-	return err == nil
+	if err == nil {
+		return true, nil
+	}
+	// A missing record means not revoked: remote transports answer with the
+	// SDK not-found error, the embedded transport with the server QBError.
+	if sdkerrors.IsNotFound(err) || qberrors.IsNotFound(err) {
+		return false, nil
+	}
+	return false, err
 }
 
 // certToResponse converts an x509.Certificate to CACertificateResponse.
