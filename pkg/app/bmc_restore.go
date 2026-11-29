@@ -17,14 +17,17 @@ import (
 	"context"
 	"crypto/x509"
 	"encoding/pem"
+	"errors"
 	"fmt"
 	"strings"
 	"time"
 
 	"github.com/jeremyhahn/go-trusted-platform/pkg/bmc"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/bootstrap"
+	"github.com/jeremyhahn/go-trusted-platform/pkg/device"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/device/entities"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/storage/quicbaas"
+	"github.com/jeremyhahn/go-trusted-platform/pkg/store/datastore"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/trust"
 )
 
@@ -80,7 +83,10 @@ type restoreCore struct {
 }
 
 // RestoreBMC performs the BMC factory-certificate restore ceremony for the
-// device identified by deviceID. The ceremony:
+// BMC profile identified by profileID. The device that belongs to the profile
+// (the one whose FindProfileForDevice result is this profile) is resolved
+// first; when no device or several devices resolve to it the restore refuses
+// with ErrBMCEnrollDeviceLoad before any step below runs. The ceremony:
 //
 //  1. Instructs the BMC to regenerate its default self-signed certificate.
 //  2. Deletes the stored SPKI pin from the platform credential/trust store.
@@ -95,7 +101,7 @@ type restoreCore struct {
 // regenerate a new default/self-signed cert, then cleans up platform-side
 // trust state: SPKI pin deleted, DANE TLSA records removed, Device entity
 // updated to clear enrollment fields.
-func (app *App) RestoreBMC(ctx context.Context, deviceID uint64, bmcCfg *bmc.Config) (*BMCRestoreResult, error) {
+func (app *App) RestoreBMC(ctx context.Context, profileID uint64, bmcCfg *bmc.Config) (*BMCRestoreResult, error) {
 	if bmcCfg == nil {
 		return nil, bmc.ErrNilConfig{}
 	}
@@ -152,7 +158,7 @@ func (app *App) RestoreBMC(ctx context.Context, deviceID uint64, bmcCfg *bmc.Con
 	core := &restoreCore{
 		pinDeleter:    pinDeleter,
 		daneUnpublish: daneUnpublish,
-		deviceLoader:  app.loadDeviceForEnroll,
+		deviceLoader:  app.deviceForBMCProfile,
 		deviceSaver:   app.saveDeviceForEnroll,
 	}
 	mgr, err := bmc.NewAutoCertManager(bmcCfg, bmc.CertBackendAuto, app.Logger.Slog())
@@ -160,7 +166,73 @@ func (app *App) RestoreBMC(ctx context.Context, deviceID uint64, bmcCfg *bmc.Con
 		core.restorer = mgr
 	}
 
-	return runRestoreCore(ctx, deviceID, host, endpoint, internalZone, core)
+	return runRestoreCore(ctx, profileID, host, endpoint, internalZone, core)
+}
+
+// deviceForBMCProfile resolves the device that belongs to the BMC profile
+// profileID through the device and profile services.
+func (app *App) deviceForBMCProfile(ctx context.Context, profileID uint64) (*entities.Device, error) {
+	sr, err := app.ServiceRegistry()
+	if err != nil {
+		return nil, ErrBMCEnrollDeviceLoad{DeviceID: profileID, Cause: err}
+	}
+	devices := sr.DeviceService()
+	profiles := sr.ProfileService()
+	if devices == nil || profiles == nil {
+		return nil, ErrBMCEnrollDeviceLoad{DeviceID: profileID, Cause: &MessageError{Msg: "device or profile service not available"}}
+	}
+	return resolveDeviceForBMCProfile(ctx, profileID, devices.Page, profiles.FindProfileForDevice)
+}
+
+// resolveDeviceForBMCProfile pages through every device and returns the one
+// whose profile (per profileOf, the FindProfileForDevice resolver: EK binding
+// or match rules) is profileID. Devices with no profile are skipped; any other
+// lookup error is returned. No matching device, or more than one, is refused
+// with ErrBMCEnrollDeviceLoad so a restore never targets the wrong device.
+func resolveDeviceForBMCProfile(
+	ctx context.Context,
+	profileID uint64,
+	page func(context.Context, datastore.PageQuery) (datastore.PageResult[*entities.Device], error),
+	profileOf func(context.Context, *entities.Device) (*entities.DeviceProfile, error),
+) (*entities.Device, error) {
+	var matches []*entities.Device
+	for p := 1; ; p++ {
+		res, err := page(ctx, datastore.PageQuery{Page: p, PageSize: 100, SortOrder: datastore.SortAscending})
+		if err != nil {
+			return nil, ErrBMCEnrollDeviceLoad{DeviceID: profileID, Cause: err}
+		}
+		for _, dev := range res.Entities {
+			if dev == nil {
+				continue
+			}
+			prof, err := profileOf(ctx, dev)
+			if err != nil {
+				var noProfile device.ErrNoProfileForDevice
+				if errors.As(err, &noProfile) {
+					continue
+				}
+				return nil, ErrBMCEnrollDeviceLoad{DeviceID: profileID, Cause: err}
+			}
+			if prof != nil && prof.ID == profileID {
+				matches = append(matches, dev)
+			}
+		}
+		if !res.HasMore || len(res.Entities) == 0 {
+			break
+		}
+	}
+	switch len(matches) {
+	case 1:
+		return matches[0], nil
+	case 0:
+		return nil, ErrBMCEnrollDeviceLoad{DeviceID: profileID, Cause: &MessageError{
+			Msg: fmt.Sprintf("no device is associated with BMC profile %d", profileID),
+		}}
+	default:
+		return nil, ErrBMCEnrollDeviceLoad{DeviceID: profileID, Cause: &MessageError{
+			Msg: fmt.Sprintf("%d devices are associated with BMC profile %d; refusing to restore", len(matches), profileID),
+		}}
+	}
 }
 
 // runRestoreCore executes the ordered restore ceremony steps using the
@@ -168,15 +240,37 @@ func (app *App) RestoreBMC(ctx context.Context, deviceID uint64, bmcCfg *bmc.Con
 // binds concrete implementations.
 func runRestoreCore(
 	ctx context.Context,
-	deviceID uint64,
+	profileID uint64,
 	host, endpoint, internalZone string,
 	core *restoreCore,
 ) (*BMCRestoreResult, error) {
 
 	result := &BMCRestoreResult{
-		DeviceID: deviceID,
+		DeviceID: profileID,
 		Endpoint: endpoint,
 		Hostname: host,
+	}
+
+	// Resolve the device that belongs to the BMC profile before any
+	// destructive step: an unassociated profile must never have its BMC
+	// certificate, TOFU pin or DANE records touched, and an unrelated
+	// same-numbered device must never be cleared. The device also supplies
+	// the dane-unpublish key: the enrollment ceremony publishes TLSA records
+	// under the registered DNS name (Device.BMCEnrollment.DNSName), not the
+	// raw BMC address, so the removal must be keyed by the same name.
+	dev, loadErr := core.deviceLoader(ctx, profileID)
+	if loadErr != nil {
+		result.Steps = append(result.Steps, BMCEnrollStep{
+			Name:   "device-state",
+			OK:     false,
+			Detail: loadErr.Error(),
+		})
+		return result, ErrBMCEnrollDeviceLoad{DeviceID: profileID, Cause: loadErr}
+	}
+	result.DeviceID = dev.ID
+	enrolledDNSName := ""
+	if dev.BMCEnrollment != nil {
+		enrolledDNSName = dev.BMCEnrollment.DNSName
 	}
 
 	// ----------------------------------------------------------------
@@ -188,7 +282,7 @@ func runRestoreCore(
 			OK:     false,
 			Detail: "no cert restorer available (BMC certificate config required)",
 		})
-		return result, ErrBMCRestoreNoCertRestorer{DeviceID: deviceID}
+		return result, ErrBMCRestoreNoCertRestorer{DeviceID: dev.ID}
 	}
 
 	newCert, restoreErr := core.restorer.RestoreFactoryCertificate(ctx)
@@ -199,7 +293,7 @@ func runRestoreCore(
 			OK:     false,
 			Detail: restoreErr.Error(),
 		})
-		return result, ErrBMCRestoreCert{DeviceID: deviceID, Cause: restoreErr}
+		return result, ErrBMCRestoreCert{DeviceID: dev.ID, Cause: restoreErr}
 	}
 
 	newCertPEM := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: newCert.Raw})
@@ -247,24 +341,6 @@ func runRestoreCore(
 		}
 	}
 
-	// Load the device before the dane-unpublish step: the enrollment
-	// ceremony publishes TLSA records under the registered DNS name
-	// (Device.BMCEnrollment.DNSName), not the raw BMC address, so the
-	// removal must be keyed by the same name.
-	dev, loadErr := core.deviceLoader(ctx, deviceID)
-	if loadErr != nil {
-		result.Steps = append(result.Steps, BMCEnrollStep{
-			Name:   "device-state",
-			OK:     false,
-			Detail: loadErr.Error(),
-		})
-		return result, ErrBMCEnrollDeviceLoad{DeviceID: deviceID, Cause: loadErr}
-	}
-	enrolledDNSName := ""
-	if dev.BMCEnrollment != nil {
-		enrolledDNSName = dev.BMCEnrollment.DNSName
-	}
-
 	// ----------------------------------------------------------------
 	// Step 3: dane-unpublish — remove TLSA records.
 	// ----------------------------------------------------------------
@@ -298,13 +374,13 @@ func runRestoreCore(
 			OK:     false,
 			Detail: saveErr.Error(),
 		})
-		return result, ErrBMCEnrollDeviceSave{DeviceID: deviceID, Cause: saveErr}
+		return result, ErrBMCEnrollDeviceSave{DeviceID: dev.ID, Cause: saveErr}
 	}
 
 	result.Steps = append(result.Steps, BMCEnrollStep{
 		Name:   "device-state",
 		OK:     true,
-		Detail: fmt.Sprintf("Device %d BMCEnrollment cleared (factory restore complete)", deviceID),
+		Detail: fmt.Sprintf("Device %d BMCEnrollment cleared (factory restore complete)", dev.ID),
 	})
 
 	return result, nil
