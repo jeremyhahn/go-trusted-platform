@@ -113,4 +113,107 @@ test.describe('NTP page', () => {
       await expect(page.getByRole('dialog')).toBeHidden();
     }
   });
+
+  // Ported from the mocked web/e2e/ntp.spec.ts "shows the NTP status (GetStatus)".
+  test('GetStatus: the status card shows what the server answered, or no status when NTP is off', async ({
+    adminPage: page,
+  }) => {
+    const capsResponse = page.waitForResponse(isGet('/api/v1/capabilities'));
+    const statusResponse = page
+      .waitForResponse(isGet('/api/v1/ntp/status'), { timeout: 15_000 })
+      .catch(() => null);
+    await page.goto('/networking/ntp');
+    await expect(page.getByRole('heading', { name: /^ntp$/i })).toBeVisible();
+
+    const list: Capability[] =
+      unwrapPayload<{ capabilities?: Capability[] }>(await (await capsResponse).json()).capabilities ?? [];
+    const statusEnabled = list.find((c) => c.op === 'GET /api/v1/ntp/status')?.enabled === true;
+    const card = page.getByTestId('ntp-status-card');
+
+    if (!statusEnabled) {
+      await expect(card.getByText('No status available')).toBeVisible();
+      await expect(card.getByText('Synced', { exact: true })).toHaveCount(0);
+      await expect(card.getByText('Not synced', { exact: true })).toHaveCount(0);
+      return;
+    }
+
+    const res = await statusResponse;
+    expect(res, 'GET /api/v1/ntp/status was not read').not.toBeNull();
+    expect(res!.status()).toBe(200);
+    const status = unwrapPayload<{
+      status?: {
+        synced?: boolean;
+        referenceName?: string;
+        referenceId?: string;
+        sourcesReachable?: number;
+        sourcesTotal?: number;
+      };
+    }>(await res!.json()).status;
+    expect(status, 'GET /api/v1/ntp/status answered no status').toBeTruthy();
+    await expect(card.getByText(status!.synced ? 'Synced' : 'Not synced', { exact: true })).toBeVisible();
+    await expect(card.getByText(`${status!.sourcesReachable ?? 0} / ${status!.sourcesTotal ?? 0}`)).toBeVisible();
+    const reference = status!.referenceName || status!.referenceId;
+    if (reference) {
+      await expect(card.getByText(reference, { exact: true })).toBeVisible();
+    }
+  });
+
+  // Ported from the mocked "lists the NTP sources (ListSources)": the state
+  // badge of each source the server lists.
+  test('ListSources: each source row shows the state the server answered', async ({ adminPage: page }) => {
+    const capsResponse = page.waitForResponse(isGet('/api/v1/capabilities'));
+    const sourcesResponse = page
+      .waitForResponse(isGet('/api/v1/ntp/sources'), { timeout: 15_000 })
+      .catch(() => null);
+    await page.goto('/networking/ntp');
+
+    const list: Capability[] =
+      unwrapPayload<{ capabilities?: Capability[] }>(await (await capsResponse).json()).capabilities ?? [];
+    const sourcesEnabled = list.find((c) => c.op === 'GET /api/v1/ntp/sources')?.enabled === true;
+    if (!sourcesEnabled) {
+      await expect(page.getByTestId('ntp-sources-not-enabled')).toBeVisible();
+      await expect(page.getByTestId('ntp-sources-table')).toHaveCount(0);
+      return;
+    }
+
+    const res = await sourcesResponse;
+    expect(res, 'GET /api/v1/ntp/sources was not read').not.toBeNull();
+    expect(res!.status()).toBe(200);
+    const rows =
+      unwrapPayload<{ sources?: { address: string; state: string }[] }>(await res!.json()).sources ?? [];
+    const table = page.getByTestId('ntp-sources-table');
+    await expect(table.getByTestId('ntp-sources-error')).toHaveCount(0);
+    for (const row of rows) {
+      await expect(table.locator('tbody tr').filter({ hasText: row.address })).toContainText(row.state);
+    }
+  });
+
+  // Ported from the cancel half of the mocked "steps the clock after
+  // confirmation (Step)": Cancel sends no POST /api/v1/ntp/step. The clock is
+  // never stepped on the test host.
+  test('Step Clock: the confirm dialog asks first and Cancel sends nothing', async ({ adminPage: page }) => {
+    const capsResponse = page.waitForResponse(isGet('/api/v1/capabilities'));
+    const steps: string[] = [];
+    page.on('request', (req) => {
+      if (req.method() === 'POST' && new URL(req.url()).pathname === '/api/v1/ntp/step') steps.push(req.url());
+    });
+    await page.goto('/networking/ntp');
+
+    const list: Capability[] =
+      unwrapPayload<{ capabilities?: Capability[] }>(await (await capsResponse).json()).capabilities ?? [];
+    const stepEnabled = list.find((c) => c.op === 'POST /api/v1/ntp/step')?.enabled === true;
+    const step = page.getByRole('button', { name: 'Step Clock' });
+    await expect(step).toHaveAttribute('data-capability-enabled', String(stepEnabled));
+
+    if (stepEnabled) {
+      await step.click();
+      const dialog = page.getByRole('dialog');
+      await expect(dialog.getByText(/step the clock\?/i)).toBeVisible();
+      await dialog.getByRole('button', { name: /cancel/i }).click();
+      await expect(page.getByRole('dialog')).toBeHidden();
+    } else {
+      await expect(page.getByRole('dialog')).toHaveCount(0);
+    }
+    expect(steps).toEqual([]);
+  });
 });
