@@ -51,6 +51,21 @@ export interface BMCWebCertificate {
   days_remaining: number;
 }
 
+/** EnrollBMC options (`POST /enroll`); the SDK always sends a JSON body. */
+export interface BMCEnrollOptions {
+  replace_certificate?: boolean;
+  rotate_password?: boolean;
+  dns_register?: boolean;
+  dane_publish?: boolean;
+}
+
+/** One step of an EnrollBMC or RestoreFactoryCert answer. */
+export interface BMCEnrollStep {
+  name: string;
+  ok: boolean;
+  detail?: string;
+}
+
 /** Provision and ProvisionStatus answer (pkg/provisioning/baremetal ProvisionResult). */
 export interface BMCProvisionResult {
   provision_id: string;
@@ -88,6 +103,11 @@ export function useBMCStatus(profileID: string) {
       getSensors: () => bmc.getSensors(profileID),
       getSystemInfo: () => bmc.getSystemInfo(profileID),
       getWebCertificate: () => bmc.getWebCertificate(profileID),
+      // Certificate writes and enrollment are never retried by the SDK.
+      replaceWebCertificate: (certPEM: string, keyPEM: string) =>
+        bmc.replaceWebCertificate(profileID, { cert_pem: certPEM, key_pem: keyPEM }),
+      enroll: (options: BMCEnrollOptions = {}) => bmc.enrollBMC(profileID, options),
+      restoreFactoryCert: () => bmc.restoreFactoryCert(profileID),
       // A provision reboots the host into the installer: the SDK sends it
       // with retries off, so a dropped reply does not start it twice.
       provision: (isoURL?: string) =>

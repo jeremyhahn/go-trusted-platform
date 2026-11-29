@@ -89,6 +89,63 @@ export interface BMCWebCertificate {
   days_remaining: number;
 }
 
+/** Body of `PUT /api/v1/bmc/{profileID}/cert`: both fields are required. */
+export interface BMCReplaceWebCertificateRequest {
+  cert_pem: string;
+  key_pem: string;
+}
+
+/** Body of `POST /api/v1/bmc/{profileID}/enroll`; every field is optional. */
+export interface BMCEnrollRequest {
+  replace_certificate?: boolean;
+  rotate_password?: boolean;
+  dns_register?: boolean;
+  dane_publish?: boolean;
+}
+
+/** One step of an enroll or a factory-certificate restore. */
+export interface BMCEnrollStep {
+  name: string;
+  ok: boolean;
+  detail?: string;
+}
+
+/** Metadata of a certificate the enroll and restore routes report. */
+export interface BMCCertificateMeta {
+  subject: string;
+  issuer: string;
+  serial_number: string;
+  not_before: string;
+  not_after: string;
+  spki_sha256: string;
+  sha256: string;
+  captured_at?: string;
+}
+
+/** Answer to `POST /api/v1/bmc/{profileID}/enroll`. */
+export interface BMCEnrollResponse {
+  device_id: string;
+  endpoint?: string;
+  hostname?: string;
+  dns_name?: string;
+  pin_spki_sha256?: string;
+  factory_cert_pem?: string;
+  factory_cert_meta?: BMCCertificateMeta;
+  new_cert_pem?: string;
+  ca_cert_pem?: string;
+  steps: BMCEnrollStep[];
+}
+
+/** Answer to `POST /api/v1/bmc/{profileID}/cert/restore`. */
+export interface BMCRestoreFactoryCertResponse {
+  device_id: string;
+  endpoint?: string;
+  hostname?: string;
+  new_cert_meta?: BMCCertificateMeta;
+  new_cert_pem?: string;
+  steps: BMCEnrollStep[];
+}
+
 /**
  * The privilege names the user routes accept
  * (pkg/webservice/v1/bmc parsePrivilege).
@@ -271,6 +328,40 @@ export class BMCService extends BaseService {
   /** Read the BMC web certificate: `GET /api/v1/bmc/{profileID}/cert`. */
   async getWebCertificate(profileID: string | number): Promise<ApiResponse<BMCWebCertificate>> {
     return this.client.get<BMCWebCertificate>(this.profilePath(profileID, '/cert'));
+  }
+
+  /**
+   * Replace the BMC web certificate and key: `PUT /api/v1/bmc/{profileID}/cert`.
+   * The request carries a private key and is never retried.
+   */
+  async replaceWebCertificate(
+    profileID: string | number,
+    request: BMCReplaceWebCertificateRequest,
+  ): Promise<ApiResponse<BMCStatusResponse>> {
+    return this.client.put<BMCStatusResponse>(this.profilePath(profileID, '/cert'), request, NO_RETRY);
+  }
+
+  /**
+   * Enroll the BMC: `POST /api/v1/bmc/{profileID}/enroll`. The handler refuses
+   * an empty body, so at least `{}` is always sent; never retried.
+   */
+  async enrollBMC(
+    profileID: string | number,
+    options: BMCEnrollRequest = {},
+  ): Promise<ApiResponse<BMCEnrollResponse>> {
+    return this.client.post<BMCEnrollResponse>(this.profilePath(profileID, '/enroll'), options, NO_RETRY);
+  }
+
+  /**
+   * Restore the factory web certificate: `POST /api/v1/bmc/{profileID}/cert/restore`.
+   * The request is never retried.
+   */
+  async restoreFactoryCert(profileID: string | number): Promise<ApiResponse<BMCRestoreFactoryCertResponse>> {
+    return this.client.post<BMCRestoreFactoryCertResponse>(
+      this.profilePath(profileID, '/cert/restore'),
+      undefined,
+      NO_RETRY,
+    );
   }
 
   /**

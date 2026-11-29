@@ -95,12 +95,33 @@ export function BMCUsersCard({ profileID }: BMCUsersCardProps) {
   }, [ops]);
 
   useEffect(() => {
-    if (canList) {
-      // The list state is set after the read resolves, not during the effect.
-      // eslint-disable-next-line react-hooks/set-state-in-effect
-      void reload();
+    if (!canList) {
+      return;
     }
-  }, [canList, reload]);
+    // State is set only in the read's callbacks, and not after unmount or a
+    // change of op or profile.
+    let live = true;
+    ops.listUsers().then(
+      (res) => {
+        if (!live) return;
+        if (res.success && res.data) {
+          setUsers(res.data);
+          setListError(null);
+        } else {
+          setUsers(null);
+          setListError(res.error?.message ?? 'The control plane did not answer');
+        }
+      },
+      (e: unknown) => {
+        if (!live) return;
+        setUsers(null);
+        setListError(errorText(e));
+      },
+    );
+    return () => {
+      live = false;
+    };
+  }, [canList, ops]);
 
   // write runs one user write, reports it and rereads the list when the
   // list op is on: a lost reply does not show the write was skipped.
