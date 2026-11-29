@@ -403,13 +403,13 @@ Issue #1666, slice 1 of the UI epic #1665. One row per gRPC operation (`Service.
 | `KeyManagementService.Rewrap` | - | - | - | - | missing |
 | `KeyManagementService.Sign` | `POST /sign/{name}` | `(dashboard)/kms/[id]/page.tsx` | - | `kms.spec.ts` | covered |
 | `KeyManagementService.Verify` | `POST /verify/{name}` | `(dashboard)/kms/[id]/page.tsx` | - | `kms.spec.ts` | covered |
-| `KeyManagementService.Hash` | `POST /hash` | - | - | - | missing |
-| `KeyManagementService.HMAC` | `POST /hmac/{name}` | - | - | - | missing |
-| `KeyManagementService.VerifyHMAC` | `POST /hmac/{name}/verify` | - | - | - | missing |
-| `KeyManagementService.GenerateRandom` | `POST /random` | - | - | - | missing |
-| `KeyManagementService.GenerateDataKey` | `POST /data-keys` | - | - | - | missing |
-| `KeyManagementService.GenerateWrappedDataKey` | `POST /data-keys/wrapped` | - | - | - | missing |
-| `KeyManagementService.BackendStatus` | `GET /backend/status` | - | - | - | missing |
+| `KeyManagementService.Hash` | `POST /hash` | `(dashboard)/kms/encrypt/page.tsx` | - | `real-server/kms-crypto-tools.spec.ts` | covered |
+| `KeyManagementService.HMAC` | `POST /hmac/{name}` | `(dashboard)/kms/encrypt/page.tsx` | - | `real-server/kms-crypto-tools.spec.ts` | covered |
+| `KeyManagementService.VerifyHMAC` | `POST /hmac/{name}/verify` | `(dashboard)/kms/encrypt/page.tsx` | - | `real-server/kms-crypto-tools.spec.ts` | covered |
+| `KeyManagementService.GenerateRandom` | `POST /random` | `(dashboard)/kms/encrypt/page.tsx` | - | `real-server/kms-crypto-tools.spec.ts` | covered |
+| `KeyManagementService.GenerateDataKey` | `POST /data-keys` | `(dashboard)/kms/encrypt/page.tsx` | - | `real-server/kms-crypto-tools.spec.ts` | covered |
+| `KeyManagementService.GenerateWrappedDataKey` | `POST /data-keys/wrapped` | `(dashboard)/kms/encrypt/page.tsx` | - | `real-server/kms-crypto-tools.spec.ts` | covered |
+| `KeyManagementService.BackendStatus` | `GET /backend/status` | `(dashboard)/kms/encrypt/page.tsx` | - | `real-server/kms-crypto-tools.spec.ts` | covered |
 
 ## LUKSService (`luks.proto`)
 
