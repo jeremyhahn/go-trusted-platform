@@ -302,6 +302,12 @@ func (c *CLIAdapter) RemoveDevice(ctx context.Context, deviceID string) (*Remove
 // <state> --reason <reason>`. The reply carries only the device after the
 // change, so FromState is left empty.
 func (c *CLIAdapter) UpdateDeviceState(ctx context.Context, opts UpdateStateOptions) (*UpdateStateResult, error) {
+	// The set-state reply carries only the new state, so the device is read
+	// first for FromState, as the SDK adapter does.
+	before, err := c.GetDevice(ctx, opts.DeviceID)
+	if err != nil {
+		return nil, err
+	}
 	var reply platformv1.UpdatePXEStateResponse
 	if err := c.runJSON(ctx, &reply, "set-state", opts.DeviceID,
 		"--state", opts.State, "--reason", opts.Reason); err != nil {
@@ -310,6 +316,7 @@ func (c *CLIAdapter) UpdateDeviceState(ctx context.Context, opts UpdateStateOpti
 	d := reply.GetDevice()
 	return &UpdateStateResult{
 		ID:        d.GetId(),
+		FromState: before.State,
 		ToState:   stateName(d.GetState()),
 		Reason:    d.GetStateReason(),
 		UpdatedAt: timeOf(d.GetUpdatedAt()),
