@@ -12,6 +12,9 @@ import { useRouter } from 'next/navigation';
 import { ColumnDef } from '@tanstack/react-table';
 import { useIAM, useApi, useMutation, useToast } from '@/hooks';
 import { useAuth } from '@/contexts/AuthContext';
+import { useCapabilities } from '@/hooks/use-capabilities';
+import type { CapabilityAnswer } from '@/hooks/use-capabilities';
+import { Gated } from '@/components/features/capabilities/gated';
 import { DataTable, createSelectColumn } from '@/components/ui/data-table';
 import { DataTableColumnHeader } from '@/components/ui/data-table-column-header';
 import { DataTableRowActions } from '@/components/ui/data-table-row-actions';
@@ -46,22 +49,35 @@ function getPriorityVariant(priority: number): 'default' | 'secondary' | 'destru
 /**
  * Policies list page component
  */
+// Row and bulk actions take the gate as disabled + title (#2033).
+function gateProps(gate: CapabilityAnswer) {
+  return {
+    disabled: !gate.enabled,
+    title: gate.enabled ? undefined : gate.reason,
+  };
+}
+
 export default function PoliciesPage() {
   const router = useRouter();
   const { toast } = useToast();
   const { tenantId, isLoading: authLoading } = useAuth();
   const iam = useIAM();
+  const { loading: capsLoading, capability } = useCapabilities();
+  const listCap = capability('GET /api/v1/iam/tenants/{tenant}/policies');
+  const updateCap = capability('PUT /api/v1/iam/tenants/{tenant}/policies/{id}');
+  const deleteCap = capability('DELETE /api/v1/iam/tenants/{tenant}/policies/{id}');
 
-  // Fetch policies using SDK
+  // Fetch policies using SDK, once the server says it offers the list
   const {
     data: policiesData,
     isLoading: policiesLoading,
     error: policiesError,
     refetch: refetchPolicies,
   } = useApi(
-    () => tenantId ? iam.listPolicies({ tenantId }) : Promise.resolve({ success: true, data: null }),
-    [tenantId],
+    () => tenantId && listCap.enabled ? iam.listPolicies({ tenantId }) : Promise.resolve({ success: true, data: null }),
+    [tenantId, listCap.enabled],
     {
+      enabled: !capsLoading && listCap.enabled,
       onError: (err) => {
         toast({
           title: 'Error loading policies',
@@ -219,19 +235,21 @@ export default function PoliciesPage() {
               {
                 label: 'Edit',
                 onClick: () => handleEdit(policy),
+                ...gateProps(updateCap),
               },
               {
                 label: 'Delete',
                 onClick: () => handleDelete(policy),
                 variant: 'destructive',
                 separator: true,
+                ...gateProps(deleteCap),
               },
             ]}
           />
         );
       },
     },
-  ], [handleView, handleEdit, handleDelete]);
+  ], [handleView, handleEdit, handleDelete, updateCap, deleteCap]);
 
   // Show auth loading state
   if (authLoading) {
@@ -258,6 +276,27 @@ export default function PoliciesPage() {
             No tenant ID available. Please log in again to access IAM management.
           </AlertDescription>
         </Alert>
+      </div>
+    );
+  }
+
+  if (!capsLoading && !listCap.enabled) {
+    return (
+      <div className="container mx-auto py-6 space-y-6">
+        <div className="space-y-1">
+          <h1 className="text-3xl font-bold tracking-tight">Policies</h1>
+          <p className="text-muted-foreground">
+            Manage access control policies and authorization rules
+          </p>
+        </div>
+        <Card data-testid="policies-not-enabled">
+          <CardHeader>
+            <CardTitle>Policies are not enabled on this server</CardTitle>
+          </CardHeader>
+          <CardContent>
+            <p className="text-sm text-muted-foreground">{listCap.reason}</p>
+          </CardContent>
+        </Card>
       </div>
     );
   }
@@ -294,10 +333,12 @@ export default function PoliciesPage() {
             Manage access control policies and authorization rules
           </p>
         </div>
-        <Button onClick={() => router.push('/iam/policies/new')}>
-          <Plus className="mr-2 h-4 w-4" />
-          Add Policy
-        </Button>
+        <Gated op="POST /api/v1/iam/tenants/{tenant}/policies">
+          <Button onClick={() => router.push('/iam/policies/new')}>
+            <Plus className="mr-2 h-4 w-4" />
+            Add Policy
+          </Button>
+        </Gated>
       </div>
 
       {/* Stats Cards */}
@@ -350,6 +391,7 @@ export default function PoliciesPage() {
                 label: 'Delete selected',
                 onClick: handleBulkDelete,
                 variant: 'destructive',
+                ...gateProps(deleteCap),
               },
             ]}
           />

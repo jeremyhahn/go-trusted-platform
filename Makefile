@@ -364,8 +364,8 @@ endif
 # TAG-INDEPENDENT TARGETS (#390). Some `go test` invocations below deliberately
 # omit -tags, and that is verified per package rather than assumed:
 # `go test -list '.*' <pkg>` returns an IDENTICAL test set with and without
-# $(BUILD_TAGS) for pkg/crypto/{aesgcm,argon2}, pkg/store/datastore and its
-# kvstore, pkg/compute, pkg/bmc, pkg/cli/commands/bmc, pkg/api/rest, pkg/ntp,
+# $(BUILD_TAGS) for pkg/crypto/{aesgcm,argon2}, pkg/store/datastore,
+# pkg/compute, pkg/bmc, pkg/cli/commands/bmc, pkg/api/rest, pkg/ntp,
 # and pkg/sdn/{vxlan,bgp,gateway,ipam,dhcp,openflow}. Measured 2026-09-04.
 # Those sites are marked `# tag-independent` so the omission reads as a
 # decision someone checked, not an oversight nobody noticed.
@@ -1597,9 +1597,6 @@ test-store-datastore:
 	cd pkg/store/datastore && \
 		# tag-independent
 		go test -v
-	cd pkg/store/datastore/kvstore && \
-		# tag-independent
-		go test -v
 
 # QuicBaaS Unit Tests (fast, uses mock storage - no real Raft needed)
 # Runs: *_unit_test.go tests + config, error, mock_storage tests
@@ -2054,6 +2051,11 @@ integration-test-container: build-devcontainer
 integration-test-iso: build-devcontainer
 	$(call run-integration-suite,iso)
 
+## integration-test-iso-vm: Run the ISO suite's VM tests (TestISOVMTests) in devcontainer
+.PHONY: integration-test-iso-vm
+integration-test-iso-vm: build-devcontainer
+	$(call run-integration-suite,iso-vm)
+
 ## integration-test-pxe: Run the PXE suite (test/integration/pxe) in devcontainer
 .PHONY: integration-test-pxe
 integration-test-pxe: build-devcontainer
@@ -2320,7 +2322,7 @@ IT_PREBUILT ?=
 # The integration container's memory limit, swap included (so no swap): the
 # compose integration service (CI's integration legs and soak) and every
 # run-integration-suite container. The legs peaked at 4.5 to 12.9 GB with no
-# limit on ci-node-2 (#1178); 16g is that plus headroom.
+# limit on a runner host (#1178); 16g is that plus headroom.
 IT_MEMORY ?= 16g
 
 # The cgroup parent of every container CI starts: the run-integration-suite

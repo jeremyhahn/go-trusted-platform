@@ -29,8 +29,7 @@ func (e ErrTrailingData) Error() string {
 }
 
 // DecodeEntity decodes a stored entity's JSON document into v. It is the one
-// decode path of every DAO (pkg/storage/quicbaas and
-// pkg/store/datastore/kvstore).
+// decode path of every DAO (pkg/storage/quicbaas).
 //
 // The decoder runs with UseNumber, so a number held in an any-typed field
 // (for example entities.DeviceProfile.Config or entities.Blob.Entity) decodes
