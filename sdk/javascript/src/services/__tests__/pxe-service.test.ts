@@ -58,6 +58,31 @@ describe('PXEService device routes', () => {
     });
   });
 
+  describe('listDevices', () => {
+    it('sends the query names the server reads: state, mac_address, vlan, limit, offset', async () => {
+      vi.mocked(mockClient.get).mockResolvedValue({ success: true, data: { devices: [] } });
+
+      await service.listDevices({
+        filter: { state: 'DISCOVERED', macAddress: '02:00:00:00:00:01', vlan: 10, limit: 20, offset: 40 },
+      });
+
+      expect(mockClient.get).toHaveBeenCalledTimes(1);
+      const url = vi.mocked(mockClient.get).mock.calls[0][0] as string;
+      const [path, query = ''] = url.split('?');
+      expect(path).toBe('/v1/pxe/devices');
+      const params = new URLSearchParams(query);
+      expect(Object.fromEntries(params.entries())).toEqual({
+        state: 'DISCOVERED',
+        mac_address: '02:00:00:00:00:01',
+        vlan: '10',
+        limit: '20',
+        offset: '40',
+      });
+      expect(params.has('page')).toBe(false);
+      expect(params.has('macAddress')).toBe(false);
+    });
+  });
+
   describe('updateState', () => {
     const request: UpdatePXEStateRequest = {
       deviceId: 'node-3',
