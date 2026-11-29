@@ -83,6 +83,19 @@ describe('VTPMDetailPage GetBundle gate', () => {
   });
 });
 
+describe('VTPMDetailPage server bundle shape', () => {
+  it('renders the REST BundleResponse (id, mode, createdAt) without the detail fields', async () => {
+    const r = routes();
+    r[`GET ${BUNDLE}`] = ok({ id: 'b-1', mode: 'persistent', createdAt: '2026-11-01T00:00:00Z' });
+    stubControlPlane(r);
+    render(withControlPlane(<VTPMDetailPage />));
+
+    expect(await screen.findByRole('heading', { level: 1, name: 'b-1' })).toBeDefined();
+    expect(screen.getByText('No sealed data found')).toBeDefined();
+    expect(screen.getByRole('button', { name: 'Validate' })).toBeDefined();
+  });
+});
+
 describe('VTPMDetailPage Validate', () => {
   it('sends POST /vtpm/bundles/{id}/validate and shows valid and errors', async () => {
     const sent = stubControlPlane(routes());

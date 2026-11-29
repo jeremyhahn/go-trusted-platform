@@ -114,7 +114,14 @@ export default function VTPMDetailPage() {
         }
         // The REST payload carries the VTPMDetail fields, which differ from
         // the SDK/proto declaration of the bundle (#445).
-        setVTPM(response.data as unknown as VTPMDetail);
+        const wire = response.data as unknown as Partial<VTPMDetail> & { id?: string };
+        setVTPM({
+          ...wire,
+          name: wire.name ?? wire.id ?? vtpmId,
+          pcrValues: wire.pcrValues ?? [],
+          sealedData: wire.sealedData ?? [],
+          migrations: wire.migrations ?? [],
+        } as VTPMDetail);
       })
       .catch((error: unknown) => {
         if (cancelled) return;
@@ -283,7 +290,8 @@ export default function VTPMDetailPage() {
       suspended: { variant: 'secondary', label: 'Suspended' },
     };
 
-    const { variant, label } = variants[state];
+    // The REST BundleResponse carries no state (#445).
+    const { variant, label } = variants[state] ?? { variant: 'outline', label: state ?? 'Unknown' };
     return <Badge variant={variant}>{label}</Badge>;
   };
 
