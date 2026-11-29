@@ -16,6 +16,7 @@ import (
 	"context"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"strings"
 	"sync"
 	"testing"
@@ -139,6 +140,64 @@ func TestRegistryReads_InspectRefusesPinnedDigest(t *testing.T) {
 	if calls := seen(); len(calls) != 0 {
 		t.Errorf("server saw %+v, want no request", calls)
 	}
+}
+
+// TestRegistryReads_ListRefusesUnsupportedOptions pins Codex round 14: the
+// REST List route carries repository, limit and offset only, so a type,
+// label selector, cursor or sort order is refused with InvalidArgument
+// before any request instead of answering an unfiltered first page.
+func TestRegistryReads_ListRefusesUnsupportedOptions(t *testing.T) {
+	refused := []struct {
+		name string
+		req  *platformv1.ListArtifactsRequest
+	}{
+		{"type", &platformv1.ListArtifactsRequest{Type: platformv1.ArtifactType_ARTIFACT_TYPE_CONTAINER_IMAGE}},
+		{"selector labels", &platformv1.ListArtifactsRequest{Selector: &platformv1.LabelSelector{MatchLabels: map[string]string{"env": "prod"}}}},
+		{"selector expressions", &platformv1.ListArtifactsRequest{Selector: &platformv1.LabelSelector{MatchExpressions: []string{"env in (prod)"}}}},
+		{"cursor", &platformv1.ListArtifactsRequest{Cursor: "next-page"}},
+		{"sort_by", &platformv1.ListArtifactsRequest{SortBy: "created_at"}},
+		{"ascending", &platformv1.ListArtifactsRequest{Ascending: true}},
+	}
+	for _, tc := range refused {
+		t.Run(tc.name, func(t *testing.T) {
+			a, seen := registryReadsAdapter(t, func(*http.Request) string { return registryReadsEnvelope(`{"images":[],"total":0}`) })
+			err := a.Connection().Invoke(context.Background(), platformv1.RegistryService_List_FullMethodName,
+				tc.req, &platformv1.ListArtifactsResponse{})
+			if status.Code(err) != codes.InvalidArgument {
+				t.Errorf("code = %v (%v), want InvalidArgument", status.Code(err), err)
+			}
+			if calls := seen(); len(calls) != 0 {
+				t.Errorf("server saw %+v, want no request", calls)
+			}
+		})
+	}
+
+	t.Run("repository limit offset", func(t *testing.T) {
+		a, seen := registryReadsAdapter(t, func(*http.Request) string { return registryReadsEnvelope(`{"images":[],"total":0}`) })
+		err := a.Connection().Invoke(context.Background(), platformv1.RegistryService_List_FullMethodName,
+			&platformv1.ListArtifactsRequest{Repository: "team/app", Limit: 5, Offset: 10, Selector: &platformv1.LabelSelector{}},
+			&platformv1.ListArtifactsResponse{})
+		if err != nil {
+			t.Fatalf("Invoke: %v", err)
+		}
+		calls := seen()
+		if len(calls) != 1 {
+			t.Fatalf("server saw %+v, want one request", calls)
+		}
+		if calls[0].method != http.MethodGet || calls[0].rawPath != "/api/v1/compute/images" {
+			t.Errorf("request = %s %s, want GET /api/v1/compute/images", calls[0].method, calls[0].rawPath)
+		}
+		q, perr := url.ParseQuery(calls[0].query)
+		if perr != nil {
+			t.Fatalf("query %q: %v", calls[0].query, perr)
+		}
+		want := url.Values{"repository": {"team/app"}, "limit": {"5"}, "offset": {"10"}}
+		for k, v := range want {
+			if got := q.Get(k); got != v[0] {
+				t.Errorf("query %s = %q, want %q (query %q)", k, got, v[0], calls[0].query)
+			}
+		}
+	})
 }
 
 func TestRegistryReads_DecodeTheServedReplies(t *testing.T) {
