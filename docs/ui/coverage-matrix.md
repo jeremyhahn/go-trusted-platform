@@ -560,10 +560,10 @@ Issue #1666, slice 1 of the UI epic #1665. One row per gRPC operation (`Service.
 |---|---|---|---|---|---|
 | `RegistryService.Push` | `POST /` | - | - | - | not-UI: streaming plumbing |
 | `RegistryService.Pull` | - | - | - | - | not-UI: streaming plumbing |
-| `RegistryService.List` | `GET /{name:.+}/tags/list` | - | - | - | missing |
-| `RegistryService.Inspect` | - | - | - | - | missing |
-| `RegistryService.Delete` | `DELETE /{name:.+}/manifests/{reference}` | - | - | - | missing |
-| `RegistryService.Status` | `GET /status` | - | - | - | missing |
+| `RegistryService.List` | `GET /compute/images`; tags `GET /v2/{name:.+}/tags/list` | `/compute/registry` | - | `registry-seeded.spec.ts` | covered |
+| `RegistryService.Inspect` | `GET /compute/images/{repository:.+}` | `/compute/registry` | - | `registry-seeded.spec.ts` | covered |
+| `RegistryService.Delete` | `DELETE /v2/{name:.+}/manifests/{reference}` | `/compute/registry` | - | `registry-seeded.spec.ts` | covered |
+| `RegistryService.Status` | `GET /compute/images/status` | `/compute/registry` | - | `registry-seeded.spec.ts` | covered |
 
 ## SchedulerService (`scheduler.proto`)
 

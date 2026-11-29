@@ -378,7 +378,7 @@ export default function RegistryPage() {
 
       {inspection ? <ImageDetail inspection={inspection} /> : null}
 
-      <Card>
+      <Card data-testid="registry-tags">
         <CardHeader>
           <CardTitle>Tags</CardTitle>
           <CardDescription>
