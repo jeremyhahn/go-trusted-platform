@@ -1,4 +1,5 @@
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { useState } from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { ok, refused, stubControlPlane, withControlPlane, type Answer } from '@/test/control-plane-fetch';
@@ -80,6 +81,59 @@ describe('BMCSystemCard', () => {
       expect(count(sent, 'GET', '/api/v1/bmc/42/power')).toBe(2);
       expect(count(sent, 'GET', '/api/v1/bmc/42/system-info')).toBe(2);
     });
+  });
+
+  it('re-reads power when the refresh key changes and marks the old reading stale until the reply', async () => {
+    const sent = stubControlPlane(baseRoutes());
+    function Harness() {
+      const [key, setKey] = useState(0);
+      return (
+        <>
+          <button type="button" onClick={() => setKey((k) => k + 1)}>
+            Bump
+          </button>
+          <BMCSystemCard profileID="42" refreshKey={key} />
+        </>
+      );
+    }
+    render(withControlPlane(<Harness />));
+    await waitFor(() => expect(screen.getByTestId('bmc-power-state').textContent).toContain('On'));
+    await waitFor(() => expect(count(sent, 'GET', '/api/v1/bmc/42/power')).toBe(1));
+    expect(screen.queryByTestId('bmc-power-stale')).toBeNull();
+
+    // Hold the next replies until the test releases them.
+    let release: () => void = () => {};
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const answers: Record<string, Answer> = { [POWER]: ok({ state: 'off' }), [SYSTEM_INFO]: systemInfo() };
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = new URL(input instanceof Request ? input.url : String(input));
+        const method = (init?.method ?? 'GET').toUpperCase();
+        sent.push({ method, path: url.pathname, body: undefined });
+        await gate;
+        const answer = answers[`${method} ${url.pathname}`] ?? refused(404, 'no route');
+        return new Response(JSON.stringify(answer.body), {
+          status: answer.status,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      })
+    );
+
+    await click('Bump');
+
+    await waitFor(() => expect(count(sent, 'GET', '/api/v1/bmc/42/power')).toBe(2));
+    expect(screen.getByTestId('bmc-power-state').textContent).toContain('On');
+    expect(screen.getByTestId('bmc-power-stale')).toBeDefined();
+
+    await act(async () => {
+      release();
+    });
+
+    await waitFor(() => expect(screen.getByTestId('bmc-power-state').textContent).toContain('Off'));
+    expect(screen.queryByTestId('bmc-power-stale')).toBeNull();
   });
 
   it('shows an unknown profile verbatim', async () => {
