@@ -5,9 +5,9 @@ import type { ReactNode } from 'react';
 import { refused, stubControlPlane, withControlPlane } from '@/test/control-plane-fetch';
 
 // #2064: platformd answers 503 on the SDN routes when it runs without an SDN
-// service. The ports page then says SDN is not configured, as the cluster page
-// does for its own 503, instead of showing an error. The SDK retries a 5xx read
-// three times with backoff (about 7 s) before the page sees the error.
+// service. The ports page then says SDN is not configured instead of showing
+// an error. The SDK retries a 5xx read three times with backoff (about 7 s)
+// before the page sees the error.
 
 const SETTLED = { timeout: 20_000 };
 

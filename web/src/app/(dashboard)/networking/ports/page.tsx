@@ -153,8 +153,8 @@ export default function SDNPortsPage() {
 
   const isLoading = bridgesLoading || portsLoading;
   const error = bridgesError || portsError;
-  // platformd answers 503 when it runs without an SDN service (the cluster
-  // page's rule): that is a state of the server, not an error.
+  // platformd answers 503 when it runs without an SDN service: that is a
+  // state of the server, not an error.
   const notConfigured = bridgesError?.status === 503;
 
   const fetchPorts = useCallback(() => {
