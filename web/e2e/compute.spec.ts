@@ -1433,11 +1433,17 @@ test.describe('Compute Management', () => {
       await expect(actionButton).toBeEnabled();
       await actionButton.click();
 
-      // Click delete
+      // Click delete and accept the confirm the table shows first
+      let confirmText = '';
+      page.once('dialog', (dialog) => {
+        confirmText = dialog.message();
+        void dialog.accept();
+      });
       await page.getByRole('menuitem', { name: /delete/i }).click();
 
       // Should show success message
       await expect(page.getByText(/vm deleted successfully/i)).toBeVisible();
+      expect(confirmText).toContain('Delete-Me-VM');
 
       // VM should be removed from list
       await expect(page.getByText('Delete-Me-VM')).not.toBeVisible();
