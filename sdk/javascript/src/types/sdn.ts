@@ -716,6 +716,40 @@ export interface GetPortResponse {
   port: Port;
 }
 
+/** A port's administrative state (SetPortStateRequest.admin_state). */
+export type PortAdminState = 'up' | 'down';
+
+/**
+ * Set port state request (sdn.proto SetPortStateRequest). The bridge and
+ * port travel in the path; the rest is the body, in protojson field names.
+ */
+export interface SetPortStateRequest {
+  /** Bridge ID */
+  bridgeId: string;
+  /** Port ID */
+  portId: string;
+  /** Administrative state */
+  adminState: PortAdminState;
+  /** Ingress rate limit */
+  ingressRate?: number;
+  /** Egress rate limit */
+  egressRate?: number;
+  /** Ingress burst */
+  ingressBurst?: number;
+  /** Egress burst */
+  egressBurst?: number;
+}
+
+/**
+ * Set port state response
+ */
+export interface SetPortStateResponse {
+  /** Operation status */
+  status: SDNStatus;
+  /** The port after the change */
+  port?: Port;
+}
+
 /**
  * List ports response
  */

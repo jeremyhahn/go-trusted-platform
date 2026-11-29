@@ -37,6 +37,8 @@ import type {
   AuthenticatePortResponse,
   RevokePortAuthResponse,
   GetPortStatsResponse,
+  SetPortStateRequest,
+  SetPortStateResponse,
   GetFlowStatsResponse,
   SDNLabelSelector,
 } from '../types/sdn.js';
@@ -179,7 +181,27 @@ export class SDNService extends BaseService {
    */
   async getPort(bridgeId: string, portId: string): Promise<ApiResponse<GetPortResponse>> {
     return this.client.get<GetPortResponse>(
-      this.buildUrl(`/bridges/${this.encodePathSegment(bridgeId)}/ports/${this.encodePathSegment(portId)}`)
+      this.buildUrl(`/bridges/${this.encodePathSegment(bridgeId)}/ports/${this.encodePathSegment(portId)}/state`)
+    );
+  }
+
+  /**
+   * Set a port's administrative state and rate limits
+   * (PUT /sdn/bridges/{name}/ports/{port}/state). Setting a port down cuts
+   * its traffic. Each limit is sent only when set.
+   *
+   * @param request - Set port state request
+   * @returns The status and the port after the change
+   */
+  async setPortState(request: SetPortStateRequest): Promise<ApiResponse<SetPortStateResponse>> {
+    const { bridgeId, portId, ...fields } = request;
+    const body: Record<string, unknown> = {};
+    for (const [key, value] of Object.entries(fields)) {
+      if (value !== undefined) body[key] = value;
+    }
+    return this.client.put<SetPortStateResponse>(
+      this.buildUrl(`/bridges/${this.encodePathSegment(bridgeId)}/ports/${this.encodePathSegment(portId)}/state`),
+      body
     );
   }
 
