@@ -141,6 +141,45 @@ describe('CeremonyClaimShareCard', () => {
     await waitFor(() => expect(screen.queryByLabelText('Share')).toBeNull());
   });
 
+  // Codex round 12: the last claim makes the ceremony operational, so the
+  // page must hear about a completed claim to refresh its status card.
+  it('calls onClaimed once a claim completes and keeps the share on screen', async () => {
+    stubControlPlane({
+      [CAPS_PATH]: caps(),
+      [BEGIN_PATH]: ok({ nonce: 'nonce-2' }),
+      [COMPLETE_PATH]: ok({ share: 'share-test', index: 2 }),
+    });
+    const onClaimed = vi.fn();
+    render(withControlPlane(<CeremonyClaimShareCard onClaimed={onClaimed} />));
+
+    await requestChallenge();
+    fireEvent.change(screen.getByLabelText('Signature (base64)'), { target: { value: 'c2lnLXRlc3Q=' } });
+    await click('Complete claim');
+
+    await screen.findByLabelText('Share');
+    await waitFor(() => expect(onClaimed).toHaveBeenCalledTimes(1));
+    expect(value('Share')).toBe('share-test');
+  });
+
+  it('does not call onClaimed when the claim is refused', async () => {
+    stubControlPlane({
+      [CAPS_PATH]: caps(),
+      [BEGIN_PATH]: ok({ nonce: 'nonce-2' }),
+      [COMPLETE_PATH]: refused(403, 'ceremony: bad signature'),
+    });
+    const onClaimed = vi.fn();
+    render(withControlPlane(<CeremonyClaimShareCard onClaimed={onClaimed} />));
+
+    await requestChallenge();
+    fireEvent.change(screen.getByLabelText('Signature (base64)'), { target: { value: 'c2lnLXRlc3Q=' } });
+    await click('Complete claim');
+
+    const alert = await screen.findByRole('alert');
+    expect(alert.textContent).toBe('Claim share refused: ceremony: bad signature');
+    expect(onClaimed).not.toHaveBeenCalled();
+    expect(screen.queryByLabelText('Share')).toBeNull();
+  });
+
   it('shows a refusal verbatim', async () => {
     stubControlPlane({ [CAPS_PATH]: caps(), [BEGIN_PATH]: refused(409, 'ceremony: not initialized') });
     render(withControlPlane(<CeremonyClaimShareCard />));
