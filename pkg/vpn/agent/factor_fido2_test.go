@@ -188,6 +188,13 @@ func TestFIDO2Signer_AuthenticatorFailures(t *testing.T) {
 		{"no touch", &fakeAuthenticator{assertErr: &errFake{"touch"}}, new(*ErrAuthenticator)},
 		{"not json", &fakeAuthenticator{answer: []byte("not json")}, new(*ErrInvalidAssertion)},
 		{"no credential id", &fakeAuthenticator{answer: []byte(`{"type":"public-key"}`)}, new(*ErrInvalidAssertion)},
+		{"no raw id", &fakeAuthenticator{answer: []byte(`{"id":"Y3JlZC0x","type":"public-key"}`)}, new(*ErrInvalidAssertion)},
+		{"raw id not a string", &fakeAuthenticator{answer: []byte(`{"id":"Y3JlZC0x","rawId":12345,"type":"public-key"}`)}, new(*ErrInvalidAssertion)},
+		{"raw id not base64url", &fakeAuthenticator{answer: []byte(`{"id":"-_8","rawId":"+/8=","type":"public-key"}`)}, new(*ErrInvalidAssertion)},
+		{"id differs from raw id", &fakeAuthenticator{answer: []byte(`{"id":"Y3JlZC0x","rawId":"Y3JlZC0y","type":"public-key"}`)}, new(*ErrInvalidAssertion)},
+		{"id not the canonical encoding", &fakeAuthenticator{answer: []byte(`{"id":"Q1JFRC1JRB","rawId":"Q1JFRC1JRA","type":"public-key"}`)}, new(*ErrInvalidAssertion)},
+		{"raw id not canonical base64url", &fakeAuthenticator{answer: []byte(`{"id":"Q1JFRC1JRA","rawId":"Q1JFRC1JRB","type":"public-key"}`)}, new(*ErrInvalidAssertion)},
+		{"raw id with a line break", &fakeAuthenticator{answer: []byte(`{"id":"Q1JFRC1JRA","rawId":"Q1JFRC1J\r\nRA","type":"public-key"}`)}, new(*ErrInvalidAssertion)},
 		{"close fails", &fakeAuthenticator{closeErr: &errFake{"close"}}, new(*ErrAuthenticator)},
 	}
 	for _, tt := range tests {
