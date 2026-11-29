@@ -34,6 +34,62 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
+const IMAGES = 'GET /api/v1/compute/images';
+const INSPECT = 'GET /api/v1/compute/images/team/app:v1';
+
+describe('useRegistry gated reads, image list and inspect', () => {
+  it('sends no status read and is not loading when statusEnabled is false', async () => {
+    const sent = stubControlPlane({ [STATUS]: statusAnswer });
+    const { result } = renderHook(() => useRegistry({ statusEnabled: false }), {
+      wrapper: ({ children }: { children: ReactNode }) => withControlPlane(children),
+    });
+
+    expect(result.current.isStatusLoading).toBe(false);
+    await act(async () => {
+      await new Promise((r) => setTimeout(r, 20));
+    });
+    expect(sent.some((r) => r.path === '/api/v1/compute/images/status')).toBe(false);
+  });
+
+  it('lists images on mount when imagesEnabled, and inspects one', async () => {
+    const sent = stubControlPlane({
+      [STATUS]: statusAnswer,
+      [IMAGES]: ok({ images: [{ repository: 'team/app', tag: 'v1', size: 1, layers: 1 }], total: 1 }),
+      [INSPECT]: ok({ Artifact: { Repository: 'team/app', Tag: 'v1' }, Tags: ['v1', 'latest'] }),
+    });
+    const { result } = renderHook(() => useRegistry({ imagesEnabled: true }), {
+      wrapper: ({ children }: { children: ReactNode }) => withControlPlane(children),
+    });
+
+    await waitFor(() => expect(result.current.images?.[0]?.repository).toBe('team/app'));
+    await act(() => result.current.inspectImage('team/app', 'v1'));
+
+    expect(sent.some((r) => `${r.method} ${r.path}` === INSPECT)).toBe(true);
+    expect(result.current.inspection?.detail?.Tags).toEqual(['v1', 'latest']);
+    expect(result.current.inspection?.error).toBeNull();
+  });
+
+  it('keeps a refused inspect as the inspection error', async () => {
+    stubControlPlane({ [STATUS]: statusAnswer, [INSPECT]: refused(404, 'artifact not found') });
+    const { result } = renderRegistry();
+
+    await act(() => result.current.inspectImage('team/app', 'v1'));
+
+    expect(result.current.inspection?.error).toBe('HTTP 404: artifact not found');
+    expect(result.current.inspection?.detail).toBeNull();
+  });
+
+  it('shows a refused image list as imagesError', async () => {
+    stubControlPlane({ [STATUS]: statusAnswer, [IMAGES]: refused(500, 'registry down') });
+    const { result } = renderRegistry();
+
+    await act(() => result.current.listImages('team/app', { limit: 10, offset: 0 }));
+
+    expect(result.current.imagesError).toBe('HTTP 500: registry down');
+    expect(result.current.images).toBeNull();
+  });
+});
+
 describe('useRegistry', () => {
   it('reads the status through GET /compute/images/status', async () => {
     const sent = stubControlPlane({ [STATUS]: statusAnswer });

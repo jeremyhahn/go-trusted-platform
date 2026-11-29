@@ -18,6 +18,12 @@ export interface UseRegistryOptions {
   imagesEnabled?: boolean;
 }
 
+/** One page of the image list; the server defaults limit to 200. */
+export interface RegistryImageRange {
+  limit?: number;
+  offset?: number;
+}
+
 /** The inspected image: its reference and detail or the refusal. */
 export interface RegistryInspection {
   repository: string;
@@ -67,8 +73,8 @@ export interface UseRegistryResult {
   images: RegistryImageSummary[] | null;
   imagesError: string | null;
   isImagesLoading: boolean;
-  /** List images, of one repository when given. */
-  listImages: (repository?: string) => Promise<void>;
+  /** List images, of one repository when given, one page when range is given. */
+  listImages: (repository?: string, range?: RegistryImageRange) => Promise<void>;
   /** The last inspected image, null before the first inspect. */
   inspection: RegistryInspection | null;
   inspectImage: (repository: string, tag: string) => Promise<void>;
@@ -96,7 +102,9 @@ export function useRegistry(options: UseRegistryOptions = {}): UseRegistryResult
 
   const [status, setStatus] = React.useState<RegistryStatus | null>(null);
   const [statusError, setStatusError] = React.useState<string | null>(null);
-  const [isStatusLoading, setStatusLoading] = React.useState(statusEnabled);
+  // Loading until the first status read settles; a read that is off never loads.
+  const [statusLoadingState, setStatusLoading] = React.useState(true);
+  const isStatusLoading = statusEnabled && statusLoadingState;
   const [tags, setTags] = React.useState<RegistryTags | null>(null);
   const [tagsError, setTagsError] = React.useState<string | null>(null);
   const [isTagsLoading, setTagsLoading] = React.useState(false);
@@ -105,19 +113,24 @@ export function useRegistry(options: UseRegistryOptions = {}): UseRegistryResult
   const [isImagesLoading, setImagesLoading] = React.useState(false);
   const [inspection, setInspection] = React.useState<RegistryInspection | null>(null);
 
+  const readImages = React.useCallback(
+    async (repository?: string, range: RegistryImageRange = {}): Promise<RegistryImageSummary[]> => {
+      const name = repository?.trim();
+      const res = await registry.listImages(name ? { ...range, repository: name } : { ...range });
+      if (res.error) {
+        throw apiFailure(res.error);
+      }
+      return res.data?.images ?? [];
+    },
+    [registry]
+  );
+
   const listImages = React.useCallback(
-    async (repository?: string) => {
+    async (repository?: string, range: RegistryImageRange = {}) => {
       setImagesLoading(true);
       setImagesError(null);
       try {
-        const name = repository?.trim();
-        const res = await registry.listImages(name ? { repository: name } : {});
-        if (res.error) {
-          setImages(null);
-          setImagesError(apiFailure(res.error).message);
-          return;
-        }
-        setImages(res.data?.images ?? []);
+        setImages(await readImages(repository, range));
       } catch (e: unknown) {
         setImages(null);
         setImagesError(e instanceof Error ? e.message : String(e));
@@ -125,7 +138,7 @@ export function useRegistry(options: UseRegistryOptions = {}): UseRegistryResult
         setImagesLoading(false);
       }
     },
-    [registry]
+    [readImages]
   );
 
   const inspectImage = React.useCallback(
@@ -144,10 +157,6 @@ export function useRegistry(options: UseRegistryOptions = {}): UseRegistryResult
     },
     [registry]
   );
-
-  React.useEffect(() => {
-    if (imagesEnabled) void listImages();
-  }, [imagesEnabled, listImages]);
 
   const readStatus = React.useCallback(async (): Promise<RegistryStatus> => {
     const res = await registry.getStatus();
@@ -214,12 +223,8 @@ export function useRegistry(options: UseRegistryOptions = {}): UseRegistryResult
   );
 
   React.useEffect(() => {
-    if (!statusEnabled) {
-      setStatusLoading(false);
-      return;
-    }
+    if (!statusEnabled) return;
     let live = true;
-    setStatusLoading(true);
     readStatus()
       .then(
         (data) => {
@@ -236,6 +241,28 @@ export function useRegistry(options: UseRegistryOptions = {}): UseRegistryResult
       live = false;
     };
   }, [readStatus, statusEnabled]);
+
+  React.useEffect(() => {
+    if (!imagesEnabled) return;
+    let live = true;
+    readImages().then(
+      (list) => {
+        if (live) {
+          setImagesError(null);
+          setImages(list);
+        }
+      },
+      (e: unknown) => {
+        if (live) {
+          setImages(null);
+          setImagesError(e instanceof Error ? e.message : String(e));
+        }
+      }
+    );
+    return () => {
+      live = false;
+    };
+  }, [imagesEnabled, readImages]);
 
   return {
     status,

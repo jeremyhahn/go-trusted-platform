@@ -31,6 +31,110 @@ import {
 } from "@/components/ui/dialog";
 import { useRegistry, useToast } from "@/hooks";
 import type { RegistryHealthCode } from "@/hooks";
+import type { RegistryInspection } from "@/hooks/use-registry";
+import { useCapabilities } from "@/hooks/use-capabilities";
+import { Gated } from "@/components/features/capabilities/gated";
+
+/** The server ops each registry control is gated on (#2063, #1665). */
+export const REGISTRY_OPS = {
+  list: "GET /api/v1/compute/images",
+  inspect: "GET /api/v1/compute/images/{repository:.+}",
+  status: "GET /api/v1/compute/images/status",
+  tags: "GET /v2/{name:.+}/tags/list",
+  deleteManifest: "DELETE /v2/{name:.+}/manifests/{reference}",
+} as const;
+
+/** Images per page of the Images card. */
+const IMAGE_PAGE = 50;
+
+/** gateAttrs marks a non-control region (a card) the way <Gated> marks a control. */
+function gateAttrs(op: string, answer: { enabled: boolean; reason?: string }) {
+  return {
+    "data-capability-op": op,
+    "data-capability-enabled": answer.enabled ? "true" : "false",
+    title: answer.enabled ? undefined : answer.reason,
+  };
+}
+
+function ImageDetail({ inspection }: { inspection: RegistryInspection }) {
+  const { detail, error, isLoading } = inspection;
+  const signatures = detail?.Signatures ?? [];
+  const scan = detail?.ScanResult ?? null;
+  return (
+    <Card data-testid="registry-image-detail">
+      <CardHeader>
+        <CardTitle>
+          {inspection.repository}:{inspection.tag}
+        </CardTitle>
+        <CardDescription>Signatures, scan result and tags.</CardDescription>
+      </CardHeader>
+      <CardContent className="space-y-4 text-sm">
+        {isLoading ? (
+          <Loader2 className="h-6 w-6 animate-spin text-muted-foreground" />
+        ) : error ? (
+          <p className="text-destructive">Inspect failed: {error}</p>
+        ) : detail ? (
+          <>
+            <div>
+              <h3 className="font-medium mb-1">Tags</h3>
+              <div className="flex flex-wrap gap-1">
+                {(detail.Tags ?? []).map((t) => (
+                  <Badge key={t} variant="secondary">
+                    {t}
+                  </Badge>
+                ))}
+              </div>
+            </div>
+            <div>
+              <h3 className="font-medium mb-1">Signatures</h3>
+              {signatures.length === 0 ? (
+                <p className="text-muted-foreground">No signatures.</p>
+              ) : (
+                <Table>
+                  <TableHeader>
+                    <TableRow>
+                      <TableHead>Signer</TableHead>
+                      <TableHead>Key</TableHead>
+                      <TableHead>Algorithm</TableHead>
+                    </TableRow>
+                  </TableHeader>
+                  <TableBody>
+                    {signatures.map((s, i) => (
+                      <TableRow key={`${s.KeyID ?? ""}-${i}`}>
+                        <TableCell>{s.Signer || "—"}</TableCell>
+                        <TableCell className="font-mono">{s.KeyID || "—"}</TableCell>
+                        <TableCell>{s.Algorithm || "—"}</TableCell>
+                      </TableRow>
+                    ))}
+                  </TableBody>
+                </Table>
+              )}
+            </div>
+            <div>
+              <h3 className="font-medium mb-1">Scan result</h3>
+              {scan ? (
+                <dl className="grid grid-cols-2 gap-2 max-w-md">
+                  <dt className="text-muted-foreground">Scanner</dt>
+                  <dd>{scan.Scanner || "—"}</dd>
+                  <dt className="text-muted-foreground">Critical</dt>
+                  <dd data-testid="scan-critical">{scan.CriticalCount ?? 0}</dd>
+                  <dt className="text-muted-foreground">High</dt>
+                  <dd data-testid="scan-high">{scan.HighCount ?? 0}</dd>
+                  <dt className="text-muted-foreground">Medium</dt>
+                  <dd data-testid="scan-medium">{scan.MediumCount ?? 0}</dd>
+                  <dt className="text-muted-foreground">Low</dt>
+                  <dd data-testid="scan-low">{scan.LowCount ?? 0}</dd>
+                </dl>
+              ) : (
+                <p className="text-muted-foreground">Not scanned.</p>
+              )}
+            </div>
+          </>
+        ) : null}
+      </CardContent>
+    </Card>
+  );
+}
 
 const HEALTH_LABEL: Record<RegistryHealthCode, string> = {
   0: "Unknown",
@@ -53,6 +157,9 @@ function healthVariant(
  */
 export default function RegistryPage() {
   const { toast } = useToast();
+  const { capability } = useCapabilities();
+  const statusCap = capability(REGISTRY_OPS.status);
+  const listCap = capability(REGISTRY_OPS.list);
   const {
     status,
     statusError,
@@ -63,7 +170,25 @@ export default function RegistryPage() {
     isTagsLoading,
     listTags,
     deleteManifest,
-  } = useRegistry();
+    images,
+    imagesError,
+    isImagesLoading,
+    listImages,
+    inspection,
+    inspectImage,
+  } = useRegistry({ statusEnabled: statusCap.enabled, imagesEnabled: listCap.enabled });
+  const [filter, setFilter] = React.useState("");
+  const [offset, setOffset] = React.useState(0);
+
+  const showImages = (nextOffset: number) => {
+    setOffset(nextOffset);
+    void listImages(filter, { limit: IMAGE_PAGE, offset: nextOffset });
+  };
+
+  const onFilter = (e: React.FormEvent) => {
+    e.preventDefault();
+    showImages(0);
+  };
   const [repository, setRepository] = React.useState("");
   const [pending, setPending] = React.useState<string | null>(null);
   const [isDeleting, setDeleting] = React.useState(false);
@@ -99,23 +224,29 @@ export default function RegistryPage() {
         title="Container Registry"
         description="Registry status, repository tags and manifests"
       >
-        <Button
-          variant="outline"
-          size="sm"
-          onClick={() => void refetchStatus()}
-          disabled={isStatusLoading}
-        >
-          <RefreshCw className="h-4 w-4 mr-2" />
-          Refresh
-        </Button>
+        <Gated op={REGISTRY_OPS.status}>
+          <Button
+            variant="outline"
+            size="sm"
+            onClick={() => void refetchStatus()}
+            disabled={isStatusLoading}
+          >
+            <RefreshCw className="h-4 w-4 mr-2" />
+            Refresh
+          </Button>
+        </Gated>
       </PageHeader>
 
-      <Card data-testid="registry-status">
+      <Card data-testid="registry-status" {...gateAttrs(REGISTRY_OPS.status, statusCap)}>
         <CardHeader>
           <CardTitle>Status</CardTitle>
         </CardHeader>
         <CardContent>
-          {isStatusLoading ? (
+          {!statusCap.enabled ? (
+            <p className="text-sm text-muted-foreground">
+              Status is not available: {statusCap.reason}
+            </p>
+          ) : isStatusLoading ? (
             <Loader2 className="h-6 w-6 animate-spin text-muted-foreground" />
           ) : statusError ? (
             <p className="text-sm text-destructive">
@@ -140,6 +271,113 @@ export default function RegistryPage() {
         </CardContent>
       </Card>
 
+      <Card data-testid="registry-images" {...gateAttrs(REGISTRY_OPS.list, listCap)}>
+        <CardHeader>
+          <CardTitle>Images</CardTitle>
+          <CardDescription>
+            Stored images; inspect one for its signatures, scan result and tags.
+          </CardDescription>
+          <form onSubmit={onFilter} className="flex gap-2 mt-2 max-w-md">
+            <Input
+              aria-label="Repository filter"
+              placeholder="Filter by repository"
+              value={filter}
+              onChange={(e) => setFilter(e.target.value)}
+            />
+            <Gated op={REGISTRY_OPS.list}>
+              <Button type="submit" variant="outline" disabled={isImagesLoading}>
+                <Search className="h-4 w-4 mr-2" />
+                Filter
+              </Button>
+            </Gated>
+          </form>
+        </CardHeader>
+        <CardContent>
+          {!listCap.enabled ? (
+            <p className="text-sm text-muted-foreground">
+              The image list is not available: {listCap.reason}
+            </p>
+          ) : isImagesLoading ? (
+            <Loader2 className="h-6 w-6 animate-spin text-muted-foreground" />
+          ) : imagesError ? (
+            <p className="text-sm text-destructive">
+              Failed to list images: {imagesError}
+            </p>
+          ) : images === null ? null : images.length === 0 ? (
+            <p className="text-sm text-muted-foreground py-8 text-center">
+              No images.
+            </p>
+          ) : (
+            <>
+              <Table>
+                <TableHeader>
+                  <TableRow>
+                    <TableHead>Repository</TableHead>
+                    <TableHead>Tag</TableHead>
+                    <TableHead>Digest</TableHead>
+                    <TableHead>Size</TableHead>
+                    <TableHead className="w-24" />
+                  </TableRow>
+                </TableHeader>
+                <TableBody>
+                  {images.map((image) => {
+                    const ref = `${image.repository}:${image.tag}`;
+                    return (
+                      <TableRow key={`${ref}@${image.digest ?? ""}`}>
+                        <TableCell className="font-mono">{image.repository}</TableCell>
+                        <TableCell>
+                          <Badge variant="secondary">{image.tag}</Badge>
+                        </TableCell>
+                        <TableCell className="font-mono text-xs break-all">
+                          {image.digest || "—"}
+                        </TableCell>
+                        <TableCell>{image.size} B</TableCell>
+                        <TableCell>
+                          <Gated op={REGISTRY_OPS.inspect}>
+                            <Button
+                              variant="outline"
+                              size="sm"
+                              aria-label={`Inspect ${ref}`}
+                              onClick={() => void inspectImage(image.repository, image.tag)}
+                            >
+                              Inspect
+                            </Button>
+                          </Gated>
+                        </TableCell>
+                      </TableRow>
+                    );
+                  })}
+                </TableBody>
+              </Table>
+              <div className="flex gap-2 justify-end mt-2">
+                <Gated op={REGISTRY_OPS.list}>
+                  <Button
+                    variant="outline"
+                    size="sm"
+                    disabled={offset === 0}
+                    onClick={() => showImages(Math.max(0, offset - IMAGE_PAGE))}
+                  >
+                    Previous
+                  </Button>
+                </Gated>
+                <Gated op={REGISTRY_OPS.list}>
+                  <Button
+                    variant="outline"
+                    size="sm"
+                    disabled={images.length < IMAGE_PAGE}
+                    onClick={() => showImages(offset + IMAGE_PAGE)}
+                  >
+                    Next
+                  </Button>
+                </Gated>
+              </div>
+            </>
+          )}
+        </CardContent>
+      </Card>
+
+      {inspection ? <ImageDetail inspection={inspection} /> : null}
+
       <Card>
         <CardHeader>
           <CardTitle>Tags</CardTitle>
@@ -153,10 +391,12 @@ export default function RegistryPage() {
               value={repository}
               onChange={(e) => setRepository(e.target.value)}
             />
-            <Button type="submit" disabled={isTagsLoading || !repository.trim()}>
-              <Search className="h-4 w-4 mr-2" />
-              List tags
-            </Button>
+            <Gated op={REGISTRY_OPS.tags}>
+              <Button type="submit" disabled={isTagsLoading || !repository.trim()}>
+                <Search className="h-4 w-4 mr-2" />
+                List tags
+              </Button>
+            </Gated>
           </form>
         </CardHeader>
         <CardContent>
@@ -187,15 +427,17 @@ export default function RegistryPage() {
                       <Badge variant="secondary">{tag}</Badge>
                     </TableCell>
                     <TableCell>
-                      <Button
-                        variant="ghost"
-                        size="icon"
-                        onClick={() => setPending(tag)}
-                        aria-label={`Delete ${tag}`}
-                        title="Delete manifest"
-                      >
-                        <Trash2 className="h-4 w-4" />
-                      </Button>
+                      <Gated op={REGISTRY_OPS.deleteManifest}>
+                        <Button
+                          variant="ghost"
+                          size="icon"
+                          onClick={() => setPending(tag)}
+                          aria-label={`Delete ${tag}`}
+                          title="Delete manifest"
+                        >
+                          <Trash2 className="h-4 w-4" />
+                        </Button>
+                      </Gated>
                     </TableCell>
                   </TableRow>
                 ))}
