@@ -1019,6 +1019,65 @@ func TestDriverBindsTheInviteContinuationToTheVerifiedCredential(t *testing.T) {
 	}
 }
 
+// TestDriverNeverResumesAnInviteForAnAssertionWhoseIdIsNotItsRawId posts an
+// assertion whose id names the invitation credential while rawId (and so the
+// signature) belongs to another credential, and one with no rawId at all:
+// both are refused before the backbone, with no Accept and no session.
+func TestDriverNeverResumesAnInviteForAnAssertionWhoseIdIsNotItsRawId(t *testing.T) {
+	cases := []struct {
+		name string
+		body string
+	}{
+		{
+			name: "id names the invitation credential, rawId another",
+			body: `{"id":"Q1JFRC1JRA","rawId":"T1RIRVItQ1JFRA","type":"public-key","response":{}}`,
+		},
+		{
+			name: "no rawId",
+			body: `{"id":"Q1JFRC1JRA","type":"public-key","response":{}}`,
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			issuer := newTestIssuer()
+			workspaces := &fakeResumingWorkspaces{fakeWorkspaces: fakeWorkspaces{workspace: "workspace-a"}}
+			client := &fakeClient{finish: finishResponse(t, "bearer-xyz", "refresh-xyz")}
+			fido2, err := NewFIDO2Binder("tenant-a", workspaces)
+			if err != nil {
+				t.Fatalf("NewFIDO2Binder: %v", err)
+			}
+			logger, writer := testDeps()
+			driver, err := NewDriver(DriverParams{
+				Client: client, Binders: []Binder{fido2}, SessionIssuer: issuer,
+				Logger: logger, ResponseWriter: writer,
+			})
+			if err != nil {
+				t.Fatalf("NewDriver: %v", err)
+			}
+			request := httptest.NewRequest(http.MethodPost, "/login/finish", strings.NewReader(tc.body))
+			request.Header.Set(SessionIDHeader, "sess-1")
+			recorder := httptest.NewRecorder()
+			driver.Finish(recorder, request, quicbaas.FactorTypeFIDO2)
+
+			if recorder.Code == http.StatusOK {
+				t.Fatalf("an assertion whose id is not its rawId must be refused, got 200: %s", recorder.Body.String())
+			}
+			if workspaces.resumeCalls != 0 {
+				t.Fatalf("no invitation may be resumed, got %d resumes (credential %q)", workspaces.resumeCalls, workspaces.resumeCred)
+			}
+			if issuer.calls != 0 {
+				t.Fatalf("no session may be minted, got %+v", issuer.identity)
+			}
+			if client.finishCalls != 0 {
+				t.Fatalf("the assertion must be refused before the backbone, got %d finish calls", client.finishCalls)
+			}
+			if strings.Contains(recorder.Body.String(), "platform.session.token") {
+				t.Fatalf("the response must carry no session token: %s", recorder.Body.String())
+			}
+		})
+	}
+}
+
 func TestNoWorkspaceErrorNamesThePrincipalAndUnwrapsItsCause(t *testing.T) {
 	cause := errors.New("user not in tenant")
 	err := &NoWorkspaceError{Subject: "ann@example.com", Cause: cause}
