@@ -119,15 +119,13 @@ function item(name: string): HTMLElement {
 }
 
 describe('InvitationsPage capability gate', () => {
-  let confirmSpy: ReturnType<typeof vi.spyOn>;
-
   beforeEach(() => {
     caps.capability.mockReset();
     caps.capability.mockImplementation(() => ({ enabled: true }));
     h.revoke.mockReset();
     h.resend.mockReset();
     h.listOpts.mockReset();
-    confirmSpy = vi.spyOn(window, 'confirm').mockReturnValue(true);
+    vi.spyOn(window, 'confirm').mockReturnValue(true);
   });
 
   afterEach(() => {
@@ -175,7 +173,7 @@ describe('InvitationsPage capability gate', () => {
     expect(cancel.getAttribute('aria-disabled')).toBe('true');
     expect(cancel.getAttribute('title')).toBe(reason);
     fireEvent.click(cancel);
-    expect(confirmSpy).not.toHaveBeenCalled();
+    expect(window.confirm).not.toHaveBeenCalled();
     expect(h.revoke).not.toHaveBeenCalled();
   });
 
