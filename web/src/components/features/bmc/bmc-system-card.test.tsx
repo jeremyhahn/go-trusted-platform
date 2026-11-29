@@ -84,7 +84,28 @@ describe('BMCSystemCard', () => {
   });
 
   it('re-reads power when the refresh key changes and marks the old reading stale until the reply', async () => {
-    const sent = stubControlPlane(baseRoutes());
+    // One fetch stub for the whole test (the SDK client keeps the fetch it
+    // saw at mount): answers come at once until `gate` is set, then wait on it.
+    const sent: { method: string; path: string }[] = [];
+    let answers: Record<string, Answer> = baseRoutes();
+    let gate: Promise<void> | null = null;
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = new URL(input instanceof Request ? input.url : String(input));
+        const method = (init?.method ?? 'GET').toUpperCase();
+        sent.push({ method, path: url.pathname });
+        const route = `${method} ${url.pathname}`;
+        if (gate !== null) {
+          await gate;
+        }
+        const answer = answers[route] ?? refused(404, `no route for ${route}`);
+        return new Response(JSON.stringify(answer.body), {
+          status: answer.status,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      })
+    );
     function Harness() {
       const [key, setKey] = useState(0);
       return (
@@ -103,24 +124,10 @@ describe('BMCSystemCard', () => {
 
     // Hold the next replies until the test releases them.
     let release: () => void = () => {};
-    const gate = new Promise<void>((resolve) => {
+    gate = new Promise<void>((resolve) => {
       release = resolve;
     });
-    const answers: Record<string, Answer> = { [POWER]: ok({ state: 'off' }), [SYSTEM_INFO]: systemInfo() };
-    vi.stubGlobal(
-      'fetch',
-      vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
-        const url = new URL(input instanceof Request ? input.url : String(input));
-        const method = (init?.method ?? 'GET').toUpperCase();
-        sent.push({ method, path: url.pathname, body: undefined });
-        await gate;
-        const answer = answers[`${method} ${url.pathname}`] ?? refused(404, 'no route');
-        return new Response(JSON.stringify(answer.body), {
-          status: answer.status,
-          headers: { 'Content-Type': 'application/json' },
-        });
-      })
-    );
+    answers = { [POWER]: ok({ state: 'off' }), [SYSTEM_INFO]: systemInfo() };
 
     await click('Bump');
 
