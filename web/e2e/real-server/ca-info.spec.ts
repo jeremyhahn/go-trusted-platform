@@ -53,7 +53,19 @@ async function rootPem(sdk: PlatformClient): Promise<string | undefined> {
   const res = await sdk.ca.getRootCertificate();
   if (!res.success || !res.data) return undefined;
   const wire = res.data as Certificate & { payload?: Certificate; certificate?: Certificate };
-  return wire.pem || wire.payload?.pem || wire.certificate?.pem || undefined;
+  // Certificate.pem is protobuf bytes, so the REST answer carries it base64.
+  const value = wire.pem || wire.payload?.pem || wire.certificate?.pem || undefined;
+  if (!value) return undefined;
+  if (value.startsWith('-----BEGIN')) return value;
+  return Buffer.from(value, 'base64').toString('utf8');
+}
+
+/** Whether the server's CA is initialized, read through the SDK; false when it gives no answer. */
+async function caInitialized(sdk: PlatformClient): Promise<boolean> {
+  const res = await sdk.ca.getInfo();
+  if (!res.success || !res.data) return false;
+  const wire = res.data as GetCAInfoResponse & { payload?: GetCAInfoResponse };
+  return Boolean((wire.caInfo ?? wire.payload?.caInfo)?.isInitialized);
 }
 
 function isCall(r: Request, method: string, path: string): boolean {
@@ -184,7 +196,11 @@ test.describe('CA info page (real server)', () => {
       await expectWithheld(adminPage, 'Sign', caps[SIGN_OP], SIGN_PATH);
       return;
     }
+    const initialized = await caInitialized(sdk);
     await openCAInfo(adminPage);
+    // A junk CSR: an initialized CA must refuse it as an invalid request. A
+    // success case needs a CSR signed by a KMS key named in its CN
+    // (SignCSRRequest contract); that is a follow-up.
     await adminPage.getByLabel('CSR (PEM)').fill(JUNK_CSR_PEM);
     await adminPage.getByLabel('Valid days').fill('1');
 
@@ -194,6 +210,7 @@ test.describe('CA info page (real server)', () => {
     await button.click();
     const r = await res;
 
+    if (initialized) expect(r.status(), 'a junk CSR is an invalid request').toBe(400);
     if (!r.ok()) {
       const text = await refusalText(r);
       const err = adminPage.getByTestId('ca-sign-error');
@@ -207,6 +224,9 @@ test.describe('CA info page (real server)', () => {
     const result = adminPage.getByTestId('ca-sign-result');
     await expect(result).toContainText('Issued certificate');
     if (answer.certificate?.serial) await expect(result).toContainText(answer.certificate.serial);
-    if (answer.certificate?.pem) await expect(result).toContainText(answer.certificate.pem.split('\n')[0]);
+    if (answer.certificate?.pem) {
+      const pem = Buffer.from(answer.certificate.pem, 'base64').toString('utf8');
+      await expect(result).toContainText(pem.split('\n')[0]);
+    }
   });
 });

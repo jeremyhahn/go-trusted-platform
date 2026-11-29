@@ -81,7 +81,7 @@ beforeEach(() => {
   ca.signCSR.mockReset();
   ca.signCSR.mockResolvedValue({
     success: true,
-    data: { certificate: { serial: "0a", pem: ISSUED_PEM }, timestamp: "" },
+    data: { certificate: { serial: "0a", pem: btoa(ISSUED_PEM) }, timestamp: "" },
   });
   toast.mockReset();
   caps.loading = false;
@@ -111,7 +111,7 @@ describe("CAInfoPage", () => {
     fireEvent.change(screen.getByLabelText("Certificate (PEM)"), { target: { value: CERT_PEM } });
     fireEvent.click(button("Verify"));
 
-    await waitFor(() => expect(ca.verifyCertificate).toHaveBeenCalledWith({ certificatePem: CERT_PEM }));
+    await waitFor(() => expect(ca.verifyCertificate).toHaveBeenCalledWith({ certificatePem: btoa(CERT_PEM) }));
     expect((await screen.findByTestId("ca-verify-verdict")).textContent).toContain("Valid");
   });
 
@@ -138,6 +138,22 @@ describe("CAInfoPage", () => {
     fireEvent.click(button("Sign"));
 
     await waitFor(() => expect(ca.signCSR).toHaveBeenCalledWith({ csrPem: CSR_PEM, validDays: 30 }));
+    const result = (await screen.findByTestId("ca-sign-result")).textContent ?? "";
+    expect(result).toContain("-----BEGIN CERTIFICATE-----");
+    expect(result).toContain("MIIBissued");
+    expect(result).not.toContain(btoa(ISSUED_PEM));
+  });
+
+  it("shows the issued PEM as given when the answer is already PEM text", async () => {
+    ca.signCSR.mockResolvedValue({
+      success: true,
+      data: { certificate: { serial: "0a", pem: ISSUED_PEM }, timestamp: "" },
+    });
+    render(<CAInfoPage />);
+
+    fireEvent.change(screen.getByLabelText("CSR (PEM)"), { target: { value: CSR_PEM } });
+    fireEvent.click(button("Sign"));
+
     expect((await screen.findByTestId("ca-sign-result")).textContent).toContain("MIIBissued");
   });
 
