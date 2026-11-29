@@ -41,6 +41,18 @@ const detailSpec = fs.readFileSync(path.join(import.meta.dirname, 'vtpm-bundle-d
 assert.doesNotMatch(detailSpec, /MISSING_SWTPM/, 'vtpm-bundle-detail.spec.ts skips no createBundle refusal');
 assert.doesNotMatch(detailSpec, /\bgap\(/, 'vtpm-bundle-detail.spec.ts records no gap');
 
+// createBundle needs swtpm and swtpm_setup (pkg/swtpm): the Web Console E2E
+// job installs them on a GitHub-hosted runner and checks them on a
+// self-hosted one, and an untouched new bundle validates (#2071).
+const ci = fs.readFileSync(path.join(import.meta.dirname, '..', '..', '..', '.github', 'workflows', 'ci.yml'), 'utf8');
+assert.ok(
+  ci.includes('sudo apt-get install -y cpio libssl-dev swtpm swtpm-tools'),
+  'ci.yml installs swtpm and swtpm-tools on a GitHub-hosted runner',
+);
+assert.ok(ci.includes('command -v swtpm_setup'), 'ci.yml checks swtpm_setup on a self-hosted runner');
+assert.doesNotMatch(detailSpec, /valid\|invalid/, 'vtpm-bundle-detail.spec.ts accepts no either-verdict match');
+assert.ok(detailSpec.includes("toHaveText('valid')"), 'vtpm-bundle-detail.spec.ts asserts the exact valid verdict');
+
 const vtpmSpec = fs.readFileSync(path.join(import.meta.dirname, 'vtpm-runtime.spec.ts'), 'utf8');
 assert.ok(
   vtpmSpec.includes("test('drives a running bundle through every runtime control'"),

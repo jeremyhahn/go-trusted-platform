@@ -114,6 +114,25 @@ describe('VTPMDetailPage Validate', () => {
     expect(result.textContent).toContain('nvram missing');
   });
 
+  it('shows valid with no errors when the server reports the bundle valid', async () => {
+    stubControlPlane({
+      ...routes(),
+      [`POST ${BUNDLE}/validate`]: ok({ status: { code: 0, message: 'ok' }, valid: true, errors: [] }),
+    });
+    await renderPage();
+
+    const button = screen.getByRole('button', { name: 'Validate' });
+    await waitFor(() => expect((button as HTMLButtonElement).disabled).toBe(false));
+    await act(async () => {
+      fireEvent.click(button);
+    });
+
+    const result = await screen.findByTestId('vtpm-validate-result');
+    expect(result.textContent).toContain('valid');
+    expect(result.textContent).not.toContain('invalid');
+    expect(result.querySelectorAll('li')).toHaveLength(0);
+  });
+
   it('holds Validate disabled when its op is off', async () => {
     stubControlPlane(routes([VALIDATE_OP]));
     await renderPage();
