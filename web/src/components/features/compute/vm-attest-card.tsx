@@ -2,7 +2,7 @@
 
 import { useState } from 'react';
 import { ShieldCheck } from 'lucide-react';
-import type { AttestVMResponse } from 'trusted-platform-sdk';
+import type { AttestVMResponse, VerifyVMAttestationResponse } from 'trusted-platform-sdk';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
@@ -10,6 +10,7 @@ import { Gated } from '@/components/features/capabilities/gated';
 import { useCompute, useToast } from '@/hooks';
 
 const ATTEST_OP = 'POST /api/v1/compute/vms/{id}/attest';
+const VERIFY_OP = 'POST /api/v1/compute/vms/{id}/attest/verify';
 const NONCE_BYTES = 32;
 
 function errorText(err: unknown): string {
@@ -40,31 +41,65 @@ function truncate(value: string, keep = 32): string {
 /**
  * VMAttestCard asks the control plane for a TPM quote of the VM (AttestVM)
  * over a fresh nonce, behind the server's capability gate (#2044), and shows
- * the quote's signature scheme, AK and PCR values.
+ * the quote's signature scheme, AK and PCR values. Its Verify control sends
+ * the held quote back (VerifyVMAttestation, #2045) behind its own gate and
+ * shows the verdict.
  */
 export function VMAttestCard({ vmId }: { vmId: string }) {
   const compute = useCompute();
   const { toast } = useToast();
   const [pending, setPending] = useState(false);
   const [result, setResult] = useState<AttestVMResponse | null>(null);
+  // The nonce the held quote was taken over; VerifyVMAttestation checks it.
+  const [nonce, setNonce] = useState('');
+  const [verifyPending, setVerifyPending] = useState(false);
+  const [verdict, setVerdict] = useState<VerifyVMAttestationResponse | null>(null);
 
-  const fail = (message: string) => {
-    toast({ title: 'Attestation failed', description: message, variant: 'destructive' });
+  const fail = (message: string, title = 'Attestation failed') => {
+    toast({ title, description: message, variant: 'destructive' });
   };
 
   const handleAttest = async () => {
     setPending(true);
     try {
-      const res = await compute.attestVM({ vmId, nonce: freshNonce() });
+      const sent = freshNonce();
+      const res = await compute.attestVM({ vmId, nonce: sent });
       if (res.success === false || !res.data) {
         fail(errorText(res.error ?? 'the control plane returned no quote'));
         return;
       }
       setResult(res.data);
+      setNonce(sent);
+      setVerdict(null);
     } catch (err) {
       fail(errorText(err));
     } finally {
       setPending(false);
+    }
+  };
+
+  const handleVerify = async () => {
+    if (!result) {
+      return;
+    }
+    setVerifyPending(true);
+    try {
+      const res = await compute.verifyVMAttestation({
+        vmId,
+        quote: result.quote ?? '',
+        signature: result.signature ?? '',
+        nonce,
+        signatureAlgorithm: result.signatureAlgorithm ?? '',
+      });
+      if (res.success === false || !res.data) {
+        fail(errorText(res.error ?? 'the control plane returned no verdict'), 'Verification failed');
+        return;
+      }
+      setVerdict(res.data);
+    } catch (err) {
+      fail(errorText(err), 'Verification failed');
+    } finally {
+      setVerifyPending(false);
     }
   };
 
@@ -127,6 +162,21 @@ export function VMAttestCard({ vmId }: { vmId: string }) {
             ) : (
               <p className="text-sm text-muted-foreground">No PCR values in the quote</p>
             )}
+            <div className="flex items-center justify-between gap-4">
+              {verdict ? (
+                <div className="text-sm" data-testid="vm-verify-result">
+                  <span className="font-medium">{verdict.verified ? 'Verified' : 'Not verified'}</span>
+                  {verdict.message ? <span className="ml-2 text-muted-foreground">{verdict.message}</span> : null}
+                </div>
+              ) : (
+                <p className="text-sm text-muted-foreground">Verify the quote against the VM&apos;s AK and nonce.</p>
+              )}
+              <Gated op={VERIFY_OP}>
+                <Button variant="outline" size="sm" onClick={() => void handleVerify()} disabled={verifyPending}>
+                  Verify
+                </Button>
+              </Gated>
+            </div>
           </div>
         )}
       </CardContent>
