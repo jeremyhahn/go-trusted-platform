@@ -1,4 +1,4 @@
-import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { ok, refused, stubControlPlane, withControlPlane, type Answer } from '@/test/control-plane-fetch';
@@ -15,9 +15,13 @@ const CREATE_PATH = 'POST /api/v1/eab/credentials';
 const GET_OP = 'GET /api/v1/eab/credentials/{id:[0-9]+}';
 const REVOKE_OP = 'POST /api/v1/eab/credentials/{id:[0-9]+}/revoke';
 const DELETE_OP = 'DELETE /api/v1/eab/credentials/{id:[0-9]+}';
+const KEY_OP = 'GET /api/v1/eab/credentials/key/{key}';
+const VALIDATE_OP = 'POST /api/v1/eab/credentials/validate';
+const QRCODE_OP = 'GET /api/v1/eab/credentials/{id:[0-9]+}/qrcode';
+const URL_OP = 'GET /api/v1/eab/credentials/{id:[0-9]+}/url';
 const CAPS_PATH = 'GET /api/v1/capabilities';
 
-const EAB_OPS = [LIST_PATH, CREATE_PATH, GET_OP, REVOKE_OP, DELETE_OP];
+const EAB_OPS = [LIST_PATH, CREATE_PATH, GET_OP, REVOKE_OP, DELETE_OP, KEY_OP, VALIDATE_OP, QRCODE_OP, URL_OP];
 
 function caps(off: string[] = []): Answer {
   const capabilities = EAB_OPS.map((op) =>
@@ -203,5 +207,117 @@ describe('EABCredentialsPage', () => {
       await click(name);
     }
     expect(sent.some((r) => r.path.startsWith('/api/v1/eab/credentials/'))).toBe(false);
+  });
+
+  it('looks a credential up by key ID through GET /eab/credentials/key/{key}', async () => {
+    const sent = stubControlPlane(routes({ 'GET /api/v1/eab/credentials/key/kid-five': ok({ credential }) }));
+    renderPage();
+
+    const lookup = await screen.findByTestId('eab-lookup');
+    fireEvent.change(within(lookup).getByLabelText('Key ID'), { target: { value: 'kid-five' } });
+    await waitEnabled('Look up');
+    await click('Look up');
+
+    await waitFor(() =>
+      expect(sent.some((r) => r.method === 'GET' && r.path === '/api/v1/eab/credentials/key/kid-five')).toBe(true),
+    );
+    expect((await screen.findByTestId('eab-lookup-result')).textContent).toContain('kid-five');
+  });
+
+  it('validates a key ID and HMAC key, showing Valid or the server error', async () => {
+    const answers: Answer[] = [
+      ok({ valid: true, credential, errorMessage: '', timestamp: '2026-11-29T00:00:00Z' }),
+      ok({ valid: false, errorMessage: 'hmac key mismatch', timestamp: '2026-11-29T00:00:00Z' }),
+    ];
+    const sent = stubControlPlane(routes({ 'POST /api/v1/eab/credentials/validate': answers[0] }));
+    renderPage();
+
+    const form = await screen.findByTestId('eab-validate');
+    const hmac = within(form).getByLabelText('HMAC key') as HTMLInputElement;
+    expect(hmac.type).toBe('password');
+    fireEvent.change(within(form).getByLabelText('Key ID'), { target: { value: 'kid-five' } });
+    fireEvent.change(hmac, { target: { value: 'c2VjcmV0' } });
+    await waitEnabled('Validate');
+    await click('Validate');
+
+    await waitFor(() =>
+      expect(sent).toContainEqual({
+        method: 'POST',
+        path: '/api/v1/eab/credentials/validate',
+        body: { keyId: 'kid-five', hmacKey: 'c2VjcmV0' },
+      }),
+    );
+    expect((await screen.findByTestId('eab-validate-result')).textContent).toBe('Valid');
+    expect(screen.queryByText('c2VjcmV0')).toBeNull();
+
+    cleanup();
+    vi.unstubAllGlobals();
+    stubControlPlane(routes({ 'POST /api/v1/eab/credentials/validate': answers[1] }));
+    renderPage();
+    const again = await screen.findByTestId('eab-validate');
+    fireEvent.change(within(again).getByLabelText('Key ID'), { target: { value: 'kid-five' } });
+    fireEvent.change(within(again).getByLabelText('HMAC key'), { target: { value: 'd3Jvbmc' } });
+    await waitEnabled('Validate');
+    await click('Validate');
+    expect((await screen.findByTestId('eab-validate-result')).textContent).toBe('hmac key mismatch');
+  });
+
+  it('shows the QR code and the enrollment URL in the detail panel', async () => {
+    const sent = stubControlPlane(
+      routes({
+        'GET /api/v1/eab/credentials/5': ok({ credential }),
+        'GET /api/v1/eab/credentials/5/qrcode': ok({ qrCode: 'iVBORw0KGgo', contentType: 'image/png', timestamp: '' }),
+        'GET /api/v1/eab/credentials/5/url': ok({ url: 'https://ca.example.test/acme/enroll/kid-five', timestamp: '' }),
+      }),
+    );
+    renderPage();
+
+    await screen.findByText('kid-five');
+    await waitEnabled('View kid-five');
+    await click('View kid-five');
+    await screen.findByTestId('eab-detail');
+
+    await waitEnabled('Show QR code');
+    await click('Show QR code');
+    const img = (await screen.findByTestId('eab-qrcode')) as HTMLImageElement;
+    expect(img.getAttribute('src')).toBe('data:image/png;base64,iVBORw0KGgo');
+    expect(sent.some((r) => r.method === 'GET' && r.path === '/api/v1/eab/credentials/5/qrcode')).toBe(true);
+
+    await waitEnabled('Get enrollment URL');
+    await click('Get enrollment URL');
+    expect((await screen.findByTestId('eab-enrollment-url')).textContent).toBe(
+      'https://ca.example.test/acme/enroll/kid-five',
+    );
+    expect(sent.some((r) => r.method === 'GET' && r.path === '/api/v1/eab/credentials/5/url')).toBe(true);
+  });
+
+  it('disables lookup, validate, QR code and URL when their ops are off', async () => {
+    const sent = stubControlPlane(
+      routes({ 'GET /api/v1/eab/credentials/5': ok({ credential }) }, [KEY_OP, VALIDATE_OP, QRCODE_OP, URL_OP]),
+    );
+    renderPage();
+
+    await screen.findByText('kid-five');
+    await waitEnabled('View kid-five');
+    await click('View kid-five');
+    await screen.findByTestId('eab-detail');
+    for (const name of ['Look up', 'Validate', 'Show QR code', 'Get enrollment URL']) {
+      await waitFor(() => {
+        const button = screen.getByRole('button', { name }) as HTMLButtonElement;
+        expect(button.getAttribute('data-capability-enabled')).toBe('false');
+        expect(button.getAttribute('title')).toBe('not-configured: eab');
+        expect(button.disabled).toBe(true);
+      });
+      await click(name);
+    }
+    expect(
+      sent.some(
+        (r) =>
+          r.path.startsWith('/api/v1/eab/credentials/key/') ||
+          r.path === '/api/v1/eab/credentials/validate' ||
+          r.path.endsWith('/qrcode') ||
+          r.path.endsWith('/url'),
+      ),
+    ).toBe(false);
   });
 });

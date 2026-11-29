@@ -75,4 +75,34 @@ describe('EABService wire shapes', () => {
     expect(sentUrl(mockClient.get).pathname).toBe('/v1/eab/credentials/5');
     expect(sentUrl(mockClient.delete).pathname).toBe('/v1/eab/credentials/5');
   });
+
+  it('gets the enrollment URL on the routed /url path', async () => {
+    await service.getEnrollmentURL(5);
+
+    const url = sentUrl(mockClient.get);
+    expect(url.pathname).toBe('/v1/eab/credentials/5/url');
+    expect([...url.searchParams.keys()]).toEqual([]);
+  });
+
+  it('looks a credential up by key ID', async () => {
+    await service.getByKeyId('kid-five');
+
+    expect(sentUrl(mockClient.get).pathname).toBe('/v1/eab/credentials/key/kid-five');
+  });
+
+  it('posts the key ID and HMAC key to the validate route', async () => {
+    await service.validate({ keyId: 'kid-five', hmacKey: 'c2VjcmV0' });
+
+    const posts = vi.mocked(mockClient.post).mock.calls;
+    expect(posts[0]?.[0]).toBe('/v1/eab/credentials/validate');
+    expect(posts[0]?.[1]).toEqual({ keyId: 'kid-five', hmacKey: 'c2VjcmV0' });
+  });
+
+  it('gets the QR code with the size in the query', async () => {
+    await service.getQRCode(5, 256);
+
+    const url = sentUrl(mockClient.get);
+    expect(url.pathname).toBe('/v1/eab/credentials/5/qrcode');
+    expect(Object.fromEntries(url.searchParams.entries())).toEqual({ size: '256' });
+  });
 });
