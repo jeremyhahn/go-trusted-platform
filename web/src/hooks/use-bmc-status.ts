@@ -104,8 +104,6 @@ export function useBMCStatus(profileID: string) {
       getSystemInfo: () => bmc.getSystemInfo(profileID),
       getWebCertificate: () => bmc.getWebCertificate(profileID),
       // Certificate writes and enrollment are never retried by the SDK.
-      replaceWebCertificate: (certPEM: string, keyPEM: string) =>
-        bmc.replaceWebCertificate(profileID, { cert_pem: certPEM, key_pem: keyPEM }),
       enroll: (options: BMCEnrollOptions = {}) => bmc.enrollBMC(profileID, options),
       restoreFactoryCert: () => bmc.restoreFactoryCert(profileID),
       // A provision reboots the host into the installer: the SDK sends it

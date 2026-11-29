@@ -15,19 +15,14 @@ import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import { Gated } from '@/components/features/capabilities/gated';
-import { Label } from '@/components/ui/label';
 import { useBMCStatus, type BMCEnrollStep, type BMCWebCertificate } from '@/hooks/use-bmc-status';
 
 /** Days remaining under which the card warns. */
 export const BMC_CERT_WARN_DAYS = 30;
 
 // The server's ops for the certificate writes (pkg/webservice/v1/router/bmc.go).
-export const BMC_REPLACE_CERT_OP = 'PUT /api/v1/bmc/{profileID:[0-9]+}/cert';
 export const BMC_ENROLL_OP = 'POST /api/v1/bmc/{profileID:[0-9]+}/enroll';
 export const BMC_RESTORE_CERT_OP = 'POST /api/v1/bmc/{profileID:[0-9]+}/cert/restore';
-
-const TEXTAREA_CLASS =
-  'min-h-24 w-full rounded-md border border-input bg-transparent px-3 py-2 font-mono text-xs';
 
 function StepList({ testID, steps }: { testID: string; steps: BMCEnrollStep[] }) {
   return (
@@ -76,7 +71,6 @@ function expiryVariant(days: number, expired: boolean): 'destructive' | 'seconda
 export function BMCWebCertCard({ profileID }: BMCWebCertCardProps) {
   const {
     getWebCertificate,
-    replaceWebCertificate,
     enroll: enrollBMC,
     restoreFactoryCert,
   } = useBMCStatus(profileID);
@@ -85,8 +79,6 @@ export function BMCWebCertCard({ profileID }: BMCWebCertCardProps) {
   const [loading, setLoading] = useState(false);
   const [busy, setBusy] = useState(false);
   const [opError, setOpError] = useState<string | null>(null);
-  const [certPEM, setCertPEM] = useState('');
-  const [keyPEM, setKeyPEM] = useState('');
   const [enrollSteps, setEnrollSteps] = useState<BMCEnrollStep[] | null>(null);
   const [restoreSteps, setRestoreSteps] = useState<BMCEnrollStep[] | null>(null);
 
@@ -148,21 +140,6 @@ export function BMCWebCertCard({ profileID }: BMCWebCertCardProps) {
       setBusy(false);
     }
     return true;
-  };
-
-  const replaceCert = async () => {
-    const certText = certPEM;
-    const keyText = keyPEM;
-    const sent = await run(
-      `Replace the web certificate of BMC profile ${profileID}?`,
-      'Replace certificate',
-      () => replaceWebCertificate(certText, keyText),
-      () => setCertPEM(''),
-    );
-    if (sent) {
-      // The private key lives only in its input until the call is sent.
-      setKeyPEM('');
-    }
   };
 
   const enroll = async () => {
@@ -232,38 +209,6 @@ export function BMCWebCertCard({ profileID }: BMCWebCertCardProps) {
             {opError}
           </p>
         )}
-        <section className="space-y-3">
-          <div className="space-y-1">
-            <Label htmlFor="bmc-cert-pem">Certificate PEM</Label>
-            <textarea
-              id="bmc-cert-pem"
-              className={TEXTAREA_CLASS}
-              value={certPEM}
-              onChange={(e) => setCertPEM(e.target.value)}
-            />
-          </div>
-          <div className="space-y-1">
-            <Label htmlFor="bmc-key-pem">Private key PEM</Label>
-            <textarea
-              id="bmc-key-pem"
-              className={TEXTAREA_CLASS}
-              autoComplete="off"
-              spellCheck={false}
-              value={keyPEM}
-              onChange={(e) => setKeyPEM(e.target.value)}
-            />
-          </div>
-          <Gated op={BMC_REPLACE_CERT_OP}>
-            <Button
-              variant="destructive"
-              size="sm"
-              disabled={busy || certPEM.trim() === '' || keyPEM.trim() === ''}
-              onClick={() => void replaceCert()}
-            >
-              Replace certificate
-            </Button>
-          </Gated>
-        </section>
         <div className="flex flex-wrap gap-2">
           <Gated op={BMC_ENROLL_OP}>
             <Button variant="destructive" size="sm" disabled={busy} onClick={() => void enroll()}>

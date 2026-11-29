@@ -45,7 +45,6 @@ export type {
   BMCWebCertificate,
   BMCUser,
   BMCCreateUserRequest,
-  BMCReplaceWebCertificateRequest,
   BMCEnrollRequest,
   BMCEnrollStep,
   BMCCertificateMeta,

@@ -89,12 +89,6 @@ export interface BMCWebCertificate {
   days_remaining: number;
 }
 
-/** Body of `PUT /api/v1/bmc/{profileID}/cert`: both fields are required. */
-export interface BMCReplaceWebCertificateRequest {
-  cert_pem: string;
-  key_pem: string;
-}
-
 /** Body of `POST /api/v1/bmc/{profileID}/enroll`; every field is optional. */
 export interface BMCEnrollRequest {
   replace_certificate?: boolean;
@@ -328,17 +322,6 @@ export class BMCService extends BaseService {
   /** Read the BMC web certificate: `GET /api/v1/bmc/{profileID}/cert`. */
   async getWebCertificate(profileID: string | number): Promise<ApiResponse<BMCWebCertificate>> {
     return this.client.get<BMCWebCertificate>(this.profilePath(profileID, '/cert'));
-  }
-
-  /**
-   * Replace the BMC web certificate and key: `PUT /api/v1/bmc/{profileID}/cert`.
-   * The request carries a private key and is never retried.
-   */
-  async replaceWebCertificate(
-    profileID: string | number,
-    request: BMCReplaceWebCertificateRequest,
-  ): Promise<ApiResponse<BMCStatusResponse>> {
-    return this.client.put<BMCStatusResponse>(this.profilePath(profileID, '/cert'), request, NO_RETRY);
   }
 
   /**
