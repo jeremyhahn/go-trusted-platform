@@ -21,10 +21,12 @@ import (
 	"encoding/json"
 	"errors"
 	"strconv"
+	"time"
 
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 
+	"github.com/jeremyhahn/go-trusted-platform/pkg/attestation/channelbind"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/attestation/vm"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/device"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/device/entities"
@@ -92,6 +94,20 @@ type BootService struct {
 	profiles BootProfileFinder
 	attestor BootAttestor
 	ca       BootCABundle
+
+	// window is the time allowed from the TLS handshake to quote
+	// verification for one boot delivery (owner ruling 369 d).
+	window time.Duration
+	now    func() time.Time
+}
+
+// SetDeliverWindow sets the time allowed from the TLS handshake of the
+// carrying connection to quote verification. Zero or less keeps the default.
+func (s *BootService) SetDeliverWindow(d time.Duration) {
+	if d <= 0 {
+		d = channelbind.DefaultBootDeliverWindow
+	}
+	s.window = d
 }
 
 // NewBootService returns nil when any dependency is missing, so the routes
@@ -105,7 +121,14 @@ func NewBootService(
 	if devices == nil || profiles == nil || attestor == nil || ca == nil {
 		return nil
 	}
-	return &BootService{devices: devices, profiles: profiles, attestor: attestor, ca: ca}
+	return &BootService{
+		devices:  devices,
+		profiles: profiles,
+		attestor: attestor,
+		ca:       ca,
+		window:   channelbind.DefaultBootDeliverWindow,
+		now:      time.Now,
+	}
 }
 
 // BootCertificateInput is a boot-certificate request once the transport has
@@ -163,6 +186,13 @@ func (s *BootService) Certificate(ctx context.Context, in BootCertificateInput) 
 // that its boot state verifies, and only then returns that device's
 // material. Every check fails closed.
 func (s *BootService) Deliver(ctx context.Context, in BootDeliveryInput) (*BootDeliveryResponse, error) {
+	// Owner ruling 369 d: one boot delivery per TLS connection. The claim
+	// comes before every other check and holds whatever the outcome, so a
+	// second delivery on the connection is always refused (fail closed).
+	conn, err := channelbind.ClaimDeliver(ctx)
+	if err != nil {
+		return nil, ErrBootRefused{Reason: "boot delivery refused on this connection", Cause: err}
+	}
 	if len(in.Evidence) == 0 {
 		return nil, ErrBootEvidenceRequired{}
 	}
@@ -188,6 +218,13 @@ func (s *BootService) Deliver(ctx context.Context, in BootDeliveryInput) (*BootD
 
 	if err := verifyChannelBinding(dev, in.Evidence, in.ChannelNonce); err != nil {
 		return nil, err
+	}
+	now := time.Now
+	if s.now != nil {
+		now = s.now
+	}
+	if err := conn.Within(now(), s.window); err != nil {
+		return nil, ErrBootRefused{Serial: dev.Serial, Reason: "boot delivery window exceeded", Cause: err}
 	}
 	verdict, err := s.attest(ctx, dev, in.Evidence)
 	if err != nil {

@@ -14,6 +14,7 @@
 package device
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"crypto/ecdsa"
@@ -24,9 +25,11 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/http/httptrace"
 	"testing"
 	"time"
 
@@ -35,6 +38,7 @@ import (
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 
+	"github.com/jeremyhahn/go-trusted-platform/pkg/attestation/channelbind"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/attestation/vm"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/logging"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/provisioning"
@@ -69,6 +73,16 @@ func daemonHealthHandler(t *testing.T) http.HandlerFunc {
 
 func startBootControlPlane(t *testing.T, f *bootFixture) *httptest.Server {
 	t.Helper()
+	server := newBootControlPlane(t, f)
+	server.StartTLS()
+	t.Cleanup(server.Close)
+	return server
+}
+
+// newBootControlPlane builds the boot control plane unstarted, its
+// connections recorded the way the webservice listener records them.
+func newBootControlPlane(t *testing.T, f *bootFixture) *httptest.Server {
+	t.Helper()
 	handler := NewBootHandler(logging.DefaultLogger(), &mockResponseWriter{}, f.service())
 	require.NotNil(t, handler)
 
@@ -92,10 +106,84 @@ func startBootControlPlane(t *testing.T, f *bootFixture) *httptest.Server {
 		ClientAuth:   tls.RequestClientCert,
 		MinVersion:   tls.VersionTLS13,
 	}
-	server.StartTLS()
-	t.Cleanup(server.Close)
+	server.Config.ConnContext = channelbind.TrackBootConn
 	f.serverRoots = bundle.CAPool
 	return server
+}
+
+// bootClientCert is the node's TLS client certificate.
+func (f *bootFixture) bootClientCert() tls.Certificate {
+	return tls.Certificate{Certificate: [][]byte{f.pki.leaf.Raw}, PrivateKey: f.pki.leafKey}
+}
+
+func newBootDeliveryRequest(t *testing.T, serverURL string) *http.Request {
+	t.Helper()
+	req, err := http.NewRequest(http.MethodPost, serverURL+provisioning.BootDeliveryPath, bytes.NewReader([]byte(`{}`)))
+	require.NoError(t, err)
+	req.Header.Set("Content-Type", "application/json")
+	return req
+}
+
+// Owner ruling 369 d: an HTTP/1.1 connection ends after its boot delivery,
+// so keep-alive cannot carry a second one.
+func TestBootHandler_DeliveryClosesTheHTTP1Connection(t *testing.T) {
+	f := newBootFixture(t)
+	server := startBootControlPlane(t, f)
+
+	conn, err := tls.Dial("tcp", server.Listener.Addr().String(), &tls.Config{
+		RootCAs:      f.serverRoots,
+		Certificates: []tls.Certificate{f.bootClientCert()},
+		MinVersion:   tls.VersionTLS13,
+	})
+	require.NoError(t, err)
+	defer conn.Close()
+	reader := bufio.NewReader(conn)
+
+	req := newBootDeliveryRequest(t, server.URL)
+	require.NoError(t, req.Write(conn))
+	resp, err := http.ReadResponse(reader, req)
+	require.NoError(t, err)
+	_, _ = io.Copy(io.Discard, resp.Body)
+	_ = resp.Body.Close()
+	assert.True(t, resp.Close, "the boot delivery response must carry Connection: close")
+
+	second := newBootDeliveryRequest(t, server.URL)
+	require.NoError(t, conn.SetDeadline(time.Now().Add(5*time.Second)))
+	if err := second.Write(conn); err == nil {
+		_, err = http.ReadResponse(reader, second)
+		assert.Error(t, err, "a second delivery on one HTTP/1.1 connection must not be answered")
+	}
+}
+
+// Owner ruling 369 d: an HTTP/2 connection ends after its boot delivery, so
+// another stream cannot carry a second one.
+func TestBootHandler_DeliveryEndsTheHTTP2Connection(t *testing.T) {
+	f := newBootFixture(t)
+	server := newBootControlPlane(t, f)
+	server.EnableHTTP2 = true
+	server.StartTLS()
+	t.Cleanup(server.Close)
+
+	client := server.Client()
+	transport, ok := client.Transport.(*http.Transport)
+	require.True(t, ok)
+	transport.TLSClientConfig.Certificates = []tls.Certificate{f.bootClientCert()}
+	transport.ForceAttemptHTTP2 = true
+
+	deliver := func() (reused bool) {
+		trace := &httptrace.ClientTrace{GotConn: func(info httptrace.GotConnInfo) { reused = info.Reused }}
+		req := newBootDeliveryRequest(t, server.URL)
+		req = req.WithContext(httptrace.WithClientTrace(req.Context(), trace))
+		resp, err := client.Do(req)
+		require.NoError(t, err)
+		_, _ = io.Copy(io.Discard, resp.Body)
+		_ = resp.Body.Close()
+		assert.Equal(t, 2, resp.ProtoMajor, "the delivery must travel over HTTP/2")
+		return reused
+	}
+
+	deliver()
+	assert.False(t, deliver(), "a second delivery must not reuse the first HTTP/2 connection")
 }
 
 // bootControlPlaneClient trusts the control plane's server certificate.

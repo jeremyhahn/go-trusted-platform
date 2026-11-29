@@ -119,7 +119,7 @@ func grpcTCPServerTLS(config *Config, logger *logging.Logger) ([]grpc.ServerOpti
 			grpc.ChainStreamInterceptor(ClientCertGateStreamInterceptor()))
 		logger.Info("gRPC TCP server mTLS enabled", "addr", config.GRPCListenAddr)
 	}
-	return append(opts, grpc.Creds(credentials.NewTLS(tlsConfig))), nil
+	return append(opts, grpc.Creds(credentials.NewTLS(tlsConfig)), grpc.StatsHandler(bootConnStats{})), nil
 }
 
 // quicServerMTLS turns on mTLS for the QUIC listener when the configuration

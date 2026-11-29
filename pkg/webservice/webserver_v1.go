@@ -60,6 +60,7 @@ import (
 	"github.com/gorilla/mux"
 	xkmssdk "github.com/jeremyhahn/go-quicbaas/sdk/go/xkms"
 	trustedca "github.com/jeremyhahn/go-quicbaas/sdk/go/xkms/acme"
+	"github.com/jeremyhahn/go-trusted-platform/pkg/attestation/channelbind"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/bootstrap"
 	tpconfig "github.com/jeremyhahn/go-trusted-platform/pkg/config"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/logging"
@@ -273,6 +274,11 @@ func NewWebServerV1(
 	}
 	webserver.limiter = limiter
 	webserver.httpServer = webserver.limits.newHTTPServer(webserver.router)
+	// Boot delivery is served here (HTTP/1.1 and HTTP/2): record each
+	// connection so a delivery can claim it once (owner ruling 369 d). The
+	// plaintext and HTTP/3 servers record none, so boot delivery over them is
+	// refused.
+	webserver.httpServer.ConnContext = channelbind.TrackBootConn
 	webserver.plainServer = webserver.limits.newHTTPServer(nil)
 	// A plaintext-only listener that can leave the host is a startup
 	// defect, not a degraded node (#535); refuse before anything binds.

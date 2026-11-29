@@ -33,6 +33,7 @@ import (
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 
+	"github.com/jeremyhahn/go-trusted-platform/pkg/attestation/channelbind"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/attestation/vm"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/device"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/device/entities"
@@ -176,6 +177,53 @@ func (f *bootFixture) service() *BootService {
 	return NewBootService(f.devices, f.profiles, f.attestor, f.ca)
 }
 
+// conn is the context of a fresh boot connection, as a transport that serves
+// boot delivery records it.
+func (f *bootFixture) conn() context.Context {
+	return channelbind.WithBootConn(context.Background(), channelbind.NewBootConn(time.Now()))
+}
+
+// Owner ruling 369 d: at most one boot delivery per TLS connection.
+func TestBootService_Deliver_SecondOnOneConnectionIsRefused(t *testing.T) {
+	f := newBootFixture(t)
+	ctx := f.conn()
+	svc := f.service()
+
+	_, err := svc.Deliver(ctx, f.input(t))
+	require.NoError(t, err)
+
+	f.attestor.gotEvidence = nil
+	_, err = svc.Deliver(ctx, f.input(t))
+	var refused ErrBootRefused
+	require.ErrorAs(t, err, &refused)
+	assert.ErrorIs(t, err, channelbind.ErrBootDeliverRepeated)
+	assert.Nil(t, f.attestor.gotEvidence, "a second delivery must not reach the verifier")
+}
+
+// Owner ruling 369 d: a time limit from handshake completion to quote
+// verification.
+func TestBootService_Deliver_AfterTheWindowIsRefused(t *testing.T) {
+	f := newBootFixture(t)
+	ctx := channelbind.WithBootConn(context.Background(), channelbind.NewBootConn(time.Now().Add(-2*time.Minute)))
+
+	_, err := f.service().Deliver(ctx, f.input(t))
+	var refused ErrBootRefused
+	require.ErrorAs(t, err, &refused)
+	assert.ErrorIs(t, err, channelbind.ErrBootDeliverStale)
+	assert.Nil(t, f.attestor.gotEvidence, "a stale delivery must not reach the verifier")
+}
+
+// A request on a connection with no boot record is refused (fail closed).
+func TestBootService_Deliver_UntrackedConnectionIsRefused(t *testing.T) {
+	f := newBootFixture(t)
+
+	_, err := f.service().Deliver(context.Background(), f.input(t))
+	var refused ErrBootRefused
+	require.ErrorAs(t, err, &refused)
+	assert.ErrorIs(t, err, channelbind.ErrBootConnUntracked)
+	assert.Nil(t, f.attestor.gotEvidence, "an untracked delivery must not reach the verifier")
+}
+
 func (f *bootFixture) input(t *testing.T) BootDeliveryInput {
 	return BootDeliveryInput{
 		Identity:     "node-1.example",
@@ -195,7 +243,7 @@ func bootEvidence(t *testing.T, nonce []byte) []byte {
 func TestBootService_Deliver_ReturnsThatDevicesMaterial(t *testing.T) {
 	f := newBootFixture(t)
 
-	resp, err := f.service().Deliver(context.Background(), f.input(t))
+	resp, err := f.service().Deliver(f.conn(), f.input(t))
 	require.NoError(t, err)
 
 	assert.Equal(t, "SN-42", resp.Serial)
@@ -212,7 +260,7 @@ func TestBootService_Deliver_QuarantinedNodeMayBoot(t *testing.T) {
 	f := newBootFixture(t)
 	f.devices.dev.State = entities.DeviceStateQuarantined
 
-	_, err := f.service().Deliver(context.Background(), f.input(t))
+	_, err := f.service().Deliver(f.conn(), f.input(t))
 	require.NoError(t, err, "remediation needs the node up to re-attest")
 }
 
@@ -265,7 +313,7 @@ func TestBootService_Deliver_RefusesWhatIsNotTheEnrolledDeviceInAVerifiedState(t
 			in := f.input(t)
 			tc.mutate(t, f, &in)
 
-			resp, err := f.service().Deliver(context.Background(), in)
+			resp, err := f.service().Deliver(f.conn(), in)
 			assert.Nil(t, resp)
 			var refused ErrBootRefused
 			require.ErrorAs(t, err, &refused)
@@ -332,7 +380,7 @@ func TestBootService_Deliver_ClassifiesEveryOtherFailure(t *testing.T) {
 			in := f.input(t)
 			tc.mutate(t, f, &in)
 
-			resp, err := f.service().Deliver(context.Background(), in)
+			resp, err := f.service().Deliver(f.conn(), in)
 			assert.Nil(t, resp)
 			require.ErrorAs(t, err, tc.target)
 		})
