@@ -400,9 +400,15 @@ export class DeviceService extends BaseService {
    * @returns Matched profile
    */
   async findMatchingProfile(request: FindMatchingProfileRequest): Promise<ApiResponse<FindMatchingProfileResponse>> {
+    // The server decodes FindMatchingProfileRequest with encoding/json
+    // (pkg/webservice/v1/device/types.go): mac_address, serial, model.
+    const body: Record<string, string> = {};
+    if (request.macAddress !== undefined) body.mac_address = request.macAddress;
+    if (request.serial !== undefined) body.serial = request.serial;
+    if (request.model !== undefined) body.model = request.model;
     return this.client.post<FindMatchingProfileResponse>(
       this.singularUrl('/profiles/match'),
-      request
+      body
     );
   }
 

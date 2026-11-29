@@ -123,6 +123,7 @@ const navigation = [
       { title: "vTPM Bundles", href: "/devices/vtpm" },
       { title: "IDevID/IAK", href: "/devices/idevid" },
       { title: "BMC", href: "/devices/bmc" },
+      { title: "Lookup", href: "/devices/lookup" },
     ],
   },
   {
