@@ -164,6 +164,49 @@ func TestVPNRouterPassesTheCallerToTheService(t *testing.T) {
 	assert.Nil(t, server.last, "a request with no caller never reaches the service")
 }
 
+// TestVPNRouterListsDefaultToTheCallerTenant checks that a list with no
+// tenant_id asks the service for the bound caller's own tenant (never ""),
+// while an explicit tenant_id still reaches the service unchanged so the
+// service refuses a foreign tenant.
+func TestVPNRouterListsDefaultToTheCallerTenant(t *testing.T) {
+	tenantOf := func(t *testing.T, msg proto.Message) string {
+		t.Helper()
+		switch m := msg.(type) {
+		case *platformv1.ListVPNPeersRequest:
+			return m.GetTenantId()
+		case *platformv1.ListVPNPosturePoliciesRequest:
+			return m.GetTenantId()
+		}
+		t.Fatalf("unexpected request %T", msg)
+		return ""
+	}
+	bindAs := func(tenant string) func(context.Context) context.Context {
+		return func(ctx context.Context) context.Context {
+			return mwiam.SetSessionInContext(ctx, tenantSession{user: "op", tenant: tenant})
+		}
+	}
+	for _, route := range []string{"/api/v1/vpn/peers", "/api/v1/vpn/posture-policies"} {
+		t.Run(route, func(t *testing.T) {
+			server := &recordingServer{}
+			rec := serveWithContext(mountRouter(server), http.MethodGet, route, "", bindAs("acme"))
+			require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+			require.NotNil(t, server.last, "the service was called")
+			assert.Equal(t, "acme", tenantOf(t, server.last), "no tenant_id lists the caller's own tenant")
+
+			server = &recordingServer{}
+			rec = serveWithContext(mountRouter(server), http.MethodGet, route+"?tenant_id=other", "", bindAs("acme"))
+			require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+			assert.Equal(t, "other", tenantOf(t, server.last), "an explicit tenant_id reaches the service unchanged")
+
+			server = &recordingServer{}
+			rec = serveWithContext(mountRouter(server), http.MethodGet, route, "",
+				func(ctx context.Context) context.Context { return ctx })
+			assert.Equal(t, http.StatusUnauthorized, rec.Code)
+			assert.Nil(t, server.last, "a request with no caller never reaches the service")
+		})
+	}
+}
+
 // vpnProbe is one route, the scope it requires, the HTTP status it answers
 // with, and the request the service must receive.
 type vpnProbe struct {
