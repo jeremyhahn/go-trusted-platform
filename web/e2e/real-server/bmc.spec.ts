@@ -9,7 +9,8 @@ import { unwrapPayload } from './fixtures/wire';
  * power state, system info, sensors, web certificate, boot device, virtual
  * media (Mount ISO stays disabled), provision status and users, each read
  * through the SDK BMCService. No control is clicked: the spec reads, it never
- * powers, boots, mounts, provisions, or creates or deletes a user.
+ * powers, boots, mounts, provisions, creates or deletes a user, or replaces,
+ * enrolls or restores the web certificate.
  */
 
 // A BMC profile ID the test daemon has no profile for.
@@ -112,5 +113,25 @@ test.describe('BMC page', () => {
     }
     await expect(adminPage.getByText('Reading users')).toHaveCount(0);
     await expect(adminPage.getByTestId('bmc-users')).toHaveCount(0);
+  });
+
+  test('the certificate writes are gated as the server answers their ops', async ({ adminPage }) => {
+    const enabled = await openBMCPage(adminPage);
+
+    // Gates only: Replace, Enroll and Restore change the BMC's certificate,
+    // so none is ever clicked here.
+    for (const [name, op] of [
+      ['Replace certificate', 'PUT /api/v1/bmc/{profileID:[0-9]+}/cert'],
+      ['Enroll BMC', 'POST /api/v1/bmc/{profileID:[0-9]+}/enroll'],
+      ['Restore factory certificate', 'POST /api/v1/bmc/{profileID:[0-9]+}/cert/restore'],
+    ] as const) {
+      expect(enabled.has(op), `GET /api/v1/capabilities answers ${op}`).toBe(true);
+      const button = adminPage.getByRole('button', { name, exact: true });
+      await expect(button, `${name} names its op`).toHaveAttribute('data-capability-op', op);
+      await expect(button, `${op} gate`).toHaveAttribute('data-capability-enabled', String(enabled.get(op) === true));
+      if (enabled.get(op) !== true) {
+        await expect(button).toBeDisabled();
+      }
+    }
   });
 });
