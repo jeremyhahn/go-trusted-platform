@@ -643,7 +643,7 @@ func TestCompileMatrixRules_UnmappedServicePairKeepsAllowance(t *testing.T) {
 			Name:    zone.ZoneProvisioning,
 			Isolate: true,
 			AllowTo: []zone.ZonePath{
-				{Zone: zone.ZoneControlPlane, Services: []string{"dns", "http"}},
+				{Zone: zone.ZoneControlPlane, Services: []string{"dns", "backup"}},
 			},
 		},
 		{Name: zone.ZoneControlPlane},
@@ -665,7 +665,7 @@ func TestCompileMatrixRules_UnmappedServicePairKeepsAllowance(t *testing.T) {
 		if !slices.Contains(fields, dst) {
 			continue
 		}
-		assert.NotEqual(t, "drop", f.Actions, "unmapped http must keep its allowance, got drop: %+v", f)
+		assert.NotEqual(t, "drop", f.Actions, "unmapped backup must keep its allowance, got drop: %+v", f)
 		if slices.Contains(fields, "tp_dst=53") && f.Actions == "normal" {
 			dnsPermits++
 		}

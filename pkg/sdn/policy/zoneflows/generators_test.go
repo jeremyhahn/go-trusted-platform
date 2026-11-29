@@ -452,3 +452,110 @@ func TestProvisioning_SetProvisioningServersOpensOnlyThoseServers(t *testing.T) 
 		t.Errorf("UDP 53 to a denied destination: winner %q (%s), want a drop", w.Match, w.Actions)
 	}
 }
+
+// TestMatrixServiceRules_Q6ServicePortMappings pins owner ruling Q6: every
+// zone service but backup compiles to destination-scoped port permits above
+// the priority-200 destination deny on each address family; backup stays
+// unmapped, so a pair declaring it keeps its allowance (no destination deny).
+func TestMatrixServiceRules_Q6ServicePortMappings(t *testing.T) {
+	type want struct {
+		proto string // nw_proto value
+		port  string // tp_dst value; "" means no tp_dst field
+	}
+	tcp := func(p string) want { return want{proto: "6", port: p} }
+	udp := func(p string) want { return want{proto: "17", port: p} }
+	cases := []struct {
+		service string
+		wants   []want
+		mapped  bool
+	}{
+		{"http", []want{tcp("80"), tcp("443"), tcp("8080"), tcp("8081"), tcp("10809")}, true},
+		{"vxlan", []want{udp("4789")}, true},
+		{"bgp", []want{tcp("179")}, true},
+		{"ipsec", []want{udp("500"), udp("4500"), {proto: "50"}}, true},
+		{"auth", []want{tcp("443")}, true},
+		{"remediation", []want{tcp("443")}, true},
+		{"migration", []want{tcp("16514"), tcp("0xc000/0xffc0")}, true},
+		{"storage", []want{tcp("4420"), tcp("443")}, true},
+		{"backup", nil, false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.service, func(t *testing.T) {
+			zones := []zone.ZoneConfig{
+				{
+					Name:    zone.ZoneProvisioning,
+					Isolate: true,
+					AllowTo: []zone.ZonePath{
+						{Zone: zone.ZoneControlPlane, Services: []string{tc.service}},
+					},
+				},
+				{Name: zone.ZoneControlPlane},
+			}
+			nets := map[zone.Zone]zoneflows.NetworkSummary{
+				zone.ZoneProvisioning: {VLAN: 201, Subnet: "192.0.2.0/24", Subnet6: "2001:db8:1::/64"},
+				zone.ZoneControlPlane: {VLAN: 200, Subnet: "10.4.6.0/24", Subnet6: "2001:db8:6::/64"},
+			}
+			flows := zoneflows.CompileMatrixRules(zoneflows.MatrixRuleConfig{
+				Matrix:         zone.CompileMatrix(zones),
+				Zones:          zones,
+				NetworksByZone: nets,
+			})
+			has := func(fields []string, v string) bool {
+				for _, f := range fields {
+					if f == v {
+						return true
+					}
+				}
+				return false
+			}
+			hasPrefix := func(fields []string, p string) bool {
+				for _, f := range fields {
+					if strings.HasPrefix(f, p) {
+						return true
+					}
+				}
+				return false
+			}
+			for _, dst := range []string{"nw_dst=10.4.6.0/24", "ipv6_dst=2001:db8:6::/64"} {
+				drops := 0
+				found := make([]bool, len(tc.wants))
+				for _, f := range flows {
+					fields := strings.Split(f.Match, ",")
+					if !has(fields, dst) {
+						continue
+					}
+					if f.Actions == "drop" && f.Priority == 200 {
+						drops++
+						continue
+					}
+					if f.Actions != "normal" {
+						continue
+					}
+					for i, w := range tc.wants {
+						if !has(fields, "nw_proto="+w.proto) {
+							continue
+						}
+						if w.port == "" && !hasPrefix(fields, "tp_dst=") {
+							found[i] = true
+						}
+						if w.port != "" && has(fields, "tp_dst="+w.port) {
+							found[i] = true
+						}
+					}
+				}
+				for i, w := range tc.wants {
+					if !found[i] {
+						t.Errorf("%s %s: no normal permit with nw_proto=%s tp_dst=%q", tc.service, dst, w.proto, w.port)
+					}
+				}
+				wantDrops := 0
+				if tc.mapped {
+					wantDrops = 1
+				}
+				if drops != wantDrops {
+					t.Errorf("%s %s: %d priority-200 destination drops, want %d", tc.service, dst, drops, wantDrops)
+				}
+			}
+		})
+	}
+}
