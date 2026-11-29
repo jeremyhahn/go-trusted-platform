@@ -24,7 +24,12 @@ import {
   type CeremonyClaimShareCompleteResponse,
 } from "@/hooks/use-ceremony";
 
-export function CeremonyClaimShareCard() {
+export function CeremonyClaimShareCard({
+  onClaimed,
+}: {
+  /** Called once a claim completes, so the page can refresh the ceremony status. */
+  onClaimed?: () => void;
+} = {}) {
   const ceremony = useCeremony();
   const [username, setUsername] = React.useState("");
   const [challenge, setChallenge] = React.useState<CeremonyClaimShareBeginResponse>();
@@ -60,6 +65,7 @@ export function CeremonyClaimShareCard() {
       return;
     }
     setClaimed(res.data);
+    onClaimed?.();
     setSignature("");
   };
 
