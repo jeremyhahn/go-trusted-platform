@@ -197,7 +197,9 @@ export class SDNService extends BaseService {
     const { bridgeId, portId, ...fields } = request;
     const body: Record<string, unknown> = {};
     for (const [key, value] of Object.entries(fields)) {
-      if (value !== undefined) body[key] = value;
+      if (value !== undefined) {
+        body[key] = value;
+      }
     }
     return this.client.put<SetPortStateResponse>(
       this.buildUrl(`/bridges/${this.encodePathSegment(bridgeId)}/ports/${this.encodePathSegment(portId)}/state`),
