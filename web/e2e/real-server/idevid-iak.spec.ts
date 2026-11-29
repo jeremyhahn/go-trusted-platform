@@ -159,7 +159,7 @@ test.describe('IAK presence', () => {
 });
 
 test.describe('IAK CSR', () => {
-  test('Create CSR shows a PEM or the server refusal', async ({ adminPage, sdk }) => {
+  test('Create CSR shows the TCG CSR as base64 or the server refusal', async ({ adminPage, sdk }) => {
     const caps = await serverCapabilities(sdk);
     const sent = iakRequests(adminPage);
     const answers = iakAnswers(adminPage, 'POST', /^\/api\/v1\/idevid\/iak\/csr$/);
@@ -172,7 +172,7 @@ test.describe('IAK CSR', () => {
     }
 
     await create.click();
-    const pem = adminPage.getByLabel('IAK CSR (PEM)');
+    const pem = adminPage.getByLabel('IAK CSR (TCG-CSR-IDEVID, base64)');
     const refusal = adminPage.getByTestId('iak-action-error');
     await expect(pem.or(refusal).first()).toBeVisible({ timeout: 60_000 });
     await adminPage.waitForLoadState('networkidle');
@@ -180,7 +180,13 @@ test.describe('IAK CSR', () => {
     const last = answers.at(-1);
     expect(last, 'the page sent POST /idevid/iak/csr').toBeDefined();
     if (last?.ok()) {
-      await expect(pem).toHaveValue(/-----BEGIN CERTIFICATE REQUEST-----/);
+      // csr_pem is protobuf bytes holding a binary TCG-CSR-IDEVID: the wire
+      // and the page carry it as base64, never as a PKCS#10 PEM.
+      const answer = unwrapPayload<{ csrPem?: string }>(await last.json());
+      const csr = answer.csrPem ?? '';
+      expect(csr).toMatch(/^[A-Za-z0-9+/]+=*$/);
+      await expect(pem).toHaveValue(csr);
+      expect(await pem.inputValue()).not.toContain('BEGIN CERTIFICATE REQUEST');
     } else {
       await expect(refusal).toHaveText(/.+/);
     }

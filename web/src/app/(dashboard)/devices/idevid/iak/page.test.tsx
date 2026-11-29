@@ -21,8 +21,10 @@ const CAPS_PATH = 'GET /api/v1/capabilities';
 
 const IAK_OPS = [EXISTS_PATH, INFO_PATH, GENERATE_PATH, DELETE_PATH, CSR_PATH, INSTALL_PATH, DELETE_CERT_PATH];
 
-const CSR_PEM = '-----BEGIN CERTIFICATE REQUEST-----\nMIIB\n-----END CERTIFICATE REQUEST-----';
 const CERT_PEM = '-----BEGIN CERTIFICATE-----\nMIIC\n-----END CERTIFICATE-----';
+// CreateIAKCSRResponse.csr_pem is protobuf bytes holding a TCG-CSR-IDEVID
+// (TCG_CSR_IDEVID.Marshal()), a binary structure, so the wire carries base64.
+const CSR_B64 = btoa('\x01\x00TCG-CSR-IDEVID test bytes');
 
 // The server's capabilities listing: every IAK op enabled except those in off.
 function caps(off: string[] = []): Answer {
@@ -137,11 +139,11 @@ describe('IAKPage', () => {
     expect(sent.some((r) => r.method === 'DELETE')).toBe(false);
   });
 
-  it('creates the IAK CSR through POST /idevid/iak/csr and shows the PEM', async () => {
+  it('creates the IAK CSR through POST /idevid/iak/csr and shows the TCG CSR as base64', async () => {
     const sent = stubControlPlane({
       [CAPS_PATH]: caps(),
       ...present,
-      [CSR_PATH]: ok({ status: 'IDEVID_STATUS_SUCCESS', csrPem: CSR_PEM }),
+      [CSR_PATH]: ok({ status: 'IDEVID_STATUS_SUCCESS', csrPem: CSR_B64 }),
     });
     renderPage();
 
@@ -150,8 +152,39 @@ describe('IAKPage', () => {
 
     expect(sent).toContainEqual({ method: 'POST', path: '/api/v1/idevid/iak/csr', body: {} });
     await waitFor(() =>
-      expect((screen.getByLabelText('IAK CSR (PEM)') as HTMLTextAreaElement).value).toBe(CSR_PEM),
+      expect((screen.getByLabelText('IAK CSR (TCG-CSR-IDEVID, base64)') as HTMLTextAreaElement).value).toBe(CSR_B64),
     );
+    expect(screen.queryByLabelText('IAK CSR (PEM)')).toBeNull();
+    expect(screen.queryByText(/BEGIN CERTIFICATE REQUEST/)).toBeNull();
+  });
+
+  it('downloads the decoded TCG CSR bytes', async () => {
+    stubControlPlane({
+      [CAPS_PATH]: caps(),
+      ...present,
+      [CSR_PATH]: ok({ status: 'IDEVID_STATUS_SUCCESS', csrPem: CSR_B64 }),
+    });
+    const createObjectURL = vi.fn((_blob: Blob) => 'blob:iak');
+    const revokeObjectURL = vi.fn();
+    const saved = { createObjectURL: URL.createObjectURL, revokeObjectURL: URL.revokeObjectURL };
+    Object.assign(URL, { createObjectURL, revokeObjectURL });
+    try {
+      renderPage();
+
+      await waitEnabled('Create CSR');
+      await click('Create CSR');
+      await waitFor(() => expect(screen.getByLabelText('IAK CSR (TCG-CSR-IDEVID, base64)')).toBeTruthy());
+      await click('Download');
+
+      expect(createObjectURL).toHaveBeenCalledTimes(1);
+      const blob = createObjectURL.mock.calls[0][0];
+      expect(blob).toBeInstanceOf(Blob);
+      expect(blob.size).toBe(atob(CSR_B64).length);
+      expect(blob.type).toBe('application/octet-stream');
+      expect(revokeObjectURL).toHaveBeenCalledWith('blob:iak');
+    } finally {
+      Object.assign(URL, saved);
+    }
   });
 
   it('installs the pasted certificate through POST /idevid/iak/certificate', async () => {
@@ -169,7 +202,7 @@ describe('IAKPage', () => {
     expect(sent).toContainEqual({
       method: 'POST',
       path: '/api/v1/idevid/iak/certificate',
-      body: { certificatePem: CERT_PEM },
+      body: { certificatePem: btoa(CERT_PEM) },
     });
   });
 
@@ -198,7 +231,7 @@ describe('IAKPage', () => {
       ...present,
       [GENERATE_PATH]: ok({}),
       [DELETE_PATH]: ok({}),
-      [CSR_PATH]: ok({ csrPem: CSR_PEM }),
+      [CSR_PATH]: ok({ csrPem: CSR_B64 }),
       [INSTALL_PATH]: ok({}),
       [DELETE_CERT_PATH]: ok({}),
     });
