@@ -80,17 +80,17 @@ Issue #1666, slice 1 of the UI epic #1665. One row per gRPC operation (`Service.
 
 | Operation | REST | Web page | platformctl | Playwright spec | Status |
 |---|---|---|---|---|---|
-| `CAService.GetCAInfo` | - | - | - | - | missing |
+| `CAService.GetCAInfo` | `GET /ca/info` | `(dashboard)/ca/info/page.tsx` | - | `real-server/ca-info.spec.ts` | covered |
 | `CAService.InitCA` | - | - | - | - | missing |
 | `CAService.InstallCACertificates` | - | - | - | - | missing |
 | `CAService.UninstallCACertificates` | - | - | - | - | missing |
 | `CAService.IssueCertificate` | `POST /certificates` | `(dashboard)/ca/certificates/page.tsx` | - | `ca.spec.ts`<br>`dashboard.spec.ts` | covered |
-| `CAService.SignCSR` | `POST /sign-csr` | - | - | - | missing |
+| `CAService.SignCSR` | `POST /sign-csr` | `(dashboard)/ca/info/page.tsx` | - | `real-server/ca-info.spec.ts` | covered |
 | `CAService.GetCertificate` | `GET /certificates/{serial}` | `(dashboard)/ca/certificates/[id]/page.tsx` | - | `ca.spec.ts` | covered |
 | `CAService.ListCertificates` | `GET /certificates` | `(dashboard)/ca/certificates/page.tsx`<br>`(dashboard)/dashboard/page.tsx` | - | `auth.spec.ts`<br>`ca.spec.ts`<br>`dashboard.spec.ts` (+1) | covered |
 | `CAService.RevokeCertificate` | `DELETE /certificates/{serial}` | `(dashboard)/ca/certificates/[id]/page.tsx`<br>`(dashboard)/ca/certificates/page.tsx` | - | `ca.spec.ts`<br>`dashboard.spec.ts` | covered |
 | `CAService.RenewCertificate` | `POST /certificates/{serial}/renew` | `(dashboard)/ca/certificates/page.tsx` | - | `ca.spec.ts`<br>`dashboard.spec.ts` | covered |
-| `CAService.VerifyCertificate` | `POST /certificates/verify` | - | - | - | missing |
+| `CAService.VerifyCertificate` | `POST /certificates/verify` | `(dashboard)/ca/info/page.tsx` | - | `real-server/ca-info.spec.ts` | covered |
 | `CAService.GetCRL` | `GET /crl` | `(dashboard)/ca/crl/page.tsx` | - | `ca.spec.ts` | covered |
 | `CAService.GetCABundle` | - | `(dashboard)/ca/bundle/page.tsx` | - | `ca.spec.ts` | covered |
 
