@@ -4,6 +4,7 @@ import https from 'https';
 import os from 'os';
 import path from 'path';
 import { generateAttestationCA, loadAttestation, type AttestationMaterial } from './fixtures/soft-authenticator';
+import { seedManifests } from './fixtures/seed-manifests';
 import { pickPorts, renderConfig } from './ports';
 
 /**
@@ -100,6 +101,10 @@ async function globalSetup(): Promise<void> {
   // The WebAuthn attestation CA platformd.test.yaml names as
   // quicbaas.webauthn-attestation-roots-file (relative to dir).
   generateAttestationCA(attestationDir(dir));
+  // BuildManifest needs a daemon-managed TPM session this daemon has not
+  // (pkg/attestation/service/service.go:73-74), so the harness stores the
+  // manifests the verify and delete specs act on in the attestation FileStore.
+  seedManifests(dir);
   const template = fs.readFileSync(path.join(__dirname, 'platformd.test.yaml'), 'utf8');
   // The public port from E2E_PORT and an internal port of its own, so the
   // two TLS listeners never bind one address.
@@ -109,10 +114,11 @@ async function globalSetup(): Promise<void> {
   const out = fs.openSync(log, 'a');
   // `serve` explicitly: --socket-path is a serve flag. The socket lives in
   // the run directory, never the daemon default under /run (#2034). gRPC
-  // off: the console uses REST only, and gRPC TCP over the embedded
-  // quicbaas refuses to start without platform tokens or mTLS.
+  // and QUIC off: the console uses REST only, and both gRPC TCP and QUIC
+  // over the embedded quicbaas refuse to start without platform tokens or
+  // mTLS (the IAM policy enforcement point is not implemented there).
   const socket = path.join(dir, 'platformd.sock');
-  const args = ['serve', '--config', 'config.yaml', '--init', '--socket-path', socket, '--enable-grpc=false'];
+  const args = ['serve', '--config', 'config.yaml', '--init', '--socket-path', socket, '--enable-grpc=false', '--enable-quic=false'];
   const child = spawn(binary, args, {
     cwd: dir,
     detached: true,
