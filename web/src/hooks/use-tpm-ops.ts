@@ -30,7 +30,9 @@ export function useTPMOps() {
   const getRandom = useMutation((req: GetRandomRequest) => tpm.getRandom(req));
   // getAK reads the platform AK; its name fills the credential page (#2069).
   const getAK = useMutation(() => tpm.getAK());
-  const getCapabilities = useMutation(() => tpm.getCapabilities());
+  // A refused capabilities read (no TPM) is the server's answer: show it at
+  // once rather than retry it with backoff.
+  const getCapabilities = useMutation(() => tpm.getCapabilities({ retry: { maxRetries: 0 } }));
   const getPlatformAttributes = useMutation(() => tpm.getPlatformAttributes());
   const provision = useMutation((req: TPMProvisionRequest) => tpm.provision(req));
   const clear = useMutation((req: TPMClearRequest) => tpm.clear(req));

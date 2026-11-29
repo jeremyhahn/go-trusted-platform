@@ -4,7 +4,7 @@
  * Provides operations for TPM key management, sealing/unsealing, quotes, and NVRAM.
  */
 
-import type { ApiClient } from '../client/api-client.js';
+import type { ApiClient, RequestOptions } from '../client/api-client.js';
 import type { Transport } from '../transport/transport.js';
 import type { ApiResponse } from '../types/api.js';
 import { BaseService } from './base-service.js';
@@ -169,8 +169,8 @@ export class TPMService extends BaseService {
    *
    * @returns The capability lists
    */
-  async getCapabilities(): Promise<ApiResponse<TPMCapabilitiesResponse>> {
-    return this.client.get<TPMCapabilitiesResponse>(this.buildUrl('/capabilities'));
+  async getCapabilities(options?: RequestOptions): Promise<ApiResponse<TPMCapabilitiesResponse>> {
+    return this.client.get<TPMCapabilitiesResponse>(this.buildUrl('/capabilities'), options);
   }
 
   /**
