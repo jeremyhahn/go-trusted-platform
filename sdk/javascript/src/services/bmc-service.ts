@@ -405,7 +405,7 @@ export class BMCService extends BaseService {
   }
 
   /**
-   * Set an IPMI user's password: `PUT /api/v1/bmc/{profileID}/users/{slot}/password`.
+   * Set the password of an IPMI user (`PUT /api/v1/bmc/{profileID}/users/{slot}/password`).
    * The request is never retried.
    */
   async setUserPassword(
