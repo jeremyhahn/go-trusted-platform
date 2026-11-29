@@ -43,7 +43,33 @@ const DETAIL_OPS = [
 ] as const;
 
 test.describe('Container detail page', () => {
-  test('a refused container load shows the error state with the server reason', async ({ adminPage }) => {
+  test('a refused container load shows the error state with the server reason', async ({ adminPage, sdk }) => {
+    const containerPath = `/api/v1/compute/containers/${MISSING_CONTAINER}`;
+    // The page only sends the GET when the server offers the op: read the gate first.
+    const caps = await sdk.capabilities.list();
+    expect(caps.success, JSON.stringify(caps.error)).toBeTruthy();
+    const getCap = (caps.data?.capabilities ?? []).find((c) => c.op === 'GET /api/v1/compute/containers/{id}');
+    expect(getCap, 'the capability list carries GET /api/v1/compute/containers/{id}').toBeDefined();
+
+    if (!getCap?.enabled) {
+      const containerGets: string[] = [];
+      adminPage.on('request', (req) => {
+        if (req.method() === 'GET' && new URL(req.url()).pathname === containerPath) {
+          containerGets.push(req.url());
+        }
+      });
+      await adminPage.goto(`/compute/containers/${MISSING_CONTAINER}`);
+      const reason = getCap?.reason ?? '';
+      if (reason.startsWith('not-configured')) {
+        // No compute on this node: the page says so and reads nothing.
+        await expect(adminPage.getByText(UNAVAILABLE)).toBeVisible(AFTER_RETRIES);
+      } else {
+        await expect(adminPage.getByTestId('container-info')).toContainText(reason, AFTER_RETRIES);
+      }
+      expect(containerGets, 'the page sent no container GET while the op is off').toEqual([]);
+      return;
+    }
+
     const containerRes = apiResponse(adminPage, `/api/v1/compute/containers/${MISSING_CONTAINER}`);
     await adminPage.goto(`/compute/containers/${MISSING_CONTAINER}`);
     const res = await containerRes;

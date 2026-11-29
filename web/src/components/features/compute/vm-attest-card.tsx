@@ -1,6 +1,6 @@
 'use client';
 
-import { useState } from 'react';
+import { useRef, useState } from 'react';
 import { ShieldCheck } from 'lucide-react';
 import type { AttestVMResponse, VerifyVMAttestationResponse } from 'trusted-platform-sdk';
 import { Button } from '@/components/ui/button';
@@ -54,6 +54,8 @@ export function VMAttestCard({ vmId }: { vmId: string }) {
   const [nonce, setNonce] = useState('');
   const [verifyPending, setVerifyPending] = useState(false);
   const [verdict, setVerdict] = useState<VerifyVMAttestationResponse | null>(null);
+  // Bumped each time a new quote is held, so a verdict is only shown for the quote it checked.
+  const quoteGen = useRef(0);
 
   const fail = (message: string, title = 'Attestation failed') => {
     toast({ title, description: message, variant: 'destructive' });
@@ -68,6 +70,8 @@ export function VMAttestCard({ vmId }: { vmId: string }) {
         fail(errorText(res.error ?? 'the control plane returned no quote'));
         return;
       }
+      // A new quote replaces the held one: a verify answer for the old quote is dropped.
+      quoteGen.current += 1;
       setResult(res.data);
       setNonce(sent);
       setVerdict(null);
@@ -82,6 +86,7 @@ export function VMAttestCard({ vmId }: { vmId: string }) {
     if (!result) {
       return;
     }
+    const gen = quoteGen.current;
     setVerifyPending(true);
     try {
       const res = await compute.verifyVMAttestation({
@@ -91,12 +96,19 @@ export function VMAttestCard({ vmId }: { vmId: string }) {
         nonce,
         signatureAlgorithm: result.signatureAlgorithm ?? '',
       });
+      if (quoteGen.current !== gen) {
+        // The quote this verdict is for was replaced while it was checked.
+        return;
+      }
       if (res.success === false || !res.data) {
         fail(errorText(res.error ?? 'the control plane returned no verdict'), 'Verification failed');
         return;
       }
       setVerdict(res.data);
     } catch (err) {
+      if (quoteGen.current !== gen) {
+        return;
+      }
       fail(errorText(err), 'Verification failed');
     } finally {
       setVerifyPending(false);
@@ -114,7 +126,7 @@ export function VMAttestCard({ vmId }: { vmId: string }) {
           Attestation
         </CardTitle>
         <Gated op={ATTEST_OP}>
-          <Button variant="outline" size="sm" onClick={() => void handleAttest()} disabled={pending}>
+          <Button variant="outline" size="sm" onClick={() => void handleAttest()} disabled={pending || verifyPending}>
             Attest VM
           </Button>
         </Gated>
@@ -172,7 +184,7 @@ export function VMAttestCard({ vmId }: { vmId: string }) {
                 <p className="text-sm text-muted-foreground">Verify the quote against the VM&apos;s AK and nonce.</p>
               )}
               <Gated op={VERIFY_OP}>
-                <Button variant="outline" size="sm" onClick={() => void handleVerify()} disabled={verifyPending}>
+                <Button variant="outline" size="sm" onClick={() => void handleVerify()} disabled={verifyPending || pending}>
                   Verify
                 </Button>
               </Gated>

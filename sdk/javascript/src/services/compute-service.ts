@@ -557,7 +557,9 @@ export class ComputeService extends BaseService {
   }
 
   /**
-   * Attest a container: a TPM quote over the nonce (POST /containers/{id}/attest)
+   * Attest a container: a TPM quote of it (POST /containers/{id}/attest).
+   * AttestContainer does not bind the quote to the request nonce yet; the
+   * server takes its own evidence. A nonce given here is still forwarded.
    *
    * @param request - Attestation request
    * @returns Attestation result

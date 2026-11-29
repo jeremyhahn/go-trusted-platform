@@ -18,7 +18,6 @@ const GET_OP = 'GET /api/v1/compute/containers/{id}';
 const METRICS_OP = 'GET /api/v1/compute/containers/{id}/metrics';
 const EXEC_OP = 'POST /api/v1/compute/containers/{id}/exec';
 const ATTEST_OP = 'POST /api/v1/compute/containers/{id}/attest';
-const NONCE_BYTES = 32;
 
 function errorText(err: unknown): string {
   if (typeof err === 'string') return err;
@@ -26,16 +25,6 @@ function errorText(err: unknown): string {
     return err.message;
   }
   return 'the control plane refused the request';
-}
-
-function freshNonce(): string {
-  const bytes = new Uint8Array(NONCE_BYTES);
-  crypto.getRandomValues(bytes);
-  let binary = '';
-  bytes.forEach((b) => {
-    binary += String.fromCharCode(b);
-  });
-  return btoa(binary);
 }
 
 // decodeOutput turns the base64 stdout/stderr of ExecContainer into text.
@@ -171,7 +160,7 @@ export default function ContainerDetailPage() {
   const handleAttest = async () => {
     setAttestPending(true);
     try {
-      const res = await compute.attestContainer({ id: containerId, nonce: freshNonce() });
+      const res = await compute.attestContainer({ id: containerId });
       if (res.success === false || !res.data) {
         fail('Attestation failed', res.error ?? 'the control plane returned no quote');
         return;
@@ -327,7 +316,10 @@ export default function ContainerDetailPage() {
         </CardHeader>
         <CardContent>
           {!attestResult ? (
-            <p className="text-sm text-muted-foreground">Request a TPM quote of this container over a fresh nonce.</p>
+            <p className="text-sm text-muted-foreground">
+              Request a TPM quote of this container. The server takes it from its own evidence; it is not bound to a
+              nonce from this page.
+            </p>
           ) : (
             <div className="space-y-2" data-testid="container-attest-result">
               <Row label="Status">

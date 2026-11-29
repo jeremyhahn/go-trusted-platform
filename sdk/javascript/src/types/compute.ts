@@ -1136,8 +1136,8 @@ export interface VerifyVMAttestationResponse {
 export interface AttestContainerRequest {
   /** Container ID */
   id: string;
-  /** Nonce (base64) */
-  nonce: string;
+  /** Nonce (base64). AttestContainer does not bind the quote to it yet; the server takes its own evidence. */
+  nonce?: string;
   /** PCR indices */
   pcrIndices?: number[];
   /** PCR bank */
