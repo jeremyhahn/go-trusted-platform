@@ -1,7 +1,31 @@
 'use client';
 
 import * as React from 'react';
-import { RegistryService, usePlatformClient } from 'trusted-platform-sdk';
+import {
+  RegistryService,
+  usePlatformClient,
+  type RegistryArtifactDetail,
+  type RegistryImageSummary,
+} from 'trusted-platform-sdk';
+
+export type { RegistryArtifactDetail, RegistryImageSummary };
+
+/** Which reads useRegistry may send; a read whose op is off is never fetched. */
+export interface UseRegistryOptions {
+  /** Read GET /compute/images/status on mount (default true). */
+  statusEnabled?: boolean;
+  /** Read GET /compute/images on mount (default false). */
+  imagesEnabled?: boolean;
+}
+
+/** The inspected image: its reference and detail or the refusal. */
+export interface RegistryInspection {
+  repository: string;
+  tag: string;
+  detail: RegistryArtifactDetail | null;
+  error: string | null;
+  isLoading: boolean;
+}
 
 /** Registry health, as the daemon's RegistryHealthStatus enum. */
 export type RegistryHealthCode = 0 | 1 | 2 | 3;
@@ -39,6 +63,15 @@ export interface UseRegistryResult {
   listTags: (name: string) => Promise<void>;
   /** Delete a manifest by tag or digest; resolves once the tag list is reloaded. */
   deleteManifest: (name: string, reference: string) => Promise<void>;
+  /** Images of the last list, null before the first list. */
+  images: RegistryImageSummary[] | null;
+  imagesError: string | null;
+  isImagesLoading: boolean;
+  /** List images, of one repository when given. */
+  listImages: (repository?: string) => Promise<void>;
+  /** The last inspected image, null before the first inspect. */
+  inspection: RegistryInspection | null;
+  inspectImage: (repository: string, tag: string) => Promise<void>;
 }
 
 /** Encode a repository name segment by segment, keeping its slashes. */
@@ -56,16 +89,65 @@ function apiFailure(error: { status?: number; message: string }): Error {
  * its status from the daemon's REST surface, and tags and manifest deletes
  * from the OCI distribution surface (/v2) at the host root (rootRelative).
  */
-export function useRegistry(): UseRegistryResult {
+export function useRegistry(options: UseRegistryOptions = {}): UseRegistryResult {
+  const { statusEnabled = true, imagesEnabled = false } = options;
   const client = usePlatformClient();
   const registry = React.useMemo(() => new RegistryService(client.getApiClient()), [client]);
 
   const [status, setStatus] = React.useState<RegistryStatus | null>(null);
   const [statusError, setStatusError] = React.useState<string | null>(null);
-  const [isStatusLoading, setStatusLoading] = React.useState(true);
+  const [isStatusLoading, setStatusLoading] = React.useState(statusEnabled);
   const [tags, setTags] = React.useState<RegistryTags | null>(null);
   const [tagsError, setTagsError] = React.useState<string | null>(null);
   const [isTagsLoading, setTagsLoading] = React.useState(false);
+  const [images, setImages] = React.useState<RegistryImageSummary[] | null>(null);
+  const [imagesError, setImagesError] = React.useState<string | null>(null);
+  const [isImagesLoading, setImagesLoading] = React.useState(false);
+  const [inspection, setInspection] = React.useState<RegistryInspection | null>(null);
+
+  const listImages = React.useCallback(
+    async (repository?: string) => {
+      setImagesLoading(true);
+      setImagesError(null);
+      try {
+        const name = repository?.trim();
+        const res = await registry.listImages(name ? { repository: name } : {});
+        if (res.error) {
+          setImages(null);
+          setImagesError(apiFailure(res.error).message);
+          return;
+        }
+        setImages(res.data?.images ?? []);
+      } catch (e: unknown) {
+        setImages(null);
+        setImagesError(e instanceof Error ? e.message : String(e));
+      } finally {
+        setImagesLoading(false);
+      }
+    },
+    [registry]
+  );
+
+  const inspectImage = React.useCallback(
+    async (repository: string, tag: string) => {
+      setInspection({ repository, tag, detail: null, error: null, isLoading: true });
+      let next: RegistryInspection;
+      try {
+        const res = await registry.inspectImage(repository, tag);
+        next = res.error
+          ? { repository, tag, detail: null, error: apiFailure(res.error).message, isLoading: false }
+          : { repository, tag, detail: res.data ?? null, error: null, isLoading: false };
+      } catch (e: unknown) {
+        next = { repository, tag, detail: null, error: e instanceof Error ? e.message : String(e), isLoading: false };
+      }
+      setInspection(next);
+    },
+    [registry]
+  );
+
+  React.useEffect(() => {
+    if (imagesEnabled) void listImages();
+  }, [imagesEnabled, listImages]);
 
   const readStatus = React.useCallback(async (): Promise<RegistryStatus> => {
     const res = await registry.getStatus();
@@ -132,7 +214,12 @@ export function useRegistry(): UseRegistryResult {
   );
 
   React.useEffect(() => {
+    if (!statusEnabled) {
+      setStatusLoading(false);
+      return;
+    }
     let live = true;
+    setStatusLoading(true);
     readStatus()
       .then(
         (data) => {
@@ -148,7 +235,7 @@ export function useRegistry(): UseRegistryResult {
     return () => {
       live = false;
     };
-  }, [readStatus]);
+  }, [readStatus, statusEnabled]);
 
   return {
     status,
@@ -160,5 +247,11 @@ export function useRegistry(): UseRegistryResult {
     isTagsLoading,
     listTags,
     deleteManifest,
+    images,
+    imagesError,
+    isImagesLoading,
+    listImages,
+    inspection,
+    inspectImage,
   };
 }
