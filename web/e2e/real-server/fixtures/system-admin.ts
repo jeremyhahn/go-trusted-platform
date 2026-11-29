@@ -68,14 +68,23 @@ export function sessionFile(dir: string): string {
   return path.join(dir, SESSION_FILE);
 }
 
-/** The payload of a response body, unwrapped from a {data} envelope if any. */
-function payload(body: unknown): Record<string, unknown> {
-  const b = (body ?? {}) as Record<string, unknown>;
-  const data = b.data;
-  return data && typeof data === 'object' && !Array.isArray(data) ? (data as Record<string, unknown>) : b;
+function plainObject(v: unknown): v is Record<string, unknown> {
+  return !!v && typeof v === 'object' && !Array.isArray(v);
 }
 
-export const unwrapPayload = payload;
+/**
+ * The payload of a response body: the daemon's ResponseWriter.Success200
+ * nests it under `payload`; a {data} envelope is unwrapped too; any other
+ * body is returned as is.
+ */
+export function unwrapPayload(body: unknown): Record<string, unknown> {
+  const b = (body ?? {}) as Record<string, unknown>;
+  if (plainObject(b.payload)) return b.payload;
+  if (plainObject(b.data)) return b.data;
+  return b;
+}
+
+const payload = unwrapPayload;
 
 function readSavedSession(dir: string): SystemSession {
   const file = sessionFile(dir);
@@ -133,10 +142,13 @@ export async function claimSystemSession(
     const claimToken = verified.claim_token;
     if (typeof claimToken !== 'string' || !claimToken) throw new Error('[real-server] verify returned no claim_token');
 
-    const creation = await call('POST', '/passkey/begin', { headers: { [CLAIM_TOKEN_HEADER]: claimToken } });
-    const sessionId = creation.session_id;
+    // BeginPasskey writes the creation object itself; read it through the
+    // envelope first and keep the top-level read as the fallback.
+    const begun = await call('POST', '/passkey/begin', { headers: { [CLAIM_TOKEN_HEADER]: claimToken } });
+    const creation = payload(begun);
+    const sessionId = creation.session_id ?? begun.session_id;
     if (typeof sessionId !== 'string' || !sessionId) throw new Error('[real-server] passkey/begin returned no session_id');
-    const publicKey = (creation.publicKey ?? payload(creation).publicKey) as Record<string, unknown> | undefined;
+    const publicKey = (creation.publicKey ?? begun.publicKey) as Record<string, unknown> | undefined;
     if (!publicKey) throw new Error('[real-server] passkey/begin returned no publicKey options');
 
     await authenticator.install(context);

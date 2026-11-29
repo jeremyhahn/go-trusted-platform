@@ -10,8 +10,8 @@ import { test, expect } from './fixtures/index.js';
 /** The tenants array of a list response, whether or not it is enveloped. */
 function tenantsOf(body: unknown): unknown {
   if (Array.isArray(body)) return body;
-  const b = body as { tenants?: unknown; data?: { tenants?: unknown } } | null;
-  return b?.tenants ?? b?.data?.tenants;
+  const b = body as { tenants?: unknown; payload?: { tenants?: unknown }; data?: { tenants?: unknown } } | null;
+  return b?.payload?.tenants ?? b?.tenants ?? b?.data?.tenants;
 }
 
 test.describe('IAM system tenant', () => {
