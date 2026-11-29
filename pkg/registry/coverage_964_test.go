@@ -158,6 +158,66 @@ func TestGRPCAdapter964_ListOfAClosedRegistryFails(t *testing.T) {
 	}
 }
 
+func TestGRPCAdapter964_ListFiltersByRepositoryAndPages(t *testing.T) {
+	reg := newTestRegistry(t)
+	a := NewGRPCAdapter(reg)
+	ctx := context.Background()
+
+	for _, ref := range []struct{ repo, tag string }{
+		{"apps/web", "v1"}, {"apps/web", "v2"}, {"apps/webx", "v1"},
+	} {
+		meta := &grpcapi.RegistryPushMetadata{Repository: ref.repo, Tag: ref.tag}
+		if _, err := a.Push(ctx, &grpcapi.RegistryPushRequest{Metadata: meta, Data: pushEnvelope(t, []byte("layer"))}); err != nil {
+			t.Fatalf("Push %s:%s: %v", ref.repo, ref.tag, err)
+		}
+	}
+	// Adds a digest-keyed copy beside alpine:3.20.
+	if _, err := reg.PutManifest(ctx, "alpine", "3.20", "application/vnd.oci.image.manifest.v1+json", ociTestManifest()); err != nil {
+		t.Fatalf("PutManifest: %v", err)
+	}
+
+	rowsOf := func(req *grpcapi.RegistryListRequest) []string {
+		t.Helper()
+		list, err := a.List(ctx, req)
+		if err != nil {
+			t.Fatalf("List(%+v): %v", req, err)
+		}
+		out := make([]string, 0, len(list.Artifacts))
+		for _, art := range list.Artifacts {
+			if isHex64(art.Tag) {
+				t.Errorf("List(%+v) shows the digest-keyed copy %s:%s", req, art.Repository, art.Tag)
+			}
+			out = append(out, art.Repository+":"+art.Tag)
+		}
+		return out
+	}
+
+	filtered := rowsOf(&grpcapi.RegistryListRequest{Repository: "apps/web"})
+	got := map[string]bool{}
+	for _, r := range filtered {
+		got[r] = true
+	}
+	if len(filtered) != 2 || !got["apps/web:v1"] || !got["apps/web:v2"] {
+		t.Errorf("Repository apps/web rows = %v, want exactly apps/web:v1 and apps/web:v2", filtered)
+	}
+
+	page1 := rowsOf(&grpcapi.RegistryListRequest{Limit: 2, Offset: 0})
+	page2 := rowsOf(&grpcapi.RegistryListRequest{Limit: 2, Offset: 2})
+	if len(page1) != 2 || len(page2) != 2 {
+		t.Fatalf("pages = %v and %v, want 2 rows each", page1, page2)
+	}
+	for _, r1 := range page1 {
+		for _, r2 := range page2 {
+			if r1 == r2 {
+				t.Errorf("row %s is on both pages (%v, %v)", r1, page1, page2)
+			}
+		}
+	}
+	if page3 := rowsOf(&grpcapi.RegistryListRequest{Limit: 2, Offset: 4}); len(page3) != 0 {
+		t.Errorf("page 3 = %v, want no rows", page3)
+	}
+}
+
 func TestReferenceHelpers964(t *testing.T) {
 	splits := []struct {
 		ref, repo, tag string

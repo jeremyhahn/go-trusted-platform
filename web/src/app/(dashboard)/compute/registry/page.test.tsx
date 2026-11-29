@@ -219,4 +219,22 @@ describe('RegistryPage', () => {
     expect(screen.queryByText(/This cannot be undone/)).toBeNull();
     expect(sentTo(sent, DELETE_PATH)).toBe(false);
   });
+
+  it('disables Delete when the registry status is read-only', async () => {
+    const sent = stubControlPlane({
+      ...allRoutes(),
+      [STATUS_PATH]: ok({ Health: 1, Version: '2.0.0', ReadOnly: true, Components: [] }),
+    });
+    renderPage();
+
+    await screen.findByText('Read-only');
+    await listTeamAppTags();
+    const del = await screen.findByRole('button', { name: 'Delete v1' });
+    await waitFor(() => expect(del.getAttribute('data-capability-enabled')).toBe('true'));
+    expect((del as HTMLButtonElement).disabled).toBe(true);
+    await click(del);
+
+    expect(screen.queryByText(/This cannot be undone/)).toBeNull();
+    expect(sentTo(sent, DELETE_PATH)).toBe(false);
+  });
 });
