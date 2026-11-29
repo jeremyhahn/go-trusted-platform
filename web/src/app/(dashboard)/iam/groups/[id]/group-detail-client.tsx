@@ -31,6 +31,9 @@ interface GroupWire {
   roleIds?: string[];
 }
 
+export const GROUP_MEMBERS_UNAVAILABLE_REASON =
+  'Group membership changes are not available yet: the go-quicbaas SDK embedded transport has no Group AddMember or RemoveMember (#949)';
+
 export default function GroupDetailClient() {
   const params = useParams();
   const pathname = usePathname();
@@ -82,6 +85,7 @@ export default function GroupDetailClient() {
     });
   };
 
+  // Held off until upstream ships Group AddMember/RemoveMember (docs/SPEC.md, #949).
   const addMemberMutation = useMutation(
     async (userId: string) => {
       if (!tenantId) throw new Error('No tenant ID');
@@ -199,7 +203,10 @@ export default function GroupDetailClient() {
                 {members.map((m) => (
                   <li key={m} className="flex items-center gap-2">
                     <span className="font-mono text-xs">{m}</span>
-                    <Gated op="DELETE /api/v1/iam/tenants/{tenant}/groups/{id}/members/{user}">
+                    <Gated
+                      op="DELETE /api/v1/iam/tenants/{tenant}/groups/{id}/members/{user}"
+                      unavailableReason={GROUP_MEMBERS_UNAVAILABLE_REASON}
+                    >
                       <Button
                         variant="ghost"
                         size="sm"
@@ -218,9 +225,8 @@ export default function GroupDetailClient() {
             <form
               className="flex items-center gap-2 mt-2"
               onSubmit={(e) => {
+                // No AddMember until upstream ships it (docs/SPEC.md, #949).
                 e.preventDefault();
-                const userId = newMember.trim();
-                if (userId) addMemberMutation.mutate(userId);
               }}
             >
               <Input
@@ -229,8 +235,12 @@ export default function GroupDetailClient() {
                 value={newMember}
                 onChange={(e) => setNewMember(e.target.value)}
                 className="max-w-xs"
+                disabled
               />
-              <Gated op="POST /api/v1/iam/tenants/{tenant}/groups/{id}/members/{user}">
+              <Gated
+                op="POST /api/v1/iam/tenants/{tenant}/groups/{id}/members/{user}"
+                unavailableReason={GROUP_MEMBERS_UNAVAILABLE_REASON}
+              >
                 <Button
                   type="submit"
                   size="sm"
