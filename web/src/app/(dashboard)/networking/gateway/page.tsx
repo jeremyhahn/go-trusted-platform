@@ -190,6 +190,7 @@ export default function APIGatewayPage() {
     data: peersData,
     error: peersError,
     isLoading: peersLoading,
+    refetch: refetchPeers,
   } = useApi(() => gateway.listBGPPeers(), [peersCap.enabled], {
     enabled: !capsLoading && peersCap.enabled,
   });
@@ -333,6 +334,11 @@ export default function APIGatewayPage() {
     refetchBGPStatus();
     refetchPrefixes();
     refetchIPAMPools();
+    // Refresh also rereads the BGP peers and the picked pool's allocations;
+    // each stays behind its capability (useApi's refetch and the allocations
+    // effect both return early when the read is not offered).
+    void refetchPeers();
+    refetchAllocations();
   };
 
   // The legacy SDK-backed view (Status / BGP / IPAM cards below)
