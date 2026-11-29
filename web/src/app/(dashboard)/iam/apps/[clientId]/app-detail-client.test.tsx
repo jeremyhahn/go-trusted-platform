@@ -73,4 +73,39 @@ describe("AppDetailClient Save", () => {
     expect(await screen.findByText("new-name")).toBeTruthy();
     await waitFor(() => expect(screen.queryByText("old-name")).toBeNull());
   });
+
+  // PUT /apps/{clientId} hands the server the whole record: a rename keeps
+  // the app's redirect URIs and grant types instead of sending them empty.
+  it("sends the app's redirect URIs and grant types with the new name", async () => {
+    iam.getApp.mockResolvedValueOnce({
+      success: true,
+      data: {
+        app: {
+          client_id: "app-1",
+          name: "old-name",
+          redirect_uris: ["https://example.com/callback"],
+          grant_types: ["client_credentials"],
+        },
+      },
+    } as Awaited<ReturnType<typeof iam.getApp>>);
+    render(<AppDetailClient />);
+    await screen.findByText("old-name");
+
+    fireEvent.change(screen.getByLabelText("Application name"), {
+      target: { value: "new-name" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Save" }));
+
+    await waitFor(() =>
+      expect(iam.updateApp).toHaveBeenCalledWith({
+        tenantId: "t1",
+        clientId: "app-1",
+        name: "new-name",
+        redirectUris: ["https://example.com/callback"],
+        grantTypes: ["client_credentials"],
+      }),
+    );
+    const shown = await screen.findByText("new-name");
+    expect(shown.textContent).toBe("new-name");
+  });
 });
