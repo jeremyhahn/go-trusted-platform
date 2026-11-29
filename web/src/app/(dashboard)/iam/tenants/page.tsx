@@ -41,6 +41,12 @@ const LIST_OP = 'GET /api/v1/iam/tenants';
 const CREATE_OP = 'POST /api/v1/iam/tenants';
 const DELETE_OP = 'DELETE /api/v1/iam/tenants/{tenant}';
 
+const TENANT_PAGE_SIZE = 50;
+
+type TenantList = NonNullable<
+  Awaited<ReturnType<ReturnType<typeof useIAM>['listTenants']>>['data']
+>['tenants'];
+
 function failureMessage(err: unknown): string {
   if (err instanceof Error) return err.message;
   if (err !== null && typeof err === 'object' && typeof (err as { message?: unknown }).message === 'string') {
@@ -59,7 +65,22 @@ export default function TenantsPage() {
   const listCap = capability(LIST_OP);
 
   const { data, isLoading, error, refetch } = useApi(
-    () => iam.listTenants(),
+    // The server pages with limit/offset (default limit 50): fetch every
+    // page so tenants past the first page are listed.
+    async () => {
+      const all: TenantList = [];
+      for (;;) {
+        const res = await iam.listTenants({ pageSize: TENANT_PAGE_SIZE, offset: all.length });
+        if (res.error || !res.data) {
+          return res;
+        }
+        const page = res.data.tenants || [];
+        all.push(...page);
+        if (page.length < TENANT_PAGE_SIZE || all.length >= res.data.total) {
+          return { ...res, data: { ...res.data, tenants: all, total: Math.max(res.data.total ?? 0, all.length) } };
+        }
+      }
+    },
     [],
     { enabled: !capsLoading && listCap.enabled }
   );
@@ -76,7 +97,12 @@ export default function TenantsPage() {
     e.preventDefault();
     setCreating(true);
     try {
-      await iam.createTenant({ id: newId, name: newName });
+      // The SDK returns error responses rather than throwing.
+      const res = await iam.createTenant({ id: newId, name: newName });
+      if (res.error) {
+        toast({ title: 'Create tenant failed', description: failureMessage(res.error), variant: 'destructive' });
+        return;
+      }
       toast({ title: 'Tenant created', description: newId });
       setNewId('');
       setNewName('');
@@ -92,7 +118,11 @@ export default function TenantsPage() {
     if (!toDelete) return;
     setDeleting(true);
     try {
-      await iam.deleteTenant(toDelete);
+      const res = await iam.deleteTenant(toDelete);
+      if (res.error) {
+        toast({ title: 'Delete tenant failed', description: failureMessage(res.error), variant: 'destructive' });
+        return;
+      }
       toast({ title: 'Tenant deleted', description: toDelete });
       setToDelete(null);
       refetch();

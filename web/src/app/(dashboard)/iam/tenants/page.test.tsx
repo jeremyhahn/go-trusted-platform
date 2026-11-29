@@ -32,9 +32,7 @@ vi.mock('@/hooks', async () => {
   useIAM: () => h.iam,
   useToast: () => ({ toast: h.toast }),
   useApi: (fetcher: () => Promise<unknown>, _deps: unknown[], opts?: { enabled?: boolean }) => {
-    // eslint-disable-next-line react-hooks/rules-of-hooks
     const [live, setLive] = React.useState<unknown>(undefined);
-    // eslint-disable-next-line react-hooks/rules-of-hooks
     React.useEffect(() => {
       if (opts?.enabled !== false && h.live) {
         void fetcher().then((r) => setLive((r as { data?: unknown }).data));
