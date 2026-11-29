@@ -23,11 +23,27 @@ const h = vi.hoisted(() => ({
   iam: { listTenants: vi.fn(), createTenant: vi.fn(), deleteTenant: vi.fn() },
   refetch: vi.fn(),
   toast: vi.fn(),
+  // live makes the useApi mock render what the page's fetcher resolves to.
+  live: false,
 }));
-vi.mock('@/hooks', () => ({
+vi.mock('@/hooks', async () => {
+  const React = await import('react');
+  return {
   useIAM: () => h.iam,
   useToast: () => ({ toast: h.toast }),
-  useApi: (fetcher: () => unknown, _deps: unknown[], opts?: { enabled?: boolean }) => {
+  useApi: (fetcher: () => Promise<unknown>, _deps: unknown[], opts?: { enabled?: boolean }) => {
+    // eslint-disable-next-line react-hooks/rules-of-hooks
+    const [live, setLive] = React.useState<unknown>(undefined);
+    // eslint-disable-next-line react-hooks/rules-of-hooks
+    React.useEffect(() => {
+      if (opts?.enabled !== false && h.live) {
+        void fetcher().then((r) => setLive((r as { data?: unknown }).data));
+      }
+      // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, []);
+    if (h.live) {
+      return { data: live, isLoading: live === undefined, error: null, refetch: h.refetch };
+    }
     if (opts?.enabled !== false) {
       fetcher();
     }
@@ -45,7 +61,14 @@ vi.mock('@/hooks', () => ({
       refetch: h.refetch,
     };
   },
-}));
+  };
+});
+
+// The SDK resolves a failed call to an error response; it does not throw.
+const forbidden = {
+  success: false,
+  error: { code: 'FORBIDDEN', message: 'tenant write forbidden', status: 403 },
+};
 
 const listOp = 'GET /api/v1/iam/tenants';
 const createOp = 'POST /api/v1/iam/tenants';
@@ -69,6 +92,7 @@ describe('TenantsPage', () => {
     h.iam.deleteTenant.mockReset();
     h.refetch.mockReset();
     h.toast.mockReset();
+    h.live = false;
   });
 
   afterEach(() => {
@@ -121,5 +145,62 @@ describe('TenantsPage', () => {
     const del = screen.getByRole('button', { name: 'Delete tenant acme' }) as HTMLButtonElement;
     expect(del.getAttribute('data-capability-op')).toBe(deleteOp);
     expect(del.disabled).toBe(true);
+  });
+
+  it('reports a create error response and keeps the typed inputs', async () => {
+    h.iam.createTenant.mockResolvedValue(forbidden);
+    render(<TenantsPage />);
+    fireEvent.change(screen.getByLabelText('Tenant ID'), { target: { value: 'initech' } });
+    fireEvent.change(screen.getByLabelText('Name'), { target: { value: 'Initech' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Create tenant' }));
+
+    await waitFor(() =>
+      expect(h.toast).toHaveBeenCalledWith(
+        expect.objectContaining({ title: 'Create tenant failed', description: 'tenant write forbidden' }),
+      ),
+    );
+    expect(h.toast).not.toHaveBeenCalledWith(expect.objectContaining({ title: 'Tenant created' }));
+    expect((screen.getByLabelText('Tenant ID') as HTMLInputElement).value).toBe('initech');
+    expect((screen.getByLabelText('Name') as HTMLInputElement).value).toBe('Initech');
+    expect(h.refetch).not.toHaveBeenCalled();
+  });
+
+  it('reports a delete error response and keeps the confirmation open', async () => {
+    h.iam.deleteTenant.mockResolvedValue(forbidden);
+    render(<TenantsPage />);
+    fireEvent.click(screen.getByRole('button', { name: 'Delete tenant acme' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Delete' }));
+
+    await waitFor(() =>
+      expect(h.toast).toHaveBeenCalledWith(
+        expect.objectContaining({ title: 'Delete tenant failed', description: 'tenant write forbidden' }),
+      ),
+    );
+    expect(h.toast).not.toHaveBeenCalledWith(expect.objectContaining({ title: 'Tenant deleted' }));
+    expect(screen.getByText('Delete tenant acme?')).toBeTruthy();
+    expect(h.refetch).not.toHaveBeenCalled();
+  });
+
+  it('pages through the server limit/offset so tenants past the first 50 are listed', async () => {
+    h.live = true;
+    const all = Array.from({ length: 53 }, (_, i) => ({
+      id: `t${String(i).padStart(2, '0')}`,
+      name: `Tenant ${i}`,
+      createdAt: '',
+      updatedAt: '',
+    }));
+    h.iam.listTenants.mockImplementation((req?: { pageSize?: number; offset?: number }) => {
+      const limit = req?.pageSize ?? 50;
+      const offset = req?.offset ?? 0;
+      return Promise.resolve({
+        success: true,
+        data: { tenants: all.slice(offset, offset + limit), total: all.length, timestamp: '' },
+      });
+    });
+    render(<TenantsPage />);
+
+    expect(await screen.findByText('t52')).toBeTruthy();
+    expect(screen.getByText('t00')).toBeTruthy();
+    expect(h.iam.listTenants).toHaveBeenCalledWith(expect.objectContaining({ offset: 50 }));
   });
 });
