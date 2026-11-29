@@ -235,4 +235,20 @@ test.describe('Tenant barrier (real server)', () => {
       expect(after.initialized).toBe(before.initialized);
     }
   });
+
+  test('barrier lifecycle on a barrier-isolated tenant: init, wrong-key unseal refused, seal, data refused while sealed, unseal', async () => {
+    test.info().annotations.push({
+      type: 'gap',
+      description:
+        'go-quicbaas#358: the real-server harness can make only prefix tenants, so no barrier-isolated tenant exists',
+    });
+    test.skip(true, 'waits on go-quicbaas#358 (barrier-isolated tenants in the harness)');
+    // Once the harness can make a barrier-isolated tenant (go-quicbaas#358):
+    // 1. Create the barrier-isolated tenant and read its status: not initialized.
+    // 2. Initialize the barrier from the barrier page; status reads initialized and unsealed.
+    // 3. Seal it; status reads sealed.
+    // 4. Unseal with a wrong key: the server refuses and the barrier stays sealed.
+    // 5. Read tenant data while sealed: the server refuses.
+    // 6. Unseal with the right key: status reads unsealed and tenant data reads again.
+  });
 });
