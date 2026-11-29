@@ -309,11 +309,14 @@ func (s *SDNService) GetBridge(ctx context.Context, req *platformv1.GetBridgeReq
 // ListBridges lists all bridges
 func (s *SDNService) ListBridges(ctx context.Context, req *platformv1.ListBridgesRequest) (*platformv1.ListBridgesResponse, error) {
 	client := s.getOVSClient()
+	if client == nil {
+		return nil, errOVSUnavailable
+	}
 
 	// List bridges from OVS without holding the lock
 	ovsBridges, err := client.ListBridges(ctx)
 	if err != nil {
-		return nil, status.Error(codes.Internal, fmt.Sprintf("failed to list bridges: %v", err))
+		return nil, ovsCallError("failed to list bridges", err)
 	}
 
 	bridges := make([]*platformv1.Bridge, 0, len(ovsBridges))
@@ -1329,6 +1332,11 @@ func (s *SDNService) ApplyPolicy(ctx context.Context, req *platformv1.ApplyPolic
 	policyType := strings.ToLower(strings.TrimPrefix(config.GetType().String(), "POLICY_TYPE_"))
 
 	client := s.getOVSClient()
+	// A disabled policy with no prior flows installs and withdraws
+	// nothing, so it is recorded without OVS; anything else needs it.
+	if client == nil && (config.GetEnabled() || (prior != nil && len(s.recordFlows(*prior)) > 0)) {
+		return nil, errOVSUnavailable
+	}
 
 	// Validate every target before any flow is installed: a non-bridge
 	// target or an unresolved bridge fails the whole call (#2234).
@@ -2110,6 +2118,10 @@ func (s *SDNService) storePolicy(policyID, policyType string, config *platformv1
 	now := time.Now()
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if s.policies == nil {
+		// The zone-only stub the daemon builds without OVS has no maps.
+		s.policies = make(map[string]*policyResource)
+	}
 	s.policies[policyID] = &policyResource{
 		id:          policyID,
 		name:        config.GetName(),
@@ -2422,6 +2434,20 @@ func (s *SDNService) getOVSClient() ovs.ClientInterface {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	return s.ovsClient
+}
+
+// errOVSUnavailable answers a call that needs Open vSwitch on a service
+// built without an OVS client (no socket path configured): Unavailable,
+// REST 503, never a nil-interface panic that drops the connection (#2043).
+var errOVSUnavailable = status.Error(codes.Unavailable, "sdn: Open vSwitch is not configured on this host")
+
+// ovsCallError maps an OVS call failure to a gRPC status: a failed connect
+// (no socket, connection refused) is Unavailable, anything else Internal.
+func ovsCallError(msg string, err error) error {
+	if errors.Is(err, ovs.ErrConnectionFailed) {
+		return status.Errorf(codes.Unavailable, "%s: %v", msg, err)
+	}
+	return status.Errorf(codes.Internal, "%s: %v", msg, err)
 }
 
 // Helper conversion functions
