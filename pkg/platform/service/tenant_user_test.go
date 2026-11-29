@@ -1734,9 +1734,8 @@ func TestTenantUserService_ResumeRedemption(t *testing.T) {
 				users.AssertNotCalled(t, "Save", mock.Anything, mock.Anything)
 				return
 			}
-			users.AssertCalled(t, "Save", ctx, mock.MatchedBy(func(u *entities.User) bool {
-				return u.ID == 7 && u.InvitationCredentialID == "" && u.InvitationID == 42
-			}))
+			// A resumed Accept writes no user record (#2490).
+			users.AssertNotCalled(t, "Save", mock.Anything, mock.Anything)
 		})
 	}
 
@@ -1839,6 +1838,62 @@ func TestTenantUserService_ResumeRedemption_MirrorsIAMFirst(t *testing.T) {
 			invitations.AssertCalled(t, "Accept", ctx, token, uint64(7))
 		})
 	}
+}
+
+// TestTenantUserService_ResumeRedemption_OwnershipTransferDuringResumeKeepsOneOwner
+// runs a TransferOwnership inside the resumed Accept: the resume must not
+// write back the snapshot it read before Accept and restore the invitee's
+// ownership, which would leave two owners (#2490).
+func TestTenantUserService_ResumeRedemption_OwnershipTransferDuringResumeKeepsOneOwner(t *testing.T) {
+	ctx := context.Background()
+	const (
+		email      = "ann@example.com"
+		credential = "cred-2490"
+		token      = "invite-token-2490"
+		tenantID   = "workspace-ann"
+	)
+	stored := map[uint64]entities.User{
+		7: {ID: 7, Email: email, TenantID: tenantID, IsTenantOwner: true, InvitationID: 42, InvitationCredentialID: credential},
+		8: {ID: 8, Email: "bob@example.com", TenantID: tenantID},
+	}
+	read := func(id uint64) *entities.User { u := stored[id]; return &u }
+
+	users := new(MockUserServicer)
+	invitations := new(MockInvitationServicer)
+	service := NewTenantUserService(&TenantUserServiceConfig{
+		Logger:            newTestLogger(),
+		UserService:       users,
+		InvitationService: invitations,
+		TenantManager:     new(MockTenantManager),
+	}).(*TenantUserService)
+	users.On("GetByEmail", ctx, email).Return(read(7), nil)
+	users.On("Get", ctx, uint64(7)).Return(read(7), nil)
+	users.On("Get", ctx, uint64(8)).Return(read(8), nil)
+	users.On("Save", ctx, mock.Anything).Run(func(a mock.Arguments) {
+		u := a.Get(1).(*entities.User)
+		stored[u.ID] = *u
+	}).Return(nil)
+	invitations.On("GetByID", ctx, uint64(42)).Return(&entities.Invitation{
+		ID: 42, Token: token, Email: email, TenantID: tenantID,
+		Status: entities.InvitationStatusPending, ExpiresAt: time.Now().Add(time.Hour),
+	}, nil)
+	// TransferOwnership takes no redemption claim, so it can run inside the
+	// resume window.
+	invitations.On("Accept", ctx, token, uint64(7)).Run(func(mock.Arguments) {
+		require.NoError(t, service.TransferOwnership(ctx, 7, 8))
+	}).Return(nil)
+
+	require.NoError(t, service.ResumeRedemption(ctx, email, credential))
+
+	assert.False(t, stored[7].IsTenantOwner)
+	assert.True(t, stored[8].IsTenantOwner)
+	owners := 0
+	for _, u := range stored {
+		if u.IsTenantOwner {
+			owners++
+		}
+	}
+	assert.Equal(t, 1, owners)
 }
 
 // TestTenantUserService_IsTenantOwner_Success verifies successful owner check
