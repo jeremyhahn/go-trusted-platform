@@ -17,29 +17,15 @@ import type {
   ListRecordsRequest,
   ListRecordsResponse,
 } from 'trusted-platform-sdk';
-import { readZoneDetail } from '@/lib/dns-wire';
+import { readWireRecord, readZoneDetail } from '@/lib/dns-wire';
 import { Gated } from '@/components/features/capabilities/gated';
 import { useCapabilities } from '@/hooks/use-capabilities';
 
 const RECORDS_OP = 'GET /api/v1/dns/zones/{zone}/records';
 const DNSSEC_OP = 'GET /api/v1/dns/zones/{zone}/dnssec';
 const SIGN_OP = 'POST /api/v1/dns/zones/{zone}/sign';
-const RECORD_TYPES = ['A', 'AAAA', 'CNAME', 'MX', 'NS', 'TXT', 'SRV', 'CAA', 'TLSA', 'PTR'];
-
-// A protojson Record carries its type and one typed body ({ a: {...} }, { mx: {...} }).
-function wireRow(r: unknown): { type: string; name: string; value: string; ttl?: number } {
-  const rec = (r ?? {}) as Record<string, unknown>;
-  const type = String(rec.type ?? '').replace(/^RECORD_TYPE_/, '');
-  const body = Object.entries(rec).find(([k, v]) => k !== 'type' && v !== null && typeof v === 'object')?.[1] as
-    | Record<string, unknown>
-    | undefined;
-  return {
-    type,
-    name: String(body?.name ?? ''),
-    value: String(body?.value ?? ''),
-    ttl: typeof body?.ttl === 'number' ? body.ttl : undefined,
-  };
-}
+// Only types the SDK's RECORD_TYPE_PROTO_NAMES encodes (the proto RecordType enum).
+const RECORD_TYPES = ['A', 'AAAA', 'CNAME', 'MX', 'NS', 'TXT', 'SRV', 'CAA', 'TLSA'];
 
 export default function DNSZoneDetailPage() {
   const params = useParams();
@@ -74,6 +60,7 @@ export default function DNSZoneDetailPage() {
     data: recordsData,
     error: recordsError,
     isLoading: recordsLoading,
+    refetch: fetchRecords,
   } = useApi<ListRecordsResponse>(
     () =>
       dns.listRecords({
@@ -90,8 +77,15 @@ export default function DNSZoneDetailPage() {
   } = useApi<GetDNSSECStatusResponse>(() => dns.getDNSSECStatus(zoneName), [zoneName], {
     enabled: !capsLoading && dnssecCap.enabled && !!zoneName,
   });
-  const recordRows = (recordsData?.records ?? []).map(wireRow);
+  const recordRows = (recordsData?.records ?? []).map(readWireRecord);
   const dnssec = dnssecData?.status;
+
+  // Refresh, the record table's refresh and a record save re-read the zone
+  // and, when its op is on, the records list.
+  const refreshAll = () => {
+    fetchZone();
+    if (!capsLoading && recordsCap.enabled) fetchRecords();
+  };
 
   const handleSign = async () => {
     if (!window.confirm(`Sign zone ${zoneName}? This publishes DNSSEC keys and signatures.`)) {
@@ -157,7 +151,7 @@ export default function DNSZoneDetailPage() {
           </div>
         </div>
         <div className="flex gap-2">
-          <Button variant="outline" size="icon" onClick={fetchZone} disabled={isLoading}>
+          <Button variant="outline" size="icon" aria-label="Refresh" onClick={refreshAll} disabled={isLoading}>
             <RefreshCw className={`h-4 w-4 ${isLoading ? 'animate-spin' : ''}`} />
           </Button>
           <Button variant="outline">
@@ -260,7 +254,7 @@ export default function DNSZoneDetailPage() {
           <DNSRecordTable
             zoneName={zoneName}
             records={zone.records}
-            onRefresh={fetchZone}
+            onRefresh={refreshAll}
             onEdit={handleEdit}
           />
         </CardContent>
@@ -353,7 +347,7 @@ export default function DNSZoneDetailPage() {
         zoneName={zoneName}
         open={formOpen}
         onOpenChange={handleFormClose}
-        onSuccess={fetchZone}
+        onSuccess={refreshAll}
         record={editingRecord}
       />
     </div>

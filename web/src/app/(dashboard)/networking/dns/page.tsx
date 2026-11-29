@@ -27,24 +27,15 @@ import { Label } from '@/components/ui/label';
 import { DNSZoneTable } from '@/components/features/networking/dns-zone-table';
 import { useDNS, useApi, useToast } from '@/hooks';
 import type { DNSZone } from '@/types/infrastructure';
-import { readZone } from '@/lib/dns-wire';
+import { readWireRecord, readZone, type WireRecordRow } from '@/lib/dns-wire';
 import { Gated } from '@/components/features/capabilities/gated';
 import { useCapabilities } from '@/hooks/use-capabilities';
 import type { ResolveRequest } from 'trusted-platform-sdk';
 
 const RESOLVE_OP = 'GET /api/v1/dns/resolve';
 const REGISTER_OP = 'POST /api/v1/dns/register';
-const QUERY_TYPES = ['A', 'AAAA', 'CNAME', 'MX', 'NS', 'TXT', 'SRV', 'PTR'];
-
-// A protojson Record carries its type and one typed body ({ a: {...} }, { mx: {...} }).
-function wireRow(r: unknown): { type: string; name: string; value: string } {
-  const rec = (r ?? {}) as Record<string, unknown>;
-  const type = String(rec.type ?? '').replace(/^RECORD_TYPE_/, '');
-  const body = Object.entries(rec).find(([k, v]) => k !== 'type' && v !== null && typeof v === 'object')?.[1] as
-    | Record<string, unknown>
-    | undefined;
-  return { type, name: String(body?.name ?? ''), value: String(body?.value ?? '') };
-}
+// Only types the SDK's RECORD_TYPE_PROTO_NAMES encodes (the proto RecordType enum).
+const QUERY_TYPES = ['A', 'AAAA', 'CNAME', 'MX', 'NS', 'TXT', 'SRV', 'CAA', 'TLSA'];
 
 export default function DNSZonesPage() {
   const { toast } = useToast();
@@ -61,7 +52,7 @@ export default function DNSZonesPage() {
   const [resolveType, setResolveType] = useState('A');
   const [resolving, setResolving] = useState(false);
   const [resolveError, setResolveError] = useState<string | undefined>();
-  const [answers, setAnswers] = useState<{ type: string; name: string; value: string }[] | undefined>();
+  const [answers, setAnswers] = useState<WireRecordRow[] | undefined>();
   const [registerFqdn, setRegisterFqdn] = useState('');
   const [registerIP, setRegisterIP] = useState('');
   const [registering, setRegistering] = useState(false);
@@ -76,7 +67,7 @@ export default function DNSZonesPage() {
         setResolveError(res.error.message);
         return;
       }
-      setAnswers((res.data?.records ?? []).map(wireRow));
+      setAnswers((res.data?.records ?? []).map(readWireRecord));
     } catch (err) {
       setResolveError(err instanceof Error ? err.message : 'Unknown error');
     } finally {
