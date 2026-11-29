@@ -158,6 +158,72 @@ describe('BMCService', () => {
     ]);
   });
 
+  it('listUsers gets /v1/bmc/{id}/users', async () => {
+    vi.mocked(mockClient.get).mockResolvedValue({
+      success: true,
+      data: [{ slot: 2, username: 'admin', enabled: true, privilege: 4, channel: 1 }],
+    });
+
+    const result = await service.listUsers(7);
+
+    expect(result.data?.[0]?.username).toBe('admin');
+    expect(mockClient.get).toHaveBeenCalledTimes(1);
+    expect(vi.mocked(mockClient.get).mock.calls[0]?.[0]).toBe('/v1/bmc/7/users');
+  });
+
+  it('createUser posts the snake_case request to /v1/bmc/{id}/users with retries off', async () => {
+    vi.mocked(mockClient.post).mockResolvedValue({
+      success: true,
+      data: { slot: 3, username: 'ops', enabled: true, privilege: 3, channel: 1 },
+    });
+
+    await service.createUser(7, {
+      slot: 3,
+      username: 'ops',
+      enabled: true,
+      privilege: 'operator',
+      channel: 1,
+      password: 'pw',
+    });
+
+    expect(mockClient.post).toHaveBeenCalledTimes(1);
+    expect(mockClient.post).toHaveBeenCalledWith(
+      '/v1/bmc/7/users',
+      { slot: 3, username: 'ops', enabled: true, privilege: 'operator', channel: 1, password: 'pw' },
+      noRetry,
+    );
+  });
+
+  it('deleteUser deletes /v1/bmc/{id}/users/{slot} with retries off', async () => {
+    vi.mocked(mockClient.delete).mockResolvedValue({ success: true, data: { status: 'ok' } });
+
+    await service.deleteUser(7, 3);
+
+    expect(mockClient.delete).toHaveBeenCalledTimes(1);
+    expect(mockClient.delete).toHaveBeenCalledWith('/v1/bmc/7/users/3', noRetry);
+  });
+
+  it('setUserPassword puts the password to /v1/bmc/{id}/users/{slot}/password with retries off', async () => {
+    vi.mocked(mockClient.put).mockResolvedValue({ success: true, data: { status: 'ok' } });
+
+    await service.setUserPassword(7, 3, 'pw');
+
+    expect(mockClient.put).toHaveBeenCalledTimes(1);
+    expect(mockClient.put).toHaveBeenCalledWith('/v1/bmc/7/users/3/password', { password: 'pw' }, noRetry);
+  });
+
+  it('setUserPrivilege puts the privilege and channel to /v1/bmc/{id}/users/{slot}/privilege with retries off', async () => {
+    vi.mocked(mockClient.put).mockResolvedValue({ success: true, data: { status: 'ok' } });
+
+    await service.setUserPrivilege(7, 3, 'administrator', 2);
+    await service.setUserPrivilege(7, 3, 'user');
+
+    expect(vi.mocked(mockClient.put).mock.calls).toEqual([
+      ['/v1/bmc/7/users/3/privilege', { privilege: 'administrator', channel: 2 }, noRetry],
+      ['/v1/bmc/7/users/3/privilege', { privilege: 'user', channel: 1 }, noRetry],
+    ]);
+  });
+
   it('escapes a string profile id in the path', async () => {
     vi.mocked(mockClient.post).mockResolvedValue({ success: true, data: { status: 'ok', action: 'on' } });
 
