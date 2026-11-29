@@ -151,6 +151,10 @@ export default function ObjectStoragePage() {
   const objectsCap = capability(objectsListOp);
   const uploadCap = capability(objectUploadOp);
   const objectDeleteCap = capability(objectDeleteOp);
+  // Object listing off while buckets are on: the objects card shows the
+  // server reason and the totals are withheld, so the bucket does not read
+  // as empty. With buckets off, the buckets card alone says why.
+  const objectsOff = !capsLoading && bucketsCap.enabled && !objectsCap.enabled;
   const [selectedBucket, setSelectedBucket] = React.useState<string>("");
   const [prefixFilter, setPrefixFilter] = React.useState<string>("");
   const [isCreateBucketOpen, setIsCreateBucketOpen] = React.useState(false);
@@ -875,7 +879,7 @@ export default function ObjectStoragePage() {
             <File className="h-4 w-4 text-muted-foreground" />
           </CardHeader>
           <CardContent>
-            <div className="text-2xl font-bold">{objectCount}</div>
+            <div className="text-2xl font-bold">{objectsOff ? "—" : objectCount}</div>
             <p className="text-xs text-muted-foreground">
               {selectedBucket ? `In "${selectedBucket}"` : "Select a bucket"}
             </p>
@@ -888,7 +892,7 @@ export default function ObjectStoragePage() {
             <HardDrive className="h-4 w-4 text-muted-foreground" />
           </CardHeader>
           <CardContent>
-            <div className="text-2xl font-bold">{formatSize(totalSize)}</div>
+            <div className="text-2xl font-bold">{objectsOff ? "—" : formatSize(totalSize)}</div>
             <p className="text-xs text-muted-foreground">
               Storage used
             </p>
@@ -1026,6 +1030,11 @@ export default function ObjectStoragePage() {
           </CardDescription>
         </CardHeader>
         <CardContent>
+          {objectsOff ? (
+            <p data-testid="objects-not-enabled" className="text-sm text-muted-foreground">
+              {objectsCap.reason}
+            </p>
+          ) : (
           <DataTable
             columns={columns}
             data={objects}
@@ -1085,6 +1094,7 @@ export default function ObjectStoragePage() {
               },
             ]}
           />
+          )}
         </CardContent>
       </Card>
     </div>

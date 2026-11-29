@@ -128,9 +128,12 @@ export default function DeviceTemplatesPage() {
   const [isCreateDialogOpen, setIsCreateDialogOpen] = useState(false);
   const [filters, setFilters] = useState<TemplateFilters>({});
 
-  const { templates, isLoading, error, refetch, create, remove } = useDeviceTemplates();
   const { capability, loading: capsLoading } = useCapabilities();
   const listCap = capability('GET /api/v1/device/templates');
+  // Ask for the list only once the server says it offers the op.
+  const { templates, isLoading, error, refetch, create, remove } = useDeviceTemplates(undefined, undefined, {
+    enabled: !capsLoading && listCap.enabled,
+  });
   const createCap = capability('POST /api/v1/device/templates');
   const updateCap = capability('PUT /api/v1/device/templates/{id:[0-9]+}');
   const deleteCap = capability('DELETE /api/v1/device/templates/{id:[0-9]+}');
