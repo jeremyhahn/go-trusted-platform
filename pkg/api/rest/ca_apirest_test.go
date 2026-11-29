@@ -8,6 +8,7 @@ import (
 	"crypto/rand"
 	"crypto/x509"
 	"crypto/x509/pkix"
+	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"encoding/pem"
@@ -366,6 +367,32 @@ func TestCAAPIRest_VerifyCertificate(t *testing.T) {
 		require.Len(t, resp.Errors, 1)
 		assert.Equal(t, "certificate verification failed: "+resp.Errors[0], resp.Message)
 		assert.Empty(t, resp.Chain)
+	})
+
+	leafPEM64 := base64.StdEncoding.EncodeToString(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: leaf.cert.Raw}))
+	verifyRaw := func(t *testing.T, ca CAServiceInterface, body []byte) CAVerifyCertificateResponse {
+		t.Helper()
+		router := mux.NewRouter()
+		NewCAHandlers(ca, nil, nil).RegisterRoutes(router)
+		rec := caServe(router, http.MethodPost, "/api/v1/ca/certificates/verify", body)
+		require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+		var resp CAVerifyCertificateResponse
+		require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &resp))
+		return resp
+	}
+
+	t.Run("protobuf JSON body: base64 certificatePem verifies and verifyRevocation is honoured", func(t *testing.T) {
+		body := []byte(`{"certificatePem":"` + leafPEM64 + `","verifyRevocation":true}`)
+		resp := verifyRaw(t, &revocationCheckingCA{mockCAService: newCA(), revoked: true}, body)
+		assert.True(t, resp.Revoked)
+		assert.False(t, resp.Valid)
+		assert.Equal(t, []string{"certificate has been revoked"}, resp.Errors)
+	})
+
+	t.Run("protobuf JSON body: base64 certificatePem of a good certificate is valid", func(t *testing.T) {
+		body := []byte(`{"certificatePem":"` + leafPEM64 + `"}`)
+		resp := verifyRaw(t, newCA(), body)
+		assert.True(t, resp.Valid)
 	})
 }
 

@@ -172,6 +172,8 @@ test.describe('CA info page (real server)', () => {
     const res = callResponse(adminPage, 'POST', VERIFY_PATH);
     await button.click();
     const r = await res;
+    expect(JSON.parse(r.request().postData() ?? '{}').verifyRevocation, 'verify asks for the revocation check').toBe(true);
+    if (root) expect(r.status(), "the CA's own root is verifiable").toBe(200);
 
     if (!r.ok()) {
       const text = await refusalText(r);
@@ -183,6 +185,7 @@ test.describe('CA info page (real server)', () => {
     }
 
     const answer = unwrapPayload<VerifyCertificateResponse>(await r.json());
+    if (root) expect(answer.valid, "the CA's own root verifies").toBe(true);
     if (!root) expect(answer.valid).toBe(false);
     const verdict = adminPage.getByTestId('ca-verify-verdict');
     await expect(verdict).toContainText(answer.valid ? 'Valid' : 'Invalid');
@@ -198,9 +201,11 @@ test.describe('CA info page (real server)', () => {
     }
     const initialized = await caInitialized(sdk);
     await openCAInfo(adminPage);
-    // A junk CSR: an initialized CA must refuse it as an invalid request. A
-    // success case needs a CSR signed by a KMS key named in its CN
-    // (SignCSRRequest contract); that is a follow-up.
+    // A junk CSR. A browser session is refused by the token-only sign-csr
+    // guard (403) before the CSR is read, until a scoped ca:sign-csr token
+    // flow exists (Codex P1, waiting on a ruling). A success case needs a CSR
+    // signed by a KMS key named in its CN (SignCSRRequest contract); that is
+    // a follow-up.
     await adminPage.getByLabel('CSR (PEM)').fill(JUNK_CSR_PEM);
     await adminPage.getByLabel('Valid days').fill('1');
 
@@ -210,7 +215,7 @@ test.describe('CA info page (real server)', () => {
     await button.click();
     const r = await res;
 
-    if (initialized) expect(r.status(), 'a junk CSR is an invalid request').toBe(400);
+    if (initialized) expect(r.status(), 'the token-only sign-csr guard refuses a browser session without a ca:sign-csr bearer token').toBe(403);
     if (!r.ok()) {
       const text = await refusalText(r);
       const err = adminPage.getByTestId('ca-sign-error');

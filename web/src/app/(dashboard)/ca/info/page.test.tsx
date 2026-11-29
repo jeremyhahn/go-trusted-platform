@@ -111,7 +111,7 @@ describe("CAInfoPage", () => {
     fireEvent.change(screen.getByLabelText("Certificate (PEM)"), { target: { value: CERT_PEM } });
     fireEvent.click(button("Verify"));
 
-    await waitFor(() => expect(ca.verifyCertificate).toHaveBeenCalledWith({ certificatePem: btoa(CERT_PEM) }));
+    await waitFor(() => expect(ca.verifyCertificate).toHaveBeenCalledWith({ certificatePem: btoa(CERT_PEM), verifyRevocation: true }));
     expect((await screen.findByTestId("ca-verify-verdict")).textContent).toContain("Valid");
   });
 
