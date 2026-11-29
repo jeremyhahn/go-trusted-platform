@@ -155,8 +155,9 @@ export default function IAKPage() {
     }
   };
 
-  // useApi keeps its last data when disabled or failed, so key info shows only while the current presence read says the IAK exists.
-  const keyInfo = present && infoCapEnabled && !exists.error ? info.data?.keyInfo : undefined;
+  // useApi keeps its last data when disabled or failed, so key info shows only while the current presence read says the
+  // IAK exists and the latest GetIAKInfo read succeeded: a failed info read also hides the retained key info.
+  const keyInfo = present && infoCapEnabled && !exists.error && !info.error ? info.data?.keyInfo : undefined;
   const readError = exists.error
     ? `HasIAK failed: ${failureMessage(exists.error)}`
     : info.error
