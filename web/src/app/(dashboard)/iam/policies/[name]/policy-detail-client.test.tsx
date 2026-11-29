@@ -22,11 +22,15 @@ const apiResult = {
   refetch: vi.fn(),
 };
 const mutationResult = { mutate: vi.fn(), isLoading: false };
+const nav: { params: Record<string, string>; pathname: string } = {
+  params: { name: "p1" },
+  pathname: "/iam/policies/p1",
+};
 
 vi.mock("next/navigation", () => ({
   useRouter: () => routerResult,
-  useParams: () => ({ name: "p1" }),
-  usePathname: () => "/iam/policies/p1",
+  useParams: () => nav.params,
+  usePathname: () => nav.pathname,
 }));
 
 vi.mock("@/contexts/AuthContext", async (importOriginal) => ({
@@ -53,6 +57,25 @@ vi.mock("@/hooks/use-capabilities", () => ({
 afterEach(() => {
   cleanup();
   vi.clearAllMocks();
+  nav.params = { name: "p1" };
+  nav.pathname = "/iam/policies/p1";
+});
+
+describe("PolicyDetailClient view", () => {
+  // The real server serves the static export's placeholder page for every
+  // /iam/policies/<name>: the route param is the build-time placeholder and
+  // the name comes from the URL. The real-server E2E waits for the name as
+  // exact page text, so it must be an element of its own.
+  it("shows the policy name from the URL and its description", () => {
+    nav.params = { name: "__placeholder__" };
+    nav.pathname = "/iam/policies/e2e-policy-abc";
+    render(<PolicyDetailClient />);
+    // Playwright's exact getByText compares an element's whole text, children
+    // included; testing-library's matches its own text nodes only.
+    const name = screen.getByText("e2e-policy-abc", { exact: true });
+    expect(name.textContent).toBe("e2e-policy-abc");
+    expect(screen.getByText("old desc").textContent).toBe("old desc");
+  });
 });
 
 describe("PolicyDetailClient edit", () => {
