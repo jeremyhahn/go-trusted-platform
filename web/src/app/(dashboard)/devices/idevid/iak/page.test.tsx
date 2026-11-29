@@ -85,7 +85,7 @@ describe('IAKPage', () => {
   });
 
   it("shows the server's refusal as an error line, not a spinner", async () => {
-    stubControlPlane({ [CAPS_PATH]: caps(), [EXISTS_PATH]: refused(503, 'tpm not available') });
+    stubControlPlane({ [CAPS_PATH]: caps(), [EXISTS_PATH]: refused(403, 'tpm not available') });
     renderPage();
 
     expect((await screen.findByTestId('iak-error')).textContent).toBe('HasIAK failed: tpm not available');
