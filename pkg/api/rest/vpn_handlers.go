@@ -107,6 +107,10 @@ func NewVPNHandlers(server platformv1.VPNServiceServer, guard *ScopeGuard, logge
 //	GET    /api/v1/vpn/posture-policies/{name}       - GetPosturePolicy (vpn:admin)
 //	PUT    /api/v1/vpn/posture-policies/{name}       - SetPosturePolicy (vpn:admin)
 //	DELETE /api/v1/vpn/posture-policies/{name}       - DeletePosturePolicy (vpn:admin)
+//
+// ListPeers and ListPosturePolicies with no tenant_id list the caller's own
+// tenant. RevokePeer, GetPosturePolicy and DeletePosturePolicy need
+// tenant_id: with none the service refuses the call (403).
 func (h *VPNHandlers) RegisterRoutes(router *mux.Router) {
 	router.HandleFunc(vpnBasePath+"/peers", h.route(scopeVPNWrite, h.handleEnrolPeer)).Methods(http.MethodPost)
 	router.HandleFunc(vpnBasePath+"/peers", h.route(scopeVPNRead, h.handleListPeers)).Methods(http.MethodGet)
@@ -127,10 +131,14 @@ func (h *VPNHandlers) route(scope string, fn http.HandlerFunc) http.HandlerFunc 
 	})
 }
 
-// vpnRequestTenant is the tenant a VPN list call asks for: the tenant_id
-// query value when set, else the tenant of the caller route bound to the
-// request. An explicit tenant_id is passed unchanged, so the service still
-// refuses a foreign one; a caller bound to no tenant asks for "".
+// vpnRequestTenant is the tenant the two VPN list calls (ListPeers and
+// ListPosturePolicies) ask for, and only those: the tenant_id query value
+// when set, else the tenant of the caller route bound to the request. An
+// explicit tenant_id is passed unchanged, so the service still refuses a
+// foreign one; a caller bound to no tenant asks for "", which the service
+// refuses. Item and destructive routes (revoke peer, get and delete posture
+// policy) do not use it: they pass tenant_id as sent, so an empty one is
+// refused.
 func vpnRequestTenant(r *http.Request) string {
 	if tenant := r.URL.Query().Get("tenant_id"); tenant != "" {
 		return tenant
@@ -168,7 +176,7 @@ func (h *VPNHandlers) handleRevokePeer(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	resp, err := h.server.RevokePeer(r.Context(), &platformv1.RevokeVPNPeerRequest{
-		TenantId: vpnRequestTenant(r),
+		TenantId: r.URL.Query().Get("tenant_id"),
 		DeviceId: mux.Vars(r)["device_id"],
 	})
 	h.respond(w, http.StatusOK, resp, err)
@@ -199,7 +207,7 @@ func (h *VPNHandlers) handleGetPosturePolicy(w http.ResponseWriter, r *http.Requ
 		return
 	}
 	resp, err := h.server.GetPosturePolicy(r.Context(), &platformv1.GetVPNPosturePolicyRequest{
-		TenantId: vpnRequestTenant(r),
+		TenantId: r.URL.Query().Get("tenant_id"),
 		Name:     mux.Vars(r)["name"],
 	})
 	h.respond(w, http.StatusOK, resp, err)
@@ -230,7 +238,7 @@ func (h *VPNHandlers) handleDeletePosturePolicy(w http.ResponseWriter, r *http.R
 		return
 	}
 	resp, err := h.server.DeletePosturePolicy(r.Context(), &platformv1.DeleteVPNPosturePolicyRequest{
-		TenantId: vpnRequestTenant(r),
+		TenantId: r.URL.Query().Get("tenant_id"),
 		Name:     mux.Vars(r)["name"],
 	})
 	h.respond(w, http.StatusOK, resp, err)

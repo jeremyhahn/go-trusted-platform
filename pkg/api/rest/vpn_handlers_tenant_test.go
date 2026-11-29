@@ -56,12 +56,13 @@ func (s *tenantVPNServer) ListPosturePolicies(_ context.Context, req *platformv1
 	return &platformv1.ListVPNPosturePoliciesResponse{}, nil
 }
 
+// The two list routes with no tenant_id ask the service for the caller's own
+// tenant. What the real service then answers (foreign tenants, callers bound
+// to no tenant, item routes) is asserted in pkg/api/daemon against the real
+// VPNGRPCService.
 func TestVPNHandlers_ListWithoutTenantListsTheCallersOwnTenant(t *testing.T) {
-	const (
-		tenantToken = "tenant-t-token"
-		emptyToken  = "no-tenant-token"
-	)
-	guard := NewScopeGuard(&tenantAuthorizer{tenants: map[string]string{tenantToken: "tenant-t", emptyToken: ""}}, nil, nil)
+	const tenantToken = "tenant-t-token"
+	guard := NewScopeGuard(&tenantAuthorizer{tenants: map[string]string{tenantToken: "tenant-t"}}, nil, nil)
 
 	cases := []struct {
 		name       string
@@ -72,8 +73,6 @@ func TestVPNHandlers_ListWithoutTenantListsTheCallersOwnTenant(t *testing.T) {
 	}{
 		{name: "no tenant_id lists the caller's tenant", token: tenantToken, wantStatus: http.StatusOK, wantTenant: []string{"tenant-t"}},
 		{name: "empty tenant_id lists the caller's tenant", token: tenantToken, query: "?tenant_id=", wantStatus: http.StatusOK, wantTenant: []string{"tenant-t"}},
-		{name: "explicit tenant_id is passed unchanged", token: tenantToken, query: "?tenant_id=tenant-other", wantStatus: http.StatusOK, wantTenant: []string{"tenant-other"}},
-		{name: "caller bound to no tenant sends empty", token: emptyToken, wantStatus: http.StatusOK, wantTenant: []string{""}},
 		{name: "no caller is refused", wantStatus: http.StatusUnauthorized},
 	}
 	for _, path := range []string{vpnBasePath + "/peers", vpnBasePath + "/posture-policies"} {

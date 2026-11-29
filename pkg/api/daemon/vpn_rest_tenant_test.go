@@ -30,60 +30,110 @@ import (
 	platformv1 "github.com/jeremyhahn/go-trusted-platform/sdk/go/gen"
 )
 
-// vpnRESTTenantTokens admits one bearer token: an acme-bound caller that
-// holds every scope.
+// vpnRESTTenantTokens admits two bearer tokens, both holding every scope: an
+// acme-bound caller and a caller bound to no tenant.
 type vpnRESTTenantTokens struct{}
 
 func (vpnRESTTenantTokens) AuthorizeToken(_ context.Context, token, _, _, _, _ string) (*platformtoken.AuthorizedContext, error) {
-	if token != "acme-token" {
+	switch token {
+	case "acme-token":
+		return &platformtoken.AuthorizedContext{Subject: "op", TenantID: "acme", Scopes: []string{"*:*"}}, nil
+	case "no-tenant-token":
+		return &platformtoken.AuthorizedContext{Subject: "op-no-tenant", TenantID: "", Scopes: []string{"*:*"}}, nil
+	default:
 		return nil, errors.New("unknown token")
 	}
-	return &platformtoken.AuthorizedContext{Subject: "op", TenantID: "acme", Scopes: []string{"*:*"}}, nil
 }
 
-func serveVPNREST(router http.Handler, method, target string) *httptest.ResponseRecorder {
+// serveVPNREST sends one request with the given bearer token; an empty token
+// sends no Authorization header.
+func serveVPNREST(router http.Handler, token, method, target string) *httptest.ResponseRecorder {
 	req := httptest.NewRequest(method, target, nil)
-	req.Header.Set("Authorization", "Bearer acme-token")
+	if token != "" {
+		req.Header.Set("Authorization", "Bearer "+token)
+	}
 	recorder := httptest.NewRecorder()
 	router.ServeHTTP(recorder, req)
 	return recorder
 }
 
 // A tenant-bound REST caller is held to its own tenant on the daemon VPN
-// routes, as it is on gRPC, QUIC and MCP: it cannot list every tenant by
-// omitting tenant_id, nor name another tenant (#2411).
-func TestVPNREST_TenantCallerIsHeldToItsTenant(t *testing.T) {
+// routes, as it is on gRPC, QUIC and MCP, against the real VPNGRPCService
+// (#2411): the two list routes with no (or an empty) tenant_id list exactly
+// the caller's own tenant; naming another tenant is refused; revoke peer and
+// get/delete posture policy with no tenant_id are refused and change nothing;
+// a caller bound to no tenant cannot list by omitting tenant_id; a request
+// with no caller is unauthorized.
+func TestVPNREST_ListDefaultsToCallerTenantItemRoutesNeedTenant(t *testing.T) {
+	ctx := context.Background()
 	server, _ := newVPNTestServer(t)
 	for _, peer := range []*platformv1.VPNPeer{
 		{TenantId: "acme", DeviceId: "laptop-1"},
 		{TenantId: "globex", DeviceId: "phone-1"},
 	} {
-		_, err := server.EnrolPeer(context.Background(), &platformv1.EnrolVPNPeerRequest{Peer: peer})
+		_, err := server.EnrolPeer(ctx, &platformv1.EnrolVPNPeerRequest{Peer: peer})
+		require.NoError(t, err)
+	}
+	for _, policy := range []*platformv1.VPNPosturePolicy{
+		{TenantId: "acme", Name: "acme-corp", Module: vpnTestPolicy},
+		{TenantId: "globex", Name: "globex-corp", Module: vpnTestPolicy},
+	} {
+		_, err := server.SetPosturePolicy(ctx, &platformv1.SetVPNPosturePolicyRequest{Policy: policy})
 		require.NoError(t, err)
 	}
 
 	guard := restapi.NewScopeGuard(vpnRESTTenantTokens{}, nil, nil)
 	router := mux.NewRouter()
 	restapi.NewVPNHandlers(server, guard, nil).RegisterRoutes(router)
+	decode := protojson.UnmarshalOptions{DiscardUnknown: true}
 
-	assert.Equal(t, http.StatusForbidden, serveVPNREST(router, http.MethodGet, "/api/v1/vpn/peers").Code,
-		"an acme caller cannot list every tenant by omitting tenant_id")
-	assert.Equal(t, http.StatusForbidden, serveVPNREST(router, http.MethodGet, "/api/v1/vpn/peers?tenant_id=globex").Code,
+	for _, target := range []string{"/api/v1/vpn/peers", "/api/v1/vpn/peers?tenant_id="} {
+		own := serveVPNREST(router, "acme-token", http.MethodGet, target)
+		require.Equal(t, http.StatusOK, own.Code, "%s: %s", target, own.Body.String())
+		listed := &platformv1.ListVPNPeersResponse{}
+		require.NoError(t, decode.Unmarshal(own.Body.Bytes(), listed))
+		require.Len(t, listed.GetPeers(), 1, target)
+		assert.Equal(t, "acme", listed.GetPeers()[0].GetTenantId(), target)
+		assert.Equal(t, "laptop-1", listed.GetPeers()[0].GetDeviceId(), target)
+	}
+
+	ownPolicies := serveVPNREST(router, "acme-token", http.MethodGet, "/api/v1/vpn/posture-policies")
+	require.Equal(t, http.StatusOK, ownPolicies.Code, ownPolicies.Body.String())
+	policies := &platformv1.ListVPNPosturePoliciesResponse{}
+	require.NoError(t, decode.Unmarshal(ownPolicies.Body.Bytes(), policies))
+	require.Len(t, policies.GetPolicies(), 1)
+	assert.Equal(t, "acme", policies.GetPolicies()[0].GetTenantId())
+	assert.Equal(t, "acme-corp", policies.GetPolicies()[0].GetName())
+
+	assert.Equal(t, http.StatusForbidden, serveVPNREST(router, "acme-token", http.MethodGet, "/api/v1/vpn/peers?tenant_id=globex").Code,
 		"an acme caller cannot list globex peers")
+	assert.Equal(t, http.StatusForbidden, serveVPNREST(router, "acme-token", http.MethodGet, "/api/v1/vpn/posture-policies?tenant_id=globex").Code,
+		"an acme caller cannot list globex posture policies")
 
-	own := serveVPNREST(router, http.MethodGet, "/api/v1/vpn/peers?tenant_id=acme")
-	require.Equal(t, http.StatusOK, own.Code, own.Body.String())
-	listed := &platformv1.ListVPNPeersResponse{}
-	require.NoError(t, protojson.UnmarshalOptions{DiscardUnknown: true}.Unmarshal(own.Body.Bytes(), listed))
-	require.Len(t, listed.GetPeers(), 1)
-	assert.Equal(t, "acme", listed.GetPeers()[0].GetTenantId())
+	assert.Equal(t, http.StatusForbidden, serveVPNREST(router, "acme-token", http.MethodDelete, "/api/v1/vpn/peers/laptop-1").Code,
+		"revoke with no tenant_id is refused")
+	assert.Equal(t, http.StatusForbidden, serveVPNREST(router, "acme-token", http.MethodGet, "/api/v1/vpn/posture-policies/acme-corp").Code,
+		"get posture policy with no tenant_id is refused")
+	assert.Equal(t, http.StatusForbidden, serveVPNREST(router, "acme-token", http.MethodDelete, "/api/v1/vpn/posture-policies/acme-corp").Code,
+		"delete posture policy with no tenant_id is refused")
+	acmePeers, err := server.ListPeers(ctx, &platformv1.ListVPNPeersRequest{TenantId: "acme"})
+	require.NoError(t, err)
+	assert.Len(t, acmePeers.GetPeers(), 1, "the acme peer is still enrolled")
+	acmePolicies, err := server.ListPosturePolicies(ctx, &platformv1.ListVPNPosturePoliciesRequest{TenantId: "acme"})
+	require.NoError(t, err)
+	assert.Len(t, acmePolicies.GetPolicies(), 1, "the acme posture policy still exists")
 
-	assert.Equal(t, http.StatusForbidden, serveVPNREST(router, http.MethodGet, "/api/v1/vpn/posture-policies?tenant_id=globex").Code)
-	assert.Equal(t, http.StatusForbidden, serveVPNREST(router, http.MethodGet, "/api/v1/vpn/posture-policies").Code)
-
-	assert.Equal(t, http.StatusForbidden, serveVPNREST(router, http.MethodDelete, "/api/v1/vpn/peers/phone-1?tenant_id=globex").Code,
+	assert.Equal(t, http.StatusForbidden, serveVPNREST(router, "acme-token", http.MethodDelete, "/api/v1/vpn/peers/phone-1?tenant_id=globex").Code,
 		"an acme caller cannot revoke a globex peer")
-	globex, err := server.ListPeers(context.Background(), &platformv1.ListVPNPeersRequest{TenantId: "globex"})
+	globex, err := server.ListPeers(ctx, &platformv1.ListVPNPeersRequest{TenantId: "globex"})
 	require.NoError(t, err)
 	assert.Len(t, globex.GetPeers(), 1, "the globex peer is still enrolled")
+
+	assert.Equal(t, http.StatusForbidden, serveVPNREST(router, "no-tenant-token", http.MethodGet, "/api/v1/vpn/peers").Code,
+		"a caller bound to no tenant cannot list peers by omitting tenant_id")
+	assert.Equal(t, http.StatusForbidden, serveVPNREST(router, "no-tenant-token", http.MethodGet, "/api/v1/vpn/posture-policies").Code,
+		"a caller bound to no tenant cannot list posture policies by omitting tenant_id")
+
+	assert.Equal(t, http.StatusUnauthorized, serveVPNREST(router, "", http.MethodGet, "/api/v1/vpn/peers").Code,
+		"a request with no caller is unauthorized")
 }
