@@ -145,6 +145,21 @@ func (r *VPNRouter) bindCaller(handler http.HandlerFunc) http.HandlerFunc {
 	}
 }
 
+// requestTenant returns the tenant a list request names: the tenant_id query
+// parameter when it is set, else the tenant of the caller bindCaller bound.
+// An explicit tenant_id goes to the service unchanged, so the service still
+// refuses a foreign tenant; a missing one never widens to "" (every tenant)
+// for a bound caller.
+func requestTenant(req *http.Request) string {
+	if tenant := req.URL.Query().Get("tenant_id"); tenant != "" {
+		return tenant
+	}
+	if caller, ok := grpcapi.AuthorizedContextFromContext(req.Context()); ok && caller != nil {
+		return caller.TenantID
+	}
+	return ""
+}
+
 // ensure reports whether the backing service is configured, writing a 503
 // when it is not.
 func (r *VPNRouter) ensure(w http.ResponseWriter, req *http.Request) bool {
@@ -179,7 +194,7 @@ func (r *VPNRouter) listPeers(w http.ResponseWriter, req *http.Request) {
 		return
 	}
 	resp, err := r.server.ListPeers(req.Context(), &platformv1.ListVPNPeersRequest{
-		TenantId: req.URL.Query().Get("tenant_id"),
+		TenantId: requestTenant(req),
 	})
 	r.write(w, req, resp, err)
 }
@@ -213,7 +228,7 @@ func (r *VPNRouter) listPosturePolicies(w http.ResponseWriter, req *http.Request
 		return
 	}
 	resp, err := r.server.ListPosturePolicies(req.Context(), &platformv1.ListVPNPosturePoliciesRequest{
-		TenantId: req.URL.Query().Get("tenant_id"),
+		TenantId: requestTenant(req),
 	})
 	r.write(w, req, resp, err)
 }
