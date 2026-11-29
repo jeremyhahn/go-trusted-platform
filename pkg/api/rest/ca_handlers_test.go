@@ -1166,6 +1166,72 @@ func TestCAHandlers_VerifyCertificate_WithTrustedRoots(t *testing.T) {
 	assert.Equal(t, http.StatusOK, rr.Code)
 }
 
+// TestCAHandlers_VerifyCertificate_AcceptsClientAndCodeSigningLeaves checks
+// that the generic verify control accepts a trusted leaf whose only extended
+// key usage is client auth or code signing.
+func TestCAHandlers_VerifyCertificate_AcceptsClientAndCodeSigningLeaves(t *testing.T) {
+	tests := []struct {
+		name string
+		eku  x509.ExtKeyUsage
+	}{
+		{"client auth", x509.ExtKeyUsageClientAuth},
+		{"code signing", x509.ExtKeyUsageCodeSigning},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			rootKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+			require.NoError(t, err)
+			rootTmpl := &x509.Certificate{
+				SerialNumber:          big.NewInt(time.Now().UnixNano()),
+				Subject:               pkix.Name{CommonName: "Test Root CA"},
+				NotBefore:             time.Now().Add(-time.Hour),
+				NotAfter:              time.Now().Add(24 * time.Hour),
+				IsCA:                  true,
+				BasicConstraintsValid: true,
+				KeyUsage:              x509.KeyUsageCertSign | x509.KeyUsageDigitalSignature,
+			}
+			rootDER, err := x509.CreateCertificate(rand.Reader, rootTmpl, rootTmpl, &rootKey.PublicKey, rootKey)
+			require.NoError(t, err)
+			root, err := x509.ParseCertificate(rootDER)
+			require.NoError(t, err)
+
+			leafKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+			require.NoError(t, err)
+			leafTmpl := &x509.Certificate{
+				SerialNumber:          big.NewInt(time.Now().UnixNano() + 1),
+				Subject:               pkix.Name{CommonName: "leaf.example.com"},
+				NotBefore:             time.Now().Add(-time.Hour),
+				NotAfter:              time.Now().Add(24 * time.Hour),
+				KeyUsage:              x509.KeyUsageDigitalSignature,
+				ExtKeyUsage:           []x509.ExtKeyUsage{tc.eku},
+				BasicConstraintsValid: true,
+			}
+			leafDER, err := x509.CreateCertificate(rand.Reader, leafTmpl, root, &leafKey.PublicKey, rootKey)
+			require.NoError(t, err)
+			leaf, err := x509.ParseCertificate(leafDER)
+			require.NoError(t, err)
+
+			ca := newMockCAService()
+			ca.rootCert = root
+			_, router := setupCAHandlers(ca)
+
+			body, err := json.Marshal(CertificateVerifyRequest{CertificateDER: leaf.Raw})
+			require.NoError(t, err)
+			req, _ := http.NewRequest(http.MethodPost, "/api/v1/ca/certificates/verify", bytes.NewReader(body))
+			req.Header.Set("Content-Type", "application/json")
+			rr := httptest.NewRecorder()
+
+			router.ServeHTTP(rr, req)
+
+			require.Equal(t, http.StatusOK, rr.Code)
+			var resp CAVerifyCertificateResponse
+			require.NoError(t, json.Unmarshal(rr.Body.Bytes(), &resp))
+			assert.True(t, resp.Valid, "errors: %v", resp.Errors)
+			assert.Empty(t, resp.Errors)
+		})
+	}
+}
+
 // =============================================================================
 // Tests: Get CRL
 // =============================================================================

@@ -2719,6 +2719,53 @@ func TestCAHandler_HandleVerify_ValidChain(t *testing.T) {
 	assert.NotEmpty(t, verifyResp.Chain)
 }
 
+// TestCAHandler_HandleVerify_AcceptsClientAndCodeSigningLeaves checks that a
+// trusted leaf whose only extended key usage is client auth or code signing
+// verifies as valid.
+func TestCAHandler_HandleVerify_AcceptsClientAndCodeSigningLeaves(t *testing.T) {
+	tests := []struct {
+		name string
+		eku  x509.ExtKeyUsage
+	}{
+		{"client auth", x509.ExtKeyUsageClientAuth},
+		{"code signing", x509.ExtKeyUsageCodeSigning},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			ca := newMockCA()
+			handler := NewCAHandler(logging.DefaultLogger(), ca, nil)
+
+			key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+			require.NoError(t, err)
+			tmpl := &x509.Certificate{
+				SerialNumber:          big.NewInt(time.Now().UnixNano()),
+				Subject:               pkix.Name{CommonName: "leaf.example.com"},
+				NotBefore:             time.Now().Add(-time.Hour),
+				NotAfter:              time.Now().Add(24 * time.Hour),
+				KeyUsage:              x509.KeyUsageDigitalSignature,
+				ExtKeyUsage:           []x509.ExtKeyUsage{tc.eku},
+				BasicConstraintsValid: true,
+			}
+			leafDER, err := x509.CreateCertificate(rand.Reader, tmpl, ca.rootCert, &key.PublicKey, ca.privateKey)
+			require.NoError(t, err)
+
+			payload, err := quicwire.EncodePayload(&CAVerifyRequest{CertificateDer: leafDER})
+			require.NoError(t, err)
+
+			resp := handler.HandleRequest(context.Background(), &quicwire.Request{
+				Opcode:  quicwire.OpCAVerify,
+				Payload: payload,
+			})
+			require.Equal(t, quicwire.StatusOK, resp.Status)
+
+			var verifyResp CAVerifyResponse
+			require.NoError(t, quicwire.DecodePayload(resp.Payload, &verifyResp))
+			assert.True(t, verifyResp.Valid, "errors: %v", verifyResp.Errors)
+			assert.Equal(t, "VALID", verifyResp.Status)
+		})
+	}
+}
+
 // mockCANoCRL is a mock CA that returns an error for CRL generation.
 type mockCANoCRL struct {
 	baseMockCA
