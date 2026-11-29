@@ -12,9 +12,8 @@ const CERT_PATH = 'GET /api/v1/bmc/42/cert';
 const CERT_ROUTE = '/api/v1/bmc/42/cert';
 const CAPS_PATH = 'GET /api/v1/capabilities';
 
-const ENROLL_OP = 'POST /api/v1/bmc/{profileID:[0-9]+}/enroll';
 const RESTORE_OP = 'POST /api/v1/bmc/{profileID:[0-9]+}/cert/restore';
-const CERT_OPS = [ENROLL_OP, RESTORE_OP];
+const CERT_OPS = [RESTORE_OP];
 
 function caps(off: string[] = []): Answer {
   const capabilities = CERT_OPS.map((op) =>
@@ -141,28 +140,15 @@ describe('BMCWebCertCard', () => {
     expect(screen.queryByLabelText('Certificate PEM')).toBeNull();
   });
 
-  it('enrolls the BMC after a confirm and shows each step', async () => {
-    vi.stubGlobal('confirm', vi.fn(() => true));
-    const sent = stubControlPlane({
-      [CAPS_PATH]: caps(),
-      [CERT_PATH]: cert(90),
-      [`POST ${CERT_ROUTE.replace('/cert', '/enroll')}`]: ok({
-        device_id: '42',
-        steps: [
-          { name: 'capture-factory-cert', ok: true },
-          { name: 'dns-register', ok: false, detail: 'no zone' },
-        ],
-      }),
-    });
+  it('does not offer enrollment as a certificate replacement', async () => {
+    // Codex P1: a profile enrollment skips certificate capture and
+    // replacement, so the card must not offer it as a certificate write.
+    stubControlPlane({ [CAPS_PATH]: caps(), [CERT_PATH]: cert(90) });
     render(withControlPlane(<BMCWebCertCard profileID="42" />));
     await screen.findByTestId('bmc-web-cert');
 
-    await click(await enabledButton('Enroll BMC'));
-
-    await waitFor(() => expect(sent).toContainEqual({ method: 'POST', path: '/api/v1/bmc/42/enroll', body: {} }));
-    const steps = within(await screen.findByTestId('bmc-enroll-steps'));
-    expect(steps.getByText(/capture-factory-cert/).textContent).toContain('ok');
-    expect(steps.getByText(/dns-register/).textContent).toContain('failed');
+    expect(screen.queryByRole('button', { name: 'Enroll BMC' })).toBeNull();
+    expect(screen.queryByTestId('bmc-enroll-steps')).toBeNull();
   });
 
   it('restores the factory certificate after a confirm and shows each step', async () => {
@@ -188,7 +174,6 @@ describe('BMCWebCertCard', () => {
     render(withControlPlane(<BMCWebCertCard profileID="42" />));
     await screen.findByTestId('bmc-web-cert');
 
-    await click(await enabledButton('Enroll BMC'));
     await click(await enabledButton('Restore factory certificate'));
 
     expect(sent.some((r) => r.method !== 'GET')).toBe(false);
@@ -201,7 +186,7 @@ describe('BMCWebCertCard', () => {
     render(withControlPlane(<BMCWebCertCard profileID="42" />));
     await screen.findByTestId('bmc-web-cert');
 
-    for (const name of ['Enroll BMC', 'Restore factory certificate']) {
+    for (const name of ['Restore factory certificate']) {
       await waitFor(() => {
         const button = screen.getByRole('button', { name }) as HTMLButtonElement;
         expect(button.getAttribute('data-capability-enabled')).toBe('false');
@@ -219,16 +204,16 @@ describe('BMCWebCertCard', () => {
     stubControlPlane({
       [CAPS_PATH]: caps(),
       [CERT_PATH]: cert(90),
-      [`POST /api/v1/bmc/42/enroll`]: refused(503, 'bmc: enrollment not configured'),
+      [`POST ${CERT_ROUTE}/restore`]: refused(503, 'bmc: enrollment not configured'),
     });
     render(withControlPlane(<BMCWebCertCard profileID="42" />));
     await screen.findByTestId('bmc-web-cert');
 
-    await click(await enabledButton('Enroll BMC'));
+    await click(await enabledButton('Restore factory certificate'));
 
     const alert = await screen.findByTestId('bmc-cert-op-error');
     expect(alert.textContent).toContain('bmc: enrollment not configured');
-    expect(screen.queryByTestId('bmc-enroll-steps')).toBeNull();
+    expect(screen.queryByTestId('bmc-restore-steps')).toBeNull();
   });
 
   it('words the expiry', () => {
