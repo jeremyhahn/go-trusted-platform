@@ -83,7 +83,8 @@ const (
 	docsOnlyGuardedSameRepoIf = "${{ needs.preflight.outputs.docs_only != 'true' && " + draftGuard + " && (" + scheduleGuardExpr + ") && (" + sameRepoExpr + ") }}"
 	fullTierGuardedIf         = "${{ (" + fullTierExpr + ") && " + draftGuard + " && (" + scheduleGuardExpr + ") }}"
 	// webFullTierGuardedIf is fullTierGuardedIf that also runs on a pull
-	// request whose diff touches web/ (preflight's web_changed output,
+	// request whose diff touches web/, pkg/api/rest/, pkg/api/daemon/ or
+	// pkg/webservice/ (preflight's web_changed output,
 	// Tenant 15:45Z 11-28): web-e2e runs the real-server Playwright specs in
 	// a web PR's own run. It is a full-tier job: the gate lets its skip
 	// through only off the full tier, and a run that fails fails the gate.
