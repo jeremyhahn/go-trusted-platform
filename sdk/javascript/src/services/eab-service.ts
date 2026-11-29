@@ -106,21 +106,16 @@ export class EABService extends BaseService {
    * @returns List of credentials
    */
   async list(request?: ListEABCredentialsRequest): Promise<ApiResponse<ListEABCredentialsResponse>> {
-    const filters: Record<string, string | number | boolean | undefined> = {};
-    if (request?.profileId !== undefined) {
-      filters.profileId = request.profileId;
-    }
-    if (request?.tenantId !== undefined) {
-      filters.tenantId = request.tenantId;
-    }
-    if (request?.status !== undefined) {
-      filters.status = request.status;
-    }
-    return this.client.get<ListEABCredentialsResponse>(this.buildUrl('/credentials', {
+    // The list handler reads snake_case query keys (#2050); any other
+    // spelling is ignored and the list comes back unfiltered.
+    const filters: Record<string, string | number | boolean | undefined> = {
+      profile_id: request?.profileId,
+      tenant_id: request?.tenantId,
+      status: request?.status,
       page: request?.page,
-      limit: request?.pageSize,
-      filters,
-    }));
+      page_size: request?.pageSize,
+    };
+    return this.client.get<ListEABCredentialsResponse>(this.buildUrl('/credentials', { filters }));
   }
 
   /**

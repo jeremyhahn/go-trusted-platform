@@ -1,0 +1,360 @@
+"use client";
+
+/**
+ * EAB Credentials Page (#2050, EABService slice 1)
+ *
+ * - ListCredentials: the credentials table, filtered by status
+ * - CreateCredential: a dialog; the returned HMAC key is shown once
+ * - GetCredential: a row opens its detail
+ * - RevokeCredential / DeleteCredential: behind window.confirm
+ *
+ * Every control is gated on the server's capabilities listing, and the list
+ * is not fetched when its op is off.
+ */
+import * as React from "react";
+import {
+  Card,
+  CardContent,
+  CardDescription,
+  CardHeader,
+  CardTitle,
+} from "@/components/ui/card";
+import { Button } from "@/components/ui/button";
+import { Input } from "@/components/ui/input";
+import { Label } from "@/components/ui/label";
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from "@/components/ui/dialog";
+import { Loader2 } from "lucide-react";
+import { Gated } from "@/components/features/capabilities/gated";
+import { useCapabilities, useEAB, useEABList, useMutation, useToast } from "@/hooks";
+import type {
+  CreateEABCredentialRequest,
+  EABCredential,
+  EABCredentialStatus,
+  EABCredentialSummary,
+  GetEABCredentialResponse,
+} from "trusted-platform-sdk";
+
+const LIST_OP = "GET /api/v1/eab/credentials";
+const CREATE_OP = "POST /api/v1/eab/credentials";
+const GET_OP = "GET /api/v1/eab/credentials/{id:[0-9]+}";
+const REVOKE_OP = "POST /api/v1/eab/credentials/{id:[0-9]+}/revoke";
+const DELETE_OP = "DELETE /api/v1/eab/credentials/{id:[0-9]+}";
+
+const STATUSES: EABCredentialStatus[] = ["ACTIVE", "REVOKED", "EXPIRED", "USED"];
+
+/** failureMessage reads the server's reason from a refused call. */
+function failureMessage(err: unknown): string {
+  if (err instanceof Error) return err.message;
+  if (err !== null && typeof err === "object" && typeof (err as { message?: unknown }).message === "string") {
+    return (err as { message: string }).message;
+  }
+  return String(err);
+}
+
+export default function EABCredentialsPage() {
+  const { toast } = useToast();
+  const { loading: capsLoading, capability } = useCapabilities();
+  const listCap = capability(LIST_OP);
+  const { service, create, revoke, deleteCredential } = useEAB();
+
+  const [status, setStatus] = React.useState<EABCredentialStatus | "">("");
+  const list = useEABList({
+    enabled: !capsLoading && listCap.enabled,
+    filters: status ? { status } : undefined,
+  });
+
+  const getCredential = useMutation<GetEABCredentialResponse, number>((id: number) => service.get(id));
+
+  const [createOpen, setCreateOpen] = React.useState(false);
+  const [profileId, setProfileId] = React.useState("");
+  const [tenantId, setTenantId] = React.useState("");
+  const [expiresIn, setExpiresIn] = React.useState("");
+  const [created, setCreated] = React.useState<EABCredential | undefined>(undefined);
+  const [detail, setDetail] = React.useState<EABCredentialSummary | undefined>(undefined);
+
+  const fail = (title: string, err: unknown) => {
+    toast({ title, description: failureMessage(err), variant: "destructive" });
+  };
+
+  const openCreate = () => {
+    setCreated(undefined);
+    setProfileId("");
+    setTenantId("");
+    setExpiresIn("");
+    setCreateOpen(true);
+  };
+
+  const onCreate = async () => {
+    const request: CreateEABCredentialRequest = {
+      profileId: Number(profileId),
+      tenantId: tenantId.trim(),
+    };
+    const seconds = Number(expiresIn);
+    if (expiresIn.trim() && seconds > 0) {
+      request.expiresInSeconds = seconds;
+    }
+    try {
+      const resp = await create.mutateAsync(request);
+      setCreated(resp.credential);
+      list.refetch?.();
+    } catch (err) {
+      fail("CreateCredential failed", err);
+    }
+  };
+
+  const onCopy = async () => {
+    if (!created?.hmacKey) return;
+    try {
+      await navigator.clipboard.writeText(created.hmacKey);
+      toast({ title: "HMAC key copied", variant: "success" });
+    } catch (err) {
+      fail("Copy failed", err);
+    }
+  };
+
+  const onView = async (id: number) => {
+    try {
+      const resp = await getCredential.mutateAsync(id);
+      setDetail(resp.credential);
+    } catch (err) {
+      fail("GetCredential failed", err);
+    }
+  };
+
+  const onRevoke = async (c: EABCredentialSummary) => {
+    if (!window.confirm(`Revoke EAB credential ${c.keyId}? ACME clients can no longer bind with it.`)) return;
+    try {
+      await revoke.mutateAsync(c.id);
+      toast({ title: "Credential revoked", variant: "success" });
+      list.refetch?.();
+    } catch (err) {
+      fail("RevokeCredential failed", err);
+    }
+  };
+
+  const onDelete = async (c: EABCredentialSummary) => {
+    if (!window.confirm(`Delete EAB credential ${c.keyId}? This cannot be undone.`)) return;
+    try {
+      await deleteCredential.mutateAsync(c.id);
+      toast({ title: "Credential deleted", variant: "success" });
+      if (detail?.id === c.id) setDetail(undefined);
+      list.refetch?.();
+    } catch (err) {
+      fail("DeleteCredential failed", err);
+    }
+  };
+
+  const credentials = list.data?.credentials ?? [];
+
+  return (
+    <div className="space-y-6">
+      <div className="flex items-start justify-between gap-4">
+        <div>
+          <h1 className="text-3xl font-bold tracking-tight">EAB Credentials</h1>
+          <p className="text-muted-foreground">
+            External Account Binding credentials for ACME certificate enrollment
+          </p>
+        </div>
+        <Gated op={CREATE_OP}>
+          <Button onClick={openCreate}>Create</Button>
+        </Gated>
+      </div>
+
+      <Card>
+        <CardHeader>
+          <CardTitle>Credentials</CardTitle>
+          <CardDescription>The HMAC key is shown only when a credential is created</CardDescription>
+        </CardHeader>
+        <CardContent className="space-y-4">
+          <div className="flex items-center gap-2">
+            <Label htmlFor="eab-status">Status</Label>
+            <select
+              id="eab-status"
+              className="h-9 rounded-md border bg-background px-2 text-sm"
+              value={status}
+              onChange={(e) => setStatus(e.target.value as EABCredentialStatus | "")}
+            >
+              <option value="">All</option>
+              {STATUSES.map((s) => (
+                <option key={s} value={s}>
+                  {s}
+                </option>
+              ))}
+            </select>
+          </div>
+
+          {!capsLoading && !listCap.enabled ? (
+            <p data-testid="eab-list-withheld" className="text-sm text-muted-foreground">
+              {listCap.reason ?? "The server does not offer this list"}
+            </p>
+          ) : list.isLoading ? (
+            <Loader2 className="h-4 w-4 animate-spin" />
+          ) : list.error ? (
+            <p data-testid="eab-list-error" className="text-sm text-destructive">
+              {failureMessage(list.error)}
+            </p>
+          ) : credentials.length === 0 ? (
+            <p data-testid="eab-list-empty" className="text-sm text-muted-foreground">
+              No EAB credentials
+            </p>
+          ) : (
+            <table className="w-full text-sm">
+              <thead>
+                <tr className="text-left">
+                  <th>Key ID</th>
+                  <th>Profile</th>
+                  <th>Status</th>
+                  <th>Expires</th>
+                  <th />
+                </tr>
+              </thead>
+              <tbody>
+                {credentials.map((c) => (
+                  <tr key={c.id} data-testid="eab-row">
+                    <td className="font-mono">{c.keyId}</td>
+                    <td>{c.profileId}</td>
+                    <td>{c.status}</td>
+                    <td>{c.expiresAt}</td>
+                    <td className="flex gap-2 justify-end">
+                      <Gated op={GET_OP}>
+                        <Button
+                          variant="outline"
+                          size="sm"
+                          aria-label={`View ${c.keyId}`}
+                          onClick={() => onView(c.id)}
+                        >
+                          View
+                        </Button>
+                      </Gated>
+                      <Gated op={REVOKE_OP}>
+                        <Button
+                          variant="outline"
+                          size="sm"
+                          aria-label={`Revoke ${c.keyId}`}
+                          onClick={() => onRevoke(c)}
+                          disabled={c.status !== "ACTIVE" || revoke.isLoading}
+                        >
+                          Revoke
+                        </Button>
+                      </Gated>
+                      <Gated op={DELETE_OP}>
+                        <Button
+                          variant="destructive"
+                          size="sm"
+                          aria-label={`Delete ${c.keyId}`}
+                          onClick={() => onDelete(c)}
+                          disabled={deleteCredential.isLoading}
+                        >
+                          Delete
+                        </Button>
+                      </Gated>
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          )}
+        </CardContent>
+      </Card>
+
+      {detail && (
+        <Card>
+          <CardHeader>
+            <CardTitle>Credential {detail.id}</CardTitle>
+          </CardHeader>
+          <CardContent>
+            <dl data-testid="eab-detail" className="grid grid-cols-2 gap-1 text-sm">
+              <dt>Key ID</dt>
+              <dd className="font-mono">{detail.keyId}</dd>
+              <dt>Profile</dt>
+              <dd>{detail.profileId}</dd>
+              <dt>Tenant</dt>
+              <dd>{detail.tenantId}</dd>
+              <dt>Status</dt>
+              <dd>{detail.status}</dd>
+              <dt>Expires</dt>
+              <dd>{detail.expiresAt}</dd>
+              <dt>Created</dt>
+              <dd>{detail.createdAt}</dd>
+            </dl>
+          </CardContent>
+        </Card>
+      )}
+
+      <Dialog open={createOpen} onOpenChange={setCreateOpen}>
+        <DialogContent>
+          <DialogHeader>
+            <DialogTitle>Create EAB credential</DialogTitle>
+            <DialogDescription>
+              Bind ACME accounts to a certificate profile
+            </DialogDescription>
+          </DialogHeader>
+          {created ? (
+            <div className="space-y-2">
+              <p className="text-sm">
+                Key ID <span className="font-mono">{created.keyId}</span>
+              </p>
+              <p className="text-sm font-medium">HMAC key</p>
+              <code data-testid="eab-hmac-key" className="block text-xs break-all">
+                {created.hmacKey}
+              </code>
+              <p className="text-sm text-muted-foreground">
+                Copy it now: the HMAC key is not shown again.
+              </p>
+              <Button variant="outline" size="sm" onClick={onCopy}>
+                Copy HMAC key
+              </Button>
+            </div>
+          ) : (
+            <div className="space-y-4">
+              <div className="space-y-2">
+                <Label htmlFor="eab-profile-id">Profile ID</Label>
+                <Input
+                  id="eab-profile-id"
+                  type="number"
+                  min={1}
+                  value={profileId}
+                  onChange={(e) => setProfileId(e.target.value)}
+                />
+              </div>
+              <div className="space-y-2">
+                <Label htmlFor="eab-tenant-id">Tenant ID (optional)</Label>
+                <Input id="eab-tenant-id" value={tenantId} onChange={(e) => setTenantId(e.target.value)} />
+              </div>
+              <div className="space-y-2">
+                <Label htmlFor="eab-expires-in">Expires in (seconds)</Label>
+                <Input
+                  id="eab-expires-in"
+                  type="number"
+                  min={1}
+                  value={expiresIn}
+                  onChange={(e) => setExpiresIn(e.target.value)}
+                />
+              </div>
+            </div>
+          )}
+          <DialogFooter>
+            <Button variant="outline" onClick={() => setCreateOpen(false)}>
+              {created ? "Done" : "Cancel"}
+            </Button>
+            {!created && (
+              <Gated op={CREATE_OP}>
+                <Button onClick={onCreate} disabled={!(Number(profileId) > 0) || create.isLoading}>
+                  {create.isLoading && <Loader2 className="mr-2 h-4 w-4 animate-spin" />}
+                  Create credential
+                </Button>
+              </Gated>
+            )}
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+    </div>
+  );
+}

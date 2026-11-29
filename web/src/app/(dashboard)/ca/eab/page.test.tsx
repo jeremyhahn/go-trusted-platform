@@ -73,7 +73,7 @@ describe('EABCredentialsPage', () => {
     renderPage();
 
     expect(await screen.findByText('kid-five')).toBeTruthy();
-    expect(screen.getByText('ACTIVE')).toBeTruthy();
+    expect(screen.getByText('ACTIVE', { selector: 'td' })).toBeTruthy();
     expect(sent.some((r) => r.method === 'GET' && r.path === '/api/v1/eab/credentials')).toBe(true);
   });
 
