@@ -418,6 +418,7 @@ export class IAMService extends BaseService {
     return this.client.get<ListIAMTenantsResponse>(this.buildUrl('/tenants', {
       page: request?.page,
       limit: request?.pageSize,
+      filters: { offset: request?.offset },
     }));
   }
 

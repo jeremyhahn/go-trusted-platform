@@ -50,6 +50,18 @@ describe('IAMService wire shapes', () => {
     );
   });
 
+  it('listTenants sends the page size as limit and the offset', async () => {
+    vi.mocked(mockClient.get).mockResolvedValue({ data: { tenants: [], total: 0 }, status: 200 } as never);
+
+    await service.listTenants({ pageSize: 50, offset: 100 });
+
+    const url = vi.mocked(mockClient.get).mock.calls[0][0] as string;
+    const query = new URLSearchParams(url.split('?')[1]);
+    expect(url.startsWith('/v1/iam/tenants?')).toBe(true);
+    expect(query.get('limit')).toBe('50');
+    expect(query.get('offset')).toBe('100');
+  });
+
   it('checkPermission posts the snake_case body to /tenants/<t>/permissions/check', async () => {
     vi.mocked(mockClient.post).mockResolvedValue({
       data: {
