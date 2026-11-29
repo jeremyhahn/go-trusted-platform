@@ -12,6 +12,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"encoding/pem"
+	"errors"
 	"math/big"
 	"net"
 	"net/http"
@@ -22,7 +23,9 @@ import (
 	"time"
 
 	"github.com/gorilla/mux"
+	qberrors "github.com/jeremyhahn/go-quicbaas/pkg/errors"
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/client/objectstorage"
+	sdkerrors "github.com/jeremyhahn/go-quicbaas/sdk/go/errors"
 	xkmssdk "github.com/jeremyhahn/go-quicbaas/sdk/go/xkms"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/ca/issuance"
 	"github.com/stretchr/testify/assert"
@@ -103,9 +106,10 @@ func (c *storeOverrideCA) CertificateStore() xkmssdk.CertStore { return c.store 
 type revocationCheckingCA struct {
 	*mockCAService
 	revoked bool
+	err     error
 }
 
-func (c *revocationCheckingCA) IsRevoked(*big.Int) (bool, error) { return c.revoked, nil }
+func (c *revocationCheckingCA) IsRevoked(*big.Int) (bool, error) { return c.revoked, c.err }
 
 // noCRLCA hides the mock's GenerateCRL so the CA lacks CRL support.
 type noCRLCA struct {
@@ -118,17 +122,23 @@ type objectNotFoundError struct{ key string }
 
 func (e objectNotFoundError) Error() string { return "object not found: " + e.key }
 
-// revocationObjects is an object store holding only the listed keys.
+// revocationObjects is an object store holding only the listed keys. A
+// missing key answers with the SDK not-found error; fail, when set, is
+// returned for every lookup instead.
 type revocationObjects struct {
 	objectstorage.Client
 	keys      map[string]bool
+	fail      error
 	requested []string
 }
 
 func (o *revocationObjects) GetObject(_ context.Context, req *objectstorage.GetObjectRequest) (*objectstorage.GetObjectResponse, error) {
 	o.requested = append(o.requested, req.Key)
+	if o.fail != nil {
+		return nil, o.fail
+	}
 	if !o.keys[req.Key] {
-		return nil, objectNotFoundError{key: req.Key}
+		return nil, sdkerrors.NewNotFound("objectstorage.GetObject", "object not found")
 	}
 	return &objectstorage.GetObjectResponse{}, nil
 }
@@ -367,6 +377,29 @@ func TestCAAPIRest_VerifyCertificate(t *testing.T) {
 		require.Len(t, resp.Errors, 1)
 		assert.Equal(t, "certificate verification failed: "+resp.Errors[0], resp.Message)
 		assert.Empty(t, resp.Chain)
+	})
+
+	t.Run("revocation store failure is not a Valid verdict", func(t *testing.T) {
+		objects := &revocationObjects{keys: map[string]bool{}, fail: errors.New("store unavailable")}
+		resp := verify(t, newCA(), objects, CertificateVerifyRequest{CertificateDER: leaf.cert.Raw, VerifyRevocation: true})
+		assert.False(t, resp.Valid)
+		assert.False(t, resp.Revoked)
+		assert.Equal(t, []string{"revocation status could not be determined"}, resp.Errors)
+	})
+
+	t.Run("CA revocation check error with no store is not a Valid verdict", func(t *testing.T) {
+		ca := &revocationCheckingCA{mockCAService: newCA(), err: errors.New("lookup failed")}
+		resp := verify(t, ca, nil, CertificateVerifyRequest{CertificateDER: leaf.cert.Raw, VerifyRevocation: true})
+		assert.False(t, resp.Valid)
+		assert.False(t, resp.Revoked)
+		assert.Equal(t, []string{"revocation status could not be determined"}, resp.Errors)
+	})
+
+	t.Run("embedded not-found answer leaves the certificate valid", func(t *testing.T) {
+		objects := &revocationObjects{keys: map[string]bool{}, fail: &qberrors.QBError{Code: qberrors.ErrNotFound, Op: "objectstorage.GetObject"}}
+		resp := verify(t, newCA(), objects, CertificateVerifyRequest{CertificateDER: leaf.cert.Raw, VerifyRevocation: true})
+		assert.True(t, resp.Valid)
+		assert.False(t, resp.Revoked)
 	})
 
 	leafPEM64 := base64.StdEncoding.EncodeToString(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: leaf.cert.Raw}))
