@@ -7,9 +7,9 @@ import { unwrapPayload } from './fixtures/wire';
  * gated on the server's own GET /api/v1/capabilities answer, and the cards
  * show the server's refusal for a BMC profile the test daemon does not have:
  * power state, system info, sensors, web certificate, boot device, virtual
- * media (Mount ISO stays disabled) and provision status, each read through
- * the SDK BMCService. No control is clicked: the spec reads, it never powers, boots, mounts or
- * provisions anything.
+ * media (Mount ISO stays disabled), provision status and users, each read
+ * through the SDK BMCService. No control is clicked: the spec reads, it never
+ * powers, boots, mounts, provisions, or creates or deletes a user.
  */
 
 // A BMC profile ID the test daemon has no profile for.
@@ -86,5 +86,31 @@ test.describe('BMC page', () => {
     // With the media status unknown the mount stays disabled, even with a URL.
     await adminPage.getByLabel('ISO URL', { exact: true }).fill('https://images.example/os.iso');
     await expect(adminPage.getByRole('button', { name: 'Mount ISO' })).toBeDisabled();
+  });
+
+  test('the users card shows the server refusal for an unknown profile', async ({ adminPage }) => {
+    const enabled = await openBMCPage(adminPage);
+
+    // Every op the users card gates is one the server answers for.
+    for (const op of [
+      'GET /api/v1/bmc/{profileID:[0-9]+}/users',
+      'POST /api/v1/bmc/{profileID:[0-9]+}/users',
+      'DELETE /api/v1/bmc/{profileID:[0-9]+}/users/{slot:[0-9]+}',
+      'PUT /api/v1/bmc/{profileID:[0-9]+}/users/{slot:[0-9]+}/password',
+      'PUT /api/v1/bmc/{profileID:[0-9]+}/users/{slot:[0-9]+}/privilege',
+    ]) {
+      expect(enabled.has(op), `GET /api/v1/capabilities answers ${op}`).toBe(true);
+    }
+
+    // The list read is refused for a profile the daemon does not have: the
+    // card shows the refusal, never a spinner. No user is created or deleted.
+    const listOp = 'GET /api/v1/bmc/{profileID:[0-9]+}/users';
+    if (enabled.get(listOp) === true) {
+      await expect(adminPage.getByRole('alert').filter({ hasText: 'Users unavailable:' })).toBeVisible();
+    } else {
+      await expect(adminPage.getByTestId('bmc-users-status')).toContainText('Users list not fetched:');
+    }
+    await expect(adminPage.getByText('Reading users')).toHaveCount(0);
+    await expect(adminPage.getByTestId('bmc-users')).toHaveCount(0);
   });
 });
