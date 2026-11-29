@@ -1,10 +1,12 @@
-// #2053: the permissions page carries a "Check permission" card. It posts the
-// typed subject, resource and action to the SDK's checkPermission (the server's
-// POST /api/v1/iam/tenants/{tenant}/permissions/check) and shows the answer.
-// The button sits behind that op's capability gate.
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+// #2053: the permissions page carries a "Check permission" card for the
+// server's POST /api/v1/iam/tenants/{tenant}/permissions/check. The embedded
+// IAM decision point (IAM.PEP) is not configured, so the card shows as
+// unavailable with a reason, its inputs and button are disabled and no check
+// is sent, whatever the op's capability says. The button keeps its op gate.
+import { cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import PermissionsPage from './page';
+import { PERMISSION_CHECK_UNAVAILABLE_REASON } from './check-permission-unavailable';
 
 vi.mock('next/navigation', () => ({
   usePathname: () => '/iam/permissions',
@@ -72,34 +74,30 @@ describe('PermissionsPage check permission', () => {
     vi.restoreAllMocks();
   });
 
-  it('posts subject, resource and action and shows allowed', async () => {
+  it('shows the card as unavailable and sends no check while every op is on', async () => {
     h.iam.checkPermission.mockResolvedValue({ data: { allowed: true, matchedPolicy: 'p-read' } });
     render(<PermissionsPage />);
-    fill();
-    fireEvent.click(screen.getByRole('button', { name: 'Check permission' }));
 
-    await waitFor(() =>
-      expect(screen.getByTestId('iam-permission-check-result').textContent).toContain('Allowed'),
+    expect(screen.getByTestId('iam-permission-check')).toBeTruthy();
+    expect(screen.getByTestId('iam-permission-check-unavailable').textContent).toBe(
+      PERMISSION_CHECK_UNAVAILABLE_REASON,
     );
-    expect(h.iam.checkPermission).toHaveBeenCalledWith({
-      tenantId: 't-1',
-      subjectId: 'alice',
-      resource: '/api/v1/secrets/*',
-      action: 'read',
-    });
-    expect(screen.getByTestId('iam-permission-check-result').textContent).toContain('p-read');
-  });
+    const button = screen.getByRole('button', { name: 'Check permission' }) as HTMLButtonElement;
+    expect(button.disabled).toBe(true);
+    expect(button.getAttribute('title')).toBe(PERMISSION_CHECK_UNAVAILABLE_REASON);
+    expect(button.getAttribute('data-capability-enabled')).toBe('false');
+    for (const label of ['Subject', 'Resource', 'Action']) {
+      expect((screen.getByLabelText(label) as HTMLInputElement).disabled).toBe(true);
+    }
 
-  it('shows denied when the server denies', async () => {
-    h.iam.checkPermission.mockResolvedValue({ data: { allowed: false, reason: 'no matching rule' } });
-    render(<PermissionsPage />);
     fill();
-    fireEvent.click(screen.getByRole('button', { name: 'Check permission' }));
-
-    await waitFor(() =>
-      expect(screen.getByTestId('iam-permission-check-result').textContent).toContain('Denied'),
-    );
-    expect(screen.getByTestId('iam-permission-check-result').textContent).toContain('no matching rule');
+    const form = button.closest('form');
+    expect(form).not.toBeNull();
+    fireEvent.submit(form as HTMLFormElement);
+    fireEvent.click(button);
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(h.iam.checkPermission).not.toHaveBeenCalled();
+    expect(screen.queryByTestId('iam-permission-check-result')).toBeNull();
   });
 
   it('gates the button on the permission-check op', () => {
@@ -111,6 +109,7 @@ describe('PermissionsPage check permission', () => {
     const button = screen.getByRole('button', { name: 'Check permission' });
     expect(button.getAttribute('data-capability-op')).toBe(checkOp);
     expect((button as HTMLButtonElement).disabled).toBe(true);
+    expect(button.getAttribute('title')).toBe(PERMISSION_CHECK_UNAVAILABLE_REASON);
     fireEvent.click(button);
     expect(h.iam.checkPermission).not.toHaveBeenCalled();
   });

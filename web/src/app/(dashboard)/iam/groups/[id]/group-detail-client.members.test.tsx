@@ -1,9 +1,11 @@
-// #2053: the group detail page adds and removes members through the SDK
-// (POST/DELETE /iam/tenants/{tenant}/groups/{id}/members/{user}); each
-// control follows its capability op.
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+// #2053: the group detail page carries Add member and Remove controls
+// (POST/DELETE /iam/tenants/{tenant}/groups/{id}/members/{user}). The pinned
+// go-quicbaas SDK's embedded transport has no Group AddMember/RemoveMember
+// (docs/SPEC.md, #949), so both are held off with an integration reason even
+// when the server enables their ops, and no SDK member call is ever sent.
+import { cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import GroupDetailClient from './group-detail-client';
+import GroupDetailClient, { GROUP_MEMBERS_UNAVAILABLE_REASON } from './group-detail-client';
 
 const router = { push: vi.fn(), back: vi.fn() };
 vi.mock('next/navigation', () => ({
@@ -95,36 +97,37 @@ describe('GroupDetailClient members', () => {
     vi.restoreAllMocks();
   });
 
-  it('Add member calls addGroupMember with the typed user id and re-reads the group', async () => {
-    render(<GroupDetailClient />);
-
-    fireEvent.change(screen.getByLabelText('User ID'), { target: { value: 'u-9' } });
-    fireEvent.click(button('Add member'));
-
-    await waitFor(() =>
-      expect(h.iam.addGroupMember).toHaveBeenCalledWith({
-        tenantId: 't-1',
-        groupId: 'g1',
-        userId: 'u-9',
-      }),
-    );
-    await waitFor(() => expect(h.refetch).toHaveBeenCalled());
-  });
-
-  it('Remove calls removeGroupMember for that member and re-reads the group', async () => {
+  it('holds Add member and Remove off with the integration reason while every op is on', () => {
     render(<GroupDetailClient />);
 
     expect(screen.getByText('u-7')).toBeTruthy();
+    const add = button('Add member');
+    expect(add.disabled).toBe(true);
+    expect(add.getAttribute('title')).toBe(GROUP_MEMBERS_UNAVAILABLE_REASON);
+    expect(add.getAttribute('data-capability-enabled')).toBe('false');
+    expect(add.getAttribute('data-capability-op')).toBe(addOp);
+    for (const rm of screen.getAllByRole('button', { name: 'Remove' }) as HTMLButtonElement[]) {
+      expect(rm.disabled).toBe(true);
+      expect(rm.getAttribute('title')).toBe(GROUP_MEMBERS_UNAVAILABLE_REASON);
+      expect(rm.getAttribute('data-capability-enabled')).toBe('false');
+      expect(rm.getAttribute('data-capability-op')).toBe(removeOp);
+    }
+    expect((screen.getByLabelText('User ID') as HTMLInputElement).disabled).toBe(true);
+  });
+
+  it('submitting the add form calls neither SDK member method', async () => {
+    render(<GroupDetailClient />);
+
+    fireEvent.change(screen.getByLabelText('User ID'), { target: { value: 'u-9' } });
+    const form = screen.getByLabelText('User ID').closest('form');
+    expect(form).not.toBeNull();
+    fireEvent.submit(form as HTMLFormElement);
+    fireEvent.click(button('Add member'));
     fireEvent.click(button('Remove'));
 
-    await waitFor(() =>
-      expect(h.iam.removeGroupMember).toHaveBeenCalledWith({
-        tenantId: 't-1',
-        groupId: 'g1',
-        userId: 'u-7',
-      }),
-    );
-    await waitFor(() => expect(h.refetch).toHaveBeenCalled());
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(h.iam.addGroupMember).not.toHaveBeenCalled();
+    expect(h.iam.removeGroupMember).not.toHaveBeenCalled();
   });
 
   it('withholds Add member while its op is off', () => {
@@ -133,11 +136,11 @@ describe('GroupDetailClient members', () => {
 
     const add = button('Add member');
     expect(add.disabled).toBe(true);
-    expect(add.getAttribute('title')).toBe(reason);
+    expect(add.getAttribute('title')).toBe(GROUP_MEMBERS_UNAVAILABLE_REASON);
     expect(add.getAttribute('data-capability-op')).toBe(addOp);
     fireEvent.click(add);
     expect(h.iam.addGroupMember).not.toHaveBeenCalled();
-    expect(button('Remove').disabled).toBe(false);
+    expect(button('Remove').disabled).toBe(true);
   });
 
   it('withholds Remove while its op is off', () => {
@@ -146,10 +149,10 @@ describe('GroupDetailClient members', () => {
 
     const rm = button('Remove');
     expect(rm.disabled).toBe(true);
-    expect(rm.getAttribute('title')).toBe(reason);
+    expect(rm.getAttribute('title')).toBe(GROUP_MEMBERS_UNAVAILABLE_REASON);
     expect(rm.getAttribute('data-capability-op')).toBe(removeOp);
     fireEvent.click(rm);
     expect(h.iam.removeGroupMember).not.toHaveBeenCalled();
-    expect(button('Add member').disabled).toBe(false);
+    expect(button('Add member').disabled).toBe(true);
   });
 });
