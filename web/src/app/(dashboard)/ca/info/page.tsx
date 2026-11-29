@@ -30,6 +30,8 @@ import type {
  * (POST /api/v1/ca/certificates/verify) and signs a pasted CSR
  * (POST /api/v1/ca/sign-csr). Each control sits behind the server's
  * capability for its op; the info read is not fetched when its op is off.
+ * Certificate PEM fields are protobuf bytes, so the page sends them base64
+ * and decodes them for display.
  */
 
 const INFO_OP = "GET /api/v1/ca/info";
@@ -56,6 +58,27 @@ function answerError<T>(res: SdkAnswer<T> | undefined): string | undefined {
     return res.error?.message || "the server refused the request";
   }
   return undefined;
+}
+
+/** A protobuf bytes field on the REST wire: the UTF-8 bytes of the whole PEM text, base64. */
+function pemToWire(pem: string): string {
+  const bytes = new TextEncoder().encode(pem);
+  let binary = "";
+  for (const b of bytes) binary += String.fromCharCode(b);
+  return btoa(binary);
+}
+
+/** The PEM text of a protobuf bytes field; text that is already PEM is returned as given. */
+function wirePemToText(value: string | undefined): string | undefined {
+  if (!value) return value;
+  if (value.startsWith("-----BEGIN")) return value;
+  try {
+    const binary = atob(value);
+    const bytes = Uint8Array.from(binary, (c) => c.charCodeAt(0));
+    return new TextDecoder("utf-8", { fatal: true }).decode(bytes);
+  } catch {
+    return undefined;
+  }
 }
 
 function Field({ label, value }: { label: string; value: React.ReactNode }) {
@@ -105,7 +128,7 @@ export default function CAInfoPage() {
     setVerdict(undefined);
     setVerifyError(undefined);
     try {
-      const res = (await ca.verifyCertificate({ certificatePem: certPem })) as SdkAnswer<VerifyCertificateResponse>;
+      const res = (await ca.verifyCertificate({ certificatePem: pemToWire(certPem) })) as SdkAnswer<VerifyCertificateResponse>;
       const msg = answerError(res);
       if (msg) setVerifyError(msg);
       else setVerdict(res.data);
@@ -326,7 +349,7 @@ export default function CAInfoPage() {
                 Issued certificate{issued.certificate?.serial ? ` ${issued.certificate.serial}` : ""}
               </div>
               <pre className="max-h-[320px] overflow-auto whitespace-pre-wrap break-all rounded-md border bg-muted p-4 font-mono text-xs">
-                {issued.certificate?.pem || "(no PEM in the answer)"}
+                {wirePemToText(issued.certificate?.pem) || "(no PEM in the answer)"}
               </pre>
             </div>
           ) : null}
