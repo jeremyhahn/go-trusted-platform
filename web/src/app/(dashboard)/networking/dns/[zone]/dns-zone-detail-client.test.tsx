@@ -15,7 +15,11 @@ vi.mock('next/navigation', () => ({
 
 // The record table and form are their own components with their own tests.
 vi.mock('@/components/features/networking/dns-record-table', () => ({
-  DNSRecordTable: () => <div data-testid="zone-record-table" />,
+  DNSRecordTable: ({ onRefresh }: { onRefresh: () => void }) => (
+    <div data-testid="zone-record-table">
+      <button onClick={onRefresh}>table refresh</button>
+    </div>
+  ),
 }));
 vi.mock('@/components/features/networking/dns-record-form', () => ({
   DNSRecordForm: () => null,
@@ -48,6 +52,14 @@ const records = ok({
   records: [
     { type: 'RECORD_TYPE_A', a: { name: 'www', value: '192.0.2.10', ttl: 300 } },
     { type: 'RECORD_TYPE_MX', mx: { name: '@', value: 'mail.example.com.', priority: 10, ttl: 300 } },
+    {
+      type: 'RECORD_TYPE_SRV',
+      srv: { name: '_sip._tcp', target: 'sip.example.com.', port: 5060, priority: 10, weight: 20, ttl: 300 },
+    },
+    {
+      type: 'RECORD_TYPE_TLSA',
+      tlsa: { name: '_443._tcp', usage: 3, selector: 1, matchingType: 1, data: 'abcd', ttl: 300 },
+    },
   ],
 });
 const unsigned = ok({ status: { enabled: false, zoneSigned: false } });
@@ -81,21 +93,63 @@ describe('DNSZoneDetailPage records', () => {
     renderPage();
 
     const card = await screen.findByTestId('dns-records-card');
-    await waitFor(() => expect(within(card).getAllByTestId('dns-record-row')).toHaveLength(2));
+    await waitFor(() => expect(within(card).getAllByTestId('dns-record-row')).toHaveLength(4));
     const rows = within(card).getAllByTestId('dns-record-row').map((r) => r.textContent);
     expect(rows[0]).toContain('A');
     expect(rows[0]).toContain('www');
     expect(rows[0]).toContain('192.0.2.10');
     expect(rows[1]).toContain('MX');
-    expect(rows[1]).toContain('mail.example.com.');
+    expect(rows[1]).toContain('10 mail.example.com.');
+    expect(rows[2]).toContain('SRV');
+    expect(rows[2]).toContain('_sip._tcp');
+    expect(rows[2]).toContain('10 20 5060 sip.example.com.');
+    expect(rows[3]).toContain('TLSA');
+    expect(rows[3]).toContain('_443._tcp');
+    expect(rows[3]).toContain('3 1 1 abcd');
     expect(sent.some((r) => `${r.method} ${r.path}` === RECORDS_PATH)).toBe(true);
+  });
+
+  it('offers no PTR record type', async () => {
+    stubControlPlane(routes());
+    renderPage();
+    await screen.findByTestId('dns-records-card');
+
+    const select = screen.getByLabelText('Record type') as HTMLSelectElement;
+    const options = Array.from(select.options).map((o) => o.value);
+    expect(options).toContain('SRV');
+    expect(options).not.toContain('PTR');
+  });
+
+  it('re-reads the records after a table refresh and after Refresh', async () => {
+    const answers = routes();
+    const sent = stubControlPlane(answers);
+    renderPage();
+    const card = await screen.findByTestId('dns-records-card');
+    await waitFor(() => expect(within(card).getAllByTestId('dns-record-row')).toHaveLength(4));
+    const recordReads = () => sent.filter((r) => `${r.method} ${r.path}` === RECORDS_PATH).length;
+    const before = recordReads();
+
+    answers[RECORDS_PATH] = ok({
+      records: [{ type: 'RECORD_TYPE_A', a: { name: 'new', value: '192.0.2.99', ttl: 60 } }],
+    });
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: 'table refresh' }));
+    });
+    await waitFor(() => expect(recordReads()).toBe(before + 1));
+    await waitFor(() => expect(screen.getByTestId('dns-records-card').textContent).toContain('192.0.2.99'));
+
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: 'Refresh' }));
+    });
+    await waitFor(() => expect(recordReads()).toBe(before + 2));
+    expect(screen.getAllByTestId('dns-record-row')).toHaveLength(1);
   });
 
   it('filters the records by type', async () => {
     stubControlPlane(routes());
     renderPage();
     await screen.findByTestId('dns-records-card');
-    await waitFor(() => expect(screen.getAllByTestId('dns-record-row')).toHaveLength(2));
+    await waitFor(() => expect(screen.getAllByTestId('dns-record-row')).toHaveLength(4));
 
     await act(async () => {
       fireEvent.change(screen.getByLabelText('Record type'), { target: { value: 'A' } });

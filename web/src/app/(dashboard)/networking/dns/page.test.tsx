@@ -300,6 +300,41 @@ describe("DNSZonesPage resolve and register", () => {
     expect(screen.getAllByTestId("dns-resolve-answer")).toHaveLength(1);
   });
 
+  it("resolves SRV answers with their full data", async () => {
+    dns.listZones.mockResolvedValue({ data: { zones: [] } });
+    dns.resolve.mockResolvedValue({
+      data: {
+        authoritative: true,
+        records: [
+          {
+            type: "RECORD_TYPE_SRV",
+            srv: { name: "_sip._tcp.example.com.", target: "sip.example.com.", port: 5060, priority: 10, weight: 20, ttl: 300 },
+          },
+        ],
+      },
+    });
+    render(<DNSZonesPage />);
+
+    const card = screen.getByTestId("dns-resolve-card");
+    fireEvent.change(screen.getByLabelText("Name to resolve"), { target: { value: "_sip._tcp.example.com" } });
+    fireEvent.change(screen.getByLabelText("Query type"), { target: { value: "SRV" } });
+    fireEvent.click(screen.getByRole("button", { name: "Resolve" }));
+
+    await waitFor(() => expect(dns.resolve).toHaveBeenCalledWith({ fqdn: "_sip._tcp.example.com", type: "SRV" }));
+    await waitFor(() => expect(card.textContent).toContain("10 20 5060 sip.example.com."));
+    expect(screen.getAllByTestId("dns-resolve-answer")[0].textContent).toContain("SRV");
+  });
+
+  it("offers no PTR query type", () => {
+    dns.listZones.mockResolvedValue({ data: { zones: [] } });
+    render(<DNSZonesPage />);
+
+    const select = screen.getByLabelText("Query type") as HTMLSelectElement;
+    const options = Array.from(select.options).map((o) => o.value);
+    expect(options).toContain("SRV");
+    expect(options).not.toContain("PTR");
+  });
+
   it("shows the server's reason when resolve is refused", async () => {
     dns.listZones.mockResolvedValue({ data: { zones: [] } });
     dns.resolve.mockResolvedValue({ error: { message: "forbidden", status: 403 } });
