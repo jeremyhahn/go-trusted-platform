@@ -101,7 +101,12 @@ type Config struct {
 	// and before its restart backoff. An error is logged at Error, recorded
 	// in the process's health, and the hook is called again on each
 	// backoff tick until it succeeds or a relaunched child is up. It is
-	// not called on an operator stop.
+	// also called once after an operator stop has reaped the child,
+	// gracefully or by SIGKILL, and a failure is returned by StopService;
+	// a failure stays owed: it is retried in the background on the restart
+	// backoff while the process stays stopped, and a later stop runs it
+	// again and returns its outcome, until it succeeds or a launch takes the
+	// process over.
 	OnChildExit func(ctx context.Context, def Definition) error
 	// Clock is the time source; nil means the system clock.
 	Clock Clock
@@ -163,6 +168,17 @@ type Supervisor struct {
 	// (handOverStateFiles); unix.Fchown, replaced in tests so none changes
 	// a file's owner on the host.
 	fchown func(fd, uid, gid int) error
+
+	// rootCredentials reports the credentials a child that is not
+	// Unprivileged keeps (ensureStateDir); os.Geteuid and os.Getegid,
+	// replaced in tests so none needs root.
+	rootCredentials func() (uid, gid uint32)
+
+	// rootGroups reports the supplementary groups a child that is not
+	// Unprivileged inherits: harden skips dropCredentials for it, so it
+	// keeps the supervisor's (ensureStateDir); os.Getgroups, replaced in
+	// tests.
+	rootGroups func() ([]int, error)
 
 	// desired is the last document Apply was given. A process that
 	// reconciles a section of it and is started after that apply is given
@@ -262,6 +278,10 @@ type supervised struct {
 	// cleanDone is closed when the exit-hook call that set cleaning
 	// returns.
 	cleanDone chan struct{}
+	// stopCleanupCancel cancels the background retry of an exit hook that
+	// failed after an operator stop (retryStoppedExitHook); nil when none
+	// runs. A later stop or a launch claim cancels it.
+	stopCleanupCancel context.CancelFunc
 }
 
 // withdrawal is a given-up follower's in-flight peer withdrawal: ctx is
@@ -288,6 +308,10 @@ func New(cfg Config) *Supervisor {
 		processes: make(map[string]*supervised),
 		applying:  make(chan struct{}, 1),
 		fchown:    unix.Fchown,
+		rootCredentials: func() (uint32, uint32) {
+			return uint32(os.Geteuid()), uint32(os.Getegid())
+		},
+		rootGroups: os.Getgroups,
 	}
 }
 
@@ -363,6 +387,13 @@ func (s *Supervisor) StartService(ctx context.Context, service string) error {
 		// backing off, still has its predecessor's desired document; the
 		// parent's version check will not send it again (#557).
 		proc.restoring = proc.desired != nil
+		// The launch takes the process over: a stopped generation's owed
+		// cleanup retry ends now (the generation fence already keeps it off
+		// the replacement).
+		if proc.stopCleanupCancel != nil {
+			proc.stopCleanupCancel()
+			proc.stopCleanupCancel = nil
+		}
 	}
 	s.mu.Unlock()
 
@@ -572,8 +603,11 @@ const stateDirMode = 0o700
 // ensureStateDir makes the process's state directory under the data directory
 // exist and belong to the credentials the process runs with. The data
 // directory belongs to root, so an unprivileged child could not create it
-// itself. With no data directory the child resolves its own default, and
-// there is nothing to lay out.
+// itself. A privileged child keeps root's uid without the DAC capabilities,
+// so it too is given search on a data directory it does not own (#2150),
+// in the class its uid, gid or the supervisor's supplementary groups it
+// inherits select; its state directory stays root's. With no data directory the child
+// resolves its own default, and there is nothing to lay out.
 func (s *Supervisor) ensureStateDir(def Definition) error {
 	if def.StateDir == "" || s.cfg.Inherited.DataDir == "" {
 		return nil
@@ -592,6 +626,19 @@ func (s *Supervisor) ensureStateDir(def Definition) error {
 		if err := s.handOverStateFiles(def, dir); err != nil {
 			return err
 		}
+	} else {
+		uid, gid := s.rootCredentials()
+		inherited, err := s.rootGroups()
+		if err != nil {
+			return &ErrStateDir{Process: def.Name, Path: s.cfg.Inherited.DataDir, Op: "traverse", Cause: err}
+		}
+		groups := make([]uint32, 0, len(inherited))
+		for _, g := range inherited {
+			groups = append(groups, uint32(g))
+		}
+		if err := grantTraverse(s.cfg.Inherited.DataDir, uid, gid, groups...); err != nil {
+			return &ErrStateDir{Process: def.Name, Path: s.cfg.Inherited.DataDir, Op: "traverse", Cause: err}
+		}
 	}
 	// MkdirAll leaves an existing directory's mode alone.
 	if err := os.Chmod(dir, stateDirMode); err != nil {
@@ -609,33 +656,39 @@ func (s *Supervisor) ensureStateDir(def Definition) error {
 // already traverse is left alone. The data directory may already exist at
 // 0700 — gatewayd's tunnels record and the ESP inventory both create it that
 // way — so the bit is added to whatever mode it has.
-func grantTraverse(path string, uid, gid uint32) error {
+func grantTraverse(path string, uid, gid uint32, groups ...uint32) error {
 	var st syscall.Stat_t
 	if err := syscall.Stat(path, &st); err != nil {
 		return err
 	}
 	mode := st.Mode & 0o7777
-	search := traverseBit(st.Uid, st.Gid, uid, gid)
+	search := traverseBit(st.Uid, st.Gid, uid, gid, groups...)
 	if mode&search != 0 {
 		return nil
 	}
 	return syscall.Chmod(path, mode|search)
 }
 
-// traverseBit is the one execute bit the kernel checks for a process with uid
-// and gid on a directory owned by ownerUID:ownerGID. Exactly one permission
-// class applies: owner if the uid matches, else group if the gid matches, else
-// other; a class that does not apply is never consulted. The child holds no
-// supplementary group but its own (dropCredentials), so gid is its only group.
-func traverseBit(ownerUID, ownerGID, uid, gid uint32) uint32 {
-	switch {
-	case ownerUID == uid:
+// traverseBit is the one execute bit the kernel checks for a process with uid,
+// gid and supplementary groups on a directory owned by ownerUID:ownerGID.
+// Exactly one permission class applies: owner if the uid matches, else group
+// if the gid or any supplementary group matches, else other; a class that does
+// not apply is never consulted. The Unprivileged child holds only its gid
+// (dropCredentials); a privileged child also holds the supervisor's
+// supplementary groups (harden skips dropCredentials), passed as groups.
+func traverseBit(ownerUID, ownerGID, uid, gid uint32, groups ...uint32) uint32 {
+	if ownerUID == uid {
 		return 0o100
-	case ownerGID == gid:
-		return 0o010
-	default:
-		return 0o001
 	}
+	if ownerGID == gid {
+		return 0o010
+	}
+	for _, g := range groups {
+		if g == ownerGID {
+			return 0o010
+		}
+	}
+	return 0o001
 }
 
 // launch starts the child and its watch goroutine.
@@ -1207,6 +1260,54 @@ func (s *Supervisor) retryExitHookPastBudget(ctx context.Context, proc *supervis
 			backoff = min(backoff*2, s.cfg.RestartBackoffMax)
 		}
 	}
+}
+
+// retryStoppedExitHook retries an exit hook that failed after an operator
+// stop, fenced to the stopped generation gen, until it succeeds, ctx is
+// cancelled, the supervisor stops, or a launch takes the process over. It
+// never touches proc.failure, so a later StartService is not a replacing
+// claim.
+func (s *Supervisor) retryStoppedExitHook(ctx context.Context, proc *supervised, gen uint64) {
+	backoff := s.cfg.RestartBackoff
+	for {
+		s.mu.Lock()
+		pending := proc.exitHookErr != nil && !s.stopped && proc.child == nil && !proc.launching && proc.launchGen == gen
+		s.mu.Unlock()
+		if !pending {
+			return
+		}
+		s.cfg.Logger.Warn("gatewayd supervisor: retrying child exit hook after an operator stop",
+			slog.String("process", proc.def.Name), slog.Duration("backoff", backoff))
+		select {
+		case <-ctx.Done():
+			return
+		case <-s.cfg.Clock.After(backoff):
+		}
+		if ctx.Err() != nil {
+			return
+		}
+		s.runExitHook(ctx, proc, gen)
+		if backoff < s.cfg.RestartBackoffMax {
+			backoff = min(backoff*2, s.cfg.RestartBackoffMax)
+		}
+	}
+}
+
+// startStoppedCleanupRetry starts retryStoppedExitHook for gen on a context of
+// its own, cancelled by a later stop or a launch claim.
+func (s *Supervisor) startStoppedCleanupRetry(ctx context.Context, proc *supervised, gen uint64) {
+	s.mu.Lock()
+	if s.stopped || proc.launching {
+		s.mu.Unlock()
+		return
+	}
+	if proc.stopCleanupCancel != nil {
+		proc.stopCleanupCancel()
+	}
+	rctx, rcancel := context.WithCancel(context.WithoutCancel(ctx))
+	proc.stopCleanupCancel = rcancel
+	s.mu.Unlock()
+	go s.retryStoppedExitHook(rctx, proc, gen)
 }
 
 // followerVPNPlanes names the VPN planes a datapath child may host for a
@@ -1872,13 +1973,24 @@ func (s *Supervisor) StopService(ctx context.Context, service string) error {
 }
 
 // stopProcess signals the child, waits for its watch goroutine, and kills it
-// if the graceful stop does not land inside StopTimeout.
+// if the graceful stop does not land inside StopTimeout. A failed exit hook
+// is returned and stays owed: it is retried in the background
+// (retryStoppedExitHook), and a later stop that finds no child runs it
+// again and returns its outcome.
 func (s *Supervisor) stopProcess(ctx context.Context, proc *supervised) error {
 	s.mu.Lock()
 	proc.stopping = true
 	child, cancel, done := proc.child, proc.cancel, proc.done
+	gen := proc.launchGen
 	proc.cancel = nil
+	retryCancel := proc.stopCleanupCancel
+	proc.stopCleanupCancel = nil
 	s.mu.Unlock()
+	// This stop settles any owed cleanup itself; the background retry of
+	// an earlier stop ends here.
+	if retryCancel != nil {
+		retryCancel()
+	}
 
 	// The cancel is deliberately NOT called here. The launch context is the
 	// one exec.CommandContext watches, and cancelling it asks the child to
@@ -1897,8 +2009,12 @@ func (s *Supervisor) stopProcess(ctx context.Context, proc *supervised) error {
 		// and a failure left over from the crash would otherwise be
 		// reported for a process nobody is running any more.
 		s.clearProcessState(proc)
+		hookErr := s.settleOwedExitHook(ctx, proc, gen)
 		s.removeCgroup(ctx, proc)
-		return nil
+		if hookErr != nil {
+			s.startStoppedCleanupRetry(ctx, proc, gen)
+		}
+		return hookErr
 	}
 	if err := s.terminate(ctx, proc.def.Name, child, done); err != nil {
 		return err
@@ -1908,8 +2024,47 @@ func (s *Supervisor) stopProcess(ctx context.Context, proc *supervised) error {
 	}
 
 	s.clearProcessState(proc)
+	// The child is reaped, gracefully or by SIGKILL: run the exit hook once,
+	// fenced to the stopped generation, so a hub the child left behind (a
+	// kill, a failed plane stop) never outlives it (Codex #2336 round 17).
+	s.runExitHook(context.WithoutCancel(ctx), proc, gen)
+	var hookErr error
+	s.mu.Lock()
+	if proc.launchGen == gen {
+		hookErr = proc.exitHookErr
+	}
+	s.mu.Unlock()
 	s.removeCgroup(ctx, proc)
 	s.cfg.Logger.Info("gatewayd supervisor: process stopped", slog.String("process", proc.def.Name))
+	if hookErr != nil {
+		s.startStoppedCleanupRetry(ctx, proc, gen)
+	}
+	return hookErr
+}
+
+// settleOwedExitHook is a stop that finds no child: it still owes a failed
+// cleanup of the stopped generation gen, so it runs the fenced hook again and
+// returns its outcome, and a stop never reports success over an owed hub
+// cleanup (Codex #2336 round 18).
+func (s *Supervisor) settleOwedExitHook(ctx context.Context, proc *supervised, gen uint64) error {
+	s.mu.Lock()
+	if err := s.awaitCleaningLocked(ctx, proc); err != nil {
+		s.mu.Unlock()
+		return err
+	}
+	owed := proc.exitHookErr != nil && !proc.launching && proc.launchGen == gen
+	s.mu.Unlock()
+	if owed {
+		s.runExitHook(context.WithoutCancel(ctx), proc, gen)
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if err := s.awaitCleaningLocked(ctx, proc); err != nil {
+		return err
+	}
+	if proc.launchGen == gen {
+		return proc.exitHookErr
+	}
 	return nil
 }
 

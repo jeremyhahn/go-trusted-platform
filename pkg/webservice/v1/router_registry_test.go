@@ -35,6 +35,7 @@ import (
 	"github.com/jeremyhahn/go-trusted-platform/pkg/provisioning/configdelivery"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/vtpm"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/webservice/v1/adminclaim"
+	bmcwebsvc "github.com/jeremyhahn/go-trusted-platform/pkg/webservice/v1/bmc"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/webservice/v1/device"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/webservice/v1/jwt"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/webservice/v1/middleware"
@@ -102,13 +103,18 @@ type testHandlerRegistry struct {
 	// Services the route-authorization audit wires so their routers
 	// actually register. Left nil by the older tests, which only assert
 	// that a nil service is skipped.
-	platformRouter        *platform.PlatformRouter
-	computeService        platformv1.ComputeServiceServer
-	dnsService            dns.DNSService
-	dnsServer             platformv1.DNSServiceServer
-	eabService            platformv1.EABServiceServer
-	ntpService            platformv1.NTPServiceServer
-	vpnService            platformv1.VPNServiceServer
+	platformRouter *platform.PlatformRouter
+	computeService platformv1.ComputeServiceServer
+	dnsService     dns.DNSService
+	dnsServer      platformv1.DNSServiceServer
+	eabService     platformv1.EABServiceServer
+	ntpService     platformv1.NTPServiceServer
+	vpnService     platformv1.VPNServiceServer
+	bmcHandler     bmcwebsvc.RestHandler
+	// withoutBMC keeps bmcHandler nil in newGatedTestRouter, which
+	// otherwise stubs it so the route audits cover the BMC routes.
+	withoutBMC            bool
+	proxyService          platformv1.ProxyServiceServer
 	appServices           restapi.AppServiceServers
 	overlayService        platformv1.OverlayServiceServer
 	switchService         device.SwitchServiceProvider
@@ -143,11 +149,22 @@ type testHandlerRegistry struct {
 	// assert the skip.
 	iamClient restiam.IAMClient
 	pepClient restiam.PEPClient
+	// The daemon's token verifier the console's IAM router answers
+	// POST /iam/tokens/verify through. Nil keeps the route at 503.
+	tokenVerifier restiam.TokenVerifier
 	// The admin-claim ceremony handler. Nil in the older tests, which assert
 	// the skip; the route-table fixture builds one so the five claim routes
 	// are walked (#420).
 	adminClaim *adminclaim.RestHandler
 }
+
+// stubBMCHandler satisfies bmcwebsvc.RestHandler for the route-table walk. Its
+// methods are never reached: the admin gate refuses every probe first.
+type stubBMCHandler struct{ bmcwebsvc.RestHandler }
+
+// ProvisioningConfigured reports the provisioning store wired, so the
+// router mounts the BMC routes on a fixture built on this stub.
+func (stubBMCHandler) ProvisioningConfigured() bool { return true }
 
 func (r *testHandlerRegistry) ACMERestService() trustedca.ACMERestServicer {
 	return r.acmeService
@@ -163,6 +180,9 @@ func (r *testHandlerRegistry) DeviceBootHandler() device.BootHandler {
 
 func (r *testHandlerRegistry) IAMClients() (restiam.IAMClient, restiam.PEPClient) {
 	return r.iamClient, r.pepClient
+}
+func (r *testHandlerRegistry) IAMTokenVerifier() restiam.TokenVerifier {
+	return r.tokenVerifier
 }
 
 func (r *testHandlerRegistry) JSONWebTokenHandler() jwt.TokenHandler {
@@ -295,6 +315,14 @@ func (r *testHandlerRegistry) NTPServiceServer() platformv1.NTPServiceServer {
 
 func (r *testHandlerRegistry) VPNServiceServer() platformv1.VPNServiceServer {
 	return r.vpnService
+}
+
+func (r *testHandlerRegistry) BMCRestHandler() bmcwebsvc.RestHandler {
+	return r.bmcHandler
+}
+
+func (r *testHandlerRegistry) ProxyServiceServer() platformv1.ProxyServiceServer {
+	return r.proxyService
 }
 
 func (r *testHandlerRegistry) AppServiceServers() restapi.AppServiceServers {
