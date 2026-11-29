@@ -978,10 +978,10 @@ func TestDriverNeverResumesOnABackboneRefusal(t *testing.T) {
 	}
 }
 
-// credentialCheckingClient models the pinned WebAuthn factor verifier: it
-// compares the factor's credential with the asserted one only when the
-// request carries MethodMetadata["credential_id"], and otherwise answers
-// success for whatever credential it verified.
+// credentialCheckingClient answers success only when the request's
+// MethodMetadata["credential_id"] is the credential it verified; the
+// id/rawId agreement that binds that id to the signed credential is checked
+// by credentialIDFromAssertion before the backbone is called.
 type credentialCheckingClient struct {
 	*fakeClient
 	verified string
