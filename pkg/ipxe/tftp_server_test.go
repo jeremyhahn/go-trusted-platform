@@ -680,3 +680,37 @@ func TestTFTPServer_FirmwareURL(t *testing.T) {
 	cfg.FirmwareUpstream = "https://mirror.example.internal/ipxe/"
 	assert.Equal(t, "https://mirror.example.internal/ipxe/undionly.kpxe", server.firmwareURL(ipxeBIOSPath))
 }
+
+func TestTFTPServer_StartReturnsWhenContextIsDone(t *testing.T) {
+	release := make(chan struct{})
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		// A firmware mirror that never answers until the test ends.
+		select {
+		case <-release:
+		case <-r.Context().Done():
+		}
+	}))
+	defer upstream.Close()
+	defer close(release)
+
+	cfg := DefaultServerConfig()
+	cfg.FirmwareDir = t.TempDir()
+	cfg.FirmwareUpstream = upstream.URL + "/"
+	cfg.TFTPPort = 0
+	server := NewTFTPServer(cfg, net.ParseIP("127.0.0.1"), logging.DefaultLogger())
+	server.downloadTimeout = 30 * time.Second
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	time.AfterFunc(100*time.Millisecond, cancel)
+
+	errCh := make(chan error, 1)
+	go func() { errCh <- server.Start(ctx, nil) }()
+	select {
+	case err := <-errCh:
+		require.Error(t, err)
+		assert.True(t, errors.Is(err, context.Canceled), "Start must return the start context's error, got %v", err)
+	case <-time.After(2 * time.Second):
+		t.Fatal("Start must not wait out a firmware download once its context is done")
+	}
+}

@@ -2459,3 +2459,33 @@ func TestPXEGRPCService_RefusesNonSystemTenant(t *testing.T) {
 		})
 	}
 }
+
+// closeBlockingPXEService is a PXE backend whose Close hangs until the test
+// releases it, the way a backend stuck on a firmware download would.
+type closeBlockingPXEService struct {
+	pxe.Service
+	release chan struct{}
+}
+
+func (s *closeBlockingPXEService) Close() error {
+	<-s.release
+	return nil
+}
+
+func TestDaemon_ForceStopPXECloseHasADeadline(t *testing.T) {
+	logger := logging.DefaultLogger()
+	backend := &closeBlockingPXEService{release: make(chan struct{})}
+	defer close(backend.release)
+	d := &Daemon{logger: logger, pxeGRPCService: NewPXEGRPCService(logger, backend)}
+
+	done := make(chan struct{})
+	go func() {
+		d.closePXEBackend("force stop", 200*time.Millisecond)
+		close(done)
+	}()
+	select {
+	case <-done:
+	case <-time.After(2 * time.Second):
+		t.Fatal("a forced stop must not wait out a PXE backend Close that never returns")
+	}
+}
