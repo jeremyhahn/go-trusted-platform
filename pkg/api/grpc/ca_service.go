@@ -675,6 +675,8 @@ func (s *CAGRPCService) VerifyCertificate(
 		Roots:         roots,
 		Intermediates: intermediates,
 		CurrentTime:   time.Now(),
+		// The generic verify control checks chain trust for any certificate purpose, not only TLS server auth.
+		KeyUsages: []x509.ExtKeyUsage{x509.ExtKeyUsageAny},
 	}
 
 	chains, verifyErr := cert.Verify(opts)
