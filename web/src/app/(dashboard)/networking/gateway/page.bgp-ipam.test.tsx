@@ -163,22 +163,80 @@ describe('APIGatewayPage BGP peers and IP allocations', () => {
     await waitFor(() => expect(urls()).toContain('GET /api/v1/gateway/ipam/allocations?poolId=pool-b'));
   });
 
-  it('allocates an IP through POST /gateway/ipam/allocations', async () => {
+  it('allocates an IP with the device ID the operator enters', async () => {
     const sent = stubControlPlane(routes());
     renderPage();
 
     await screen.findByTestId('ip-allocations-table');
-    fireEvent.change(screen.getByLabelText('Hostname (optional)'), { target: { value: 'db-1' } });
     await waitEnabled('Allocate IP');
+    expect((screen.getByRole('button', { name: 'Allocate IP' }) as HTMLButtonElement).disabled).toBe(true);
+    fireEvent.change(screen.getByLabelText('Device ID'), { target: { value: 'dev-7' } });
+    fireEvent.change(screen.getByLabelText('Hostname (optional)'), { target: { value: 'db-1' } });
+    await waitFor(() =>
+      expect((screen.getByRole('button', { name: 'Allocate IP' }) as HTMLButtonElement).disabled).toBe(false),
+    );
     await click('Allocate IP');
 
     await waitFor(() =>
       expect(sent).toContainEqual({
         method: 'POST',
         path: '/api/v1/gateway/ipam/allocations',
-        body: { poolId: 'pool-a', hostname: 'db-1' },
+        body: { poolId: 'pool-a', deviceId: 'dev-7', hostname: 'db-1' },
       }),
     );
+  });
+
+  it("shows a pool's allocations only after that pool answers and drops a late answer from the old pool", async () => {
+    stubControlPlane(routes());
+    const stubbed = fetch as unknown as (input: RequestInfo | URL, init?: RequestInit) => Promise<Response>;
+    let releasePoolA: () => void = () => {};
+    const poolAHeld = new Promise<void>((resolve) => {
+      releasePoolA = resolve;
+    });
+    const respond = (answer: Answer) =>
+      new Response(JSON.stringify(answer.body), {
+        status: answer.status,
+        headers: { 'Content-Type': 'application/json' },
+      });
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = input instanceof Request ? input.url : String(input);
+        if (url.includes('/gateway/ipam/allocations') && url.includes('poolId=pool-a') && (init?.method ?? 'GET') === 'GET') {
+          await poolAHeld;
+          return respond(routes()[ALLOCATIONS]);
+        }
+        if (url.includes('/gateway/ipam/allocations') && url.includes('poolId=pool-b') && (init?.method ?? 'GET') === 'GET') {
+          return respond(ok({ allocations: [{ ip: '10.1.0.9', poolId: 'pool-b' }] }));
+        }
+        return stubbed(input, init);
+      }),
+    );
+    renderPage();
+
+    await waitFor(() => expect(urls()).toContain('GET /api/v1/gateway/ipam/allocations?poolId=pool-a'));
+    fireEvent.change(screen.getByLabelText('Pool'), { target: { value: 'pool-b' } });
+    const table = await screen.findByTestId('ip-allocations-table');
+    await waitFor(() => expect(table.textContent).toContain('10.1.0.9'));
+
+    await act(async () => {
+      releasePoolA();
+      await poolAHeld;
+    });
+    await waitFor(() => expect(screen.getByTestId('ip-allocations-table').textContent).toContain('10.1.0.9'));
+    expect(screen.queryByRole('button', { name: 'Release 10.0.0.5' })).toBeNull();
+  });
+
+  it('lists every announced prefix with a Withdraw button', async () => {
+    const all = routes();
+    all['GET /api/v1/gateway/bgp/prefixes'] = ok({
+      prefixes: [0, 1, 2, 3, 4, 5, 6].map((n) => ({ prefix: `198.51.${100 + n}.0/24`, nextHop: '192.0.2.1' })),
+    });
+    stubControlPlane(all);
+    renderPage();
+
+    await screen.findByRole('button', { name: 'Withdraw 198.51.106.0/24' });
+    expect(screen.getAllByRole('button', { name: /^Withdraw / })).toHaveLength(7);
   });
 
   it('releases an IP only after confirm', async () => {
