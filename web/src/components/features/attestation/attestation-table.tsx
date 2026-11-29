@@ -14,6 +14,8 @@ interface AttestationTableProps {
   attestations: Attestation[];
   onView?: (attestation: Attestation) => void;
   onRequestAttestation?: (attestation: Attestation) => void;
+  /** When set the Request New Attestation action is disabled with this reason */
+  requestAttestationDisabledReason?: string;
   loading?: boolean;
 }
 
@@ -32,6 +34,7 @@ export function AttestationTable({
   attestations,
   onView,
   onRequestAttestation,
+  requestAttestationDisabledReason,
   loading = false,
 }: AttestationTableProps) {
   const columns: ColumnDef<Attestation>[] = React.useMemo(
@@ -109,7 +112,12 @@ export function AttestationTable({
           if (onRequestAttestation) {
             actions.push({
               label: "Request New Attestation",
-              onClick: onRequestAttestation,
+              onClick: (row) => {
+                if (requestAttestationDisabledReason) return;
+                onRequestAttestation(row);
+              },
+              disabled: !!requestAttestationDisabledReason,
+              title: requestAttestationDisabledReason,
               icon: RefreshCw,
               separator: actions.length > 0,
             });
@@ -119,7 +127,7 @@ export function AttestationTable({
         },
       },
     ],
-    [onView, onRequestAttestation]
+    [onView, onRequestAttestation, requestAttestationDisabledReason]
   );
 
   const filterableColumns: TypedFilterColumn<Attestation>[] = [

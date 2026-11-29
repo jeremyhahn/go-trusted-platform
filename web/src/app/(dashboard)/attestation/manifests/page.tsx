@@ -23,7 +23,7 @@ import {
   XCircle,
   Loader2,
 } from "lucide-react";
-import { useApi, useAttestation, useToast } from "@/hooks";
+import { useApi, useAttestation, useCapabilities, useToast } from "@/hooks";
 import { ManifestDeleteButton } from "@/components/features/attestation/manifest-delete-button";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 
@@ -162,6 +162,10 @@ export default function ManifestsPage() {
   const attestation = useAttestation();
 
   // Fetch manifests using SDK
+  // The list is read only when the server offers ListManifests
+  const { loading: capsLoading, capability } = useCapabilities();
+  const listCap = capability("GET /api/v1/attestation/manifests");
+
   const {
     data: manifestsData,
     isLoading,
@@ -171,6 +175,7 @@ export default function ManifestsPage() {
     () => attestation.listManifests({}),
     [],
     {
+      enabled: !capsLoading && listCap.enabled,
       onError: (err) => {
         toast({
           title: 'Error loading manifests',
@@ -232,6 +237,21 @@ export default function ManifestsPage() {
     };
   }, [manifests]);
 
+  if (!capsLoading && !listCap.enabled) {
+    return (
+      <div className="container mx-auto py-6">
+        <Card data-testid="attestation-manifests-not-enabled">
+          <CardHeader>
+            <CardTitle>Manifests are not enabled on this server</CardTitle>
+          </CardHeader>
+          <CardContent>
+            <p className="text-sm text-muted-foreground">{listCap.reason}</p>
+          </CardContent>
+        </Card>
+      </div>
+    );
+  }
+
   if (error) {
     return (
       <div className="container mx-auto py-6">
@@ -254,7 +274,7 @@ export default function ManifestsPage() {
     );
   }
 
-  if (isLoading) {
+  if (isLoading || capsLoading) {
     return (
       <div className="container mx-auto py-6">
         <Card>

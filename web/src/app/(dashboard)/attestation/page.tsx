@@ -24,7 +24,7 @@ import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { AttestationTable } from "@/components/features/attestation/attestation-table";
-import { useAttestation, useApi, useMutation, useToast } from "@/hooks";
+import { useAttestation, useApi, useCapabilities, useMutation, useToast } from "@/hooks";
 import {
   fleetAttestationProblems,
   fleetReportsState,
@@ -65,6 +65,11 @@ export default function AttestationPage() {
   );
   const problems = fleetAttestationProblems(summary, reportsState);
 
+  // The manifest list and the build action run only when the server offers them
+  const { loading: capsLoading, capability } = useCapabilities();
+  const listCap = capability("GET /api/v1/attestation/manifests");
+  const buildCap = capability("POST /api/v1/attestation/manifests/build");
+
   // Host manifests: signed evidence documents, listed below the verdicts
   const {
     data: manifestsData,
@@ -75,6 +80,7 @@ export default function AttestationPage() {
     () => attestation.listManifests(),
     [],
     {
+      enabled: !capsLoading && listCap.enabled,
       onError: (err) => {
         toast({
           title: "Error loading attestations",
@@ -296,12 +302,23 @@ export default function AttestationPage() {
           Signed evidence documents. A manifest is not a verdict: each device&apos;s
           verdict is counted above and shown on the Devices page.
         </p>
-        <AttestationTable
-          attestations={attestations}
-          onView={handleView}
-          onRequestAttestation={handleRequestAttestation}
-          loading={loading}
-        />
+        {!capsLoading && !listCap.enabled ? (
+          <Card data-testid="attestation-manifests-not-enabled">
+            <CardContent className="py-6">
+              <p className="text-sm text-muted-foreground">{listCap.reason}</p>
+            </CardContent>
+          </Card>
+        ) : (
+          <AttestationTable
+            attestations={attestations}
+            onView={handleView}
+            onRequestAttestation={handleRequestAttestation}
+            requestAttestationDisabledReason={
+              !capsLoading && !buildCap.enabled ? buildCap.reason : undefined
+            }
+            loading={loading || capsLoading}
+          />
+        )}
       </div>
     </div>
   );
