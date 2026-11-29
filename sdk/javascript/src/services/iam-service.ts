@@ -306,9 +306,9 @@ export class IAMService extends BaseService {
    * Add member to group
    */
   async addGroupMember(request: AddGroupMemberRequest): Promise<ApiResponse<AddGroupMemberResponse>> {
+    // Server route: POST /api/v1/iam/tenants/{tenant}/groups/{id}/members/{user}, no body.
     return this.client.post<AddGroupMemberResponse>(
-      this.buildUrl(`/tenants/${this.encodePathSegment(request.tenantId)}/groups/${this.encodePathSegment(request.groupId)}/members`),
-      { userId: request.userId }
+      this.buildUrl(`/tenants/${this.encodePathSegment(request.tenantId)}/groups/${this.encodePathSegment(request.groupId)}/members/${this.encodePathSegment(request.userId)}`)
     );
   }
 
@@ -336,7 +336,36 @@ export class IAMService extends BaseService {
    * Check permission
    */
   async checkPermission(request: CheckIAMPermissionRequest): Promise<ApiResponse<CheckIAMPermissionResponse>> {
-    return this.client.post<CheckIAMPermissionResponse>(this.buildUrl('/auth/check'), request);
+    // Server route: POST /api/v1/iam/tenants/{tenant}/permissions/check with
+    // CheckPermissionRequest's snake_case body (rest/iam/types.go).
+    const body: Record<string, unknown> = {
+      subject_id: request.subjectId,
+      action: request.action,
+      resource: request.resource,
+    };
+    if (request.roles?.length) body.roles = request.roles;
+    if (request.groups?.length) body.groups = request.groups;
+    if (request.context) body.context = request.context;
+    if (request.attributes) body.attributes = request.attributes;
+    const res = await this.client.post<CheckPermissionWire>(
+      this.buildUrl(`/tenants/${this.encodePathSegment(request.tenantId)}/permissions/check`),
+      body
+    );
+    if (!res.data) {
+      return res as unknown as ApiResponse<CheckIAMPermissionResponse>;
+    }
+    const w = res.data;
+    return {
+      ...res,
+      data: {
+        allowed: w.allowed === true,
+        matchedPolicy: w.matched_policy ?? w.matchedPolicy,
+        matchedRule: w.matched_rule ?? w.matchedRule,
+        reason: w.reason,
+        evaluationTimeNs: w.evaluation_time_ns ?? w.evaluationTimeNs,
+        timestamp: w.timestamp ?? '',
+      },
+    };
   }
 
   /**
@@ -546,4 +575,17 @@ export class IAMService extends BaseService {
       {}
     );
   }
+}
+
+/** Wire shape of the server's CheckPermissionResponse (rest/iam/types.go). */
+interface CheckPermissionWire {
+  allowed?: boolean;
+  matched_policy?: string;
+  matched_rule?: string;
+  evaluation_time_ns?: number;
+  matchedPolicy?: string;
+  matchedRule?: string;
+  evaluationTimeNs?: number;
+  reason?: string;
+  timestamp?: string;
 }

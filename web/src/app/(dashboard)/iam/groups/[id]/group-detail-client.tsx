@@ -1,5 +1,6 @@
 'use client';
 
+import { useState } from 'react';
 import { useParams, usePathname, useRouter } from 'next/navigation';
 import { ArrowLeft, Loader2, Trash2 } from 'lucide-react';
 import { resolveDynamicId } from '@/utils/dynamic-route';
@@ -16,6 +17,7 @@ import {
   CardTitle,
 } from '@/components/ui/card';
 import { Badge } from '@/components/ui/badge';
+import { Input } from '@/components/ui/input';
 
 // Group record as the REST API sends it: camelCase or snake_case keys (#445).
 interface GroupWire {
@@ -42,7 +44,7 @@ export default function GroupDetailClient() {
   const getCap = capability('GET /api/v1/iam/tenants/{tenant}/groups/{id}');
 
   // Read the group once the server says it offers the read
-  const { data: group, isLoading, error } = useApi(
+  const { data: group, isLoading, error, refetch } = useApi(
     () => {
       if (!tenantId) return Promise.reject(new Error('No tenant ID'));
       return iam.getGroup(tenantId, groupId);
@@ -68,6 +70,44 @@ export default function GroupDetailClient() {
           variant: 'destructive',
         });
       },
+    },
+  );
+
+  const [newMember, setNewMember] = useState('');
+  const memberError = (title: string) => (err: unknown) => {
+    toast({
+      title,
+      description: err instanceof Error ? err.message : 'Unknown error',
+      variant: 'destructive',
+    });
+  };
+
+  const addMemberMutation = useMutation(
+    async (userId: string) => {
+      if (!tenantId) throw new Error('No tenant ID');
+      return iam.addGroupMember({ tenantId, groupId, userId });
+    },
+    {
+      onSuccess: () => {
+        toast({ title: 'Member added', variant: 'success' });
+        setNewMember('');
+        void refetch();
+      },
+      onError: memberError('Failed to add member'),
+    },
+  );
+
+  const removeMemberMutation = useMutation(
+    async (userId: string) => {
+      if (!tenantId) throw new Error('No tenant ID');
+      return iam.removeGroupMember({ tenantId, groupId, userId });
+    },
+    {
+      onSuccess: () => {
+        toast({ title: 'Member removed', variant: 'success' });
+        void refetch();
+      },
+      onError: memberError('Failed to remove member'),
     },
   );
 
@@ -152,18 +192,55 @@ export default function GroupDetailClient() {
             <Badge variant="outline">{members.length} members</Badge>
             <Badge variant="outline">{roles.length} roles</Badge>
           </div>
-          {members.length > 0 && (
-            <div>
-              <h3 className="text-sm font-medium mb-2">Members</h3>
+          <div>
+            <h3 className="text-sm font-medium mb-2">Members</h3>
+            {members.length > 0 ? (
               <ul className="text-sm space-y-1">
                 {members.map((m) => (
-                  <li key={m} className="font-mono text-xs">
-                    {m}
+                  <li key={m} className="flex items-center gap-2">
+                    <span className="font-mono text-xs">{m}</span>
+                    <Gated op="DELETE /api/v1/iam/tenants/{tenant}/groups/{id}/members/{user}">
+                      <Button
+                        variant="ghost"
+                        size="sm"
+                        disabled={removeMemberMutation.isLoading}
+                        onClick={() => removeMemberMutation.mutate(m)}
+                      >
+                        Remove
+                      </Button>
+                    </Gated>
                   </li>
                 ))}
               </ul>
-            </div>
-          )}
+            ) : (
+              <p className="text-sm text-muted-foreground">No members</p>
+            )}
+            <form
+              className="flex items-center gap-2 mt-2"
+              onSubmit={(e) => {
+                e.preventDefault();
+                const userId = newMember.trim();
+                if (userId) addMemberMutation.mutate(userId);
+              }}
+            >
+              <Input
+                aria-label="User ID"
+                placeholder="User ID"
+                value={newMember}
+                onChange={(e) => setNewMember(e.target.value)}
+                className="max-w-xs"
+              />
+              <Gated op="POST /api/v1/iam/tenants/{tenant}/groups/{id}/members/{user}">
+                <Button
+                  type="submit"
+                  size="sm"
+                  disabled={addMemberMutation.isLoading}
+                >
+                  Add member
+                </Button>
+              </Gated>
+            </form>
+          </div>
           {roles.length > 0 && (
             <div>
               <h3 className="text-sm font-medium mb-2">Roles</h3>
