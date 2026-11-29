@@ -36,6 +36,33 @@ for (const call of calls) {
   assert.match(call[1], /\bbaseURL\b/, `newContext call names baseURL: ${call[0]}`);
 }
 
+// The tenant routes are system-only (#2053): the tenants test runs as the
+// system admin, creates a disposable tenant, cancels then confirms its delete,
+// and never passes on the tenant admin's refusal.
+const groups = fs.readFileSync(path.join(import.meta.dirname, 'iam-groups-members.spec.ts'), 'utf8');
+assert.ok(groups.includes('systemPage'), 'iam-groups-members.spec.ts uses the systemPage fixture');
+assert.ok(groups.includes('systemRequest'), 'iam-groups-members.spec.ts uses the systemRequest fixture');
+assert.match(
+  groups,
+  /#tenant-new-id|getByLabel\('Tenant ID'/,
+  'iam-groups-members.spec.ts fills the Tenant ID field',
+);
+assert.match(
+  groups,
+  /getByRole\('button', \{ name: 'Cancel'/,
+  'iam-groups-members.spec.ts clicks Cancel in the delete dialog',
+);
+assert.match(
+  groups,
+  /getByRole\('button', \{ name: 'Delete', exact: true \}\)/,
+  'iam-groups-members.spec.ts clicks Delete in the delete dialog',
+);
+assert.doesNotMatch(
+  groups,
+  /if \(!res\.success\) \{\s*await expect\([^;]*'Error Loading Tenants'/,
+  'iam-groups-members.spec.ts does not pass the tenants test on a list refusal',
+);
+
 // The seeded registry spec (#2063) runs against the real platformd: it seeds
 // its images with the /v2 push fixture and the real-server fixtures, never a
 // page.route mock or api-mock, and every context it opens names baseURL.
