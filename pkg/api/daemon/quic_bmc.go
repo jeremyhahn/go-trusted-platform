@@ -53,6 +53,8 @@ var bmcQUICHandlers = map[byte]appQUICHandler{
 	quicwire.BMCSubCreateUser:            appQUICCall("BMCCreateUser", quicBMCServer, platformv1.BMCServiceServer.CreateUser),
 	quicwire.BMCSubDeleteUser:            appQUICCall("BMCDeleteUser", quicBMCServer, platformv1.BMCServiceServer.DeleteUser),
 	quicwire.BMCSubSetUserPassword:       appQUICCall("BMCSetUserPassword", quicBMCServer, platformv1.BMCServiceServer.SetUserPassword),
+	quicwire.BMCSubEnableUser:            appQUICCall("BMCEnableUser", quicBMCServer, platformv1.BMCServiceServer.EnableUser),
+	quicwire.BMCSubDisableUser:           appQUICCall("BMCDisableUser", quicBMCServer, platformv1.BMCServiceServer.DisableUser),
 	quicwire.BMCSubSetUserPrivilege:      appQUICCall("BMCSetUserPrivilege", quicBMCServer, platformv1.BMCServiceServer.SetUserPrivilege),
 }
 

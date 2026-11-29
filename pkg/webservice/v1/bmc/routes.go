@@ -48,7 +48,7 @@ func (PassThroughGuard) Require(_ string, next http.HandlerFunc) http.HandlerFun
 	return next
 }
 
-// RegisterRoutes mounts the twenty BMC routes on api (a router whose paths
+// RegisterRoutes mounts the twenty-two BMC routes on api (a router whose paths
 // are relative to /api/v1), each behind guard with its scope: reads under
 // bmc:read, power on under bmc:write and the other power actions under
 // bmc:power, the boot device under bmc:write,
@@ -83,6 +83,8 @@ func RegisterRoutes(api *mux.Router, h RestHandler, guard RouteGuard) (provision
 	route(profile+"/users", http.MethodPost, ScopeAdmin, h.CreateUser)
 	route(profile+"/users/{slot:[0-9]+}", http.MethodDelete, ScopeAdmin, h.DeleteUser)
 	route(profile+"/users/{slot:[0-9]+}/password", http.MethodPut, ScopeAdmin, h.SetUserPassword)
+	route(profile+"/users/{slot:[0-9]+}/enable", http.MethodPost, ScopeAdmin, h.EnableUser)
+	route(profile+"/users/{slot:[0-9]+}/disable", http.MethodPost, ScopeAdmin, h.DisableUser)
 	route(profile+"/users/{slot:[0-9]+}/privilege", http.MethodPut, ScopeAdmin, h.SetUserPrivilege)
 	return provisionRoutes
 }

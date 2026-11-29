@@ -158,6 +158,7 @@ type BMCServicer interface {
 	CreateUser(ctx context.Context, profileID uint64, user bmc.User, password string) error
 	DeleteUser(ctx context.Context, profileID uint64, slot uint8) error
 	SetUserPassword(ctx context.Context, profileID uint64, slot uint8, password string) error
+	SetUserEnabled(ctx context.Context, profileID uint64, slot uint8, enabled bool) error
 	SetUserPrivilege(ctx context.Context, profileID uint64, slot, channel uint8, privilege bmc.Privilege) error
 }
 
@@ -703,6 +704,41 @@ func (s *BMCGRPCService) SetUserPassword(ctx context.Context, req *platformv1.BM
 		return nil, s.toGRPCError("set_user_password", err)
 	}
 	return &platformv1.BMCSetUserPasswordResponse{}, nil
+}
+
+// setUserEnabled validates a slot request and turns the BMC user in it on or off.
+func (s *BMCGRPCService) setUserEnabled(ctx context.Context, op string, profileID uint64, rawSlot uint32, enabled bool) error {
+	if s.service == nil {
+		return bmcNotConfigured(ErrBMCServiceNotConfigured{})
+	}
+	if profileID == 0 {
+		return status.Error(codes.InvalidArgument, ErrInvalidProfileID{}.Error())
+	}
+	slot, err := slotFromProto(rawSlot)
+	if err != nil {
+		return status.Error(codes.InvalidArgument, err.Error())
+	}
+	if err := s.service.SetUserEnabled(ctx, profileID, slot, enabled); err != nil {
+		return s.toGRPCError(op, err)
+	}
+	return nil
+}
+
+// EnableUser turns on the BMC user in the given slot.
+func (s *BMCGRPCService) EnableUser(ctx context.Context, req *platformv1.BMCEnableUserRequest) (*platformv1.BMCEnableUserResponse, error) {
+	if err := s.setUserEnabled(ctx, "enable_user", req.GetProfileId(), req.GetSlot(), true); err != nil {
+		return nil, err
+	}
+	return &platformv1.BMCEnableUserResponse{}, nil
+}
+
+// DisableUser turns off the BMC user in the given slot. The profile's own
+// connection account cannot be disabled.
+func (s *BMCGRPCService) DisableUser(ctx context.Context, req *platformv1.BMCDisableUserRequest) (*platformv1.BMCDisableUserResponse, error) {
+	if err := s.setUserEnabled(ctx, "disable_user", req.GetProfileId(), req.GetSlot(), false); err != nil {
+		return nil, err
+	}
+	return &platformv1.BMCDisableUserResponse{}, nil
 }
 
 // SetUserPrivilege updates the channel privilege for the BMC user.

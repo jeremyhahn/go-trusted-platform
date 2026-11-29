@@ -148,6 +148,8 @@ func bmcSDKRequests() map[string]proto.Message {
 		platformv1.BMCService_SetUserPassword_FullMethodName: &platformv1.BMCSetUserPasswordRequest{
 			ProfileId: bmcSDKProfile, Slot: 3, Password: "rotated-secret",
 		},
+		platformv1.BMCService_EnableUser_FullMethodName:  &platformv1.BMCEnableUserRequest{ProfileId: bmcSDKProfile, Slot: 3},
+		platformv1.BMCService_DisableUser_FullMethodName: &platformv1.BMCDisableUserRequest{ProfileId: bmcSDKProfile, Slot: 3},
 		platformv1.BMCService_SetUserPrivilege_FullMethodName: &platformv1.BMCSetUserPrivilegeRequest{
 			ProfileId: bmcSDKProfile, Slot: 3, Channel: 1, Privilege: platformv1.BMCUserPrivilege_BMC_USER_PRIVILEGE_ADMINISTRATOR,
 		},

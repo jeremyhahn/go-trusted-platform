@@ -926,6 +926,8 @@ var templatedRouteTable = map[string]templatedRoute{
 	"/platform.v1.BMCService/GetWebCertificate":  bmcRoute("/api/v1/bmc/{profileID}/cert", http.MethodGet),
 	"/platform.v1.BMCService/DeleteUser":         bmcSlotRoute("/api/v1/bmc/{profileID}/users/{slot}", http.MethodDelete),
 	"/platform.v1.BMCService/SetUserPassword":    bmcSlotRoute("/api/v1/bmc/{profileID}/users/{slot}/password", http.MethodPut),
+	"/platform.v1.BMCService/EnableUser":         bmcSlotRoute("/api/v1/bmc/{profileID}/users/{slot}/enable", http.MethodPost),
+	"/platform.v1.BMCService/DisableUser":        bmcSlotRoute("/api/v1/bmc/{profileID}/users/{slot}/disable", http.MethodPost),
 
 	// Per-tenant barrier RPCs on PlatformTenantService — proto:
 	// pkg/api/grpc/proto/tenant.proto. Server registrations live in
