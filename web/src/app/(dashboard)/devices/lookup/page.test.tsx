@@ -19,7 +19,24 @@ const PROFILE_MAC = 'GET /api/v1/device/profiles/mac/{mac}';
 const PROFILE_MATCH = 'POST /api/v1/device/profiles/match';
 const CAPS_PATH = 'GET /api/v1/capabilities';
 
-const OPS = [COUNT_DEVICES, COUNT_PROFILES, DEVICE_SERIAL, PROFILE_SERIAL, PROFILE_MAC, PROFILE_MATCH];
+const FIND_CONFIG = 'GET /api/v1/device/profiles/find-config';
+const ASSIGN = 'POST /api/v1/device/profiles/{id:[0-9]+}/assign';
+const UNASSIGN = 'POST /api/v1/device/profiles/{id:[0-9]+}/unassign';
+
+const OPS = [
+  COUNT_DEVICES,
+  COUNT_PROFILES,
+  DEVICE_SERIAL,
+  PROFILE_SERIAL,
+  PROFILE_MAC,
+  PROFILE_MATCH,
+  FIND_CONFIG,
+  ASSIGN,
+  UNASSIGN,
+];
+
+const { toast } = vi.hoisted(() => ({ toast: vi.fn() }));
+vi.mock('@/hooks/use-toast', () => ({ useToast: () => ({ toast }) }));
 
 function caps(off: string[] = []): Answer {
   const capabilities = OPS.map((op) =>
@@ -175,5 +192,92 @@ describe('DeviceLookupPage', () => {
     await waitFor(() => expect(screen.getByTestId('device-count').getAttribute('title')).toBe('not-configured: device'));
     expect(screen.getByTestId('profile-count').getAttribute('title')).toBe('not-configured: device');
     expect(sent.some((r) => r.path.startsWith('/api/v1/device'))).toBe(false);
+  });
+
+  const configProfile = { id: '7', name: 'config-profile' };
+
+  async function findConfig(sentRoutes: Record<string, Answer>) {
+    const sent = stubControlPlane({ [CAPS_PATH]: caps(), [`GET /api/v1/device/profiles/find-config`]: ok(configProfile), ...sentRoutes });
+    renderPage();
+    const card = await screen.findByTestId('device-config-card');
+    fireEvent.change(inputOf('EK serial'), { target: { value: 'EK1' } });
+    fireEvent.change(inputOf('Config MAC address'), { target: { value: 'aa:bb:cc:dd:ee:ff' } });
+    await waitEnabled('Find config');
+    await click('Find config');
+    expect((await screen.findByTestId('device-config-result')).textContent).toContain('config-profile');
+    return { sent, card };
+  }
+
+  it('finds the config profile for an EK serial and MAC address', async () => {
+    const { sent } = await findConfig({});
+
+    expect(sent.some((r) => r.method === 'GET' && r.path === '/api/v1/device/profiles/find-config')).toBe(true);
+  });
+
+  it('assigns the found profile after a confirm and toasts', async () => {
+    toast.mockReset();
+    vi.stubGlobal('confirm', vi.fn(() => true));
+    const { sent } = await findConfig({ ['POST /api/v1/device/profiles/7/assign']: ok(configProfile) });
+
+    await waitEnabled('Assign');
+    await click('Assign');
+
+    await waitFor(() =>
+      expect(sent).toContainEqual({
+        method: 'POST',
+        path: '/api/v1/device/profiles/7/assign',
+        body: { ek_serial: 'EK1', mac_address: 'aa:bb:cc:dd:ee:ff' },
+      }),
+    );
+    expect(window.confirm).toHaveBeenCalled();
+    await waitFor(() => expect(toast).toHaveBeenCalledWith(expect.objectContaining({ title: 'Profile assigned' })));
+  });
+
+  it('unassigns the found profile after a confirm and toasts', async () => {
+    toast.mockReset();
+    vi.stubGlobal('confirm', vi.fn(() => true));
+    const { sent } = await findConfig({ ['POST /api/v1/device/profiles/7/unassign']: ok(configProfile) });
+
+    await waitEnabled('Unassign');
+    await click('Unassign');
+
+    await waitFor(() =>
+      expect(sent.some((r) => r.method === 'POST' && r.path === '/api/v1/device/profiles/7/unassign')).toBe(true),
+    );
+    await waitFor(() => expect(toast).toHaveBeenCalledWith(expect.objectContaining({ title: 'Profile unassigned' })));
+  });
+
+  it('does not assign or unassign when the confirm is declined', async () => {
+    vi.stubGlobal('confirm', vi.fn(() => false));
+    const { sent } = await findConfig({});
+
+    await waitEnabled('Assign');
+    await click('Assign');
+    await click('Unassign');
+
+    expect(sent.some((r) => r.method === 'POST' && /\/(un)?assign$/.test(r.path))).toBe(false);
+  });
+
+  it('withholds the device config controls the server does not offer', async () => {
+    const sent = stubControlPlane({
+      [CAPS_PATH]: caps([FIND_CONFIG, ASSIGN, UNASSIGN]),
+      ['GET /api/v1/device/profiles/find-config']: ok(configProfile),
+    });
+    renderPage();
+
+    await screen.findByTestId('device-config-card');
+    fireEvent.change(inputOf('EK serial'), { target: { value: 'EK1' } });
+
+    for (const name of ['Find config', 'Assign', 'Unassign']) {
+      await waitFor(() => {
+        const button = screen.getByRole('button', { name }) as HTMLButtonElement;
+        expect(button.getAttribute('data-capability-enabled')).toBe('false');
+        expect(button.getAttribute('title')).toBe('not-configured: device');
+        expect(button.disabled).toBe(true);
+      });
+      await click(name);
+    }
+
+    expect(sent.some((r) => r.path === '/api/v1/device/profiles/find-config')).toBe(false);
   });
 });

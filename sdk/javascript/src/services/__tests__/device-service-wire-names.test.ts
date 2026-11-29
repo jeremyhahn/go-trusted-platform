@@ -113,4 +113,33 @@ describe('DeviceService profile write bodies', () => {
 
     expect(mockClient.post).toHaveBeenCalledWith('/v1/device/profiles/match', { serial: 'S1' });
   });
+
+  // pkg/webservice/v1/device/template_types.go AssignProfileToDeviceRequest
+  // reads ek_serial, mac_address and device_id; the profile id is the path
+  // (#2049).
+  it('assignProfileToDevice sends ek_serial, mac_address and device_id', async () => {
+    await service.assignProfileToDevice({ profileId: 7, ekSerial: 'ek-1', macAddress: 'aa:bb', deviceId: 'd-1' });
+
+    expect(mockClient.post).toHaveBeenCalledWith('/v1/device/profiles/7/assign', {
+      ek_serial: 'ek-1',
+      mac_address: 'aa:bb',
+      device_id: 'd-1',
+    });
+    const body = vi.mocked(mockClient.post).mock.calls[0][1] as Record<string, unknown>;
+    for (const key of ['profileId', 'ekSerial', 'macAddress', 'deviceId']) {
+      expect(body).not.toHaveProperty(key);
+    }
+  });
+
+  it('assignProfileToDevice leaves out the fields it is not given', async () => {
+    await service.assignProfileToDevice({ profileId: 7, ekSerial: 'ek-1' });
+
+    expect(mockClient.post).toHaveBeenCalledWith('/v1/device/profiles/7/assign', { ek_serial: 'ek-1' });
+  });
+
+  it('unassignProfileFromDevice posts to the unassign route', async () => {
+    await service.unassignProfileFromDevice(7);
+
+    expect(mockClient.post).toHaveBeenCalledWith('/v1/device/profiles/7/unassign');
+  });
 });
