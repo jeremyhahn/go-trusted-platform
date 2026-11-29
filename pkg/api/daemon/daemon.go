@@ -2111,7 +2111,8 @@ func pxeGRPCServiceFromConfig(ctx context.Context, logger *logging.Logger, a *ap
 
 // pxeDeviceStoreFor returns the PXE device store over the deployment
 // datastore (docs/SPEC.md:23, #2028), or nil when the app has no quicbaas
-// DAO factory; the backend then keeps its devices in memory only.
+// DAO factory; pxeGRPCServiceWithStore then refuses to start an enabled
+// backend.
 func pxeDeviceStoreFor(a *app.App, logger *logging.Logger) (pxe.DeviceStore, error) {
 	if a == nil {
 		return nil, nil
@@ -2161,9 +2162,9 @@ func pxeDeviceStoreForClient(client pxeDatastoreClient, logger *logging.Logger) 
 }
 
 // pxeGRPCServiceWithStore builds the PXE backend with its StateManager
-// writing through to store (nil: in memory only) and reloads the stored
-// devices before Initialize, so a restart keeps every device, its state
-// and its identity binding (#2028).
+// writing through to store and reloads the stored devices before
+// Initialize, so a restart keeps every device, its state and its identity
+// binding (#2028). An enabled backend refuses a nil store.
 func pxeGRPCServiceWithStore(ctx context.Context, logger *logging.Logger, a *app.App, section *pxe.DaemonConfig, flows *policy.ZoneFlowManager, store pxe.DeviceStore) (*PXEGRPCService, error) {
 	svc := NewPXEGRPCService(logger, nil)
 	if section == nil || !section.Enabled {
@@ -2212,6 +2213,15 @@ func pxeGRPCServiceWithStore(ctx context.Context, logger *logging.Logger, a *app
 			Reason: "must match the SDN flow manager's bridge " + flows.BridgeName() + ", got " + cfg.BridgeName,
 		}
 	}
+	// Without the deployment datastore every device and its identity
+	// binding would live only in memory and be lost on restart (#2028), so
+	// an enabled backend refuses to start instead.
+	if store == nil {
+		return nil, pxe.ErrInvalidConfiguration{
+			Field:  "pxe.enabled",
+			Reason: "an enabled PXE backend needs the deployment datastore to persist devices",
+		}
+	}
 	// A device in provisioning fetches its boot script and payloads from
 	// the iPXE HTTP server, its per-device script and installed UKI from
 	// the bootstrap device-script server (the HTTP port plus one), and its
@@ -2249,11 +2259,7 @@ func pxeGRPCServiceWithStore(ctx context.Context, logger *logging.Logger, a *app
 	if len(cfg.DNSServerIPs) == 0 {
 		logger.Warn("PXE: no pxe.dns-servers configured; provisioning devices get no DNS access")
 	}
-	var stateOpts []pxe.StateManagerOption
-	if store != nil {
-		stateOpts = append(stateOpts, pxe.WithDeviceStore(store))
-	}
-	stateManager := pxe.NewStateManager(stateOpts...)
+	stateManager := pxe.NewStateManager(pxe.WithDeviceStore(store))
 	if err := stateManager.Load(ctx); err != nil {
 		return nil, err
 	}

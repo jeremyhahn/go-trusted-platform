@@ -75,7 +75,7 @@ func TestPXEBackend_CompletionReportAfterRestart(t *testing.T) {
 }
 
 // TestPXEDeviceStoreFor_NoDatastore: an app without the quicbaas DAO
-// factory gets no device store, so the backend keeps devices in memory.
+// factory gets no device store, so an enabled backend refuses to start.
 func TestPXEDeviceStoreFor_NoDatastore(t *testing.T) {
 	for _, a := range []*app.App{pxeSectionApp(), nil} {
 		store, err := pxeDeviceStoreFor(a, nil)

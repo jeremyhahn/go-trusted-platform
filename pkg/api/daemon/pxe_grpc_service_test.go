@@ -1408,7 +1408,7 @@ func TestPXEGRPCServiceFromConfig_DaemonPXESection(t *testing.T) {
 			FirmwareOffline: true,
 			BootEntries:     []ipxe.BootEntry{{Name: "test", Description: "Test Entry", Kernel: "http://example.com/kernel"}},
 		}
-		svc, err := pxeGRPCServiceFromConfig(ctx, logger, pxeSectionApp(), section, pxeTestFlowManager(t, &pxeRecordingPort{}))
+		svc, err := pxeGRPCServiceWithStore(ctx, logger, pxeSectionApp(), section, pxeTestFlowManager(t, &pxeRecordingPort{}), pxeTestDeviceStore(t))
 		require.NoError(t, err)
 		resp, err := svc.ListDevices(ctx, &platformv1.ListPXEDevicesRequest{})
 		require.NoError(t, err)
@@ -1473,7 +1473,7 @@ func TestPXEGRPCServiceFromConfig_PartialZoneOverride(t *testing.T) {
 	}
 	starts := func(t *testing.T, a *app.App) {
 		t.Helper()
-		svc, err := pxeGRPCServiceFromConfig(ctx, logger, a, section(t), pxeTestFlowManager(t, &pxeRecordingPort{}))
+		svc, err := pxeGRPCServiceWithStore(ctx, logger, a, section(t), pxeTestFlowManager(t, &pxeRecordingPort{}), pxeTestDeviceStore(t))
 		require.NoError(t, err)
 		resp, err := svc.ListDevices(ctx, &platformv1.ListPXEDevicesRequest{})
 		require.NoError(t, err)
@@ -1577,7 +1577,7 @@ func TestDaemonPXEBackendRequiresFlowManager(t *testing.T) {
 
 	t.Run("quarantine reaches the flow manager", func(t *testing.T) {
 		port := &pxeRecordingPort{}
-		svc, err := pxeGRPCServiceFromConfig(ctx, logger, pxeSectionApp(), pxeEnabledSection(t), pxeTestFlowManager(t, port))
+		svc, err := pxeGRPCServiceWithStore(ctx, logger, pxeSectionApp(), pxeEnabledSection(t), pxeTestFlowManager(t, port), pxeTestDeviceStore(t))
 		require.NoError(t, err)
 		t.Cleanup(func() { _ = svc.Close() })
 
@@ -1759,7 +1759,7 @@ func TestDaemonRollbackStopsPXEAfterTheTransports(t *testing.T) {
 func TestPXEGRPC_UpdateStateFailsWhenTheVLANMoveFails(t *testing.T) {
 	ctx := context.Background()
 	port := &pxeRecordingPort{}
-	svc, err := pxeGRPCServiceFromConfig(ctx, logging.DefaultLogger(), pxeSectionApp(), pxeEnabledSection(t), pxeTestFlowManager(t, port))
+	svc, err := pxeGRPCServiceWithStore(ctx, logging.DefaultLogger(), pxeSectionApp(), pxeEnabledSection(t), pxeTestFlowManager(t, port), pxeTestDeviceStore(t))
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = svc.Close() })
 
@@ -1787,7 +1787,7 @@ func TestPXEGRPC_UpdateStateFailsWhenTheVLANMoveFails(t *testing.T) {
 func TestPXEGRPC_BootingAllowsTheIPXEHTTPPort(t *testing.T) {
 	ctx := context.Background()
 	port := &pxeRecordingPort{}
-	svc, err := pxeGRPCServiceFromConfig(ctx, logging.DefaultLogger(), pxeSectionApp(), pxeEnabledSection(t), pxeTestFlowManager(t, port))
+	svc, err := pxeGRPCServiceWithStore(ctx, logging.DefaultLogger(), pxeSectionApp(), pxeEnabledSection(t), pxeTestFlowManager(t, port), pxeTestDeviceStore(t))
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = svc.Close() })
 
@@ -1820,7 +1820,7 @@ func TestDaemonPXEBackendRefusesHTTPPort65535(t *testing.T) {
 	port := &pxeRecordingPort{}
 	section := pxeEnabledSection(t)
 	section.HTTPPort = 65535
-	svc, err := pxeGRPCServiceFromConfig(ctx, logging.DefaultLogger(), pxeSectionApp(), section, pxeTestFlowManager(t, port))
+	svc, err := pxeGRPCServiceWithStore(ctx, logging.DefaultLogger(), pxeSectionApp(), section, pxeTestFlowManager(t, port), pxeTestDeviceStore(t))
 	require.Error(t, err)
 	assert.Nil(t, svc)
 	var cfgErr pxe.ErrInvalidConfiguration
@@ -1836,7 +1836,7 @@ func TestDaemonPXEBackendRefusesHTTPPort65535(t *testing.T) {
 func TestPXEGRPC_BootingAllowsEveryProvisioningBootPort(t *testing.T) {
 	ctx := context.Background()
 	port := &pxeRecordingPort{}
-	svc, err := pxeGRPCServiceFromConfig(ctx, logging.DefaultLogger(), pxeSectionApp(), pxeEnabledSection(t), pxeTestFlowManager(t, port))
+	svc, err := pxeGRPCServiceWithStore(ctx, logging.DefaultLogger(), pxeSectionApp(), pxeEnabledSection(t), pxeTestFlowManager(t, port), pxeTestDeviceStore(t))
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = svc.Close() })
 
@@ -1886,7 +1886,7 @@ func TestPXEGRPC_BootPortsReachOnlyTheBootServer(t *testing.T) {
 		section := pxeEnabledSection(t)
 		section.BindHost = bindHost
 		port := &pxeRecordingPort{}
-		svc, err := pxeGRPCServiceFromConfig(ctx, logging.DefaultLogger(), pxeSectionApp(), section, pxeTestFlowManager(t, port))
+		svc, err := pxeGRPCServiceWithStore(ctx, logging.DefaultLogger(), pxeSectionApp(), section, pxeTestFlowManager(t, port), pxeTestDeviceStore(t))
 		require.NoError(t, err)
 		t.Cleanup(func() { _ = svc.Close() })
 		reg, err := svc.RegisterDevice(ctx, &platformv1.RegisterPXEDeviceRequest{MacAddress: "00:11:22:33:44:e0", PortId: "port-1"})
@@ -1987,7 +1987,7 @@ func TestPXEGRPC_BootingDeviceReachesNoStorageAddressOverHTTP(t *testing.T) {
 
 	ctx := context.Background()
 	port := &pxeRecordingPort{}
-	svc, err := pxeGRPCServiceFromConfig(ctx, logging.DefaultLogger(), pxeSectionApp(), pxeEnabledSection(t), pxeTestFlowManager(t, port))
+	svc, err := pxeGRPCServiceWithStore(ctx, logging.DefaultLogger(), pxeSectionApp(), pxeEnabledSection(t), pxeTestFlowManager(t, port), pxeTestDeviceStore(t))
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = svc.Close() })
 
@@ -2064,7 +2064,7 @@ func TestPXEGRPC_BootingDeviceReachesConfiguredDNSAndACME(t *testing.T) {
 		t.Helper()
 		ctx := context.Background()
 		port := &pxeRecordingPort{}
-		svc, err := pxeGRPCServiceFromConfig(ctx, logging.DefaultLogger(), pxeSectionApp(), section, pxeTestFlowManager(t, port))
+		svc, err := pxeGRPCServiceWithStore(ctx, logging.DefaultLogger(), pxeSectionApp(), section, pxeTestFlowManager(t, port), pxeTestDeviceStore(t))
 		require.NoError(t, err)
 		t.Cleanup(func() { _ = svc.Close() })
 		reg, err := svc.RegisterDevice(ctx, &platformv1.RegisterPXEDeviceRequest{MacAddress: "00:11:22:33:44:e2", PortId: "port-1"})
