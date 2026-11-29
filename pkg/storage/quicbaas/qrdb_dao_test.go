@@ -289,12 +289,12 @@ func TestTenantQRDBGenericDAO_Isolation(t *testing.T) {
 	}
 }
 
-// TestQRDBGenericDAO_RawKVKeyCompatibility checks whether records stored
-// through the raw-KV path (Client.Put(ctx, entityType, id, json, shard), the
-// path the adapter GenericDAO and the factory getters use today) stay
-// readable through QRDBGenericDAO, and the reverse. The raw-KV key is the one
-// the quicbaas service builds with its KeyspaceResolver; the facade key is
-// the one the qrdb DAO writes into the store.
+// TestQRDBGenericDAO_RawKVKeyCompatibility stores records the way the raw-KV
+// path does (json.Marshal(entity) at the key the quicbaas KeyspaceResolver
+// builds, "{entityType}:{id}" or "__t:{tenant}:{entityType}:{id}"), runs the
+// one-time RewriteRawKVKeys, and reads every record back through
+// NewQRDBGenericDAO and NewTenantQRDBGenericDAO with every field equal. There
+// is no dual-key read: before the rewrite the facade finds nothing.
 func TestQRDBGenericDAO_RawKVKeyCompatibility(t *testing.T) {
 	ctx := context.Background()
 	const entityType = "widgets"
@@ -305,56 +305,54 @@ func TestQRDBGenericDAO_RawKVKeyCompatibility(t *testing.T) {
 		t.Fatalf("BuildKey: %v", err)
 	}
 	rawKey := string(rawKeyBytes)
+	if rawKey != "widgets:42" {
+		t.Fatalf("raw-KV key = %q, want widgets:42 (RewriteRawKVKeys parses this shape)", rawKey)
+	}
 
-	// Facade write: capture the key the qrdb DAO stores.
 	store := newCountingKVStore()
+	wantPlain := &qrdbTestEntity{ID: id, Name: "raw"}
+	wantTenant := &qrdbTestEntity{ID: id, Name: "raw-tenant"}
+	for key, e := range map[string]*qrdbTestEntity{rawKey: wantPlain, "__t:acme:widgets:42": wantTenant} {
+		data, err := json.Marshal(e)
+		if err != nil {
+			t.Fatalf("json.Marshal: %v", err)
+		}
+		store.data[key] = data
+	}
+
 	dao, err := NewQRDBGenericDAO(store, entityType, newQRDBTestEntity)
 	if err != nil {
 		t.Fatalf("NewQRDBGenericDAO: %v", err)
 	}
-	if err := dao.Save(ctx, &qrdbTestEntity{ID: id, Name: "facade"}); err != nil {
-		t.Fatalf("Save: %v", err)
-	}
-	keys := store.sortedKeys("")
-	if len(keys) != 1 {
-		t.Fatalf("facade wrote keys %q, want exactly one", keys)
-	}
-	facadeKey := keys[0]
-	t.Logf("raw-KV key %q, facade key %q", rawKey, facadeKey)
-
-	// Old write: the adapter stores json.Marshal(entity) at the raw-KV key.
-	old := newCountingKVStore()
-	data, err := json.Marshal(&qrdbTestEntity{ID: id, Name: "raw"})
+	tenantDAO, err := NewTenantQRDBGenericDAO(store, "acme", entityType, newQRDBTestEntity)
 	if err != nil {
-		t.Fatalf("json.Marshal: %v", err)
+		t.Fatalf("NewTenantQRDBGenericDAO: %v", err)
 	}
-	old.data[rawKey] = data
-	oldDAO, err := NewQRDBGenericDAO(old, entityType, newQRDBTestEntity)
-	if err != nil {
-		t.Fatalf("NewQRDBGenericDAO: %v", err)
+	if _, err := dao.Get(ctx, id); !quicbaassdk.IsDAONotFound(err) {
+		t.Fatalf("facade Get before rewrite = %v, want not found (no dual-key read)", err)
 	}
-	_, getErr := oldDAO.Get(ctx, id)
-	page, pageErr := oldDAO.Page(ctx, datastore.PageQuery{Page: 1, PageSize: 10})
-	if pageErr != nil {
-		t.Fatalf("Page over raw-KV record: %v", pageErr)
-	}
-	_, rawReadable := store.data[rawKey]
 
-	// The two key shapes differ ("{entityType}:{id}" against
-	// "{entityType}/{id}"), so a record written before the rewire is not
-	// found by the facade, and a facade record is not found by the old path.
-	// Rewiring the factory onto the facade needs a data migration first.
-	if facadeKey == rawKey {
-		t.Fatalf("key formats now match (%q): the factory can be rewired; update this test", rawKey)
+	moved, err := RewriteRawKVKeys(ctx, store, entityType)
+	if err != nil || moved != 2 {
+		t.Fatalf("RewriteRawKVKeys = %d, %v; want 2, nil", moved, err)
 	}
-	if !quicbaassdk.IsDAONotFound(getErr) {
-		t.Fatalf("facade Get of raw-KV record = %v, want not found (keys differ)", getErr)
+
+	for _, c := range []struct {
+		name string
+		dao  *QRDBGenericDAO[*qrdbTestEntity]
+		want *qrdbTestEntity
+	}{{"plain", dao, wantPlain}, {"tenant", tenantDAO, wantTenant}} {
+		got, err := c.dao.Get(ctx, id)
+		if err != nil || *got != *c.want {
+			t.Fatalf("%s Get after rewrite = %+v, %v; want %+v", c.name, got, err, c.want)
+		}
+		page, err := c.dao.Page(ctx, datastore.PageQuery{Page: 1, PageSize: 10})
+		if err != nil || len(page.Entities) != 1 || *page.Entities[0] != *c.want {
+			t.Fatalf("%s Page after rewrite = %+v, %v; want [%+v]", c.name, page.Entities, err, c.want)
+		}
 	}
-	if len(page.Entities) != 0 {
-		t.Fatalf("facade Page over raw-KV record = %+v, want empty (keys differ)", page.Entities)
-	}
-	if rawReadable {
-		t.Fatalf("old path finds the facade record at %q", rawKey)
+	if _, ok := store.data[rawKey]; ok {
+		t.Fatalf("raw-KV key %q still present after rewrite", rawKey)
 	}
 }
 
