@@ -212,17 +212,17 @@ Issue #1666, slice 1 of the UI epic #1665. One row per gRPC operation (`Service.
 | `DeviceService.UpdateDevice` | `PUT /devices/{id:[0-9]+}` | `(dashboard)/dashboard/page.tsx`<br>`(dashboard)/devices/[id]/page.tsx`<br>`(dashboard)/devices/idevid/page.tsx` (+1) (read-only) | - | - | partial |
 | `DeviceService.DeleteDevice` | `DELETE /devices/{id:[0-9]+}` | `(dashboard)/devices/[id]/page.tsx`<br>`(dashboard)/devices/page.tsx` | - | `attest-cert-record.spec.ts`<br>`attestation-reports.spec.ts`<br>`dashboard.spec.ts` (+1) | covered |
 | `DeviceService.ListDevices` | `GET /devices` | `(dashboard)/dashboard/page.tsx`<br>`(dashboard)/devices/idevid/page.tsx`<br>`(dashboard)/devices/page.tsx` | - | `attestation-reports.spec.ts`<br>`auth.spec.ts`<br>`dashboard.spec.ts` (+2) | covered |
-| `DeviceService.FindDeviceBySerial` | `GET /devices/serial/{serial}` | - | - | - | missing |
-| `DeviceService.CountDevices` | `GET /devices/count` | - | - | - | missing |
+| `DeviceService.FindDeviceBySerial` | `GET /devices/serial/{serial}` | `(dashboard)/devices/lookup/page.tsx` | - | `real-server/device-lookup.spec.ts` | covered |
+| `DeviceService.CountDevices` | `GET /devices/count` | `(dashboard)/devices/lookup/page.tsx` | - | `real-server/device-lookup.spec.ts` | covered |
 | `DeviceService.CreateProfile` | `POST /templates/{id:[0-9]+}/create-profile` | `(dashboard)/devices/profiles/page.tsx`<br>`(dashboard)/provisioning/sessions/[sessionId]/page.tsx` | - | `devices.spec.ts` | covered |
 | `DeviceService.GetProfile` | `GET /device/profile` | - | - | - | missing |
 | `DeviceService.UpdateProfile` | `PUT /device/profiles/{id:[0-9]+}` | `(dashboard)/devices/profiles/page.tsx`<br>`(dashboard)/provisioning/sessions/[sessionId]/page.tsx` (read-only) | - | - | partial |
 | `DeviceService.DeleteProfile` | `DELETE /device/profiles/{id:[0-9]+}` | `(dashboard)/devices/profiles/page.tsx` | - | `devices.spec.ts` | covered |
 | `DeviceService.ListProfiles` | `GET /device/profiles` | `(dashboard)/devices/profiles/page.tsx` | - | `devices.spec.ts` | covered |
-| `DeviceService.FindProfileByMACAddress` | `GET /device/profiles/mac/{mac}` | - | - | - | missing |
-| `DeviceService.FindProfileBySerial` | `GET /device/profiles/serial/{serial}` | - | - | - | missing |
-| `DeviceService.FindMatchingProfile` | `POST /device/profiles/match` | - | - | - | missing |
-| `DeviceService.CountProfiles` | `GET /device/profiles/count` | - | - | - | missing |
+| `DeviceService.FindProfileByMACAddress` | `GET /device/profiles/mac/{mac}` | `(dashboard)/devices/lookup/page.tsx` | - | `real-server/device-lookup.spec.ts` | covered |
+| `DeviceService.FindProfileBySerial` | `GET /device/profiles/serial/{serial}` | `(dashboard)/devices/lookup/page.tsx` | - | `real-server/device-lookup.spec.ts` | covered |
+| `DeviceService.FindMatchingProfile` | `POST /device/profiles/match` | `(dashboard)/devices/lookup/page.tsx` | - | `real-server/device-lookup.spec.ts` | covered |
+| `DeviceService.CountProfiles` | `GET /device/profiles/count` | `(dashboard)/devices/lookup/page.tsx` | - | `real-server/device-lookup.spec.ts` | covered |
 | `DeviceService.ActivateDevice` | `POST /device/activate-json` | - | - | - | missing |
 | `DeviceService.AttestDevice` | `POST /devices/{id}/attest` | - | - | - | missing |
 | `DeviceService.RecordAttestationCertificate` | - | - | - | - | missing |
