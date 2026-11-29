@@ -76,14 +76,25 @@ function storedVM(state: string): Answer {
 
 async function renderPage() {
   render(withControlPlane(<VMDetailPage />));
-  await screen.findByRole('heading', { level: 1, name: 'web-1' });
+  await screen.findByRole('heading', { level: 1, name: 'web-1' }, WAIT);
+}
+
+// Bounded waits: well inside the 10 s testTimeout (vitest.config.ts) on a loaded runner.
+const WAIT = { timeout: 5000 };
+
+// ready waits until the page has rendered the named control and the
+// capability gate has enabled it (the gate holds it disabled until the
+// capabilities listing arrives).
+async function ready(name: string): Promise<HTMLButtonElement> {
+  const el = (await screen.findByRole('button', { name }, WAIT)) as HTMLButtonElement;
+  await waitFor(() => {
+    expect((screen.getByRole('button', { name }) as HTMLButtonElement).disabled).toBe(false);
+  }, WAIT);
+  return el;
 }
 
 async function click(name: string) {
-  // The gate holds the control disabled until the capabilities listing arrives.
-  await waitFor(() => {
-    expect((screen.getByRole('button', { name }) as HTMLButtonElement).disabled).toBe(false);
-  });
+  await ready(name);
   await act(async () => {
     fireEvent.click(screen.getByRole('button', { name }));
   });
@@ -98,6 +109,9 @@ describe('VMDetailPage Suspend / Resume', () => {
     };
     const sent = stubControlPlane(routes);
     await renderPage();
+    // Wait for the loaded running VM's Suspend control before the stored
+    // state changes, so a re-read cannot swap it for Resume first.
+    await ready('Suspend');
 
     // The control plane records the transition; the re-read returns it.
     routes[VM_PATH] = storedVM('VM_STATE_PAUSED');
