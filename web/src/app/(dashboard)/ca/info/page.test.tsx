@@ -105,6 +105,37 @@ describe("CAInfoPage", () => {
     expect(ca.getInfo).toHaveBeenCalled();
   });
 
+  it("shows the CA info from the daemon's flat REST answer", async () => {
+    // The daemon's handleGetCAInfo answers flat snake_case JSON with unix-second times.
+    ca.getInfo.mockResolvedValue({
+      success: true,
+      data: {
+        common_name: "Daemon Root CA",
+        is_initialized: true,
+        is_intermediate: false,
+        default_algorithm: "ECDSA_P256",
+        default_validity_days: 730,
+        root_cert: {
+          serial: "0a",
+          common_name: "Daemon Root CA",
+          issuer: "Daemon Root CA",
+          not_before: 1767225600,
+          not_after: 2082758400,
+          status: "ACTIVE",
+          key_algorithm: "ECDSA_P256",
+        },
+        timestamp: 1790000000,
+      },
+    });
+    render(<CAInfoPage />);
+
+    expect((await screen.findAllByText("Daemon Root CA")).length).toBeGreaterThan(0);
+    expect(screen.getByText("730 days")).toBeTruthy();
+    expect(screen.getByText("0a")).toBeTruthy();
+    expect(screen.getByText(/2026-01-01.*2036-01-01/)).toBeTruthy();
+    expect(screen.queryByText("No CA info available.")).toBeNull();
+  });
+
   it("verifies the pasted PEM through ca.verifyCertificate and shows the verdict", async () => {
     render(<CAInfoPage />);
 
