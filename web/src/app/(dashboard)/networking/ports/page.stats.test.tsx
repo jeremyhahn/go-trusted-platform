@@ -39,16 +39,28 @@ vi.mock('@/components/ui/data-table', () => ({
   ),
 }));
 
+type RowAction = { label: string; onClick: (r: Row) => void; disabled?: boolean; title?: string };
 vi.mock('@/components/ui/data-table-row-actions', () => ({
-  DataTableRowActions: ({ row, actions }: { row: Row; actions: { label: string; onClick: (r: Row) => void }[] }) => (
+  DataTableRowActions: ({ row, actions }: { row: Row; actions: RowAction[] }) => (
     <div>
       {actions.map((a) => (
-        <button key={a.label} onClick={() => a.onClick(row)}>
+        <button key={a.label} disabled={a.disabled} title={a.title} onClick={() => a.onClick(row)}>
           {a.label}
         </button>
       ))}
     </div>
   ),
+}));
+
+// caps.off lists the ops the server does not offer; every other op is on.
+const caps = vi.hoisted(() => ({ off: new Set<string>() }));
+vi.mock('@/hooks/use-capabilities', () => ({
+  useCapabilities: () => ({
+    loading: false,
+    error: undefined,
+    capability: (op: string) =>
+      caps.off.has(op) ? { enabled: false, reason: `${op} is not offered` } : { enabled: true },
+  }),
 }));
 
 import PortsPage from './page';
@@ -223,5 +235,27 @@ describe('SDNPortsPage port statistics', () => {
     expect(within(dialog).queryByText(/The switch returned no statistics/)).toBeNull();
     expect(within(dialog).getByRole('heading', { name: 'Port statistics: eth1' })).toBeDefined();
     expect(statValue(dialog, 'Packets received')).toBe('2');
+  });
+
+  it('disables Port Statistics with the reason when GetPortStats is off, and sends no read', async () => {
+    const op = 'GET /api/v1/sdn/bridges/{name}/ports/{port}/stats';
+    caps.off.add(op);
+    try {
+      const sent = stubControlPlane(routes(statsOf(1)));
+      render(withControlPlane(<PortsPage />));
+      await screen.findByText('eth0');
+
+      const button = screen.getByRole('button', { name: 'Port Statistics' });
+      expect((button as HTMLButtonElement).disabled).toBe(true);
+      expect(button.getAttribute('title')).toBe(`${op} is not offered`);
+      await act(async () => {
+        fireEvent.click(button);
+      });
+
+      expect(screen.queryByRole('dialog')).toBeNull();
+      expect(sent.filter((r) => r.path.endsWith('/stats'))).toEqual([]);
+    } finally {
+      caps.off.clear();
+    }
   });
 });

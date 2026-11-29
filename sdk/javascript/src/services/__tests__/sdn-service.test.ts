@@ -33,6 +33,48 @@ function requested(client: ApiClient): { path: string; query: URLSearchParams } 
   return { path, query: new URLSearchParams(query) };
 }
 
+describe('SDNService port state', () => {
+  let service: SDNService;
+  let mockClient: ApiClient;
+
+  beforeEach(() => {
+    mockClient = createMockApiClient();
+    vi.mocked(mockClient.get).mockResolvedValue({ success: true, data: {} });
+    vi.mocked(mockClient.put).mockResolvedValue({ success: true, data: {} });
+    service = new SDNService(mockClient);
+  });
+
+  it('reads a port from the state route the server serves', async () => {
+    await service.getPort('br0', 'p1');
+
+    expect(mockClient.get).toHaveBeenCalledWith('/v1/sdn/bridges/br0/ports/p1/state');
+  });
+
+  // The body names SetPortStateRequest (sdn.proto) admin_state and the limits
+  // by their protojson names, which the server's protojson decode accepts.
+  it('sets the port state with a PUT to the same route, naming admin_state', async () => {
+    await service.setPortState({ bridgeId: 'br0', portId: 'p1', adminState: 'down' });
+
+    expect(mockClient.put).toHaveBeenCalledTimes(1);
+    const [path, body] = vi.mocked(mockClient.put).mock.calls[0] ?? [];
+    expect(path).toBe('/v1/sdn/bridges/br0/ports/p1/state');
+    expect(body).toEqual({ adminState: 'down' });
+  });
+
+  it('sends the rate and burst limits only when they are set', async () => {
+    await service.setPortState({
+      bridgeId: 'br0',
+      portId: 'p1',
+      adminState: 'up',
+      ingressRate: 1000,
+      egressBurst: 64,
+    });
+
+    const [, body] = vi.mocked(mockClient.put).mock.calls[0] ?? [];
+    expect(body).toEqual({ adminState: 'up', ingressRate: 1000, egressBurst: 64 });
+  });
+});
+
 describe('SDNService list query encoding', () => {
   let service: SDNService;
   let mockClient: ApiClient;

@@ -2,6 +2,8 @@ import { act, cleanup, renderHook } from '@testing-library/react';
 import type { ReactNode } from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
+import { SDNService } from 'trusted-platform-sdk';
+
 import { ok, refused, stubControlPlane, withControlPlane } from '@/test/control-plane-fetch';
 import {
   portStateBody,
@@ -99,6 +101,29 @@ describe('useSDNPortState', () => {
 
     expect(res?.success).toBe(false);
     expect(res?.error?.status).toBe(404);
+  });
+
+  it('reads and writes through the SDK SDNService, not the raw API client', async () => {
+    const getPort = vi.spyOn(SDNService.prototype, 'getPort');
+    const setPortState = vi.spyOn(SDNService.prototype, 'setPortState');
+    try {
+      stubControlPlane({
+        [`GET ${STATE_PATH}`]: ok({ port: { id: 'p1', bridgeId: 'br0' } }),
+        [`PUT ${STATE_PATH}`]: ok({ status: { success: true, message: 'ok' } }),
+      });
+      const { result } = renderHook(() => useSDNPortState('br0', 'p1'), { wrapper });
+
+      await act(async () => {
+        await result.current.getPort();
+        await result.current.setPortState({ adminState: 'down', egressRate: 10.9 });
+      });
+
+      expect(getPort).toHaveBeenCalledWith('br0', 'p1');
+      expect(setPortState).toHaveBeenCalledWith({ bridgeId: 'br0', portId: 'p1', adminState: 'down', egressRate: 10 });
+    } finally {
+      getPort.mockRestore();
+      setPortState.mockRestore();
+    }
   });
 
   it('builds the path and body', () => {

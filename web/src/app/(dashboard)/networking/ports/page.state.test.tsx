@@ -38,16 +38,28 @@ vi.mock('@/components/ui/data-table', () => ({
   ),
 }));
 
+type RowAction = { label: string; onClick: (r: Row) => void; disabled?: boolean; title?: string };
 vi.mock('@/components/ui/data-table-row-actions', () => ({
-  DataTableRowActions: ({ row, actions }: { row: Row; actions: { label: string; onClick: (r: Row) => void }[] }) => (
+  DataTableRowActions: ({ row, actions }: { row: Row; actions: RowAction[] }) => (
     <div>
       {actions.map((a) => (
-        <button key={a.label} onClick={() => a.onClick(row)}>
+        <button key={a.label} disabled={a.disabled} title={a.title} onClick={() => a.onClick(row)}>
           {a.label}
         </button>
       ))}
     </div>
   ),
+}));
+
+// caps.off lists the ops the server does not offer; every other op is on.
+const caps = vi.hoisted(() => ({ off: new Set<string>() }));
+vi.mock('@/hooks/use-capabilities', () => ({
+  useCapabilities: () => ({
+    loading: false,
+    error: undefined,
+    capability: (op: string) =>
+      caps.off.has(op) ? { enabled: false, reason: `${op} is not offered` } : { enabled: true },
+  }),
 }));
 
 import PortsPage from './page';
@@ -150,5 +162,81 @@ describe('SDNPortsPage port state (#2064)', () => {
     await waitFor(() => expect(toasts()).toContain(text));
     const toast = screen.getAllByTestId('toast').find((t) => t.textContent === text);
     expect(toast?.getAttribute('data-variant')).toBe('destructive');
+  });
+
+  it('disables Enable/Disable with the reason when SetPortState is off, and sends nothing', async () => {
+    const op = 'PUT /api/v1/sdn/bridges/{name}/ports/{port}/state';
+    caps.off.add(op);
+    try {
+      const sent = stubControlPlane(routes(ok({ status: { success: true, message: 'port down' } })));
+      render(withControlPlane(<PortsPage />));
+      await screen.findByText('eth0');
+
+      const disable = within(screen.getByTestId('row-p1')).getByRole('button', { name: 'Disable' });
+      expect((disable as HTMLButtonElement).disabled).toBe(true);
+      expect(disable.getAttribute('title')).toBe(`${op} is not offered`);
+      await act(async () => {
+        fireEvent.click(disable);
+      });
+
+      expect(screen.queryByRole('dialog')).toBeNull();
+      expect(sent.filter((r) => r.method === 'PUT')).toEqual([]);
+    } finally {
+      caps.off.clear();
+    }
+  });
+
+  it('View Details reads the port state through GET .../state and shows it', async () => {
+    const sent = stubControlPlane({
+      ...routes(ok({})),
+      [`GET ${PORTS_PATH}/p1/state`]: ok({
+        port: { id: 'p1', bridgeId: 'br-int', config: { name: 'eth0', macAddress: '02:00:00:00:00:01' }, status: 'PORT_STATUS_UP' },
+      }),
+    });
+    render(withControlPlane(<PortsPage />));
+    await screen.findByText('eth0');
+
+    await act(async () => {
+      fireEvent.click(within(screen.getByTestId('row-p1')).getByRole('button', { name: 'View Details' }));
+    });
+
+    const dialog = await screen.findByRole('dialog');
+    expect(within(dialog).getByRole('heading', { name: 'Port details: eth0' })).toBeDefined();
+    expect(await within(dialog).findByText('02:00:00:00:00:01')).toBeDefined();
+    expect(sent).toContainEqual({ method: 'GET', path: `${PORTS_PATH}/p1/state`, body: undefined });
+  });
+
+  it('shows a refused port state read in the details dialog', async () => {
+    stubControlPlane({ ...routes(ok({})), [`GET ${PORTS_PATH}/p1/state`]: refused(404, 'port not found') });
+    render(withControlPlane(<PortsPage />));
+    await screen.findByText('eth0');
+
+    await act(async () => {
+      fireEvent.click(within(screen.getByTestId('row-p1')).getByRole('button', { name: 'View Details' }));
+    });
+
+    const dialog = await screen.findByRole('dialog');
+    expect(await within(dialog).findByText('The switch returned no state for eth0: port not found')).toBeDefined();
+  });
+
+  it('disables View Details with the reason when GetPort is off, and sends no read', async () => {
+    const op = 'GET /api/v1/sdn/bridges/{name}/ports/{port}/state';
+    caps.off.add(op);
+    try {
+      const sent = stubControlPlane(routes(ok({})));
+      render(withControlPlane(<PortsPage />));
+      await screen.findByText('eth0');
+
+      const view = within(screen.getByTestId('row-p1')).getByRole('button', { name: 'View Details' });
+      expect((view as HTMLButtonElement).disabled).toBe(true);
+      expect(view.getAttribute('title')).toBe(`${op} is not offered`);
+      await act(async () => {
+        fireEvent.click(view);
+      });
+
+      expect(sent.filter((r) => r.path.endsWith('/state'))).toEqual([]);
+    } finally {
+      caps.off.clear();
+    }
   });
 });
