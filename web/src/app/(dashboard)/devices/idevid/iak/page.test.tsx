@@ -43,6 +43,13 @@ const present: Record<string, Answer> = {
   }),
 };
 
+// keyInfo answers GET /idevid/iak with the IAK's key info.
+function keyInfo(hasCertificate: boolean): Answer {
+  return ok({
+    keyInfo: { handle: 2164326403, algorithm: 'KEY_ALGORITHM_ECDSA_P256', createdAt: '2026-11-01T00:00:00Z', hasCertificate },
+  });
+}
+
 function renderPage() {
   render(withControlPlane(<IAKPage />));
 }
@@ -268,5 +275,82 @@ describe('IAKPage', () => {
 
     expect(sent.some((r) => r.path.startsWith('/api/v1/idevid/'))).toBe(false);
     expect(confirm).not.toHaveBeenCalled();
+  });
+
+  // The stub reads routes[...] at request time, so reassigning an entry
+  // changes what the next read answers.
+  it('hides the key info when a Refresh finds the IAK gone', async () => {
+    const routes: Record<string, Answer> = { [CAPS_PATH]: caps(), ...present };
+    stubControlPlane(routes);
+    renderPage();
+
+    expect((await screen.findByTestId('iak-handle')).textContent).toBe('0x81010003');
+    routes[EXISTS_PATH] = ok({ exists: false });
+    await waitEnabled('Refresh');
+    await click('Refresh');
+
+    await waitFor(() => expect(screen.getByTestId('iak-status').textContent).toBe('No IAK'));
+    expect(screen.queryByTestId('iak-handle')).toBeNull();
+  });
+
+  it('shows the IAK and its key info after GenerateIAK', async () => {
+    const routes: Record<string, Answer> = {
+      [CAPS_PATH]: caps(),
+      [EXISTS_PATH]: ok({ exists: false }),
+      [GENERATE_PATH]: ok({ status: 'IDEVID_STATUS_SUCCESS' }),
+    };
+    const sent = stubControlPlane(routes);
+    renderPage();
+
+    await waitFor(() => expect(screen.getByTestId('iak-status').textContent).toBe('No IAK'));
+    routes[EXISTS_PATH] = ok({ exists: true });
+    routes[INFO_PATH] = keyInfo(false);
+    await waitEnabled('Generate IAK');
+    await click('Generate IAK');
+
+    await waitFor(() => expect(screen.getByTestId('iak-status').textContent).toBe('IAK present'));
+    expect((await screen.findByTestId('iak-handle')).textContent).toBe('0x81010003');
+    const generated = sent.findIndex((r) => r.method === 'POST' && r.path === '/api/v1/idevid/iak/generate');
+    expect(generated).toBeGreaterThanOrEqual(0);
+    expect(sent.slice(generated + 1).some((r) => r.method === 'GET' && r.path === '/api/v1/idevid/iak')).toBe(true);
+  });
+
+  it('shows the certificate as installed after InstallIAKCertificate', async () => {
+    const routes: Record<string, Answer> = {
+      [CAPS_PATH]: caps(),
+      [EXISTS_PATH]: ok({ exists: true }),
+      [INFO_PATH]: keyInfo(false),
+      [INSTALL_PATH]: ok({ status: 'IDEVID_STATUS_SUCCESS' }),
+    };
+    stubControlPlane(routes);
+    renderPage();
+
+    await screen.findByText('none');
+    routes[INFO_PATH] = keyInfo(true);
+    fireEvent.change(screen.getByLabelText('IAK certificate (PEM)'), { target: { value: CERT_PEM } });
+    await waitEnabled('Install certificate');
+    await click('Install certificate');
+
+    await screen.findByText('installed');
+  });
+
+  it('shows the certificate as none after DeleteIAKCertificate', async () => {
+    vi.spyOn(window, 'confirm').mockReturnValue(true);
+    const routes: Record<string, Answer> = {
+      [CAPS_PATH]: caps(),
+      [EXISTS_PATH]: ok({ exists: true }),
+      [INFO_PATH]: keyInfo(true),
+      [DELETE_CERT_PATH]: ok({ status: 'IDEVID_STATUS_SUCCESS' }),
+    };
+    stubControlPlane(routes);
+    renderPage();
+
+    await screen.findByText('installed');
+    routes[INFO_PATH] = keyInfo(false);
+    await waitEnabled('Delete certificate');
+    await click('Delete certificate');
+
+    await screen.findByText('none');
+    expect(screen.queryByText('installed')).toBeNull();
   });
 });
