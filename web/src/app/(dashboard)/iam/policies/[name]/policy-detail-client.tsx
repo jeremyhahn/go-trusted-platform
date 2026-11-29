@@ -156,7 +156,7 @@ export default function PolicyDetailClient() {
       <Card>
         <CardHeader>
           <CardTitle className="flex items-center gap-2">
-            {policyName}
+            <span>{policyName}</span>
             <Badge variant="outline">priority {p?.priority ?? 0}</Badge>
           </CardTitle>
           <CardDescription>{p?.description || 'No description'}</CardDescription>
