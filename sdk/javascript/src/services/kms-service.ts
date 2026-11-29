@@ -48,7 +48,69 @@ import type {
   GenerateDataKeyResponse,
   GenerateWrappedDataKeyResponse,
   BackendStatusResponse,
+  HashAlgorithm,
+  KMSStatus,
+  WrappingAlgorithm,
 } from '../types/kms.js';
+
+// The KMS REST handlers (pkg/webservice/v1/rest/kms/types.go) speak
+// snake_case and the API client does no case conversion, so the crypto
+// helpers below build the server's bodies and map its answers. Bytes fields
+// are base64 strings on the wire (Go []byte).
+interface WireHashResponse {
+  hash?: string;
+  digest?: string;
+}
+interface WireHMACResponse {
+  key_id?: string;
+  hmac?: string;
+}
+interface WireVerifyHMACResponse {
+  valid?: boolean;
+}
+interface WireGenerateRandomResponse {
+  bytes?: string;
+}
+interface WireGenerateDataKeyResponse {
+  key_id?: string;
+  plaintext_key?: string;
+  encrypted_key?: string;
+}
+interface WireGenerateWrappedDataKeyResponse {
+  wrapping_key_id?: string;
+  wrapped_key?: string;
+}
+interface WireBackendStatusResponse {
+  backend_type?: string;
+  status?: string;
+  device?: string;
+  region?: string;
+  key_id?: string;
+  pcr_banks?: string[];
+  pcr_registers?: number[];
+  capabilities?: Record<string, boolean>;
+}
+
+/** The server's answers carry no operation status; a 2xx answer is a success. */
+const OK_STATUS: KMSStatus = { success: true, message: 'ok' };
+
+/** The server's answers carry no timestamp: the time the SDK received it. */
+function receivedAt(): number {
+  return Math.floor(Date.now() / 1000);
+}
+
+/** mapAnswer maps a successful answer's data and passes a refusal through. */
+function mapAnswer<W, T>(resp: ApiResponse<W>, map: (wire: W) => T): ApiResponse<T> {
+  if (!resp.success || resp.data === undefined) {
+    return resp.error === undefined ? { success: resp.success } : { success: resp.success, error: resp.error };
+  }
+  return { success: true, data: map(resp.data) };
+}
+
+/** withHash adds the hash algorithm to an HMAC body when one is named. */
+function withHash<B extends object>(body: B, hash?: HashAlgorithm): B & { hash?: string } {
+  return hash === undefined ? body : { ...body, hash };
+}
 
 /**
  * Key Management Service class
@@ -262,27 +324,57 @@ export class KMSService extends BaseService {
    * @returns Hash value
    */
   async hash(request: HashRequest): Promise<ApiResponse<HashResponse>> {
-    return this.client.post<HashResponse>(this.buildUrl('/hash'), request);
+    const resp = await this.client.post<WireHashResponse>(this.buildUrl('/hash'), {
+      data: request.data,
+      hash: request.algorithm,
+    });
+    return mapAnswer(resp, (w) => ({
+      status: OK_STATUS,
+      algorithm: (w.hash ?? request.algorithm) as HashAlgorithm,
+      hash: w.digest ?? '',
+      timestamp: receivedAt(),
+    }));
   }
 
   /**
-   * Compute HMAC
+   * Compute HMAC with a named KMS key (POST /hmac/{name})
    *
    * @param request - HMAC request
    * @returns HMAC value
    */
   async hmac(request: HMACRequest): Promise<ApiResponse<HMACResponse>> {
-    return this.client.post<HMACResponse>(this.buildUrl('/hmac'), request);
+    const resp = await this.client.post<WireHMACResponse>(
+      this.buildUrl(`/hmac/${this.encodePathSegment(request.keyId)}`),
+      withHash({ data: request.message }, request.hashAlgorithm),
+    );
+    return mapAnswer(resp, (w) => ({
+      status: OK_STATUS,
+      keyId: w.key_id ?? request.keyId,
+      keyVersion: 0,
+      hmac: w.hmac ?? '',
+      hashAlgorithm: (request.hashAlgorithm ?? '') as HashAlgorithm,
+      timestamp: receivedAt(),
+    }));
   }
 
   /**
-   * Verify HMAC
+   * Verify HMAC with a named KMS key (POST /hmac/{name}/verify)
    *
    * @param request - HMAC verification request
    * @returns Verification result
    */
   async verifyHMAC(request: VerifyHMACRequest): Promise<ApiResponse<VerifyHMACResponse>> {
-    return this.client.post<VerifyHMACResponse>(this.buildUrl('/hmac/verify'), request);
+    const resp = await this.client.post<WireVerifyHMACResponse>(
+      this.buildUrl(`/hmac/${this.encodePathSegment(request.keyId)}/verify`),
+      withHash({ data: request.message, hmac: request.hmac }, request.hashAlgorithm),
+    );
+    return mapAnswer(resp, (w) => ({
+      status: OK_STATUS,
+      keyId: request.keyId,
+      keyVersion: request.keyVersion ?? 0,
+      valid: w.valid === true,
+      timestamp: receivedAt(),
+    }));
   }
 
   // =========================================================================
@@ -296,27 +388,61 @@ export class KMSService extends BaseService {
    * @returns Random bytes
    */
   async generateRandom(request: GenerateRandomRequest): Promise<ApiResponse<GenerateRandomResponse>> {
-    return this.client.post<GenerateRandomResponse>(this.buildUrl('/random'), request);
+    const resp = await this.client.post<WireGenerateRandomResponse>(this.buildUrl('/random'), {
+      num_bytes: request.numBytes,
+    });
+    return mapAnswer(resp, (w) => ({
+      status: OK_STATUS,
+      randomBytes: w.bytes ?? '',
+      timestamp: receivedAt(),
+    }));
   }
 
   /**
-   * Generate a data key (plaintext + encrypted)
+   * Generate a data key (plaintext + encrypted), POST /data-keys
    *
    * @param request - Data key generation request
    * @returns Plaintext and encrypted data key
    */
   async generateDataKey(request: GenerateDataKeyRequest): Promise<ApiResponse<GenerateDataKeyResponse>> {
-    return this.client.post<GenerateDataKeyResponse>(this.buildUrl('/datakey'), request);
+    const body: Record<string, unknown> = { key_id: request.keyId };
+    if (request.algorithm !== undefined) body.algorithm = request.algorithm;
+    if (request.keySize !== undefined) body.key_size = request.keySize;
+    if (request.context !== undefined) body.context = request.context;
+    const resp = await this.client.post<WireGenerateDataKeyResponse>(this.buildUrl('/data-keys'), body);
+    return mapAnswer(resp, (w) => ({
+      status: OK_STATUS,
+      plaintextKey: w.plaintext_key ?? '',
+      encryptedKey: w.encrypted_key ?? '',
+      keyId: w.key_id ?? request.keyId,
+      timestamp: receivedAt(),
+    }));
   }
 
   /**
-   * Generate a wrapped data key (encrypted only)
+   * Generate a wrapped data key (encrypted only), POST /data-keys/wrapped
+   *
+   * The server takes no wrapping algorithm; wrappingAlgorithm is not sent.
    *
    * @param request - Wrapped data key generation request
    * @returns Wrapped data key
    */
   async generateWrappedDataKey(request: GenerateWrappedDataKeyRequest): Promise<ApiResponse<GenerateWrappedDataKeyResponse>> {
-    return this.client.post<GenerateWrappedDataKeyResponse>(this.buildUrl('/datakey/wrapped'), request);
+    const body: Record<string, unknown> = { wrapping_key_id: request.wrappingKeyId };
+    if (request.keyAlgorithm !== undefined) body.key_algorithm = request.keyAlgorithm;
+    if (request.keySize !== undefined) body.key_size = request.keySize;
+    if (request.context !== undefined) body.context = request.context;
+    const resp = await this.client.post<WireGenerateWrappedDataKeyResponse>(
+      this.buildUrl('/data-keys/wrapped'),
+      body,
+    );
+    return mapAnswer(resp, (w) => ({
+      status: OK_STATUS,
+      wrappedKey: w.wrapped_key ?? '',
+      wrappingKeyId: w.wrapping_key_id ?? request.wrappingKeyId,
+      wrappingAlgorithm: request.wrappingAlgorithm as WrappingAlgorithm,
+      timestamp: receivedAt(),
+    }));
   }
 
   // =========================================================================
@@ -326,9 +452,21 @@ export class KMSService extends BaseService {
   /**
    * Get backend status
    *
-   * @returns Backend status and capabilities
+   * @returns Backend status information
    */
   async getBackendStatus(): Promise<ApiResponse<BackendStatusResponse>> {
-    return this.client.get<BackendStatusResponse>(this.buildUrl('/backend/status'));
+    const resp = await this.client.get<WireBackendStatusResponse>(this.buildUrl('/backend/status'));
+    return mapAnswer(resp, (w) => ({
+      status: OK_STATUS,
+      backendType: w.backend_type ?? '',
+      backendStatus: w.status ?? '',
+      ...(w.device !== undefined && { device: w.device }),
+      ...(w.region !== undefined && { region: w.region }),
+      ...(w.key_id !== undefined && { keyId: w.key_id }),
+      ...(w.pcr_banks !== undefined && { pcrBanks: w.pcr_banks }),
+      ...(w.pcr_registers !== undefined && { pcrRegisters: w.pcr_registers }),
+      ...(w.capabilities !== undefined && { capabilities: w.capabilities }),
+      timestamp: receivedAt(),
+    }));
   }
 }
