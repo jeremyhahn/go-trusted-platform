@@ -1,4 +1,4 @@
-import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { ok, refused, stubControlPlane, withControlPlane, type Answer } from '@/test/control-plane-fetch';
@@ -32,8 +32,15 @@ const created: Answer = {
   body: { code: 201, success: true, payload: { snapshot } },
 };
 
+const CREATE_OP = 'POST /api/v1/compute/vms/{id}/snapshots';
+
 function controlPlane(create: Answer): { routes: Record<string, Answer>; sent: ReturnType<typeof stubControlPlane> } {
   const routes: Record<string, Answer> = {
+    'GET /api/v1/capabilities': ok({
+      capabilities: [{ op: CREATE_OP, kind: 'route', enabled: true }],
+      total: 1,
+      enabled: 1,
+    }),
     'GET /api/v1/compute/vms': ok({ vms: [vm] }),
     [`GET ${SNAPSHOTS_PATH}`]: ok({ snapshots: [] }),
     [`POST ${SNAPSHOTS_PATH}`]: create,
@@ -47,104 +54,71 @@ async function renderPage() {
   await screen.findByText('No Snapshots Found');
 }
 
-async function click(name: string) {
+// openAndFill waits for the gated Create Snapshot button to be offered, opens
+// the dialog and fills its Source VM and Snapshot name fields.
+async function openAndFill(name: string) {
+  await waitFor(() =>
+    expect(screen.getByRole('button', { name: /Create Snapshot/ }).getAttribute('data-capability-enabled')).toBe('true'),
+  );
   await act(async () => {
-    fireEvent.click(screen.getByRole('button', { name }));
+    fireEvent.click(screen.getByRole('button', { name: /Create Snapshot/ }));
+  });
+  const dialog = within(await screen.findByRole('dialog'));
+  fireEvent.change(dialog.getByLabelText('Source VM'), { target: { value: 'vm-1' } });
+  fireEvent.change(dialog.getByLabelText('Snapshot name'), { target: { value: name } });
+  return dialog;
+}
+
+async function submit(dialog: ReturnType<typeof within>) {
+  await act(async () => {
+    fireEvent.click(dialog.getByRole('button', { name: 'Create' }));
   });
 }
 
-function type(label: string, value: string) {
-  fireEvent.change(screen.getByLabelText(label), { target: { value } });
-}
-
+// page.test.tsx covers the request body, the absent memory toggle, the
+// disabled Create without a VM and a name, and the capability gate; these
+// cases pin what the operator sees after the create answers.
 describe('SnapshotsPage Create Snapshot', () => {
   afterEach(() => {
     cleanup();
     vi.unstubAllGlobals();
   });
 
-  it('creates a snapshot through POST /vms/{id}/snapshots and re-reads the list', async () => {
+  it('lists the new snapshot from the re-read after a create', async () => {
     const { routes, sent } = controlPlane(created);
     await renderPage();
 
-    await click('Create Snapshot');
-    type('Name', 'pre-upgrade');
-    type('Description', 'before kernel 6.12');
-
+    const dialog = await openAndFill('pre-upgrade');
     routes[`GET ${SNAPSHOTS_PATH}`] = ok({ snapshots: [snapshot] });
-    await click('Create');
+    await submit(dialog);
 
-    await waitFor(() =>
-      expect(sent).toContainEqual({
-        method: 'POST',
-        path: SNAPSHOTS_PATH,
-        body: {
-          config: {
-            name: 'pre-upgrade',
-            description: 'before kernel 6.12',
-            memorySnapshot: true,
-            diskSnapshot: true,
-          },
-        },
-      })
-    );
     await waitFor(() => {
       const post = sent.findIndex((r) => r.method === 'POST' && r.path === SNAPSHOTS_PATH);
+      expect(post).toBeGreaterThanOrEqual(0);
       const reread = sent.findIndex((r, i) => i > post && r.method === 'GET' && r.path === SNAPSHOTS_PATH);
       expect(reread).toBeGreaterThan(post);
     });
 
     expect(await screen.findByText('pre-upgrade')).toBeTruthy();
     const toasts = await screen.findAllByTestId('toast');
-    expect(toasts.map((t) => t.textContent)).toContain('Snapshot created: Snapshot pre-upgrade was created');
+    expect(toasts.map((t) => t.textContent)).toContain('Snapshot created: The snapshot has been created successfully');
   });
 
-  it('submits the default dialog as a full memory-and-disk snapshot and offers no memory toggle', async () => {
-    const { sent } = controlPlane(created);
-    await renderPage();
-
-    await click('Create Snapshot');
-    expect(screen.queryByLabelText('Include memory')).toBeNull();
-    expect(screen.getByText(/captures both the VM's memory and its disks/i)).toBeTruthy();
-
-    type('Name', 'nightly');
-    await click('Create');
-
-    await waitFor(() =>
-      expect(sent).toContainEqual({
-        method: 'POST',
-        path: SNAPSHOTS_PATH,
-        body: { config: { name: 'nightly', memorySnapshot: true, diskSnapshot: true } },
-      }),
-    );
-  });
-
-  it('shows a refused create as a destructive toast and keeps the dialog open', async () => {
+  it('keeps the typed name in the dialog after a refused create', async () => {
     controlPlane(refused(409, 'snapshot pre-upgrade already exists'));
     await renderPage();
 
-    await click('Create Snapshot');
-    type('Name', 'pre-upgrade');
-    await click('Create');
+    const dialog = await openAndFill('pre-upgrade');
+    await submit(dialog);
 
     await waitFor(() => {
       const destructive = screen
         .queryAllByTestId('toast')
         .filter((t) => t.getAttribute('data-variant') === 'destructive');
       expect(destructive.map((t) => t.textContent)).toContain(
-        'Error creating snapshot: snapshot pre-upgrade already exists'
+        'Error creating snapshot: snapshot pre-upgrade already exists',
       );
     });
-    expect((screen.getByLabelText('Name') as HTMLInputElement).value).toBe('pre-upgrade');
-  });
-
-  it('does not send a create until a name is typed', async () => {
-    const { sent } = controlPlane(created);
-    await renderPage();
-
-    await click('Create Snapshot');
-
-    expect((screen.getByRole('button', { name: 'Create' }) as HTMLButtonElement).disabled).toBe(true);
-    expect(sent.some((r) => r.method === 'POST')).toBe(false);
+    expect((dialog.getByLabelText('Snapshot name') as HTMLInputElement).value).toBe('pre-upgrade');
   });
 });
