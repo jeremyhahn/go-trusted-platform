@@ -210,6 +210,14 @@ func sdnRPC[Req any, PReq interface {
 	return protoRPC(h.proto, h.sdnService, rpc)
 }
 
+// sdnRPCCreated is sdnRPC for a create-only route: 201 on success (#2533).
+func sdnRPCCreated[Req any, PReq interface {
+	*Req
+	proto.Message
+}, Resp proto.Message](h *SDNHandlers, rpc func(platformv1.SDNServiceServer, context.Context, PReq) (Resp, error)) http.HandlerFunc {
+	return protoRPCStatus[platformv1.SDNServiceServer, Req, PReq, Resp](h.proto, h.sdnService, nil, http.StatusCreated, rpc)
+}
+
 // sdnService returns the SDN service, or ErrSDNServiceNotAvailable when none
 // is wired.
 func (h *SDNHandlers) sdnService() (platformv1.SDNServiceServer, error) {
@@ -248,7 +256,7 @@ func (h *SDNHandlers) RegisterRoutes(router *mux.Router) {
 	router.HandleFunc("/api/v1/sdn/vlans/{vlan_id}", sdnRPC(h, platformv1.SDNServiceServer.DeleteVLAN)).Methods(http.MethodDelete)
 
 	router.HandleFunc("/api/v1/sdn/policies", sdnRPC(h, platformv1.SDNServiceServer.ApplyPolicy)).Methods(http.MethodPost)
-	router.HandleFunc("/api/v1/sdn/policies/create", sdnRPC(h, platformv1.SDNServiceServer.CreatePolicy)).Methods(http.MethodPost)
+	router.HandleFunc("/api/v1/sdn/policies/create", sdnRPCCreated(h, platformv1.SDNServiceServer.CreatePolicy)).Methods(http.MethodPost)
 	router.HandleFunc("/api/v1/sdn/policies", sdnRPC(h, platformv1.SDNServiceServer.ListPolicies)).Methods(http.MethodGet)
 	router.HandleFunc("/api/v1/sdn/policies/{policy_id}", sdnRPC(h, platformv1.SDNServiceServer.GetPolicy)).Methods(http.MethodGet)
 	router.HandleFunc("/api/v1/sdn/policies/{policy_id}", sdnRPC(h, platformv1.SDNServiceServer.DeletePolicy)).Methods(http.MethodDelete)
