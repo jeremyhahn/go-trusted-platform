@@ -1,0 +1,78 @@
+/**
+ * Unit tests for the EAB request wire shapes (#2050).
+ *
+ * The daemon's list handler reads the query keys profile_id, tenant_id,
+ * status, page and page_size (pkg/webservice/v1/rest/eab/handlers.go); a key
+ * spelled any other way is silently ignored, so the list comes back
+ * unfiltered. These pin the keys the service sends and the paths of the
+ * create, get, revoke and delete calls.
+ */
+
+import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { EABService } from '../eab-service.js';
+import type { ApiClient } from '../../client/api-client.js';
+
+function createMockApiClient(): ApiClient {
+  return {
+    get: vi.fn(),
+    post: vi.fn(),
+    put: vi.fn(),
+    patch: vi.fn(),
+    delete: vi.fn(),
+    head: vi.fn(),
+    options: vi.fn(),
+    fetch: vi.fn(),
+    baseUrl: 'https://api.example.com',
+  } as unknown as ApiClient;
+}
+
+/** The URL of the first call made through method. */
+function sentUrl(fn: unknown): URL {
+  const url = String(vi.mocked(fn as (u: string) => unknown).mock.calls[0]?.[0]);
+  return new URL(url, 'https://api.example.com');
+}
+
+describe('EABService wire shapes', () => {
+  let service: EABService;
+  let mockClient: ApiClient;
+
+  beforeEach(() => {
+    mockClient = createMockApiClient();
+    service = new EABService(mockClient);
+  });
+
+  it('names every list filter after the query key the handler reads', async () => {
+    await service.list({ profileId: 7, tenantId: 'acme', status: 'ACTIVE', page: 2, pageSize: 25 });
+
+    const url = sentUrl(mockClient.get);
+    expect(url.pathname).toBe('/v1/eab/credentials');
+    const query = Object.fromEntries(url.searchParams.entries());
+    expect(query).toEqual({
+      profile_id: '7',
+      tenant_id: 'acme',
+      status: 'ACTIVE',
+      page: '2',
+      page_size: '25',
+    });
+  });
+
+  it('sends no query when the caller supplied no filter', async () => {
+    await service.list();
+
+    expect([...sentUrl(mockClient.get).searchParams.keys()]).toEqual([]);
+  });
+
+  it('creates, gets, revokes and deletes on the credential routes', async () => {
+    await service.create({ profileId: 7, tenantId: 'acme', expiresInSeconds: 3600 });
+    await service.get(5);
+    await service.revoke(5);
+    await service.delete(5);
+
+    const posts = vi.mocked(mockClient.post).mock.calls;
+    expect(posts[0]?.[0]).toBe('/v1/eab/credentials');
+    expect(posts[0]?.[1]).toEqual({ profileId: 7, tenantId: 'acme', expiresInSeconds: 3600 });
+    expect(posts[1]?.[0]).toBe('/v1/eab/credentials/5/revoke');
+    expect(sentUrl(mockClient.get).pathname).toBe('/v1/eab/credentials/5');
+    expect(sentUrl(mockClient.delete).pathname).toBe('/v1/eab/credentials/5');
+  });
+});
