@@ -212,7 +212,11 @@ func TestSDNHandlers_RoutesDecodeTheProtoRequest(t *testing.T) {
 
 			rec := sdnServe(sdnRouter(svc), route.method, route.path, route.body)
 
-			require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+			want := http.StatusOK
+			if route.rpc == "CreatePolicy" {
+				want = http.StatusCreated
+			}
+			require.Equal(t, want, rec.Code, rec.Body.String())
 			assert.Equal(t, route.rpc, svc.rpc)
 			assert.True(t, proto.Equal(route.want, svc.req), "got %v", svc.req)
 		})
@@ -265,15 +269,15 @@ func TestSDNHandlers_MapsServiceStatus(t *testing.T) {
 }
 
 // TestSDNHandlers_CreatePolicyConflictIs409: the create-only route answers
-// like every daemon RPC route on success, and 409 when the service refuses an
-// existing policy ID (#2533).
+// 201 on success, as the console listener does, and 409 when the service
+// refuses an existing policy ID (#2533).
 func TestSDNHandlers_CreatePolicyConflictIs409(t *testing.T) {
 	t.Parallel()
 	body := `{"policyId":"p1","config":{"name":"web"}}`
 
 	svc := &recordingSDN{}
 	rec := sdnServe(sdnRouter(svc), http.MethodPost, "/api/v1/sdn/policies/create", body)
-	assert.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	assert.Equal(t, http.StatusCreated, rec.Code, rec.Body.String())
 	assert.Equal(t, "CreatePolicy", svc.rpc)
 
 	svc = &recordingSDN{err: status.Error(codes.AlreadyExists, `policy "p1" already exists`)}
