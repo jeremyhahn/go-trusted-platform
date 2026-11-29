@@ -41,6 +41,28 @@ const SIGN_OP = "POST /api/v1/ca/sign-csr";
 // useApi may hand back the payload or the full REST envelope.
 type InfoWire = Partial<GetCAInfoResponse> & { payload?: Partial<GetCAInfoResponse> };
 
+/** A certificate summary in the daemon's flat answer: times are unix seconds. */
+interface FlatCertSummary {
+  serial?: string;
+  common_name?: string;
+  issuer?: string;
+  not_before?: number;
+  not_after?: number;
+  status?: string;
+  key_algorithm?: string;
+}
+
+/** The daemon's flat snake_case GET /api/v1/ca/info answer (CAInfoResponse). */
+interface FlatInfo {
+  common_name?: string;
+  is_initialized?: boolean;
+  is_intermediate?: boolean;
+  default_algorithm?: string;
+  default_validity_days?: number;
+  root_cert?: FlatCertSummary;
+  intermediates?: FlatCertSummary[];
+}
+
 interface SdkAnswer<T> {
   data?: T;
   error?: { message?: string };
@@ -81,6 +103,49 @@ function wirePemToText(value: string | undefined): string | undefined {
   }
 }
 
+/** Unix seconds as ISO text; absent or zero stays empty. */
+function unixToIso(n: number | undefined): string {
+  if (typeof n !== "number" || !Number.isFinite(n) || n <= 0) return "";
+  return new Date(n * 1000).toISOString();
+}
+
+type CertSummary = NonNullable<CAInfo["rootCert"]>;
+
+function certFromFlat(c: FlatCertSummary): CertSummary {
+  return {
+    serial: c.serial ?? "",
+    commonName: c.common_name ?? "",
+    issuer: c.issuer ?? "",
+    notBefore: unixToIso(c.not_before),
+    notAfter: unixToIso(c.not_after),
+    status: c.status ?? "",
+    keyAlgorithm: c.key_algorithm ?? "",
+  } as CertSummary;
+}
+
+/**
+ * The CA info from GET /api/v1/ca/info: the protobuf-shaped `{ caInfo }` answer
+ * (bare or in a payload envelope), or the daemon's flat snake_case answer.
+ */
+function caInfoFromWire(r: InfoWire | FlatInfo | null | undefined): CAInfo | undefined {
+  if (!r || typeof r !== "object") return undefined;
+  const wire = r as InfoWire;
+  const proto = wire.caInfo ?? wire.payload?.caInfo;
+  if (proto) return proto;
+  const flat = r as FlatInfo;
+  if (flat.common_name === undefined && flat.is_initialized === undefined) return undefined;
+  return {
+    commonName: flat.common_name ?? "",
+    isInitialized: flat.is_initialized ?? false,
+    isIntermediate: flat.is_intermediate ?? false,
+    defaultAlgorithm: flat.default_algorithm ?? "",
+    defaultValidityDays: flat.default_validity_days ?? 0,
+    keyStores: [],
+    intermediates: (flat.intermediates ?? []).map(certFromFlat),
+    rootCert: flat.root_cert ? certFromFlat(flat.root_cert) : undefined,
+  } as CAInfo;
+}
+
 function Field({ label, value }: { label: string; value: React.ReactNode }) {
   return (
     <div className="flex flex-col gap-1">
@@ -103,9 +168,7 @@ export default function CAInfoPage() {
   } = useApi(() => ca.getInfo(), [], { enabled: !capsLoading && infoCap.enabled });
 
   const info: CAInfo | undefined = React.useMemo(() => {
-    const r = infoResponse as unknown as InfoWire | null | undefined;
-    if (!r) return undefined;
-    return r.caInfo ?? r.payload?.caInfo;
+    return caInfoFromWire(infoResponse as unknown as InfoWire | FlatInfo | null | undefined);
   }, [infoResponse]);
 
   const [certPem, setCertPem] = React.useState("");

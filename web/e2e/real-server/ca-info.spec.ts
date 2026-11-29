@@ -64,8 +64,36 @@ async function rootPem(sdk: PlatformClient): Promise<string | undefined> {
 async function caInitialized(sdk: PlatformClient): Promise<boolean> {
   const res = await sdk.ca.getInfo();
   if (!res.success || !res.data) return false;
-  const wire = res.data as GetCAInfoResponse & { payload?: GetCAInfoResponse };
-  return Boolean((wire.caInfo ?? wire.payload?.caInfo)?.isInitialized);
+  return Boolean(infoFromAnswer(res.data)?.isInitialized);
+}
+
+/** The daemon's flat snake_case GET /api/v1/ca/info answer (CAInfoResponse). */
+interface FlatInfo {
+  common_name?: string;
+  is_initialized?: boolean;
+  default_algorithm?: string;
+  default_validity_days?: number;
+  root_cert?: { serial?: string };
+}
+
+/**
+ * The CA info in a GET /api/v1/ca/info answer: the protobuf-shaped `{ caInfo }`
+ * (bare or in a payload envelope) or the daemon's flat snake_case answer.
+ */
+function infoFromAnswer(body: unknown): Pick<CAInfo, 'commonName' | 'isInitialized' | 'defaultAlgorithm' | 'defaultValidityDays'> & { rootSerial?: string } | undefined {
+  if (!body || typeof body !== 'object') return undefined;
+  const wire = body as GetCAInfoResponse & { payload?: GetCAInfoResponse };
+  const proto: CAInfo | undefined = wire.caInfo ?? wire.payload?.caInfo;
+  if (proto) return { ...proto, rootSerial: proto.rootCert?.serial };
+  const flat = body as FlatInfo;
+  if (flat.common_name === undefined && flat.is_initialized === undefined) return undefined;
+  return {
+    commonName: flat.common_name ?? '',
+    isInitialized: flat.is_initialized ?? false,
+    defaultAlgorithm: flat.default_algorithm ?? '',
+    defaultValidityDays: flat.default_validity_days ?? 0,
+    rootSerial: flat.root_cert?.serial,
+  };
 }
 
 function isCall(r: Request, method: string, path: string): boolean {
@@ -140,8 +168,7 @@ test.describe('CA info page (real server)', () => {
       return;
     }
 
-    const answer = unwrapPayload<GetCAInfoResponse>(await r.json());
-    const info: CAInfo | undefined = answer.caInfo;
+    const info = infoFromAnswer(await r.json());
     if (!info) {
       await expect(adminPage.getByText('No CA info available.')).toBeVisible();
       return;
@@ -152,7 +179,7 @@ test.describe('CA info page (real server)', () => {
     await expect(shown).toContainText(info.isInitialized ? 'Yes' : 'No');
     if (info.defaultAlgorithm) await expect(shown).toContainText(info.defaultAlgorithm);
     if (info.defaultValidityDays) await expect(shown).toContainText(`${info.defaultValidityDays} days`);
-    if (info.rootCert?.serial) await expect(shown).toContainText(info.rootCert.serial);
+    if (info.rootSerial) await expect(shown).toContainText(info.rootSerial);
   });
 
   test("Verify shows the verdict for the CA's own root, or is withheld", async ({ adminPage, sdk }) => {
