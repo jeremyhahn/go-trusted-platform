@@ -157,6 +157,9 @@ func fido2CredentialID(assertion []byte) (string, error) {
 		return "", errors.New("raw credential id is not base64url")
 	}
 	derived := base64.RawURLEncoding.EncodeToString(raw)
+	if credential.RawID != derived {
+		return "", errors.New("raw credential id is not canonical base64url")
+	}
 	if credential.ID != derived {
 		return "", errors.New("credential id does not match its raw id")
 	}

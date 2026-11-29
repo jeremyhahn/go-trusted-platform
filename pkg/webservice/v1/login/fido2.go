@@ -211,6 +211,9 @@ func credentialIDFromAssertion(assertion []byte) (string, error) {
 		return "", &InvalidProofError{Reason: "assertion raw credential id is not base64url"}
 	}
 	derived := base64.RawURLEncoding.EncodeToString(raw)
+	if credential.RawID != derived {
+		return "", &InvalidProofError{Reason: "assertion raw credential id is not canonical base64url"}
+	}
 	if credential.ID != derived {
 		return "", &InvalidProofError{Reason: "assertion credential id does not match its raw id"}
 	}
