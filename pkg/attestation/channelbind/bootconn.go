@@ -85,6 +85,17 @@ func (c *BootConn) Within(now time.Time, window time.Duration) error {
 	return nil
 }
 
+// Deadline is when the delivery window of window (DefaultBootDeliverWindow
+// when window <= 0) closes: the handshake time plus the window. A delivery
+// runs its quote verification under it, so verification cannot finish past
+// the window and still leave a baseline or a verdict behind.
+func (c *BootConn) Deadline(window time.Duration) time.Time {
+	if window <= 0 {
+		window = DefaultBootDeliverWindow
+	}
+	return c.handshakeAt.Add(window)
+}
+
 // ClaimDeliver claims the boot delivery of the connection ctx carries. A
 // context with no record is refused with ErrBootConnUntracked.
 func ClaimDeliver(ctx context.Context) (*BootConn, error) {

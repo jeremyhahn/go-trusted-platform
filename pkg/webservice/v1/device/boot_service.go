@@ -226,8 +226,16 @@ func (s *BootService) Deliver(ctx context.Context, in BootDeliveryInput) (*BootD
 	if err := conn.Within(now(), s.window); err != nil {
 		return nil, ErrBootRefused{Serial: dev.Serial, Reason: "boot delivery window exceeded", Cause: err}
 	}
-	verdict, err := s.attest(ctx, dev, in.Evidence)
+	// Verification runs under the window's end, so a verifier still at work
+	// when the window closes refuses before it persists a baseline or
+	// records a verdict.
+	attestCtx, cancel := context.WithDeadline(ctx, conn.Deadline(s.window))
+	defer cancel()
+	verdict, err := s.attest(attestCtx, dev, in.Evidence)
 	if err != nil {
+		if werr := conn.Within(now(), s.window); werr != nil {
+			return nil, ErrBootRefused{Serial: dev.Serial, Reason: "boot delivery window exceeded", Cause: werr}
+		}
 		return nil, err
 	}
 	// The window runs from the handshake to the end of quote verification:

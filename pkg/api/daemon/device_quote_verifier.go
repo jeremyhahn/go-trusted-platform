@@ -253,6 +253,12 @@ func (v *DeviceQuoteVerifier) Verify(ctx context.Context, deviceID string, evide
 		failures = append(failures, peer.Reason)
 	}
 
+	// The caller's deadline may have passed while the peer verifier ran:
+	// refuse before a TOFU baseline is persisted.
+	if err := v.pastDeadline(ctx); err != nil {
+		return nil, ErrAttestationFailed{Reason: "verification did not finish before its deadline", Err: err}
+	}
+
 	switch {
 	case profile == nil:
 		failures = append(failures, "no device profile is bound to or matches this device; nothing holds its PCR baseline")
@@ -288,9 +294,27 @@ func (v *DeviceQuoteVerifier) Verify(ctx context.Context, deviceID string, evide
 	if !result.Verified {
 		dv.Reason = result.Message
 	}
+	// Nor is a verdict published once the deadline has passed.
+	if err := v.pastDeadline(ctx); err != nil {
+		return nil, ErrAttestationFailed{Reason: "verification did not finish before its deadline", Err: err}
+	}
 	v.record(ctx, dv)
 
 	return result, nil
+}
+
+// pastDeadline reports why verification under ctx must stop before a side
+// effect: the context's own error once it is done, else
+// context.DeadlineExceeded once the verifier's clock has reached the
+// context's deadline, else nil.
+func (v *DeviceQuoteVerifier) pastDeadline(ctx context.Context) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if deadline, ok := ctx.Deadline(); ok && !v.now().Before(deadline) {
+		return context.DeadlineExceeded
+	}
+	return nil
 }
 
 // policy assembles what a device is judged against: the platform CA as the
