@@ -248,6 +248,60 @@ func TestBootService_Deliver_VerificationFinishingAfterTheWindowIsRefused(t *tes
 	assert.NotNil(t, f.attestor.gotEvidence, "the verifier ran before the window closed")
 }
 
+// ctxBootAttestor hands the context AttestDevice runs under to seen, then
+// defers to the wrapped stub.
+type ctxBootAttestor struct {
+	seen    func(context.Context)
+	wrapped BootAttestor
+}
+
+func (a ctxBootAttestor) AttestDevice(ctx context.Context, req *platformv1.AttestDeviceRequest) (*platformv1.AttestDeviceResponse, error) {
+	a.seen(ctx)
+	return a.wrapped.AttestDevice(ctx, req)
+}
+
+// The window ends inside quote verification: the verifier runs under a
+// context deadline at handshake plus the window, so it can refuse before it
+// persists a baseline or records a verdict.
+func TestBootService_Deliver_VerifierRunsUnderTheWindowDeadline(t *testing.T) {
+	f := newBootFixture(t)
+	handshake := time.Now()
+	ctx := channelbind.WithBootConn(context.Background(), channelbind.NewBootConn(handshake))
+	var (
+		got time.Time
+		ok  bool
+	)
+	svc := NewBootService(f.devices, f.profiles, ctxBootAttestor{
+		seen:    func(c context.Context) { got, ok = c.Deadline() },
+		wrapped: f.attestor,
+	}, f.ca)
+	svc.SetDeliverWindow(30 * time.Second)
+
+	_, err := svc.Deliver(ctx, f.input(t))
+	require.NoError(t, err)
+	require.True(t, ok, "verification must run under the window deadline")
+	assert.True(t, got.Equal(handshake.Add(30*time.Second)), "deadline %v, want handshake plus the window", got)
+}
+
+// A verifier that gives up at the deadline is a window refusal, not a
+// verifier failure.
+func TestBootService_Deliver_VerifierPastTheDeadlineIsAWindowRefusal(t *testing.T) {
+	f := newBootFixture(t)
+	clock := time.Now()
+	ctx := channelbind.WithBootConn(context.Background(), channelbind.NewBootConn(clock))
+	svc := NewBootService(f.devices, f.profiles, ctxBootAttestor{
+		seen:    func(context.Context) { clock = clock.Add(channelbind.DefaultBootDeliverWindow + time.Second) },
+		wrapped: &stubAttestDeviceService{err: context.DeadlineExceeded},
+	}, f.ca)
+	svc.now = func() time.Time { return clock }
+
+	resp, err := svc.Deliver(ctx, f.input(t))
+	var refused ErrBootRefused
+	require.ErrorAs(t, err, &refused)
+	assert.ErrorIs(t, err, channelbind.ErrBootDeliverStale)
+	assert.Nil(t, resp)
+}
+
 // A request on a connection with no boot record is refused (fail closed).
 func TestBootService_Deliver_UntrackedConnectionIsRefused(t *testing.T) {
 	f := newBootFixture(t)
