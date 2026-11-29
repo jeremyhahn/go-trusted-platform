@@ -4,7 +4,7 @@
  * Exports all types for the 28 QuicBaaS services.
  */
 
-// Core Data Types (KV, Batch, Transaction, Query, TimeSeries, Backup)
+// Core Data Types (KV, Transaction, Query, TimeSeries, Backup)
 export * from './core-data.js';
 
 // AI/ML Types (Vector, Embedding, Ollama)
