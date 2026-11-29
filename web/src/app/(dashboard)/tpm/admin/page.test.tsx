@@ -1,0 +1,187 @@
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+
+import { ok, refused, stubControlPlane, withControlPlane, type Answer } from '@/test/control-plane-fetch';
+import TPMAdminPage from './page';
+
+// The TPM admin page drives the real SDK client through the stubbed fetch
+// (#2068): it reads the TPM capabilities and platform attributes on load,
+// provisions the TPM with the ticked keys, clears it only after the confirm
+// dialog, and shows, creates and deletes the attestation key. Every control
+// is gated on the server's capabilities listing, and a read whose op is off
+// is never sent.
+
+const TPM_CAPS_PATH = 'GET /api/v1/tpm/capabilities';
+const PLATFORM_PATH = 'GET /api/v1/tpm/platform';
+const PROVISION_PATH = 'POST /api/v1/tpm/provision';
+const CLEAR_PATH = 'POST /api/v1/tpm/clear';
+const GET_AK_PATH = 'GET /api/v1/tpm/ak';
+const CREATE_AK_PATH = 'POST /api/v1/tpm/ak';
+const DELETE_AK_PATH = 'DELETE /api/v1/tpm/ak';
+const CAPS_PATH = 'GET /api/v1/capabilities';
+
+const TPM_OPS = [TPM_CAPS_PATH, PLATFORM_PATH, PROVISION_PATH, CLEAR_PATH, GET_AK_PATH, CREATE_AK_PATH, DELETE_AK_PATH];
+
+// The server's capabilities listing: every admin op enabled except those in off.
+function caps(off: string[] = []): Answer {
+  const capabilities = TPM_OPS.map((op) =>
+    off.includes(op)
+      ? { op, kind: 'route', enabled: false, reason: 'not-configured: tpm' }
+      : { op, kind: 'route', enabled: true },
+  );
+  return ok({ capabilities, total: capabilities.length, enabled: capabilities.filter((c) => c.enabled).length });
+}
+
+const tpmCaps = ok({ algorithms: ['TPM_ALG_RSA', 'TPM_ALG_ECC'], commands: ['TPM2_Quote'], eccCurves: ['TPM_ECC_NIST_P256'] });
+const platform = ok({
+  device: '/dev/tpmrm0',
+  isFips: true,
+  pcrExtended: false,
+  canSeal: true,
+  isSimulator: false,
+  manufacturer: 'IFX',
+  ek: { handle: 2164326401, algorithm: 'RSA' },
+});
+const ak = ok({ publicKey: 'cHVi', handle: 2164326402, algorithm: 'KEY_ALGORITHM_ECDSA_P256', name: 'YWtu' });
+
+function allRoutes(extra: Record<string, Answer> = {}): Record<string, Answer> {
+  return {
+    [CAPS_PATH]: caps(),
+    [TPM_CAPS_PATH]: tpmCaps,
+    [PLATFORM_PATH]: platform,
+    [GET_AK_PATH]: ak,
+    ...extra,
+  };
+}
+
+function renderPage() {
+  render(withControlPlane(<TPMAdminPage />));
+}
+
+async function click(name: string) {
+  await act(async () => {
+    fireEvent.click(screen.getByRole('button', { name }));
+  });
+}
+
+// waitEnabled waits for the capabilities listing to enable the button.
+async function waitEnabled(name: string) {
+  await waitFor(() =>
+    expect(screen.getByRole('button', { name }).getAttribute('data-capability-enabled')).toBe('true'),
+  );
+}
+
+describe('TPMAdminPage', () => {
+  afterEach(() => {
+    cleanup();
+    vi.unstubAllGlobals();
+    vi.restoreAllMocks();
+  });
+
+  it('shows the TPM capabilities and platform attributes read on load', async () => {
+    const sent = stubControlPlane(allRoutes());
+    renderPage();
+
+    expect(await screen.findByText('TPM_ALG_ECC')).toBeTruthy();
+    expect(screen.getByText('TPM2_Quote')).toBeTruthy();
+    expect(screen.getByText('TPM_ECC_NIST_P256')).toBeTruthy();
+    expect(await screen.findByText('/dev/tpmrm0')).toBeTruthy();
+    expect(screen.getByText('IFX')).toBeTruthy();
+    expect(screen.getByTestId('platform-fips').textContent).toBe('yes');
+    expect(sent.some((r) => r.method === 'GET' && r.path === '/api/v1/tpm/capabilities')).toBe(true);
+    expect(sent.some((r) => r.method === 'GET' && r.path === '/api/v1/tpm/platform')).toBe(true);
+  });
+
+  it('provisions the TPM with the ticked keys', async () => {
+    const sent = stubControlPlane(allRoutes({ [PROVISION_PATH]: ok({ status: 'TPM_STATUS_SUCCESS' }) }));
+    renderPage();
+
+    fireEvent.click(screen.getByLabelText('Create SRK'));
+    await waitEnabled('Provision');
+    await click('Provision');
+
+    await waitFor(() =>
+      expect(sent).toContainEqual({
+        method: 'POST',
+        path: '/api/v1/tpm/provision',
+        body: { createEk: true, createSrk: false, createAk: true },
+      }),
+    );
+  });
+
+  it('clears the TPM only after the confirm dialog', async () => {
+    const sent = stubControlPlane(allRoutes({ [CLEAR_PATH]: ok({ status: 'TPM_STATUS_SUCCESS' }) }));
+    const confirm = vi.spyOn(window, 'confirm').mockReturnValue(false);
+    renderPage();
+
+    fireEvent.change(screen.getByLabelText('Owner password'), { target: { value: 'pw' } });
+    await waitEnabled('Clear');
+    await click('Clear');
+    expect(confirm).toHaveBeenCalledTimes(1);
+    expect(sent.some((r) => r.path === '/api/v1/tpm/clear')).toBe(false);
+
+    confirm.mockReturnValue(true);
+    await click('Clear');
+    await waitFor(() =>
+      expect(sent).toContainEqual({
+        method: 'POST',
+        path: '/api/v1/tpm/clear',
+        body: { ownerPassword: 'pw', confirm: true },
+      }),
+    );
+  });
+
+  it('creates a persistent AK through POST /tpm/ak', async () => {
+    const sent = stubControlPlane(allRoutes({ [CREATE_AK_PATH]: ok({ status: 'TPM_STATUS_SUCCESS', handle: 2164326403 }) }));
+    renderPage();
+
+    fireEvent.click(screen.getByLabelText('Persistent'));
+    await waitEnabled('Create AK');
+    await click('Create AK');
+
+    await waitFor(() =>
+      expect(sent).toContainEqual(
+        expect.objectContaining({ method: 'POST', path: '/api/v1/tpm/ak', body: expect.objectContaining({ persistent: true }) }),
+      ),
+    );
+  });
+
+  it('deletes the current AK by its handle', async () => {
+    const sent = stubControlPlane(allRoutes({ [DELETE_AK_PATH]: ok({ status: 'TPM_STATUS_SUCCESS' }) }));
+    renderPage();
+
+    expect((await screen.findByTestId('ak-handle')).textContent).toBe('0x81010002');
+    await waitEnabled('Delete AK');
+    await click('Delete AK');
+
+    await waitFor(() =>
+      expect(sent).toContainEqual({ method: 'DELETE', path: '/api/v1/tpm/ak', body: { handle: 2164326402 } }),
+    );
+  });
+
+  it("shows the server's refusal of the capabilities read", async () => {
+    stubControlPlane(allRoutes({ [TPM_CAPS_PATH]: refused(503, 'no TPM') }));
+    renderPage();
+
+    expect((await screen.findByTestId('capabilities-error')).textContent).toContain('no TPM');
+  });
+
+  it('withholds the controls and reads the server does not offer', async () => {
+    const sent = stubControlPlane(allRoutes({ [CAPS_PATH]: caps(TPM_OPS) }));
+    const confirm = vi.spyOn(window, 'confirm').mockReturnValue(true);
+    renderPage();
+
+    for (const name of ['Refresh', 'Provision', 'Clear', 'Create AK', 'Delete AK']) {
+      await waitFor(() => {
+        const button = screen.getByRole('button', { name }) as HTMLButtonElement;
+        expect(button.getAttribute('data-capability-enabled')).toBe('false');
+        expect(button.getAttribute('title')).toBe('not-configured: tpm');
+        expect(button.disabled).toBe(true);
+      });
+      await click(name);
+    }
+
+    expect(sent.some((r) => r.path.startsWith('/api/v1/tpm/'))).toBe(false);
+    expect(confirm).not.toHaveBeenCalled();
+  });
+});
