@@ -206,6 +206,14 @@ func (m *redfishUserManager) SetUserPrivilege(ctx context.Context, slot, _ uint8
 	return err
 }
 
+// SetUserEnabled PATCHes only the account's Enabled field; RoleId and
+// Password are left as they were.
+func (m *redfishUserManager) SetUserEnabled(ctx context.Context, slot uint8, enabled bool) error {
+	body := redfishAccountPatch{Enabled: &enabled}
+	_, err := m.transport.doJSON(ctx, "PATCH", accountPath(slot), body, nil)
+	return err
+}
+
 // DeleteUser issues a DELETE on the account resource. BMCs that don't
 // support DELETE on ManagerAccount fall through to the Redfish
 // "MethodNotAllowed" error, which surfaces as ErrRedfishRequest.

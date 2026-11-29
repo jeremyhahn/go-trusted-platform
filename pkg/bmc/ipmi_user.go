@@ -252,6 +252,21 @@ func (m *ipmiUserManager) SetUserPassword(_ context.Context, slot uint8, passwor
 	return m.setUserPassword(slot, pwdOpSet, password)
 }
 
+// SetUserEnabled sends Set User Password with op 01b (enable user) or 00b
+// (disable user) and no password bytes, so the slot's password, privilege
+// and channel access are left as they were.
+func (m *ipmiUserManager) SetUserEnabled(_ context.Context, slot uint8, enabled bool) error {
+	if err := validateSlot(slot); err != nil {
+		return err
+	}
+	op := byte(pwdOpDisable)
+	if enabled {
+		op = pwdOpEnable
+	}
+	_, err := m.sender.Send(netFnApp, cmdSetUserPassword, []byte{slot & ipmiMaxUserSlot, op})
+	return err
+}
+
 // SetUserPrivilege updates the channel privilege of an existing slot and
 // enables IPMI messaging unless priv == PrivilegeNoAccess.
 func (m *ipmiUserManager) SetUserPrivilege(_ context.Context, slot, channel uint8, priv Privilege) error {

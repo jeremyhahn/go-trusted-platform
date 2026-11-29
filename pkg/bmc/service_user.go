@@ -172,3 +172,21 @@ func (s *Service) SetUserPrivilege(ctx context.Context, profileID uint64, slot, 
 	}
 	return mgr.SetUserPrivilege(ctx, slot, channel, privilege)
 }
+
+// SetUserEnabled enables or disables a user slot on the profile's BMC without
+// touching its password, privilege or channel access (#2489). Disabling the
+// profile's own connection account is refused, as SetUserPrivilege refuses a
+// non-admin privilege on it: the daemon would lock itself out.
+func (s *Service) SetUserEnabled(ctx context.Context, profileID uint64, slot uint8, enabled bool) error {
+	mgr, cfg, err := s.userManagerFor(ctx, profileID)
+	if err != nil {
+		return err
+	}
+	defer mgr.Close()
+	if !enabled {
+		if err := refuseConnectionAccount(ctx, mgr, cfg, profileID, slot); err != nil {
+			return err
+		}
+	}
+	return mgr.SetUserEnabled(ctx, slot, enabled)
+}
