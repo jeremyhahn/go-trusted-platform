@@ -6,7 +6,9 @@ import { unwrapPayload } from './fixtures/wire';
 /**
  * EAB credentials against the real platformd (#2050, EABService slice 1,
  * epic #1665): ListCredentials, CreateCredential, GetCredential,
- * RevokeCredential and DeleteCredential on /ca/eab.
+ * RevokeCredential and DeleteCredential on /ca/eab; slice 2 adds
+ * GetCredentialByKeyID, ValidateCredential, GetCredentialQRCode and
+ * GetEnrollmentURL.
  *
  * No page.route mocks: every assertion compares the page with what the
  * server answered the page itself, or with a read through the SDK. Each
@@ -20,7 +22,11 @@ const CREATE_OP = 'POST /api/v1/eab/credentials';
 const GET_OP = 'GET /api/v1/eab/credentials/{id:[0-9]+}';
 const REVOKE_OP = 'POST /api/v1/eab/credentials/{id:[0-9]+}/revoke';
 const DELETE_OP = 'DELETE /api/v1/eab/credentials/{id:[0-9]+}';
-const EAB_OPS = [LIST_OP, CREATE_OP, GET_OP, REVOKE_OP, DELETE_OP];
+const KEY_OP = 'GET /api/v1/eab/credentials/key/{key}';
+const VALIDATE_OP = 'POST /api/v1/eab/credentials/validate';
+const QRCODE_OP = 'GET /api/v1/eab/credentials/{id:[0-9]+}/qrcode';
+const URL_OP = 'GET /api/v1/eab/credentials/{id:[0-9]+}/url';
+const EAB_OPS = [LIST_OP, CREATE_OP, GET_OP, REVOKE_OP, DELETE_OP, KEY_OP, VALIDATE_OP, QRCODE_OP, URL_OP];
 
 interface ServerCapability {
   op: string;
@@ -178,7 +184,54 @@ test.describe('EAB credentials', () => {
       if (await assertGate(sdk, view, GET_OP)) {
         const got = apiResponse(adminPage, 'GET', new RegExp(`^/api/v1/eab/credentials/${id}$`));
         await view.click();
-        if ((await got).ok()) await expect(adminPage.getByTestId('eab-detail')).toContainText(keyId);
+        if ((await got).ok()) {
+          await expect(adminPage.getByTestId('eab-detail')).toContainText(keyId);
+
+          const qr = adminPage.getByRole('button', { name: 'Show QR code' });
+          if (await assertGate(sdk, qr, QRCODE_OP)) {
+            const shown = apiResponse(adminPage, 'GET', new RegExp(`^/api/v1/eab/credentials/${id}/qrcode$`));
+            await qr.click();
+            const qrResp = await shown;
+            if (qrResp.ok()) {
+              const body = unwrapPayload<{ qrCode?: string; contentType?: string }>(await qrResp.json());
+              await expect(adminPage.getByTestId('eab-qrcode')).toHaveAttribute(
+                'src',
+                `data:${body.contentType ?? ''};base64,${body.qrCode ?? ''}`,
+              );
+            } else {
+              await expect(adminPage.getByText(/GetCredentialQRCode failed/).first()).toBeVisible();
+            }
+          } else {
+            await assertWithheld(adminPage, qr, sent, `GET /api/v1/eab/credentials/${id}/qrcode`);
+          }
+
+          const urlButton = adminPage.getByRole('button', { name: 'Get enrollment URL' });
+          if (await assertGate(sdk, urlButton, URL_OP)) {
+            const answeredURL = apiResponse(adminPage, 'GET', new RegExp(`^/api/v1/eab/credentials/${id}/url$`));
+            await urlButton.click();
+            const urlResp = await answeredURL;
+            if (urlResp.ok()) {
+              const body = unwrapPayload<{ url?: string }>(await urlResp.json());
+              await expect(adminPage.getByTestId('eab-enrollment-url')).toHaveText(body.url ?? '');
+            } else {
+              await expect(adminPage.getByText(/GetEnrollmentURL failed/).first()).toBeVisible();
+            }
+          } else {
+            await assertWithheld(adminPage, urlButton, sent, `GET /api/v1/eab/credentials/${id}/url`);
+          }
+        }
+      }
+
+      // Look the new credential up by its key ID.
+      const lookup = adminPage.getByTestId('eab-lookup');
+      await lookup.getByLabel('Key ID').fill(keyId);
+      const lookUp = adminPage.getByRole('button', { name: 'Look up' });
+      if (await assertGate(sdk, lookUp, KEY_OP)) {
+        const looked = apiResponse(adminPage, 'GET', /^\/api\/v1\/eab\/credentials\/key\//);
+        await lookUp.click();
+        if ((await looked).ok()) await expect(adminPage.getByTestId('eab-lookup-result')).toContainText(keyId);
+      } else {
+        await assertWithheld(adminPage, lookUp, sent, `GET /api/v1/eab/credentials/key/${keyId}`);
       }
 
       adminPage.on('dialog', (d) => void d.accept());
@@ -195,5 +248,33 @@ test.describe('EAB credentials', () => {
         await deleted;
       }
     }
+  });
+
+  test('validate is gated, and a made-up key ID and HMAC key are not valid', async ({ adminPage, sdk }) => {
+    const sent = eabRequests(adminPage);
+    await adminPage.goto('/ca/eab');
+
+    // Never a real key: a made-up pair the server cannot match.
+    const form = adminPage.getByTestId('eab-validate');
+    await form.getByLabel('Key ID').fill('e2e-no-such-key-id');
+    await form.getByLabel('HMAC key').fill('bm90LWEtcmVhbC1rZXk');
+    await expect(form.getByLabel('HMAC key')).toHaveAttribute('type', 'password');
+
+    const validate = adminPage.getByRole('button', { name: 'Validate', exact: true });
+    if (!(await assertGate(sdk, validate, VALIDATE_OP))) {
+      await assertWithheld(adminPage, validate, sent, 'POST /api/v1/eab/credentials/validate');
+      return;
+    }
+    const answered = apiResponse(adminPage, 'POST', /^\/api\/v1\/eab\/credentials\/validate$/);
+    await validate.click();
+    const resp = await answered;
+    if (!resp.ok()) {
+      await expect(adminPage.getByText(/ValidateCredential failed/).first()).toBeVisible();
+      return;
+    }
+    const body = unwrapPayload<{ valid?: boolean; errorMessage?: string }>(await resp.json());
+    expect(body.valid ?? false).toBe(false);
+    await expect(adminPage.getByTestId('eab-validate-result')).toHaveText(body.errorMessage || 'Invalid');
+    await expect(adminPage.getByText('bm90LWEtcmVhbC1rZXk')).toHaveCount(0);
   });
 });
