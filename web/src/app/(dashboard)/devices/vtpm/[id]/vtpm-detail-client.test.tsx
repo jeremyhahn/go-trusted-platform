@@ -1,7 +1,7 @@
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
-import { ok, stubControlPlane, withControlPlane, type Answer } from '@/test/control-plane-fetch';
+import { ok, refused, stubControlPlane, withControlPlane, type Answer } from '@/test/control-plane-fetch';
 import VTPMDetailPage from './vtpm-detail-client';
 
 // #2071: the vTPM detail page reads the bundle only when the server lists
@@ -151,5 +151,37 @@ describe('VTPMDetailPage Paths card', () => {
       }
     });
     expect(sent.some((r) => r.path === `${BUNDLE}${suffix}`)).toBe(false);
+  });
+
+  // Codex P1 (#2527): the SDK resolves a failed read with success:false and an
+  // error instead of throwing, so the row must show the server's reason.
+  const PATH_ROWS: Array<[string, string, string]> = [
+    ['/path', 'vtpm-path-bundle', '/var/lib/vtpm/b-1'],
+    ['/tpm-socket', 'vtpm-path-tpm-socket', '/run/vtpm/b-1.sock'],
+    ['/nvram', 'vtpm-path-nvram', '/var/lib/vtpm/b-1/nvram'],
+  ];
+
+  it.each(PATH_ROWS.map(([suffix, testId]) => [suffix, testId]))(
+    'shows the server refusal when %s fails and no blank path',
+    async (suffix, testId) => {
+      stubControlPlane({ ...routes(), [`GET ${BUNDLE}${suffix}`]: refused(403, 'vtpm path read refused') });
+      await renderPage();
+
+      await waitFor(() => expect(screen.getByTestId(testId).textContent).toContain('vtpm path read refused'));
+      expect(screen.getByTestId(testId).textContent).not.toContain('…');
+      await waitFor(() => {
+        for (const [otherSuffix, otherId, otherPath] of PATH_ROWS) {
+          if (otherSuffix === suffix) continue;
+          expect(screen.getByTestId(otherId).textContent).toContain(otherPath);
+        }
+      });
+    },
+  );
+
+  it('shows a read failure when the path payload has no path', async () => {
+    stubControlPlane({ ...routes(), [`GET ${BUNDLE}/path`]: ok({}) });
+    await renderPage();
+
+    await waitFor(() => expect(screen.getByTestId('vtpm-path-bundle').textContent).toContain('No path returned'));
   });
 });
