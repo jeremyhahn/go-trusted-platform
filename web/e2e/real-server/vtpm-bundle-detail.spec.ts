@@ -16,9 +16,8 @@ import { enabledOpsFrom } from './fixtures/vtpm-wire';
  *    result, and the Paths card shows three non-empty paths.
  *
  * Not covered, and why (gaps):
- *  - bundle creation needs the swtpm binary on PATH. The Web Console E2E
- *    runner installs none, so there the test records createBundle's
- *    missing-swtpm refusal (a `gap` annotation) and stops; any other refusal
+ *  - bundle creation is not skipped: the harness needs swtpm on PATH and writes its
+ *    own blank OVMF files (global-setup.ts), so any createBundle refusal
  *    fails the test.
  *  - Delete is not clicked; the bundle is removed through the SDK.
  */
@@ -38,13 +37,6 @@ async function enabledOps(page: Page): Promise<Set<string>> {
   return enabledOpsFrom(await res.json());
 }
 
-function gap(description: string): void {
-  test.info().annotations.push({ type: 'gap', description });
-}
-
-/** The one createBundle refusal that is a harness gap: no swtpm binary on the runner. */
-const MISSING_SWTPM = /swtpm not installed/;
-
 test.describe('vTPM bundle detail page against the real server', () => {
   test('the bundle detail ops are listed in the server capabilities', async ({ adminPage }) => {
     const enabled = await enabledOps(adminPage);
@@ -55,13 +47,7 @@ test.describe('vTPM bundle detail page against the real server', () => {
 
   test('a created bundle shows its id, validates and shows its paths', async ({ adminPage, sdk }) => {
     const created = await sdk.vtpm.createBundle({ options: { hostname: `e2e-vtpm-detail-${Date.now()}` } });
-    if (!created.success || !created.data) {
-      expect(created.error?.message ?? '', 'createBundle refused for a reason other than a missing swtpm binary').toMatch(
-        MISSING_SWTPM,
-      );
-      gap(`createBundle refused: ${created.error?.message}`);
-      return;
-    }
+    if (!created.success || !created.data) throw new Error(`createBundle refused: ${created.error?.message}`);
     const bundleId = created.data.id;
 
     try {
