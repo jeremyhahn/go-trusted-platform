@@ -144,7 +144,10 @@ export default function VTPMDetailPage() {
   useEffect(() => {
     if (!vtpmId || capsLoading || !vtpm) return;
     let cancelled = false;
-    const readers: Record<PathKey, () => Promise<{ data?: { path?: string } }>> = {
+    const readers: Record<
+      PathKey,
+      () => Promise<{ success?: boolean; data?: { path?: string }; error?: { message?: string } }>
+    > = {
       bundle: () => vtpmService.getBundlePath(vtpmId),
       'tpm-socket': () => vtpmService.getTPMSocketPath(vtpmId),
       nvram: () => vtpmService.getNVRAMPath(vtpmId),
@@ -152,9 +155,20 @@ export default function VTPMDetailPage() {
     for (const row of pathCaps) {
       if (!row.cap.enabled) continue;
       readers[row.key]()
+        // The SDK resolves failures with success: false instead of throwing, so the callback checks it.
         .then((response) => {
           if (cancelled) return;
-          setPaths((prev) => ({ ...prev, [row.key]: response.data?.path ?? '' }));
+          if (response.success === false || response.error) {
+            const message = response.error?.message || 'Failed to read path';
+            setPathErrors((prev) => ({ ...prev, [row.key]: message }));
+            return;
+          }
+          const path = response.data?.path;
+          if (!path) {
+            setPathErrors((prev) => ({ ...prev, [row.key]: 'No path returned' }));
+            return;
+          }
+          setPaths((prev) => ({ ...prev, [row.key]: path }));
         })
         .catch((error: unknown) => {
           if (cancelled) return;
