@@ -38,6 +38,19 @@ const (
 	portHTTPS       = uint16(443)
 	portHTTPSAlt1   = uint16(8443)
 	portHTTPSAlt2   = uint16(9443)
+	// Owner ruling Q6 per-service ports.
+	portHTTPBoot    = uint16(8080)
+	portHTTPBootAlt = uint16(8081)
+	portNBD         = uint16(10809)
+	portVXLAN       = uint16(4789)
+	portBGP         = uint16(179)
+	portIKE         = uint16(500)
+	portIKENATT     = uint16(4500)
+	protoESP        = 50
+	portLibvirtTLS  = uint16(16514)
+	portNVMeTCP     = uint16(4420)
+	// Live-migration data ports tcp/49152-49215 as one masked match.
+	migrationPortsMasked = "0xc000/0xffc0"
 
 	// Priority offsets relative to basePriority (1000). Chosen to mirror the
 	// per-zone rule sets in docs/architecture/reference-network.md.
@@ -465,10 +478,10 @@ func CompileStatefulMatrixRules(cfg MatrixRuleConfig, ctZones map[zone.Zone]uint
 }
 
 // serviceFlowRules maps service names from the zone.ZonePath vocabulary to
-// OpenFlow rules for one address family. Named services that do not have a
-// port-level representation in the current rule vocabulary (e.g. "auth",
-// "remediation") are handled by the per-zone templates and return no
-// additional matrix rules here.
+// OpenFlow rules for one address family: destination-scoped "normal"
+// permits at priority. Every service in the vocabulary has a port mapping
+// (owner ruling Q6) except "backup", which returns no rules, so a pair that
+// declares it keeps its allowance (no destination deny, Q6 (c)).
 func serviceFlowRules(f family, ingress string, toSubnet, service string, priority int) []FlowRule {
 	var flows []FlowRule
 
@@ -531,10 +544,54 @@ func serviceFlowRules(f family, ingress string, toSubnet, service string, priori
 				Actions:  "normal",
 			},
 		)
+	case "http":
+		flows = append(flows, tcpPermits(f, ingress, toSubnet, priority,
+			portHTTP, portHTTPS, portHTTPBoot, portHTTPBootAlt, portNBD)...)
+	case "vxlan":
+		flows = append(flows, portPermit(f, ingress, toSubnet, priority, "nw_proto=17", fmt.Sprintf("tp_dst=%d", portVXLAN)))
+	case "bgp":
+		flows = append(flows, tcpPermits(f, ingress, toSubnet, priority, portBGP)...)
+	case "ipsec":
+		for _, p := range []uint16{portIKE, portIKENATT} {
+			flows = append(flows, portPermit(f, ingress, toSubnet, priority, "nw_proto=17", fmt.Sprintf("tp_dst=%d", p)))
+		}
+		flows = append(flows, portPermit(f, ingress, toSubnet, priority, fmt.Sprintf("nw_proto=%d", protoESP), ""))
+	case "auth", "remediation":
+		flows = append(flows, tcpPermits(f, ingress, toSubnet, priority, portHTTPS)...)
+	case "migration":
+		flows = append(flows, tcpPermits(f, ingress, toSubnet, priority, portLibvirtTLS)...)
+		flows = append(flows, portPermit(f, ingress, toSubnet, priority, "nw_proto=6", "tp_dst="+migrationPortsMasked))
+	case "storage":
+		flows = append(flows, tcpPermits(f, ingress, toSubnet, priority, portNVMeTCP, portHTTPS)...)
 	default:
-		// auth, remediation, storage-protocols: handled by per-zone templates.
+		// backup is the one unmapped service (owner ruling Q6): it returns
+		// no rules, so the pair keeps its allowance (Q6 (c)).
 	}
 
+	return flows
+}
+
+// portPermit is one destination-scoped "normal" permit for f; port is the
+// tp_dst field, or "" for a protocol-only match (ESP).
+func portPermit(f family, ingress, toSubnet string, priority int, proto, port string) FlowRule {
+	extra := []string{proto, f.toDst(toSubnet)}
+	if port != "" {
+		extra = append(extra, port)
+	}
+	return FlowRule{
+		Table:    0,
+		Priority: priority,
+		Match:    fmt.Sprintf("%s,%s", ingress, f.ipMatch(extra...)),
+		Actions:  "normal",
+	}
+}
+
+// tcpPermits is one destination-scoped TCP permit per port.
+func tcpPermits(f family, ingress, toSubnet string, priority int, ports ...uint16) []FlowRule {
+	flows := make([]FlowRule, 0, len(ports))
+	for _, p := range ports {
+		flows = append(flows, portPermit(f, ingress, toSubnet, priority, "nw_proto=6", fmt.Sprintf("tp_dst=%d", p)))
+	}
 	return flows
 }
 
