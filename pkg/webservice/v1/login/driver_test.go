@@ -174,7 +174,7 @@ func newTestDriverWithIssuer(
 // assertionBody is a minimal browser PublicKeyCredential: the driver only
 // needs the credential id, and the backbone verifies the rest.
 func assertionBody(credentialID string) string {
-	return `{"id":"` + credentialID + `","type":"public-key","response":{}}`
+	return `{"id":"` + credentialID + `","rawId":"` + credentialID + `","type":"public-key","response":{}}`
 }
 
 func fido2BeginResponse(t *testing.T, sessionID string) *quicbaas.BeginLoginResponse {
