@@ -1761,6 +1761,86 @@ func TestTenantUserService_ResumeRedemption(t *testing.T) {
 	})
 }
 
+// TestTenantUserService_ResumeRedemption_MirrorsIAMFirst covers a user record
+// retained after the IAM mirror failed (or the process stopped between the
+// save and the mirror): InvitationCredentialID is set, yet the IAM user may
+// not exist. The resumed redemption must retry the mirror with the
+// invitation's roles before Accept, and fail closed when the mirror errors.
+func TestTenantUserService_ResumeRedemption_MirrorsIAMFirst(t *testing.T) {
+	ctx := context.Background()
+	const (
+		email      = "ann@example.com"
+		credential = "cred-2490"
+		token      = "invite-token-2490"
+		tenantID   = "workspace-ann"
+		role       = "tenant-admin"
+	)
+	newInvitation := func() *entities.Invitation {
+		return &entities.Invitation{
+			ID: 42, Token: token, Email: email, TenantID: tenantID, Role: role,
+			Status: entities.InvitationStatusPending, ExpiresAt: time.Now().Add(time.Hour),
+		}
+	}
+	newUser := func() *entities.User {
+		return &entities.User{
+			ID: 7, Email: email, TenantID: tenantID,
+			InvitationID: 42, InvitationCredentialID: credential,
+		}
+	}
+
+	for _, tc := range []struct {
+		name      string
+		mirrorErr error
+	}{
+		{name: "mirror succeeds then accept"},
+		{name: "mirror fails closed", mirrorErr: errors.New("iam down")},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			users := new(MockUserServicer)
+			invitations := new(MockInvitationServicer)
+			mirror := &fakeIAMMirror{failFor: map[string]error{}}
+			if tc.mirrorErr != nil {
+				mirror.failFor[email] = tc.mirrorErr
+			}
+			service := NewTenantUserService(&TenantUserServiceConfig{
+				Logger:            newTestLogger(),
+				UserService:       users,
+				InvitationService: invitations,
+				TenantManager:     new(MockTenantManager),
+				IAMMirror:         mirror,
+			}).(*TenantUserService)
+			user := newUser()
+			inv := newInvitation()
+			wantRoles := invitedMirrorRoles(newUser(), role)
+			users.On("GetByEmail", ctx, email).Return(user, nil)
+			users.On("Save", ctx, mock.Anything).Return(nil).Maybe()
+			invitations.On("GetByID", ctx, uint64(42)).Return(inv, nil)
+			mirroredBeforeAccept := false
+			invitations.On("Accept", ctx, token, uint64(7)).Run(func(mock.Arguments) {
+				mirror.mu.Lock()
+				defer mirror.mu.Unlock()
+				mirroredBeforeAccept = len(mirror.calls) == 1
+			}).Return(nil).Maybe()
+
+			err := service.ResumeRedemption(ctx, email, credential)
+
+			require.Len(t, mirror.calls, 1)
+			require.Equal(t, mirroredUser{TenantID: tenantID, Email: email, Roles: wantRoles}, mirror.calls[0])
+			if tc.mirrorErr != nil {
+				var mirrorErr ErrIAMMirrorFailed
+				require.ErrorAs(t, err, &mirrorErr)
+				invitations.AssertNotCalled(t, "Accept", mock.Anything, mock.Anything, mock.Anything)
+				users.AssertNotCalled(t, "Save", mock.Anything, mock.Anything)
+				users.AssertNotCalled(t, "Delete", mock.Anything, mock.Anything)
+				return
+			}
+			require.NoError(t, err)
+			require.True(t, mirroredBeforeAccept, "IAM mirror must run before Accept")
+			invitations.AssertCalled(t, "Accept", ctx, token, uint64(7))
+		})
+	}
+}
+
 // TestTenantUserService_IsTenantOwner_Success verifies successful owner check
 func TestTenantUserService_IsTenantOwner_Success(t *testing.T) {
 	logger := newTestLogger()
