@@ -461,7 +461,7 @@ Profile-level configuration knobs worth knowing:
   exact equality; `MACPrefix`, `SerialPrefix` and legacy `SerialPattern` are
   prefixes. `ManufacturerMatch`, `TPMVendor` and `CustomAttributes` participate
   in `IsEmpty()` but are **not evaluated** by `Matches`.
-- Every DAO in `pkg/storage/quicbaas/` and `pkg/store/datastore/kvstore/`
+- Every DAO in `pkg/storage/quicbaas/`
   decodes through one helper, `datastore.DecodeEntity`
   (`pkg/store/datastore/decode.go`), a `json.Decoder` with `UseNumber` that,
   like `json.Unmarshal`, refuses data after the document
