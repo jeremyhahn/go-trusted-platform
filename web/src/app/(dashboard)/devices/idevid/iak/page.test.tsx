@@ -110,22 +110,39 @@ describe('IAKPage', () => {
     );
   });
 
-  it('deletes the IAK through DELETE /idevid/iak after the confirm dialog', async () => {
+  it("a DeleteIAK refusal shows the server's reason, no success toast, and the IAK stays shown", async () => {
+    // The daemon's DeleteIAK always refuses (ErrDeviceIdentityKeyNotDeletable,
+    // gRPC FailedPrecondition) and changes nothing.
+    const DELETE_REFUSAL =
+      'idevid: the IAK key is TPM-resident and is not evicted by this service; nothing was deleted (delete its certificate with DeleteIAKCertificate)';
     const confirm = vi.spyOn(window, 'confirm').mockReturnValue(true);
     const sent = stubControlPlane({
       [CAPS_PATH]: caps(),
       ...present,
-      [DELETE_PATH]: ok({ status: 'IDEVID_STATUS_SUCCESS' }),
+      [DELETE_PATH]: refused(400, DELETE_REFUSAL),
     });
     renderPage();
 
     await waitEnabled('Delete IAK');
+    // The toast list outlives a test (an earlier test's "IAK generated" stays
+    // listed), so the check is that the refused delete adds no success toast.
+    const successToasts = () =>
+      screen
+        .queryAllByTestId('toast')
+        .filter((t) => t.getAttribute('data-variant') === 'success')
+        .map((t) => t.textContent);
+    const before = successToasts();
     await click('Delete IAK');
 
     expect(confirm).toHaveBeenCalled();
     await waitFor(() =>
       expect(sent.some((r) => r.method === 'DELETE' && r.path === '/api/v1/idevid/iak')).toBe(true),
     );
+    expect((await screen.findByTestId('iak-action-error')).textContent).toBe(`DeleteIAK failed: ${DELETE_REFUSAL}`);
+    expect(successToasts().filter((t) => !before.includes(t))).toHaveLength(0);
+    expect(screen.queryByText(/IAK deleted/)).toBeNull();
+    expect(screen.getByTestId('iak-status').textContent).toBe('IAK present');
+    expect(screen.getByTestId('iak-handle').textContent).toBe('0x81010003');
   });
 
   it('sends no delete when the confirm dialog is cancelled', async () => {
