@@ -12,6 +12,9 @@ import { useRouter } from 'next/navigation';
 import { ColumnDef } from '@tanstack/react-table';
 import { useIAM, useApi, useMutation, useToast } from '@/hooks';
 import { useAuth } from '@/contexts/AuthContext';
+import { useCapabilities } from '@/hooks/use-capabilities';
+import type { CapabilityAnswer } from '@/hooks/use-capabilities';
+import { Gated } from '@/components/features/capabilities/gated';
 import { DataTable, createSelectColumn } from '@/components/ui/data-table';
 import { DataTableColumnHeader } from '@/components/ui/data-table-column-header';
 import { DataTableRowActions } from '@/components/ui/data-table-row-actions';
@@ -34,6 +37,14 @@ interface DisplayApplication {
   updatedAt?: string;
 }
 
+// Row and bulk actions take the gate as disabled + title (#2033).
+function gateProps(gate: CapabilityAnswer) {
+  return {
+    disabled: !gate.enabled,
+    title: gate.enabled ? undefined : gate.reason,
+  };
+}
+
 /**
  * Applications list page component
  */
@@ -42,17 +53,22 @@ export default function AppsPage() {
   const { toast } = useToast();
   const { tenantId, isLoading: authLoading } = useAuth();
   const iam = useIAM();
+  const { loading: capsLoading, capability } = useCapabilities();
+  const listCap = capability('GET /api/v1/iam/tenants/{tenant}/apps');
+  const updateCap = capability('PUT /api/v1/iam/tenants/{tenant}/apps/{id}');
+  const deleteCap = capability('DELETE /api/v1/iam/tenants/{tenant}/apps/{id}');
 
-  // Fetch applications using SDK
+  // Fetch applications using SDK, once the server says it offers the list
   const {
     data: appsData,
     isLoading: appsLoading,
     error: appsError,
     refetch: refetchApps,
   } = useApi(
-    () => tenantId ? iam.listApps({ tenantId }) : Promise.resolve({ success: true, data: null }),
-    [tenantId],
+    () => tenantId && listCap.enabled ? iam.listApps({ tenantId }) : Promise.resolve({ success: true, data: null }),
+    [tenantId, listCap.enabled],
     {
+      enabled: !capsLoading && listCap.enabled,
       onError: (err) => {
         toast({
           title: 'Error loading applications',
@@ -231,6 +247,7 @@ export default function AppsPage() {
               {
                 label: 'Edit',
                 onClick: () => handleEdit(app),
+                ...gateProps(updateCap),
               },
               {
                 label: 'Rotate Secret',
@@ -246,13 +263,14 @@ export default function AppsPage() {
                 label: 'Delete',
                 onClick: () => handleDelete(app),
                 variant: 'destructive',
+                ...gateProps(deleteCap),
               },
             ]}
           />
         );
       },
     },
-  ], [handleView, handleEdit, handleDelete, toast]);
+  ], [handleView, handleEdit, handleDelete, toast, updateCap, deleteCap]);
 
   // Show auth loading state
   if (authLoading) {
@@ -279,6 +297,27 @@ export default function AppsPage() {
             No tenant ID available. Please log in again to access IAM management.
           </AlertDescription>
         </Alert>
+      </div>
+    );
+  }
+
+  if (!capsLoading && !listCap.enabled) {
+    return (
+      <div className="container mx-auto py-6 space-y-6">
+        <div className="space-y-1">
+          <h1 className="text-3xl font-bold tracking-tight">Applications</h1>
+          <p className="text-muted-foreground">
+            Manage OAuth client applications and their configurations
+          </p>
+        </div>
+        <Card data-testid="apps-not-enabled">
+          <CardHeader>
+            <CardTitle>Applications are not enabled on this server</CardTitle>
+          </CardHeader>
+          <CardContent>
+            <p className="text-sm text-muted-foreground">{listCap.reason}</p>
+          </CardContent>
+        </Card>
       </div>
     );
   }
@@ -315,10 +354,12 @@ export default function AppsPage() {
             Manage OAuth client applications and their configurations
           </p>
         </div>
-        <Button onClick={() => router.push('/iam/apps/new')}>
-          <Plus className="mr-2 h-4 w-4" />
-          Register Application
-        </Button>
+        <Gated op="POST /api/v1/iam/tenants/{tenant}/apps">
+          <Button onClick={() => router.push('/iam/apps/new')}>
+            <Plus className="mr-2 h-4 w-4" />
+            Register Application
+          </Button>
+        </Gated>
       </div>
 
       {/* Stats Cards */}
@@ -371,6 +412,7 @@ export default function AppsPage() {
                 label: 'Delete selected',
                 onClick: handleBulkDelete,
                 variant: 'destructive',
+                ...gateProps(deleteCap),
               },
             ]}
           />
