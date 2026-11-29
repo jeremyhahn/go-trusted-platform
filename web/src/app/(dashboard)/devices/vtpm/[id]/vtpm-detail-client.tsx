@@ -16,7 +16,10 @@ import {
   Trash2,
   FileText,
   Plus,
+  ShieldCheck,
 } from 'lucide-react';
+import { useCapabilities } from '@/hooks/use-capabilities';
+import { Gated } from '@/components/features/capabilities/gated';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import {
@@ -43,6 +46,26 @@ import { useToast } from '@/hooks/use-toast';
 import { useVTPM, useMutation } from '@/hooks';
 import type { VTPMDetail } from '@/types/device';
 
+// Capability ops (#2071): each read and control waits for the server to list it on.
+const GET_BUNDLE_OP = 'GET /api/v1/vtpm/bundles/{id}';
+const VALIDATE_BUNDLE_OP = 'POST /api/v1/vtpm/bundles/{id}/validate';
+const BUNDLE_PATH_OP = 'GET /api/v1/vtpm/bundles/{id}/path';
+const TPM_SOCKET_PATH_OP = 'GET /api/v1/vtpm/bundles/{id}/tpm-socket';
+const NVRAM_PATH_OP = 'GET /api/v1/vtpm/bundles/{id}/nvram';
+
+type PathKey = 'bundle' | 'tpm-socket' | 'nvram';
+
+const PATH_ROWS: { key: PathKey; label: string; op: string }[] = [
+  { key: 'bundle', label: 'Bundle', op: BUNDLE_PATH_OP },
+  { key: 'tpm-socket', label: 'TPM socket', op: TPM_SOCKET_PATH_OP },
+  { key: 'nvram', label: 'NVRAM', op: NVRAM_PATH_OP },
+];
+
+interface ValidationResult {
+  valid: boolean;
+  errors: string[];
+}
+
 export default function VTPMDetailPage() {
   const params = useParams();
   const pathname = usePathname();
@@ -55,7 +78,7 @@ export default function VTPMDetailPage() {
 
   const [vtpm, setVTPM] = useState<VTPMDetail | null>(null);
   const [isLoading, setIsLoading] = useState(true);
-  const [isSealDialogOpen, setIsSealDialogOpen] = useState(false);
+  const [isSealDialogOpen, setIsSealDialogOpen] = useState(action === 'seal');
   const [isUnsealDialogOpen, setIsUnsealDialogOpen] = useState(false);
   const [unsealedData] = useState<string | null>(null);
 
@@ -67,41 +90,98 @@ export default function VTPMDetailPage() {
     pcrIndices: '0,1,2,7',
   });
 
-  const fetchVTPM = async () => {
-    setIsLoading(true);
-    try {
-      const response = await vtpmService.getBundle(vtpmId);
+  const { loading: capsLoading, capability } = useCapabilities();
+  const getCap = capability(GET_BUNDLE_OP);
+  const pathCaps = PATH_ROWS.map((row) => ({ ...row, cap: capability(row.op) }));
+  const pathEnabledKey = pathCaps.map((row) => (row.cap.enabled ? '1' : '0')).join('');
 
-      if (response.data) {
+  const [paths, setPaths] = useState<Partial<Record<PathKey, string>>>({});
+  const [pathErrors, setPathErrors] = useState<Partial<Record<PathKey, string>>>({});
+  const [validation, setValidation] = useState<ValidationResult | null>(null);
+  const [isValidating, setIsValidating] = useState(false);
+
+  // The read waits for the server to list GetBundle on (#2071); with the op
+  // off the page shows its reason, not the loading state.
+  useEffect(() => {
+    if (!vtpmId || capsLoading || !getCap.enabled) return;
+    let cancelled = false;
+    vtpmService
+      .getBundle(vtpmId)
+      .then((response) => {
+        if (cancelled) return;
+        if (!response.data) {
+          throw new Error('Failed to fetch vTPM');
+        }
         // The REST payload carries the VTPMDetail fields, which differ from
         // the SDK/proto declaration of the bundle (#445).
         setVTPM(response.data as unknown as VTPMDetail);
-      } else {
-        throw new Error('Failed to fetch vTPM');
+      })
+      .catch((error: unknown) => {
+        if (cancelled) return;
+        toast({
+          title: 'Error',
+          description: error instanceof Error ? error.message : 'Failed to fetch vTPM',
+          variant: 'destructive',
+        });
+      })
+      .finally(() => {
+        if (!cancelled) setIsLoading(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [vtpmId, capsLoading, getCap.enabled]);
+
+  // Each path read runs only when its own op is on.
+  useEffect(() => {
+    if (!vtpmId || capsLoading || !vtpm) return;
+    let cancelled = false;
+    const readers: Record<PathKey, () => Promise<{ data?: { path?: string } }>> = {
+      bundle: () => vtpmService.getBundlePath(vtpmId),
+      'tpm-socket': () => vtpmService.getTPMSocketPath(vtpmId),
+      nvram: () => vtpmService.getNVRAMPath(vtpmId),
+    };
+    for (const row of pathCaps) {
+      if (!row.cap.enabled) continue;
+      readers[row.key]()
+        .then((response) => {
+          if (cancelled) return;
+          setPaths((prev) => ({ ...prev, [row.key]: response.data?.path ?? '' }));
+        })
+        .catch((error: unknown) => {
+          if (cancelled) return;
+          setPathErrors((prev) => ({
+            ...prev,
+            [row.key]: error instanceof Error ? error.message : 'Failed to read path',
+          }));
+        });
+    }
+    return () => {
+      cancelled = true;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [vtpmId, capsLoading, vtpm !== null, pathEnabledKey]);
+
+  const handleValidate = async () => {
+    setIsValidating(true);
+    try {
+      const response = await vtpmService.validateBundle(vtpmId);
+      if (!response.data) {
+        throw new Error('Failed to validate vTPM bundle');
       }
+      setValidation({ valid: Boolean(response.data.valid), errors: response.data.errors ?? [] });
     } catch (error) {
       toast({
         title: 'Error',
-        description: error instanceof Error ? error.message : 'Failed to fetch vTPM',
+        description: error instanceof Error ? error.message : 'Failed to validate vTPM bundle',
         variant: 'destructive',
       });
     } finally {
-      setIsLoading(false);
+      setIsValidating(false);
     }
   };
 
-  useEffect(() => {
-    if (vtpmId) {
-      fetchVTPM();
-    }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [vtpmId]);
-
-  useEffect(() => {
-    if (action === 'seal') {
-      setIsSealDialogOpen(true);
-    }
-  }, [action]);
 
   const deleteMutation = useMutation(
     async () => {
@@ -207,7 +287,20 @@ export default function VTPMDetailPage() {
     return <Badge variant={variant}>{label}</Badge>;
   };
 
-  if (isLoading) {
+  if (!capsLoading && !getCap.enabled) {
+    return (
+      <div className="flex flex-col items-center justify-center py-12" data-testid="vtpm-not-enabled">
+        <p className="text-lg font-medium">vTPM bundle details are not available</p>
+        <p className="mt-2 text-sm text-muted-foreground">{getCap.reason}</p>
+        <Button className="mt-4" onClick={() => router.push('/devices/vtpm')}>
+          <ArrowLeft className="mr-2 h-4 w-4" />
+          Back to vTPM List
+        </Button>
+      </div>
+    );
+  }
+
+  if (capsLoading || isLoading) {
     return (
       <div className="flex items-center justify-center py-12">
         <div className="text-center">
@@ -249,6 +342,12 @@ export default function VTPMDetailPage() {
               Seal Data
             </Button>
           )}
+          <Gated op={VALIDATE_BUNDLE_OP}>
+            <Button variant="outline" onClick={handleValidate} disabled={isValidating}>
+              <ShieldCheck className="mr-2 h-4 w-4" />
+              Validate
+            </Button>
+          </Gated>
           <Button variant="outline" onClick={handleReset}>
             <RotateCcw className="mr-2 h-4 w-4" />
             Reset
@@ -300,6 +399,55 @@ export default function VTPMDetailPage() {
                 <dd className="mt-1 text-sm">{formatDate(vtpm.updatedAt)}</dd>
               </div>
             )}
+          </dl>
+        </CardContent>
+      </Card>
+
+      {validation && (
+        <Card data-testid="vtpm-validate-result">
+          <CardHeader>
+            <CardTitle className="flex items-center gap-2">
+              <ShieldCheck className="h-5 w-5" />
+              Validation
+            </CardTitle>
+            <CardDescription>Result of the last bundle validation</CardDescription>
+          </CardHeader>
+          <CardContent className="space-y-2">
+            <Badge variant={validation.valid ? 'default' : 'destructive'}>
+              {validation.valid ? 'valid' : 'invalid'}
+            </Badge>
+            {validation.errors.length > 0 && (
+              <ul className="list-disc pl-5 text-sm text-muted-foreground">
+                {validation.errors.map((err) => (
+                  <li key={err}>{err}</li>
+                ))}
+              </ul>
+            )}
+          </CardContent>
+        </Card>
+      )}
+
+      <Card data-testid="vtpm-paths">
+        <CardHeader>
+          <CardTitle>Paths</CardTitle>
+          <CardDescription>Bundle, TPM socket and NVRAM paths on the host</CardDescription>
+        </CardHeader>
+        <CardContent>
+          <dl className="grid grid-cols-1 gap-4">
+            {pathCaps.map((row) => (
+              <div key={row.key} data-testid={`vtpm-path-${row.key}`} data-capability-op={row.op}>
+                <dt className="text-sm font-medium text-muted-foreground">{row.label}</dt>
+                <dd className="mt-1 font-mono text-sm break-all">
+                  {!row.cap.enabled ? (
+                    <span className="font-sans text-muted-foreground">{row.cap.reason}</span>
+                  ) : pathErrors[row.key] ? (
+                    <span className="font-sans text-destructive">{pathErrors[row.key]}</span>
+                  ) : (
+                    (paths[row.key] ?? '…')
+                  )}
+                </dd>
+              </div>
+            ))}
           </dl>
         </CardContent>
       </Card>
