@@ -108,4 +108,25 @@ describe("AppDetailClient Save", () => {
     const shown = await screen.findByText("new-name");
     expect(shown.textContent).toBe("new-name");
   });
+
+  // The server may answer the PUT with an empty body: the rename still
+  // succeeded, so the page shows the submitted name, not the old one.
+  it("shows the submitted name when UpdateApp answers with no body", async () => {
+    iam.updateApp.mockResolvedValueOnce({
+      success: true,
+    } as unknown as Awaited<ReturnType<typeof iam.updateApp>>);
+    render(<AppDetailClient />);
+    await screen.findByText("old-name");
+
+    fireEvent.change(screen.getByLabelText("Application name"), {
+      target: { value: "new-name" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Save" }));
+
+    expect(await screen.findByText("new-name")).toBeTruthy();
+    await waitFor(() => expect(screen.queryByText("old-name")).toBeNull());
+    expect(toastResult.toast).toHaveBeenCalledWith(
+      expect.objectContaining({ title: "Application updated" }),
+    );
+  });
 });
