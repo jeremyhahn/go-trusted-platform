@@ -19,6 +19,8 @@ import (
 	"context"
 	"errors"
 	"log/slog"
+	"net"
+	"net/http"
 	"net/http/httptest"
 	"testing"
 
@@ -26,7 +28,9 @@ import (
 	sdkerrors "github.com/jeremyhahn/go-quicbaas/sdk/go/errors"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/credentials"
 	"google.golang.org/grpc/status"
 	"google.golang.org/protobuf/encoding/protojson"
 	"google.golang.org/protobuf/proto"
@@ -34,11 +38,52 @@ import (
 
 	"github.com/jeremyhahn/go-trusted-platform/pkg/api/mcp"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/logging"
+	"github.com/jeremyhahn/go-trusted-platform/pkg/testutil"
+	"github.com/jeremyhahn/go-trusted-platform/pkg/util/peercred"
 	platform "github.com/jeremyhahn/go-trusted-platform/sdk/go"
 	platformv1 "github.com/jeremyhahn/go-trusted-platform/sdk/go/gen"
 	platformiam "github.com/jeremyhahn/go-trusted-platform/sdk/go/services/iam"
+	sdkgrpc "github.com/jeremyhahn/go-trusted-platform/sdk/go/transport/grpc"
 	sdkmcp "github.com/jeremyhahn/go-trusted-platform/sdk/go/transport/mcp"
 )
+
+// operatorPeerCredentials stands in for the Unix-socket listener in the
+// parity harness: the TCP and HTTP test servers carry no SO_PEERCRED, so
+// each request is marked as the local root operator, the caller the
+// parity tests exercise.
+func operatorPeerCredentials(ctx context.Context) context.Context {
+	return peercred.ContextWithUnixCredentials(ctx, peercred.UnixCredentials{UID: 0})
+}
+
+// iamOperatorGRPCClient serves svc over TLS gRPC with every request
+// carrying the operator's peer credentials.
+func iamOperatorGRPCClient(t *testing.T, svc *IAMGRPCService) *platformiam.Client {
+	t.Helper()
+	tlsBundle := testutil.GenerateTestTLSBundle(t)
+	lis, err := net.Listen("tcp", "127.0.0.1:0")
+	require.NoError(t, err)
+	serveGRPCServices(t, lis, func(srv grpc.ServiceRegistrar) {
+		platformv1.RegisterPlatformIAMServiceServer(srv, svc)
+	},
+		grpc.Creds(credentials.NewTLS(tlsBundle.ServerTLSConfig())),
+		grpc.ChainUnaryInterceptor(func(ctx context.Context, req any, _ *grpc.UnaryServerInfo, handler grpc.UnaryHandler) (any, error) {
+			return handler(operatorPeerCredentials(ctx), req)
+		}),
+	)
+	adapter, err := sdkgrpc.Connect(context.Background(), platform.NewOptions(
+		platform.WithGRPCAddr(lis.Addr().String()),
+		platform.WithTLSConfig(tlsBundle.ClientTLSConfig()),
+	))
+	return iamClient(connection(t, adapter, err))
+}
+
+// withOperatorPeerCredentials marks each MCP bridge request as the
+// operator's.
+func withOperatorPeerCredentials(h http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		h.ServeHTTP(w, r.WithContext(operatorPeerCredentials(r.Context())))
+	})
+}
 
 // wiredIAMToolRegistry is the MCP tool registry on an in-memory IAM client,
 // built the way createMCPServer builds it.
@@ -52,10 +97,10 @@ func wiredIAMToolRegistry(iam *memIAM) *mcp.ToolRegistry {
 func iamParityTransports() map[string]func(t *testing.T, iam *memIAM) *platformiam.Client {
 	return map[string]func(t *testing.T, iam *memIAM) *platformiam.Client{
 		"gRPC": func(t *testing.T, iam *memIAM) *platformiam.Client {
-			return iamTokenGRPCClient(t, wiredIAMGRPCService(iam), nil)
+			return iamOperatorGRPCClient(t, wiredIAMGRPCService(iam))
 		},
 		"MCP": func(t *testing.T, iam *memIAM) *platformiam.Client {
-			srv := httptest.NewServer(mcpToolBridge(t, wiredIAMToolRegistry(iam)))
+			srv := httptest.NewServer(withOperatorPeerCredentials(mcpToolBridge(t, wiredIAMToolRegistry(iam))))
 			t.Cleanup(srv.Close)
 			adapter, err := sdkmcp.Connect(context.Background(), platform.NewOptions(platform.WithMCPAddr(srv.URL)))
 			return iamClient(connection(t, adapter, err))
