@@ -248,6 +248,7 @@ func (h *SDNHandlers) RegisterRoutes(router *mux.Router) {
 	router.HandleFunc("/api/v1/sdn/vlans/{vlan_id}", sdnRPC(h, platformv1.SDNServiceServer.DeleteVLAN)).Methods(http.MethodDelete)
 
 	router.HandleFunc("/api/v1/sdn/policies", sdnRPC(h, platformv1.SDNServiceServer.ApplyPolicy)).Methods(http.MethodPost)
+	router.HandleFunc("/api/v1/sdn/policies/create", sdnRPC(h, platformv1.SDNServiceServer.CreatePolicy)).Methods(http.MethodPost)
 	router.HandleFunc("/api/v1/sdn/policies", sdnRPC(h, platformv1.SDNServiceServer.ListPolicies)).Methods(http.MethodGet)
 	router.HandleFunc("/api/v1/sdn/policies/{policy_id}", sdnRPC(h, platformv1.SDNServiceServer.GetPolicy)).Methods(http.MethodGet)
 	router.HandleFunc("/api/v1/sdn/policies/{policy_id}", sdnRPC(h, platformv1.SDNServiceServer.DeletePolicy)).Methods(http.MethodDelete)
