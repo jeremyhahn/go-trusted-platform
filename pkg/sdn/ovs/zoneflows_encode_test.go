@@ -2,6 +2,7 @@ package ovs
 
 import (
 	"net"
+	"strings"
 	"testing"
 
 	"github.com/jeremyhahn/go-trusted-platform/pkg/sdn/openflow"
@@ -54,6 +55,49 @@ func TestConvertToOpenFlow_ZoneFlowRules(t *testing.T) {
 				}
 			}
 		}
+	}
+}
+
+// TestConvertToOpenFlow_MatrixConntrackRules encodes the service-scoped
+// matrix's conntrack return-traffic rules (#1694): ct_state matches, the
+// ct(table=0) gate and the ct(commit) permits, on both ingress forms.
+func TestConvertToOpenFlow_MatrixConntrackRules(t *testing.T) {
+	zones := []zone.ZoneConfig{
+		{
+			Name:    zone.ZoneProvisioning,
+			Isolate: true,
+			AllowTo: []zone.ZonePath{{Zone: zone.ZoneControlPlane, Services: []string{"dns", "http"}}},
+		},
+		{
+			Name:    zone.ZoneControlPlane,
+			Isolate: true,
+			AllowTo: []zone.ZonePath{{Zone: zone.ZoneProvisioning, Services: []string{"dns"}}},
+		},
+	}
+	cfg := zoneflows.MatrixRuleConfig{
+		Matrix: zone.CompileMatrix(zones),
+		Zones:  zones,
+		NetworksByZone: map[zone.Zone]zoneflows.NetworkSummary{
+			zone.ZoneProvisioning: {VLAN: 201, Subnet: "192.0.2.0/24", Subnet6: "2001:db8:1::/64"},
+			zone.ZoneControlPlane: {VLAN: 200, Subnet: "10.4.6.0/24", Subnet6: "2001:db8:6::/64"},
+		},
+		ReturnCTZone: 9,
+	}
+	rules := append(zoneflows.CompileMatrixRules(cfg),
+		zoneflows.CompileMatrixRulesForPort(cfg, "7", zone.ZoneProvisioning)...)
+	tracked := 0
+	for _, r := range rules {
+		if strings.HasPrefix(r.Match, "ct_state=") {
+			tracked++
+		}
+		if _, err := convertToOpenFlow(&FlowMod{
+			Table: r.Table, Priority: r.Priority, Match: r.Match, Actions: r.Actions, Cookie: r.Cookie,
+		}); err != nil {
+			t.Errorf("rule match=%q actions=%q: %v", r.Match, r.Actions, err)
+		}
+	}
+	if tracked == 0 {
+		t.Fatal("no conntrack rules compiled for the service-scoped pairs")
 	}
 }
 

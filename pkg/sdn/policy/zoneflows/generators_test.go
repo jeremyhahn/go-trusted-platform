@@ -253,10 +253,10 @@ func TestProvisioning_UnrelatedUDPToBootServerDenied(t *testing.T) {
 	deny := zoneflows.FlowRule{Table: 0, Priority: 200,
 		Match: "in_port=7,dl_vlan=100,dl_type=0x0800,nw_dst=198.51.100.0/24", Actions: "drop"}
 	udp4 := func(dst, port string) map[string]string {
-		return map[string]string{"dl_type": "0x0800", "nw_proto": "17", "nw_dst": dst, "tp_dst": port}
+		return map[string]string{"dl_type": "0x0800", "nw_proto": "17", "nw_dst": dst, "tp_dst": port, "ct_state": "+new+trk"}
 	}
 	udp6 := func(dst, port string) map[string]string {
-		return map[string]string{"dl_type": "0x86dd", "nw_proto": "17", "ipv6_dst": dst, "tp_dst": port}
+		return map[string]string{"dl_type": "0x86dd", "nw_proto": "17", "ipv6_dst": dst, "tp_dst": port, "ct_state": "+new+trk"}
 	}
 
 	gs := zoneflows.NewGeneratorSet(zoneflows.ZoneFlowConfig{})
@@ -321,10 +321,10 @@ func TestMatrixServiceRules_ScopedToDestinationZone(t *testing.T) {
 		NetworksByZone: nets,
 	}, "7", zone.ZoneProvisioning)
 	udp4 := func(dst, port string) map[string]string {
-		return map[string]string{"dl_type": "0x0800", "nw_proto": "17", "nw_dst": dst, "tp_dst": port}
+		return map[string]string{"dl_type": "0x0800", "nw_proto": "17", "nw_dst": dst, "tp_dst": port, "ct_state": "+new+trk"}
 	}
 	udp6 := func(dst, port string) map[string]string {
-		return map[string]string{"dl_type": "0x86dd", "nw_proto": "17", "ipv6_dst": dst, "tp_dst": port}
+		return map[string]string{"dl_type": "0x86dd", "nw_proto": "17", "ipv6_dst": dst, "tp_dst": port, "ct_state": "+new+trk"}
 	}
 
 	for _, tc := range []struct {
@@ -344,7 +344,7 @@ func TestMatrixServiceRules_ScopedToDestinationZone(t *testing.T) {
 		{"DHCPv6 client multicast", udp6("ff02::1:2", "547"), "normal"},
 	} {
 		w, ok := winner(rules, tc.pkt)
-		if !ok || w.Actions != tc.want {
+		if !ok || strings.TrimPrefix(w.Actions, "ct(commit,zone=0),") != tc.want {
 			t.Errorf("%s: winner %q (%s, priority %d), want %s", tc.name, w.Match, w.Actions, w.Priority, tc.want)
 		}
 	}
@@ -376,6 +376,17 @@ func winner(rules []zoneflows.FlowRule, pkt map[string]string) (zoneflows.FlowRu
 				fits = false
 			}
 		}
+		// Ingress is checked only when the packet names it.
+		for _, k := range []string{"dl_vlan", "in_port"} {
+			if pv, ok := pkt[k]; ok {
+				if v, ok := f[k]; ok && v != pv {
+					fits = false
+				}
+			}
+		}
+		if v, ok := f["ct_state"]; ok && !ctStateMatches(v, pkt["ct_state"]) {
+			fits = false
+		}
 		if v, ok := f["tp_dst"]; ok && !tpDstMatches(v, pkt["tp_dst"]) {
 			fits = false
 		}
@@ -389,6 +400,120 @@ func winner(rules []zoneflows.FlowRule, pkt map[string]string) (zoneflows.FlowRu
 		}
 	}
 	return best, found
+}
+
+// ctStateMatches reports whether a packet in conntrack state pkt (flags such
+// as "+est+trk"; "" is an untracked packet, "-trk") meets a rule's ct_state
+// match: every +flag of the rule is set in pkt and every -flag is not.
+func ctStateMatches(rule, pkt string) bool {
+	if pkt == "" {
+		pkt = "-trk"
+	}
+	set := map[string]bool{}
+	for _, flag := range ctFlags(pkt) {
+		set[flag[1:]] = flag[0] == '+'
+	}
+	for _, flag := range ctFlags(rule) {
+		if set[flag[1:]] != (flag[0] == '+') {
+			return false
+		}
+	}
+	return true
+}
+
+// ctFlags splits "+est+trk" into ["+est", "+trk"].
+func ctFlags(s string) []string {
+	var out []string
+	for i := 0; i < len(s); {
+		j := i + 1
+		for j < len(s) && s[j] != '+' && s[j] != '-' {
+			j++
+		}
+		out = append(out, s[i:j])
+		i = j
+	}
+	return out
+}
+
+// TestCompileMatrixRules_ServiceScopedRepliesPass covers a bidirectional
+// exchange across service-scoped pairs (#1694 Codex round 1): a DNS query
+// passes and commits its connection, its reply to the client's ephemeral
+// port passes the reverse pair's destination deny as established, and a new
+// connection to that port does not.
+func TestCompileMatrixRules_ServiceScopedRepliesPass(t *testing.T) {
+	commit := "ct(commit,zone=7),normal"
+	gate := "ct(table=0,zone=7)"
+	for _, tc := range []struct {
+		name string
+		// reverse is the services of control-plane → provisioning; nil is
+		// an unscoped allowance.
+		reverse []string
+		// newReverse is the verdict on a new connection opened from
+		// control-plane to the client's ephemeral port.
+		newReverse string
+	}{
+		{"both directions DNS-only", []string{"dns"}, "drop"},
+		{"reverse unscoped", nil, commit},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			zones := []zone.ZoneConfig{
+				{
+					Name:    zone.ZoneProvisioning,
+					Isolate: true,
+					AllowTo: []zone.ZonePath{{Zone: zone.ZoneControlPlane, Services: []string{"dns"}}},
+				},
+				{
+					Name:    zone.ZoneControlPlane,
+					Isolate: true,
+					AllowTo: []zone.ZonePath{{Zone: zone.ZoneProvisioning, Services: tc.reverse}},
+				},
+			}
+			nets := map[zone.Zone]zoneflows.NetworkSummary{
+				zone.ZoneProvisioning: {VLAN: 201, Subnet: "192.0.2.0/24", Subnet6: "2001:db8:1::/64"},
+				zone.ZoneControlPlane: {VLAN: 200, Subnet: "10.4.6.0/24", Subnet6: "2001:db8:6::/64"},
+			}
+			rules := zoneflows.CompileMatrixRules(zoneflows.MatrixRuleConfig{
+				Matrix:         zone.CompileMatrix(zones),
+				Zones:          zones,
+				NetworksByZone: nets,
+				ReturnCTZone:   7,
+			})
+			pkt := func(vlan, ct, dst, port string) map[string]string {
+				p := map[string]string{"dl_vlan": vlan, "nw_proto": "17", "tp_dst": port, "ct_state": ct}
+				if strings.Contains(dst, ":") {
+					p["dl_type"], p["ipv6_dst"] = "0x86dd", dst
+				} else {
+					p["dl_type"], p["nw_dst"] = "0x0800", dst
+				}
+				return p
+			}
+			for _, fam := range []struct{ server, client string }{
+				{"10.4.6.53", "192.0.2.10"},
+				{"2001:db8:6::53", "2001:db8:1::10"},
+			} {
+				for _, step := range []struct {
+					name string
+					pkt  map[string]string
+					want string
+				}{
+					{"query before conntrack", pkt("201", "", fam.server, "53"), gate},
+					{"new query", pkt("201", "+new+trk", fam.server, "53"), commit},
+					{"query to another port", pkt("201", "+new+trk", fam.server, "22"), "drop"},
+					{"reply before conntrack", pkt("200", "", fam.client, "40000"), gate},
+					{"reply", pkt("200", "+est+trk", fam.client, "40000"), "normal"},
+					{"related ICMP error", pkt("200", "+rel+trk", fam.client, "40000"), "normal"},
+					{"invalid", pkt("200", "+inv+trk", fam.client, "40000"), "drop"},
+					{"new connection to the ephemeral port", pkt("200", "+new+trk", fam.client, "40000"), tc.newReverse},
+				} {
+					w, ok := winner(rules, step.pkt)
+					if !ok || w.Actions != step.want {
+						t.Errorf("%s %s: winner %q (%s, priority %d), want %s",
+							fam.server, step.name, w.Match, w.Actions, w.Priority, step.want)
+					}
+				}
+			}
+		})
+	}
 }
 
 // tpDstMatches reports whether a rule's tp_dst field matches a probe port:
@@ -528,7 +653,7 @@ func TestMatrixServiceRules_Q6ServicePortMappings(t *testing.T) {
 						drops++
 						continue
 					}
-					if f.Actions != "normal" {
+					if f.Actions != "ct(commit,zone=0),normal" && f.Actions != "normal" {
 						continue
 					}
 					for i, w := range tc.wants {

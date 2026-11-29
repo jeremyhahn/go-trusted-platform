@@ -233,6 +233,14 @@ type MatrixRuleConfig struct {
 	// else (including the empty string) drops. CompileMatrixRules ignores
 	// this field.
 	DefaultPolicy string
+
+	// ReturnCTZone is the conntrack zone CompileMatrixRules tracks
+	// service-scoped zone pairs in, so the replies of a permitted request
+	// pass the reverse pair's destination deny (#1694). Both directions of
+	// a connection must share one zone; zero is the datapath's default
+	// zone. CompileStatefulMatrixRules ignores it: it takes a zone per
+	// source zone.
+	ReturnCTZone uint16
 }
 
 // Terminal is the action a platformd allow rule terminates in.

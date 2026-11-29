@@ -70,8 +70,18 @@ const (
 	// prioMatrixServiceAllow is a service-scoped pair's permits: above
 	// the pair's destination deny at prioMatrixDeny (#1896).
 	prioMatrixServiceAllow = 210
-	prioDefaultDrop        = prioBase - 100 // 900 — provisioning default drop
-	prioQDropDefault       = prioBase + 100 // 1100 — quarantine default drop (per doc: priority=100 relative to base)
+
+	// Conntrack return-traffic rules of a service-scoped pair (#1694): the
+	// gate sends untracked traffic through ct() back into table 0 above
+	// everything else of the pair, invalid drops, established/related
+	// forwards above the permits, and a pair the reverse of which is
+	// scoped commits all its traffic above its own (unscoped) permits.
+	prioMatrixCTGate    = 230
+	prioMatrixCTInvalid = 225
+	prioMatrixCTEstRel  = 220
+	prioMatrixCommitAll = 215
+	prioDefaultDrop     = prioBase - 100 // 900 — provisioning default drop
+	prioQDropDefault    = prioBase + 100 // 1100 — quarantine default drop (per doc: priority=100 relative to base)
 )
 
 // GeneratorSet holds per-zone generators selected by map dispatch.
@@ -289,25 +299,98 @@ func compileMatrix(cfg MatrixRuleConfig, onlyFrom zone.Zone, ingress func(Networ
 				// Pairs without a service scope (nil/empty Services)
 				// need no additional matrix rule — the template's
 				// normal action covers them.
-				if len(verdict.Services) == 0 {
+				//
+				// A service-scoped pair is tracked in conntrack: its
+				// permits commit the connection, and the replies of a
+				// connection the reverse pair opened pass above the deny
+				// as established/related (#1694). A pair the reverse of
+				// which is service-scoped commits its own traffic, so
+				// the replies to it pass the reverse deny.
+				scoped := serviceScoped(f, verdict)
+				reverseScoped := false
+				if _, ok := fromNet.subnetFor(f); ok && toNet.VLAN != 0 {
+					reverseScoped = serviceScoped(f, cfg.Matrix.Allowed(to.Name, from.Name))
+				}
+				dst := f.ipMatch(f.toDst(toSubnet))
+				commit := fmt.Sprintf("ct(commit,zone=%d),normal", cfg.ReturnCTZone)
+				if scoped || reverseScoped {
+					flows = append(flows, matrixCTRules(in, dst, cfg.ReturnCTZone)...)
+				}
+				if !scoped {
+					for _, svc := range verdict.Services {
+						flows = append(flows, serviceFlowRules(f, in, toSubnet, svc, prioMatrixServiceAllow)...)
+					}
+					if reverseScoped {
+						// The pair allows every service: commit it all.
+						flows = append(flows, FlowRule{
+							Table:    0,
+							Priority: prioMatrixCommitAll,
+							Match:    fmt.Sprintf("ct_state=+trk,%s,%s", in, dst),
+							Actions:  commit,
+						})
+					}
 					continue
 				}
-				unmapped := false
 				for _, svc := range verdict.Services {
-					rules := serviceFlowRules(f, in, toSubnet, svc, prioMatrixServiceAllow)
-					if len(rules) == 0 {
-						unmapped = true
+					for _, r := range serviceFlowRules(f, in, toSubnet, svc, prioMatrixServiceAllow) {
+						r.Actions = commit
+						flows = append(flows, r)
 					}
-					flows = append(flows, rules...)
 				}
-				if !unmapped {
-					flows = append(flows, deny)
-				}
+				flows = append(flows, deny)
 			}
 		}
 	}
 
 	return ApplyTerminal(flows, cfg.Terminal)
+}
+
+// serviceScoped reports whether compileMatrix emits a destination deny for a
+// pair with verdict v on family f: the pair is allowed, names services, and
+// every one of them compiles to permits (owner ruling Q6 (c)).
+func serviceScoped(f family, v zone.Verdict) bool {
+	if !v.Allowed || len(v.Services) == 0 {
+		return false
+	}
+	for _, svc := range v.Services {
+		if len(serviceFlowRules(f, "", "", svc, 0)) == 0 {
+			return false
+		}
+	}
+	return true
+}
+
+// matrixCTRules sends a tracked pair's untracked IP traffic through
+// conntrack zone ctZone and back into table 0, drops what conntrack calls
+// invalid, and forwards established and related traffic above the pair's
+// permits and destination deny (#1694).
+func matrixCTRules(ingress, dst string, ctZone uint16) []FlowRule {
+	return []FlowRule{
+		{
+			Table:    0,
+			Priority: prioMatrixCTGate,
+			Match:    fmt.Sprintf("ct_state=-trk,%s,%s", ingress, dst),
+			Actions:  fmt.Sprintf("ct(table=0,zone=%d)", ctZone),
+		},
+		{
+			Table:    0,
+			Priority: prioMatrixCTInvalid,
+			Match:    fmt.Sprintf("ct_state=+inv+trk,%s,%s", ingress, dst),
+			Actions:  "drop",
+		},
+		{
+			Table:    0,
+			Priority: prioMatrixCTEstRel,
+			Match:    fmt.Sprintf("ct_state=+est+trk,%s,%s", ingress, dst),
+			Actions:  "normal",
+		},
+		{
+			Table:    0,
+			Priority: prioMatrixCTEstRel,
+			Match:    fmt.Sprintf("ct_state=+rel+trk,%s,%s", ingress, dst),
+			Actions:  "normal",
+		},
+	}
 }
 
 // Conntrack pipeline table numbers. These mirror the overlay pipeline
