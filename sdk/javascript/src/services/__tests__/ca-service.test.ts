@@ -37,6 +37,15 @@ describe('CAService request bodies', () => {
     vi.mocked(mockClient.post).mockResolvedValue({ success: true, data: {} });
   });
 
+  describe('signCSR', () => {
+    it('posts csrPem and validDays to /sign-csr', async () => {
+      const csrPem = '-----BEGIN CERTIFICATE REQUEST-----\nMIIB\n-----END CERTIFICATE REQUEST-----\n';
+      await service.signCSR({ csrPem, validDays: 30 });
+
+      expect(mockClient.post).toHaveBeenCalledWith('/v1/ca/sign-csr', { csrPem, validDays: 30 });
+    });
+  });
+
   describe('issueCertificate', () => {
     it('wraps the request and sends protobuf names', async () => {
       await service.issueCertificate({
