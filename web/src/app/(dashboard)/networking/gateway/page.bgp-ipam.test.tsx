@@ -284,4 +284,34 @@ describe('APIGatewayPage BGP peers and IP allocations', () => {
     );
     expect(writesOrGatedReads).toEqual([]);
   });
+
+  it('Refresh reads the BGP peers and the allocations again and shows the new answers', async () => {
+    const all = routes();
+    stubControlPlane(all);
+    renderPage();
+
+    await waitFor(() => expect(screen.getByTestId('bgp-peers-table').textContent).toContain('Established'));
+    await waitFor(() => expect(screen.getByTestId('ip-allocations-table').textContent).toContain('10.0.0.5'));
+
+    all[PEERS] = ok({
+      peers: [{ address: '192.0.2.2', asn: 65002, state: 'Idle', prefixesReceived: 0, prefixesSent: 0 }],
+    });
+    all[ALLOCATIONS] = ok({
+      allocations: [{ ip: '10.0.0.7', poolId: 'pool-a', hostname: 'web-2', allocatedAt: '2026-11-02T00:00:00Z' }],
+    });
+
+    // The Refresh button has no accessible name: it is the first button.
+    const refresh = screen.getAllByRole('button')[0] as HTMLButtonElement;
+    await waitFor(() => expect(refresh.disabled).toBe(false));
+    await act(async () => {
+      fireEvent.click(refresh);
+    });
+
+    await waitFor(() => expect(screen.getByTestId('bgp-peers-table').textContent).toContain('Idle'));
+    await waitFor(() => {
+      const text = screen.getByTestId('ip-allocations-table').textContent;
+      expect(text).toContain('10.0.0.7');
+      expect(text).not.toContain('10.0.0.5');
+    });
+  });
 });
