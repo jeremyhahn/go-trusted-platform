@@ -94,14 +94,19 @@ export default function ContainerDetailPage() {
     [toast],
   );
 
-  const load = useCallback(async () => {
+  // Refresh bumps reloadTick; the effect below re-reads on every change.
+  const [reloadTick, setReloadTick] = useState(0);
+
+  useEffect(() => {
     if (!containerId) {
-      setLoadError('No container ID in the address');
       return;
     }
+    let cancelled = false;
+    const load = async () => {
     if (canGet) {
       try {
         const res = await compute.getContainer(containerId);
+        if (cancelled) return;
         if (res.success === false && isServiceNotConfigured(res.error)) {
           setUnavailable(true);
           return;
@@ -113,6 +118,7 @@ export default function ContainerDetailPage() {
           setLoadError(null);
         }
       } catch (err) {
+        if (cancelled) return;
         if (isServiceNotConfigured(err)) {
           setUnavailable(true);
           return;
@@ -123,18 +129,19 @@ export default function ContainerDetailPage() {
     if (canMetrics) {
       try {
         const res = await compute.getContainerMetrics(containerId);
-        if (res.success !== false && res.data?.metrics) {
+        if (!cancelled && res.success !== false && res.data?.metrics) {
           setMetrics(res.data.metrics);
         }
       } catch {
         // The metrics card keeps its empty state; the info card reports errors.
       }
     }
-  }, [compute, containerId, canGet, canMetrics]);
-
-  useEffect(() => {
+    };
     void load();
-  }, [load]);
+    return () => {
+      cancelled = true;
+    };
+  }, [compute, containerId, canGet, canMetrics, reloadTick]);
 
   const handleRun = async () => {
     const argv = command.trim().split(/\s+/).filter(Boolean);
@@ -179,6 +186,7 @@ export default function ContainerDetailPage() {
 
   const notConfigured =
     unavailable || (!capsLoading && !getAnswer.enabled && (getAnswer.reason ?? '').startsWith('not-configured'));
+  const shownError = containerId ? loadError : 'No container ID in the address';
   const name = container?.config?.name || containerId;
   const attestStatus = attestResult?.status;
 
@@ -195,7 +203,7 @@ export default function ContainerDetailPage() {
           </div>
         </div>
         <Gated op={GET_OP}>
-          <Button variant="outline" onClick={() => void load()}>
+          <Button variant="outline" onClick={() => setReloadTick((tick) => tick + 1)}>
             <RefreshCw className="mr-2 h-4 w-4" />
             Refresh
           </Button>
@@ -215,9 +223,9 @@ export default function ContainerDetailPage() {
             <CardTitle>Container Information</CardTitle>
           </CardHeader>
           <CardContent className="space-y-4" data-testid="container-info">
-            {loadError ? (
+            {shownError ? (
               <Alert variant="destructive" data-testid="container-detail-error">
-                <AlertDescription>Could not load the container: {loadError}</AlertDescription>
+                <AlertDescription>Could not load the container: {shownError}</AlertDescription>
               </Alert>
             ) : !capsLoading && !getAnswer.enabled ? (
               <p className="text-sm text-muted-foreground">{getAnswer.reason}</p>
