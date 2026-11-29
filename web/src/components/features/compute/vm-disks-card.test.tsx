@@ -1,107 +1,221 @@
-import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+
 import { ok, refused, stubControlPlane, withControlPlane, type Answer } from '@/test/control-plane-fetch';
+import type { VMDisk } from '@/types/infrastructure';
 import { VMDisksCard } from './vm-disks-card';
+
+// #2044: the VM disks card lists a VM's disks and sends AttachDisk,
+// ResizeDisk and DetachDisk through the SDK ComputeService, each control
+// behind the server's capability gate; a refusal reaches the operator as a
+// destructive toast.
+
+vi.mock('next/navigation', () => ({
+  useParams: () => ({ id: 'vm-1' }),
+  usePathname: () => '/compute/vms/vm-1',
+  useRouter: () => ({ push: vi.fn(), back: vi.fn() }),
+}));
 
 afterEach(() => {
   cleanup();
   vi.unstubAllGlobals();
 });
 
-const VM_PATH = '/api/v1/compute/vms/vm-1';
-const DISKS_PATH = '/api/v1/compute/vms/vm-1/disks';
+const ATTACH_OP = 'POST /api/v1/compute/vms/{id}/disks';
+const RESIZE_OP = 'PATCH /api/v1/compute/vms/{id}/disks/{diskId}';
+const DETACH_OP = 'DELETE /api/v1/compute/vms/{id}/disks/{diskId}';
 
-function vmAnswer(disks: unknown[] = [
-  { id: 'd1', path: '/var/lib/vms/web-1.qcow2', type: 'DISK_TYPE_QCOW2', bus: 'DISK_BUS_VIRTIO', sizeGb: '20' },
-]): Answer {
-  return ok({ vm: { id: 'vm-1', state: 'VM_STATE_RUNNING', config: { name: 'web-1', disks } } });
+const ATTACH_PATH = 'POST /api/v1/compute/vms/vm-1/disks';
+const RESIZE_PATH = 'PATCH /api/v1/compute/vms/vm-1/disks/disk-1';
+const DETACH_PATH = 'DELETE /api/v1/compute/vms/vm-1/disks/disk-1';
+
+const REASON = 'not-configured: compute';
+
+// The server's capabilities listing: the three disk ops enabled unless off.
+function caps(off = false): Answer {
+  const capabilities = [ATTACH_OP, RESIZE_OP, DETACH_OP].map((op) =>
+    off ? { op, kind: 'route', enabled: false, reason: REASON } : { op, kind: 'route', enabled: true },
+  );
+  return ok({ capabilities, total: capabilities.length, enabled: capabilities.filter((c) => c.enabled).length });
 }
 
-function renderCard(routes: Record<string, Answer> = {}) {
-  const sent = stubControlPlane({ [`GET ${VM_PATH}`]: vmAnswer(), ...routes });
-  render(withControlPlane(<VMDisksCard vmId="vm-1" />));
-  return sent;
+const disks: VMDisk[] = [
+  { id: 'disk-1', path: '/var/lib/vms/web-1.qcow2', sizeMB: 20480, type: 'disk', readonly: false },
+];
+
+function renderCard(onChanged: () => void) {
+  render(withControlPlane(<VMDisksCard vmId="vm-1" disks={disks} onChanged={onChanged} />));
 }
 
-const count = (sent: { method: string; path: string }[], key: string) =>
-  sent.filter((r) => `${r.method} ${r.path}` === key).length;
+async function enabledButton(name: string) {
+  await waitFor(() => {
+    expect(screen.getByRole('button', { name }).getAttribute('data-capability-enabled')).toBe('true');
+  });
+  return screen.getByRole('button', { name });
+}
+
+async function click(el: HTMLElement) {
+  await act(async () => {
+    fireEvent.click(el);
+  });
+}
+
+async function expectToast(variant: string, text?: string) {
+  await waitFor(() => {
+    const toasts = screen.getAllByTestId('toast');
+    expect(
+      toasts.some(
+        (t) => t.getAttribute('data-variant') === variant && (text === undefined || t.textContent?.includes(text)),
+      ),
+    ).toBe(true);
+  });
+}
 
 describe('VMDisksCard', () => {
-  it('lists the disks', async () => {
-    renderCard();
-    const row = await screen.findByTestId('vm-disk-d1');
-    expect(row.textContent).toContain('/var/lib/vms/web-1.qcow2');
-    expect(row.textContent).toContain('QCOW2');
-    expect(row.textContent).toContain('VIRTIO');
-    expect(row.textContent).toContain('20 GB');
-    cleanup();
-    vi.unstubAllGlobals();
+  it('lists each disk with its path and size in GB', () => {
+    stubControlPlane({ 'GET /api/v1/capabilities': caps() });
+    renderCard(vi.fn());
 
-    stubControlPlane({ [`GET ${VM_PATH}`]: vmAnswer([]) });
-    render(withControlPlane(<VMDisksCard vmId="vm-1" />));
-    expect((await screen.findByTestId('vm-disks-empty')).textContent).toContain('No disks attached.');
+    expect(screen.getByText('/var/lib/vms/web-1.qcow2')).toBeDefined();
+    expect(screen.getByText('20 GB')).toBeDefined();
   });
 
-  it('attaches a disk and re-reads the list', async () => {
-    const sent = renderCard({ [`POST ${DISKS_PATH}`]: ok({ status: { success: true } }) });
-    await screen.findByTestId('vm-disk-d1');
-    fireEvent.change(screen.getByTestId('vm-disk-path'), { target: { value: '/var/lib/vms/data.qcow2' } });
-    fireEvent.change(screen.getByTestId('vm-disk-size'), { target: { value: '10' } });
-    fireEvent.click(screen.getByTestId('vm-disk-attach'));
-    await waitFor(() => expect(count(sent, `GET ${VM_PATH}`)).toBe(2));
-    const posts = sent.filter((r) => r.method === 'POST' && r.path === DISKS_PATH);
-    expect(posts).toHaveLength(1);
-    const body = posts[0].body as { disk: { sizeGb: number; type: string; path: string } };
-    expect(body.disk.sizeGb).toBe(10);
-    expect(body.disk.type).toBe('DISK_TYPE_QCOW2');
-    expect(body.disk.path).toBe('/var/lib/vms/data.qcow2');
+  it('offers no Detach for the boot disk', () => {
+    stubControlPlane({ 'GET /api/v1/capabilities': caps() });
+    const withBoot: VMDisk[] = [
+      { id: 'hd0', path: '/var/lib/vms/web-1-boot.qcow2', sizeMB: 20480, type: 'disk', readonly: false, boot: true },
+      ...disks,
+    ];
+    render(withControlPlane(<VMDisksCard vmId="vm-1" disks={withBoot} onChanged={vi.fn()} />));
+
+    expect(screen.getByRole('spinbutton', { name: 'New size (GB) for hd0' })).toBeDefined();
+    expect(screen.getByRole('spinbutton', { name: 'New size (GB) for disk-1' })).toBeDefined();
+    expect(screen.getAllByRole('button', { name: 'Detach' })).toHaveLength(1);
+    const bootRow = screen.getByText('/var/lib/vms/web-1-boot.qcow2').closest('li');
+    expect(bootRow && within(bootRow).getByText('boot')).toBeTruthy();
   });
 
-  it('refuses a bad form without a request', async () => {
-    const sent = renderCard();
-    await screen.findByTestId('vm-disk-d1');
-    fireEvent.click(screen.getByTestId('vm-disk-attach'));
-    expect(await screen.findByTestId('vm-disk-form-error')).toBeTruthy();
-    expect(count(sent, `POST ${DISKS_PATH}`)).toBe(0);
+  it('attaches a disk through POST /compute/vms/{id}/disks', async () => {
+    const sent = stubControlPlane({
+      'GET /api/v1/capabilities': caps(),
+      [ATTACH_PATH]: ok({ diskId: 'disk-2' }),
+    });
+    const onChanged = vi.fn();
+    renderCard(onChanged);
 
-    fireEvent.change(screen.getByTestId('vm-disk-resize-d1'), { target: { value: '10' } });
-    fireEvent.click(screen.getByTestId('vm-disk-resize-apply-d1'));
-    await waitFor(() => expect(screen.getByTestId('vm-disk-form-error').textContent).toContain('A disk can only grow.'));
-    expect(sent.filter((r) => r.method === 'PATCH')).toHaveLength(0);
+    await click(await enabledButton('Attach disk'));
+    fireEvent.change(screen.getByLabelText('Disk path'), { target: { value: '/var/lib/vms/data.qcow2' } });
+    fireEvent.change(screen.getByLabelText('Size (GB)'), { target: { value: '10' } });
+    await click(await enabledButton('Attach'));
+
+    await waitFor(() => {
+      expect(sent).toContainEqual({
+        method: 'POST',
+        path: '/api/v1/compute/vms/vm-1/disks',
+        body: { disk: { path: '/var/lib/vms/data.qcow2', sizeGb: 10 } },
+      });
+    });
+    await expectToast('success');
+    expect(onChanged).toHaveBeenCalledTimes(1);
   });
 
-  it('resizes a disk', async () => {
-    const sent = renderCard({ [`PATCH ${DISKS_PATH}/d1`]: ok({ status: { success: true } }) });
-    await screen.findByTestId('vm-disk-d1');
-    fireEvent.change(screen.getByTestId('vm-disk-resize-d1'), { target: { value: '40' } });
-    fireEvent.click(screen.getByTestId('vm-disk-resize-apply-d1'));
-    await waitFor(() => expect(count(sent, `PATCH ${DISKS_PATH}/d1`)).toBe(1));
-    expect(sent.find((r) => r.method === 'PATCH')?.body).toEqual({ newSizeGb: 40 });
+  it('sends nothing for an empty path or a size that is not a positive integer', async () => {
+    const sent = stubControlPlane({
+      'GET /api/v1/capabilities': caps(),
+      [ATTACH_PATH]: ok({ diskId: 'disk-2' }),
+    });
+    renderCard(vi.fn());
+
+    await click(await enabledButton('Attach disk'));
+    fireEvent.change(screen.getByLabelText('Size (GB)'), { target: { value: '10' } });
+    await click(await enabledButton('Attach'));
+    fireEvent.change(screen.getByLabelText('Disk path'), { target: { value: '/var/lib/vms/data.qcow2' } });
+    fireEvent.change(screen.getByLabelText('Size (GB)'), { target: { value: '0' } });
+    await click(await enabledButton('Attach'));
+
+    expect(sent.some((r) => r.method === 'POST' && r.path === '/api/v1/compute/vms/vm-1/disks')).toBe(false);
   });
 
-  it('detaches only after the confirm', async () => {
-    const sent = renderCard({ [`DELETE ${DISKS_PATH}/d1`]: ok({ status: { success: true } }) });
-    await screen.findByTestId('vm-disk-d1');
-    fireEvent.click(screen.getByTestId('vm-disk-detach-d1'));
-    const dialog = await screen.findByTestId('vm-disk-detach-dialog');
-    expect(count(sent, `DELETE ${DISKS_PATH}/d1`)).toBe(0);
-    expect(within(dialog).getByText('Detach this disk?')).toBeTruthy();
-    expect(dialog.textContent).toContain('/var/lib/vms/web-1.qcow2');
-    fireEvent.click(within(dialog).getByRole('button', { name: 'Cancel' }));
-    await waitFor(() => expect(screen.queryByTestId('vm-disk-detach-dialog')).toBeNull());
-    expect(count(sent, `DELETE ${DISKS_PATH}/d1`)).toBe(0);
+  it('resizes a disk through PATCH .../disks/{diskId}', async () => {
+    const sent = stubControlPlane({
+      'GET /api/v1/capabilities': caps(),
+      [RESIZE_PATH]: ok({ newSizeGb: 40 }),
+    });
+    const onChanged = vi.fn();
+    renderCard(onChanged);
 
-    fireEvent.click(screen.getByTestId('vm-disk-detach-d1'));
-    fireEvent.click(await screen.findByTestId('vm-disk-detach-confirm'));
-    await waitFor(() => expect(count(sent, `DELETE ${DISKS_PATH}/d1`)).toBe(1));
+    const resize = await enabledButton('Resize');
+    fireEvent.change(screen.getByLabelText('New size (GB) for disk-1'), { target: { value: '40' } });
+    await click(resize);
+
+    await waitFor(() => {
+      expect(sent).toContainEqual({
+        method: 'PATCH',
+        path: '/api/v1/compute/vms/vm-1/disks/disk-1',
+        body: { newSizeGb: 40 },
+      });
+    });
+    await expectToast('success');
+    expect(onChanged).toHaveBeenCalledTimes(1);
   });
 
-  it("shows the server's refusal", async () => {
-    renderCard({ [`POST ${DISKS_PATH}`]: refused(409, 'compute: disk path already attached') });
-    await screen.findByTestId('vm-disk-d1');
-    fireEvent.change(screen.getByTestId('vm-disk-path'), { target: { value: '/var/lib/vms/web-1.qcow2' } });
-    fireEvent.change(screen.getByTestId('vm-disk-size'), { target: { value: '10' } });
-    fireEvent.click(screen.getByTestId('vm-disk-attach'));
-    expect((await screen.findByTestId('vm-disks-error')).textContent).toContain('already attached');
+  it('detaches a disk only after the confirm click', async () => {
+    const sent = stubControlPlane({
+      'GET /api/v1/capabilities': caps(),
+      [DETACH_PATH]: ok({}),
+    });
+    const onChanged = vi.fn();
+    renderCard(onChanged);
+
+    await click(await enabledButton('Detach'));
+    expect(sent.some((r) => r.method === 'DELETE')).toBe(false);
+
+    await click(await enabledButton('Confirm detach'));
+    await waitFor(() => {
+      expect(sent).toContainEqual({
+        method: 'DELETE',
+        path: '/api/v1/compute/vms/vm-1/disks/disk-1',
+        body: undefined,
+      });
+    });
+    await expectToast('success');
+    expect(onChanged).toHaveBeenCalledTimes(1);
+  });
+
+  it('shows a refusal as a destructive toast and does not call onChanged', async () => {
+    stubControlPlane({
+      'GET /api/v1/capabilities': caps(),
+      [ATTACH_PATH]: refused(409, 'disk busy'),
+    });
+    const onChanged = vi.fn();
+    renderCard(onChanged);
+
+    await click(await enabledButton('Attach disk'));
+    fireEvent.change(screen.getByLabelText('Disk path'), { target: { value: '/var/lib/vms/data.qcow2' } });
+    fireEvent.change(screen.getByLabelText('Size (GB)'), { target: { value: '10' } });
+    await click(await enabledButton('Attach'));
+
+    await expectToast('destructive', 'disk busy');
+    expect(onChanged).not.toHaveBeenCalled();
+  });
+
+  it('disables each control whose op is off', async () => {
+    stubControlPlane({ 'GET /api/v1/capabilities': caps(true) });
+    renderCard(vi.fn());
+
+    const expected: Array<[string, string]> = [
+      ['Attach disk', ATTACH_OP],
+      ['Resize', RESIZE_OP],
+      ['Detach', DETACH_OP],
+    ];
+    await waitFor(() => {
+      for (const [name, op] of expected) {
+        const button = screen.getByRole('button', { name }) as HTMLButtonElement;
+        expect(button.getAttribute('data-capability-op')).toBe(op);
+        expect(button.getAttribute('data-capability-enabled')).toBe('false');
+        expect(button.getAttribute('title')).toBe(REASON);
+        expect(button.disabled).toBe(true);
+      }
+    });
   });
 });

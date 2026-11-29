@@ -81,7 +81,7 @@ describe('coverage matrix: PlatformDaemon', () => {
       `| PlatformDaemon | ${total} | ${covered} | ${partial} | ${missing} | ${notUI} | ${blocked} |`,
     ]);
     expect(
-      lines.filter((l) => l === '| **Total** | **529** | **283** | **31** | **133** | **51** | **31** |'),
+      lines.filter((l) => l === '| **Total** | **529** | **296** | **29** | **122** | **51** | **31** |'),
     ).toHaveLength(1);
   });
 });
