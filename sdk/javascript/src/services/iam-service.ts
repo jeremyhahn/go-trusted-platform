@@ -343,10 +343,18 @@ export class IAMService extends BaseService {
       action: request.action,
       resource: request.resource,
     };
-    if (request.roles?.length) body.roles = request.roles;
-    if (request.groups?.length) body.groups = request.groups;
-    if (request.context) body.context = request.context;
-    if (request.attributes) body.attributes = request.attributes;
+    if (request.roles?.length) {
+      body.roles = request.roles;
+    }
+    if (request.groups?.length) {
+      body.groups = request.groups;
+    }
+    if (request.context) {
+      body.context = request.context;
+    }
+    if (request.attributes) {
+      body.attributes = request.attributes;
+    }
     const res = await this.client.post<CheckPermissionWire>(
       this.buildUrl(`/tenants/${this.encodePathSegment(request.tenantId)}/permissions/check`),
       body
@@ -363,10 +371,18 @@ export class IAMService extends BaseService {
     const matchedPolicy = w.matched_policy ?? w.matchedPolicy;
     const matchedRule = w.matched_rule ?? w.matchedRule;
     const evaluationTimeNs = w.evaluation_time_ns ?? w.evaluationTimeNs;
-    if (matchedPolicy !== undefined) data.matchedPolicy = matchedPolicy;
-    if (matchedRule !== undefined) data.matchedRule = matchedRule;
-    if (w.reason !== undefined) data.reason = w.reason;
-    if (evaluationTimeNs !== undefined) data.evaluationTimeNs = evaluationTimeNs;
+    if (matchedPolicy !== undefined) {
+      data.matchedPolicy = matchedPolicy;
+    }
+    if (matchedRule !== undefined) {
+      data.matchedRule = matchedRule;
+    }
+    if (w.reason !== undefined) {
+      data.reason = w.reason;
+    }
+    if (evaluationTimeNs !== undefined) {
+      data.evaluationTimeNs = evaluationTimeNs;
+    }
     return { ...res, data };
   }
 

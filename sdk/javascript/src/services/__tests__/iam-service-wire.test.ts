@@ -55,7 +55,7 @@ describe('IAMService wire shapes', () => {
 
     await service.listTenants({ pageSize: 50, offset: 100 });
 
-    const url = vi.mocked(mockClient.get).mock.calls[0][0] as string;
+    const url = vi.mocked(mockClient.get).mock.calls[0][0];
     const query = new URLSearchParams(url.split('?')[1]);
     expect(url.startsWith('/v1/iam/tenants?')).toBe(true);
     expect(query.get('limit')).toBe('50');
