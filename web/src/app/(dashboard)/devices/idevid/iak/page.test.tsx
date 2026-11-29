@@ -1,0 +1,222 @@
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+
+import { ok, refused, stubControlPlane, withControlPlane, type Answer } from '@/test/control-plane-fetch';
+import IAKPage from './page';
+
+// The IAK page drives the real SDK client (idevid.hasIAK, getIAKInfo,
+// generateIAK, deleteIAK, createIAKCSR, installIAKCertificate,
+// deleteIAKCertificate) through the stubbed fetch (#2055): every control is
+// gated on the server's capabilities listing, the deletes run only after the
+// confirm dialog, and a refusal reaches the operator as an error line.
+
+const EXISTS_PATH = 'GET /api/v1/idevid/iak/exists';
+const INFO_PATH = 'GET /api/v1/idevid/iak';
+const GENERATE_PATH = 'POST /api/v1/idevid/iak/generate';
+const DELETE_PATH = 'DELETE /api/v1/idevid/iak';
+const CSR_PATH = 'POST /api/v1/idevid/iak/csr';
+const INSTALL_PATH = 'POST /api/v1/idevid/iak/certificate';
+const DELETE_CERT_PATH = 'DELETE /api/v1/idevid/iak/certificate';
+const CAPS_PATH = 'GET /api/v1/capabilities';
+
+const IAK_OPS = [EXISTS_PATH, INFO_PATH, GENERATE_PATH, DELETE_PATH, CSR_PATH, INSTALL_PATH, DELETE_CERT_PATH];
+
+const CSR_PEM = '-----BEGIN CERTIFICATE REQUEST-----\nMIIB\n-----END CERTIFICATE REQUEST-----';
+const CERT_PEM = '-----BEGIN CERTIFICATE-----\nMIIC\n-----END CERTIFICATE-----';
+
+// The server's capabilities listing: every IAK op enabled except those in off.
+function caps(off: string[] = []): Answer {
+  const capabilities = IAK_OPS.map((op) =>
+    off.includes(op)
+      ? { op, kind: 'route', enabled: false, reason: 'not-configured: tpm' }
+      : { op, kind: 'route', enabled: true },
+  );
+  return ok({ capabilities, total: capabilities.length, enabled: capabilities.filter((c) => c.enabled).length });
+}
+
+const present: Record<string, Answer> = {
+  [EXISTS_PATH]: ok({ exists: true }),
+  [INFO_PATH]: ok({
+    keyInfo: { handle: 2164326403, algorithm: 'KEY_ALGORITHM_ECDSA_P256', createdAt: '2026-11-01T00:00:00Z', hasCertificate: false },
+  }),
+};
+
+function renderPage() {
+  render(withControlPlane(<IAKPage />));
+}
+
+async function click(name: string) {
+  await act(async () => {
+    fireEvent.click(screen.getByRole('button', { name }));
+  });
+}
+
+// waitEnabled waits for the capabilities listing to enable the button.
+async function waitEnabled(name: string) {
+  await waitFor(() =>
+    expect(screen.getByRole('button', { name }).getAttribute('data-capability-enabled')).toBe('true'),
+  );
+}
+
+describe('IAKPage', () => {
+  afterEach(() => {
+    cleanup();
+    vi.unstubAllGlobals();
+    vi.restoreAllMocks();
+  });
+
+  it('shows the IAK as present and its key info from GET /idevid/iak/exists and GET /idevid/iak', async () => {
+    const sent = stubControlPlane({ [CAPS_PATH]: caps(), ...present });
+    renderPage();
+
+    expect((await screen.findByTestId('iak-status')).textContent).toBe('IAK present');
+    expect((await screen.findByTestId('iak-handle')).textContent).toBe('0x81010003');
+    expect(screen.getByTestId('iak-algorithm').textContent).toBe('KEY_ALGORITHM_ECDSA_P256');
+    expect(sent.some((r) => r.method === 'GET' && r.path === '/api/v1/idevid/iak/exists')).toBe(true);
+    expect(sent.some((r) => r.method === 'GET' && r.path === '/api/v1/idevid/iak')).toBe(true);
+  });
+
+  it('shows the IAK as absent and reads no key info', async () => {
+    const sent = stubControlPlane({ [CAPS_PATH]: caps(), [EXISTS_PATH]: ok({ exists: false }) });
+    renderPage();
+
+    expect((await screen.findByTestId('iak-status')).textContent).toBe('No IAK');
+    expect(sent.some((r) => r.method === 'GET' && r.path === '/api/v1/idevid/iak')).toBe(false);
+  });
+
+  it("shows the server's refusal as an error line, not a spinner", async () => {
+    stubControlPlane({ [CAPS_PATH]: caps(), [EXISTS_PATH]: refused(503, 'tpm not available') });
+    renderPage();
+
+    expect((await screen.findByTestId('iak-error')).textContent).toBe('HasIAK failed: tpm not available');
+    expect(screen.queryByTestId('iak-loading')).toBeNull();
+  });
+
+  it('generates the IAK through POST /idevid/iak/generate', async () => {
+    const sent = stubControlPlane({
+      [CAPS_PATH]: caps(),
+      [EXISTS_PATH]: ok({ exists: false }),
+      [GENERATE_PATH]: ok({ status: 'IDEVID_STATUS_SUCCESS' }),
+    });
+    renderPage();
+
+    await waitEnabled('Generate IAK');
+    await click('Generate IAK');
+
+    await waitFor(() =>
+      expect(sent.some((r) => r.method === 'POST' && r.path === '/api/v1/idevid/iak/generate')).toBe(true),
+    );
+  });
+
+  it('deletes the IAK through DELETE /idevid/iak after the confirm dialog', async () => {
+    const confirm = vi.spyOn(window, 'confirm').mockReturnValue(true);
+    const sent = stubControlPlane({
+      [CAPS_PATH]: caps(),
+      ...present,
+      [DELETE_PATH]: ok({ status: 'IDEVID_STATUS_SUCCESS' }),
+    });
+    renderPage();
+
+    await waitEnabled('Delete IAK');
+    await click('Delete IAK');
+
+    expect(confirm).toHaveBeenCalled();
+    await waitFor(() =>
+      expect(sent.some((r) => r.method === 'DELETE' && r.path === '/api/v1/idevid/iak')).toBe(true),
+    );
+  });
+
+  it('sends no delete when the confirm dialog is cancelled', async () => {
+    vi.spyOn(window, 'confirm').mockReturnValue(false);
+    const sent = stubControlPlane({ [CAPS_PATH]: caps(), ...present, [DELETE_PATH]: ok({}) });
+    renderPage();
+
+    await waitEnabled('Delete IAK');
+    await click('Delete IAK');
+
+    expect(sent.some((r) => r.method === 'DELETE')).toBe(false);
+  });
+
+  it('creates the IAK CSR through POST /idevid/iak/csr and shows the PEM', async () => {
+    const sent = stubControlPlane({
+      [CAPS_PATH]: caps(),
+      ...present,
+      [CSR_PATH]: ok({ status: 'IDEVID_STATUS_SUCCESS', csrPem: CSR_PEM }),
+    });
+    renderPage();
+
+    await waitEnabled('Create CSR');
+    await click('Create CSR');
+
+    expect(sent).toContainEqual({ method: 'POST', path: '/api/v1/idevid/iak/csr', body: {} });
+    await waitFor(() =>
+      expect((screen.getByLabelText('IAK CSR (PEM)') as HTMLTextAreaElement).value).toBe(CSR_PEM),
+    );
+  });
+
+  it('installs the pasted certificate through POST /idevid/iak/certificate', async () => {
+    const sent = stubControlPlane({
+      [CAPS_PATH]: caps(),
+      ...present,
+      [INSTALL_PATH]: ok({ status: 'IDEVID_STATUS_SUCCESS' }),
+    });
+    renderPage();
+
+    fireEvent.change(screen.getByLabelText('IAK certificate (PEM)'), { target: { value: CERT_PEM } });
+    await waitEnabled('Install certificate');
+    await click('Install certificate');
+
+    expect(sent).toContainEqual({
+      method: 'POST',
+      path: '/api/v1/idevid/iak/certificate',
+      body: { certificatePem: CERT_PEM },
+    });
+  });
+
+  it('deletes the IAK certificate through DELETE /idevid/iak/certificate after the confirm dialog', async () => {
+    const confirm = vi.spyOn(window, 'confirm').mockReturnValue(true);
+    const sent = stubControlPlane({
+      [CAPS_PATH]: caps(),
+      ...present,
+      [DELETE_CERT_PATH]: ok({ status: 'IDEVID_STATUS_SUCCESS' }),
+    });
+    renderPage();
+
+    await waitEnabled('Delete certificate');
+    await click('Delete certificate');
+
+    expect(confirm).toHaveBeenCalled();
+    await waitFor(() =>
+      expect(sent.some((r) => r.method === 'DELETE' && r.path === '/api/v1/idevid/iak/certificate')).toBe(true),
+    );
+  });
+
+  it('withholds the controls and reads the server does not offer', async () => {
+    const confirm = vi.spyOn(window, 'confirm').mockReturnValue(true);
+    const sent = stubControlPlane({
+      [CAPS_PATH]: caps(IAK_OPS),
+      ...present,
+      [GENERATE_PATH]: ok({}),
+      [DELETE_PATH]: ok({}),
+      [CSR_PATH]: ok({ csrPem: CSR_PEM }),
+      [INSTALL_PATH]: ok({}),
+      [DELETE_CERT_PATH]: ok({}),
+    });
+    renderPage();
+
+    fireEvent.change(screen.getByLabelText('IAK certificate (PEM)'), { target: { value: CERT_PEM } });
+
+    for (const name of ['Refresh', 'Generate IAK', 'Delete IAK', 'Create CSR', 'Install certificate', 'Delete certificate']) {
+      await waitFor(() => {
+        const button = screen.getByRole('button', { name }) as HTMLButtonElement;
+        expect(button.getAttribute('data-capability-enabled')).toBe('false');
+        expect(button.getAttribute('title')).toBe('not-configured: tpm');
+        expect(button.disabled).toBe(true);
+      });
+      await click(name);
+    }
+
+    expect(sent.some((r) => r.path.startsWith('/api/v1/idevid/'))).toBe(false);
+    expect(confirm).not.toHaveBeenCalled();
+  });
+});
