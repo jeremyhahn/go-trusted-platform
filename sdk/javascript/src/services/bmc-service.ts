@@ -89,6 +89,34 @@ export interface BMCWebCertificate {
   days_remaining: number;
 }
 
+/**
+ * The privilege names the user routes accept
+ * (pkg/webservice/v1/bmc parsePrivilege).
+ */
+export type BMCPrivilegeName = 'no-access' | 'callback' | 'user' | 'operator' | 'administrator';
+
+/**
+ * An IPMI user (pkg/bmc/user.go User). privilege is the numeric IPMI level:
+ * 0x01 callback, 0x02 user, 0x03 operator, 0x04 administrator, 0x0f no access.
+ */
+export interface BMCUser {
+  slot: number;
+  username: string;
+  enabled: boolean;
+  privilege: number;
+  channel: number;
+}
+
+/** Body of `POST /api/v1/bmc/{profileID}/users` (CreateUserRequest). */
+export interface BMCCreateUserRequest {
+  slot: number;
+  username: string;
+  enabled: boolean;
+  privilege: BMCPrivilegeName;
+  channel: number;
+  password: string;
+}
+
 /** Body of `POST /api/v1/bmc/{profileID}/provision`. */
 export interface BMCProvisionRequest {
   iso_url?: string;
@@ -263,5 +291,66 @@ export class BMCService extends BaseService {
   /** Read the provision status: `GET /api/v1/bmc/{profileID}/provision`. */
   async getProvisionStatus(profileID: string | number): Promise<ApiResponse<BMCProvisionResult>> {
     return this.client.get<BMCProvisionResult>(this.profilePath(profileID, '/provision'));
+  }
+
+  /** List the IPMI users: `GET /api/v1/bmc/{profileID}/users`. */
+  async listUsers(profileID: string | number): Promise<ApiResponse<BMCUser[]>> {
+    return this.client.get<BMCUser[]>(this.profilePath(profileID, '/users'));
+  }
+
+  /**
+   * Create an IPMI user: `POST /api/v1/bmc/{profileID}/users`.
+   * The request carries a password and is never retried.
+   */
+  async createUser(
+    profileID: string | number,
+    request: BMCCreateUserRequest,
+  ): Promise<ApiResponse<BMCUser>> {
+    return this.client.post<BMCUser>(this.profilePath(profileID, '/users'), request, NO_RETRY);
+  }
+
+  /**
+   * Delete an IPMI user: `DELETE /api/v1/bmc/{profileID}/users/{slot}`.
+   * The request is never retried: a late retry could delete a user created since.
+   */
+  async deleteUser(profileID: string | number, slot: number): Promise<ApiResponse<BMCStatusResponse>> {
+    return this.client.delete<BMCStatusResponse>(
+      this.profilePath(profileID, `/users/${encodeURIComponent(String(slot))}`),
+      NO_RETRY,
+    );
+  }
+
+  /**
+   * Set an IPMI user's password: `PUT /api/v1/bmc/{profileID}/users/{slot}/password`.
+   * The request is never retried.
+   */
+  async setUserPassword(
+    profileID: string | number,
+    slot: number,
+    password: string,
+  ): Promise<ApiResponse<BMCStatusResponse>> {
+    return this.client.put<BMCStatusResponse>(
+      this.profilePath(profileID, `/users/${encodeURIComponent(String(slot))}/password`),
+      { password },
+      NO_RETRY,
+    );
+  }
+
+  /**
+   * Set an IPMI user's channel privilege:
+   * `PUT /api/v1/bmc/{profileID}/users/{slot}/privilege`. channel defaults to 1,
+   * the dedicated NIC LAN channel. The request is never retried.
+   */
+  async setUserPrivilege(
+    profileID: string | number,
+    slot: number,
+    privilege: BMCPrivilegeName,
+    channel = 1,
+  ): Promise<ApiResponse<BMCStatusResponse>> {
+    return this.client.put<BMCStatusResponse>(
+      this.profilePath(profileID, `/users/${encodeURIComponent(String(slot))}/privilege`),
+      { privilege, channel },
+      NO_RETRY,
+    );
   }
 }

@@ -70,11 +70,11 @@ describe('BMCUsersCard', () => {
     const admin = await row(2);
     expect(admin.getByText('admin')).toBeDefined();
     expect(admin.getByText('Enabled')).toBeDefined();
-    expect(admin.getByText('administrator')).toBeDefined();
+    expect(admin.getByText('administrator', { selector: 'td' })).toBeDefined();
     const ops = await row(3);
     expect(ops.getByText('ops')).toBeDefined();
     expect(ops.getByText('Disabled')).toBeDefined();
-    expect(ops.getByText('operator')).toBeDefined();
+    expect(ops.getByText('operator', { selector: 'td' })).toBeDefined();
     expect(sent.some((r) => r.method === 'GET' && r.path === USERS_PATH)).toBe(true);
   });
 
