@@ -75,6 +75,8 @@ function payload(body: unknown): Record<string, unknown> {
   return data && typeof data === 'object' && !Array.isArray(data) ? (data as Record<string, unknown>) : b;
 }
 
+export const unwrapPayload = payload;
+
 function readSavedSession(dir: string): SystemSession {
   const file = sessionFile(dir);
   if (!fs.existsSync(file)) {

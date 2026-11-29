@@ -46,4 +46,15 @@ assert.throws(
 );
 console.log('system-admin.check: missing bundle error ok');
 
+// The daemon's ResponseWriter.Success200 nests the result under `payload`;
+// a handler that writes its object itself answers it bare.
+assert.deepEqual(
+  sa.unwrapPayload({ code: 200, success: true, payload: { challenge: 'c' } }),
+  { challenge: 'c' },
+  'a {payload} envelope is unwrapped',
+);
+assert.deepEqual(sa.unwrapPayload({ challenge: 'c' }), { challenge: 'c' }, 'a bare object is returned as is');
+assert.deepEqual(sa.unwrapPayload({ data: { challenge: 'c' } }), { challenge: 'c' }, 'a {data} envelope is unwrapped');
+console.log('system-admin.check: payload envelope ok');
+
 console.log('system-admin.check: ok');
