@@ -285,7 +285,8 @@ func initSDNPolicy(a *app.App, slogger *slog.Logger) *sdnPolicyComponents {
 // manager with the zero matrix denies every inter-zone pair on every port
 // it moves (#1896 F48).
 func newSharedZoneFlowManager(cfg policy.ZoneFlowManagerConfig) (*policy.ZoneFlowManager, error) {
-	if cfg.GeneratorSet == nil {
+	ownGenerators := cfg.GeneratorSet == nil
+	if ownGenerators {
 		// Quarantined nodes resolve through the per-VRF host-services address only.
 		cfg.GeneratorSet = zoneflows.NewGeneratorSet(zoneflows.ZoneFlowConfig{
 			BridgeName: cfg.BridgeName,
@@ -294,8 +295,28 @@ func newSharedZoneFlowManager(cfg policy.ZoneFlowManagerConfig) (*policy.ZoneFlo
 		})
 	}
 	cfg.Matrix = zone.CompileMatrix(cfg.Zones)
-	return policy.NewZoneFlowManager(cfg)
+	zfm, err := policy.NewZoneFlowManager(cfg)
+	if err != nil || !ownGenerators {
+		return zfm, err
+	}
+	// Provisioning admits boot, DNS and ACME traffic only to the servers
+	// the generator names (#1694): with none, a provisioning port gets DHCP
+	// and neighbor discovery and nothing else. Until the PXE backend sets
+	// its own boot ports and servers, the platform serves them: TFTP and
+	// the boot ports open to the provisioning zone's gateway addresses
+	// (an empty bind host resolves to them), ACME follows the boot
+	// servers, and DNS goes to the per-VRF host-services resolver, as for
+	// quarantine.
+	zfm.AllowProvisioningBootPorts("", defaultProvisioningBootPorts...)
+	zfm.AllowProvisioningServers(nil, []net.IP{net.IP(netplan.HostServices4.AsSlice())})
+	return zfm, nil
 }
+
+// defaultProvisioningBootPorts are the TCP ports a provisioning device
+// boots through with the default PXE configuration: the iPXE HTTP server
+// (ipxe.DefaultHTTPPort), the bootstrap device-script server one above
+// it, and the NBD root export (pkg/bootstrap/nbd.DefaultPort).
+var defaultProvisioningBootPorts = []uint16{8080, 8081, 10809}
 
 // wireQuarantineObserver constructs the QuarantineManager on the shared SDN
 // policy components and connects it to the attestation service as an

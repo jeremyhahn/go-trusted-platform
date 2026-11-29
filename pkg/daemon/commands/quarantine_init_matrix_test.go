@@ -124,6 +124,62 @@ func TestSharedZoneFlowManagerQuarantineAllowsDNS(t *testing.T) {
 	require.Contains(t, strings.Split(allowed[0].Match, ","), "nw_proto=17")
 }
 
+// TestSharedZoneFlowManagerProvisioningReachesBootServices covers the
+// production wiring of the provisioning allowlists (#1694 Codex round 1):
+// the manager initSDNPolicy builds opens TFTP, the boot HTTP/NBD ports and
+// ACME to the provisioning gateway and DNS to the host-services resolver,
+// above the provisioning default drop, and to no other destination.
+func TestSharedZoneFlowManagerProvisioningReachesBootServices(t *testing.T) {
+	zones := zone.Defaults()
+	plan, err := netplan.New(netplan.Environment{ID: 4}, zones)
+	require.NoError(t, err)
+	prov, ok := plan.Zone(zone.ZoneProvisioning)
+	require.True(t, ok)
+	require.True(t, prov.Gateway.IsValid())
+
+	rec := &recordingOVSPort{}
+	zfm, err := newSharedZoneFlowManager(policy.ZoneFlowManagerConfig{
+		BridgeName:     "br-fabric",
+		FlowController: rec,
+		PortController: rec,
+		Plan:           plan,
+		Zones:          zones,
+	})
+	require.NoError(t, err)
+	require.NoError(t, zfm.ApplyZoneFlows(context.Background(), "tap0", zone.ZoneProvisioning))
+
+	const provisioningDropPriority = 900
+	gateway := "nw_dst=" + prov.Gateway.String()
+	hostDNS := "nw_dst=" + netplan.HostServices4.String()
+	want := map[string]string{
+		"nw_proto=17,tp_dst=69":   gateway,
+		"nw_proto=6,tp_dst=8080":  gateway,
+		"nw_proto=6,tp_dst=8081":  gateway,
+		"nw_proto=6,tp_dst=10809": gateway,
+		"nw_proto=6,tp_dst=443":   gateway,
+		"nw_proto=17,tp_dst=53":   hostDNS,
+	}
+	found := map[string]bool{}
+	for _, r := range rec.rules {
+		fields := strings.Split(r.Match, ",")
+		if r.Actions == "drop" || r.Priority <= provisioningDropPriority || !slices.Contains(fields, "dl_type=0x0800") {
+			continue
+		}
+		for svc, dst := range want {
+			proto, port, _ := strings.Cut(svc, ",")
+			if !slices.Contains(fields, proto) || !slices.Contains(fields, port) {
+				continue
+			}
+			require.True(t, slices.Contains(fields, dst),
+				"provisioning %s open to a destination other than %s: %s", svc, dst, r.Match)
+			found[svc] = true
+		}
+	}
+	for svc := range want {
+		require.True(t, found[svc], "provisioning port has no IPv4 permit for %s", svc)
+	}
+}
+
 // TestSharedZoneFlowManagerServiceScopedPairDeniesOtherTraffic: through
 // the shared wiring, a dns-only hypervisor → storage path opens DNS to
 // storage above the matrix deny (200) and drops every other flow to the
@@ -164,7 +220,7 @@ func TestSharedZoneFlowManagerServiceScopedPairDeniesOtherTraffic(t *testing.T) 
 		switch {
 		case r.Actions == "drop" && r.Priority == deny && !strings.Contains(r.Match, "tp_dst="):
 			drops++
-		case slices.Contains(fields, "tp_dst=53") && r.Actions == "normal":
+		case slices.Contains(fields, "tp_dst=53") && strings.HasSuffix(r.Actions, "normal"):
 			require.Greater(t, r.Priority, deny, "DNS permit below the destination drop: %s", r.Match)
 			dnsPermits++
 		case r.Actions != "drop":
