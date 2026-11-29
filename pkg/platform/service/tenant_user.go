@@ -685,7 +685,11 @@ func (s *TenantUserService) Workspace(ctx context.Context, email string) (string
 // Every other case resumes nothing and returns nil, so Workspace's
 // ErrRedemptionUnfinished refusal stays in force and the login fails closed.
 // A concurrent registration or redemption of the email is refused with
-// ErrInvitationRedemptionInProgress, and an Accept error is returned. Once
+// ErrInvitationRedemptionInProgress, and an Accept error is returned.
+// InvitationCredentialID is saved before registration mirrors the user into
+// IAM, so the idempotent IAM mirror (invitedMirrorRoles) is retried before
+// Accept; a mirror error returns ErrIAMMirrorFailed, accepts nothing and
+// keeps the user, so the login fails closed and a later one retries. Once
 // accepted, the recorded credential is cleared; a failure to save that is
 // logged, not returned, since the invitation is already accepted.
 func (s *TenantUserService) ResumeRedemption(ctx context.Context, email, credentialID string) error {
@@ -714,6 +718,19 @@ func (s *TenantUserService) ResumeRedemption(ctx context.Context, email, credent
 		inv.Email != user.Email ||
 		inv.TenantID != user.TenantID {
 		return nil
+	}
+	// InvitationCredentialID is saved before registration mirrors the user
+	// into IAM, so its presence does not prove the mirror ran. Retry the
+	// idempotent mirror before Accept; on failure the login fails closed and
+	// keeps the user so a later login retries.
+	if s.iamMirror != nil {
+		if _, err := s.iamMirror.MirrorInvitedUser(ctx, inv.TenantID, user.Email, user.DisplayName, invitedMirrorRoles(user, inv.Role)); err != nil {
+			s.logger.Error(err, "failed to mirror invited user into IAM tenant before resuming accept",
+				"user_id", user.ID,
+				"tenant_id", inv.TenantID,
+			)
+			return ErrIAMMirrorFailed{Email: user.Email, TenantID: inv.TenantID, Cause: err}
+		}
 	}
 	if err := s.invitationService.Accept(ctx, inv.Token, user.ID); err != nil {
 		s.logger.Error(err, "failed to resume invitation accept on login",
