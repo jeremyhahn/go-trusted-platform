@@ -10,7 +10,7 @@ import { unwrapPayload } from './fixtures/wire';
  * media (Mount ISO stays disabled), provision status and users, each read
  * through the SDK BMCService. No control is clicked: the spec reads, it never
  * powers, boots, mounts, provisions, creates or deletes a user, or replaces,
- * enrolls or restores the web certificate.
+ * restores the web certificate.
  */
 
 // A BMC profile ID the test daemon has no profile for.
@@ -118,10 +118,9 @@ test.describe('BMC page', () => {
   test('the certificate writes are gated as the server answers their ops', async ({ adminPage }) => {
     const enabled = await openBMCPage(adminPage);
 
-    // Gates only: Enroll and Restore change the BMC's certificate,
-    // so neither is ever clicked here.
+    // Gate only: Restore changes the BMC's certificate, so it is never
+    // clicked here. The card offers no Enroll and no Replace control.
     for (const [name, op] of [
-      ['Enroll BMC', 'POST /api/v1/bmc/{profileID:[0-9]+}/enroll'],
       ['Restore factory certificate', 'POST /api/v1/bmc/{profileID:[0-9]+}/cert/restore'],
     ] as const) {
       expect(enabled.has(op), `GET /api/v1/capabilities answers ${op}`).toBe(true);
@@ -133,5 +132,6 @@ test.describe('BMC page', () => {
       }
     }
     await expect(adminPage.getByRole('button', { name: 'Replace certificate', exact: true })).toHaveCount(0);
+    await expect(adminPage.getByRole('button', { name: 'Enroll BMC', exact: true })).toHaveCount(0);
   });
 });

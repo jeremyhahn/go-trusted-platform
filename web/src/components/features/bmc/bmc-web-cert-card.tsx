@@ -7,6 +7,11 @@
  * useBMCStatus on mount and on Refresh, words the days remaining, and warns
  * when fewer than 30 days remain or the certificate has expired. A refusal
  * from the control plane is shown verbatim.
+ *
+ * Its one certificate write is Restore factory certificate. The card offers
+ * no enrollment: a profile enrollment skips certificate capture and
+ * replacement, so it cannot stand in for replacing the certificate, and the
+ * REST surface has no certificate issuance route the card could call.
  */
 
 import { useCallback, useEffect, useState } from 'react';
@@ -20,8 +25,7 @@ import { useBMCStatus, type BMCEnrollStep, type BMCWebCertificate } from '@/hook
 /** Days remaining under which the card warns. */
 export const BMC_CERT_WARN_DAYS = 30;
 
-// The server's ops for the certificate writes (pkg/webservice/v1/router/bmc.go).
-export const BMC_ENROLL_OP = 'POST /api/v1/bmc/{profileID:[0-9]+}/enroll';
+// The server's op for the certificate write (pkg/webservice/v1/router/bmc.go).
 export const BMC_RESTORE_CERT_OP = 'POST /api/v1/bmc/{profileID:[0-9]+}/cert/restore';
 
 function StepList({ testID, steps }: { testID: string; steps: BMCEnrollStep[] }) {
@@ -69,17 +73,12 @@ function expiryVariant(days: number, expired: boolean): 'destructive' | 'seconda
 }
 
 export function BMCWebCertCard({ profileID }: BMCWebCertCardProps) {
-  const {
-    getWebCertificate,
-    enroll: enrollBMC,
-    restoreFactoryCert,
-  } = useBMCStatus(profileID);
+  const { getWebCertificate, restoreFactoryCert } = useBMCStatus(profileID);
   const [cert, setCert] = useState<BMCWebCertificate | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
   const [busy, setBusy] = useState(false);
   const [opError, setOpError] = useState<string | null>(null);
-  const [enrollSteps, setEnrollSteps] = useState<BMCEnrollStep[] | null>(null);
   const [restoreSteps, setRestoreSteps] = useState<BMCEnrollStep[] | null>(null);
 
   const reload = useCallback(async () => {
@@ -142,15 +141,6 @@ export function BMCWebCertCard({ profileID }: BMCWebCertCardProps) {
     return true;
   };
 
-  const enroll = async () => {
-    await run(
-      `Enroll BMC profile ${profileID}? This replaces its web certificate.`,
-      'Enroll BMC',
-      () => enrollBMC(),
-      (data) => setEnrollSteps(data?.steps ?? []),
-    );
-  };
-
   const restore = async () => {
     await run(
       `Restore the factory web certificate of BMC profile ${profileID}?`,
@@ -210,18 +200,12 @@ export function BMCWebCertCard({ profileID }: BMCWebCertCardProps) {
           </p>
         )}
         <div className="flex flex-wrap gap-2">
-          <Gated op={BMC_ENROLL_OP}>
-            <Button variant="destructive" size="sm" disabled={busy} onClick={() => void enroll()}>
-              Enroll BMC
-            </Button>
-          </Gated>
           <Gated op={BMC_RESTORE_CERT_OP}>
             <Button variant="destructive" size="sm" disabled={busy} onClick={() => void restore()}>
               Restore factory certificate
             </Button>
           </Gated>
         </div>
-        {enrollSteps && <StepList testID="bmc-enroll-steps" steps={enrollSteps} />}
         {restoreSteps && <StepList testID="bmc-restore-steps" steps={restoreSteps} />}
       </CardContent>
     </Card>
