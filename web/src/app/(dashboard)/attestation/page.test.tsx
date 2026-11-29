@@ -1,4 +1,4 @@
-import { cleanup, render, screen } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import AttestationPage from "./page";
@@ -22,7 +22,47 @@ vi.mock("@/hooks", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/hooks")>()),
   useAttestation: () => service,
   useToast: () => ({ toast: vi.fn() }),
+  // The server's capabilities listing: every op enabled except those in capsOff.
+  useCapabilities: () => ({
+    loading: false,
+    error: undefined,
+    capability: (op: string) =>
+      capsOff.includes(op) ? { enabled: false, reason: OFF_REASON } : { enabled: true },
+    reload: () => {},
+  }),
 }));
+
+// The row menu renders each action as a plain button carrying its disabled
+// state and title: opening the Radix dropdown under jsdom takes longer than
+// the test timeout on this page. DataTableRowActions passes both to its item.
+vi.mock("@/components/ui/data-table-row-actions", () => ({
+  DataTableRowActions: ({
+    row,
+    actions = [],
+  }: {
+    row: unknown;
+    actions?: { label: string; onClick: (row: unknown) => void; disabled?: boolean; title?: string }[];
+  }) => (
+    <div>
+      {actions.map((a) => (
+        <button
+          key={a.label}
+          type="button"
+          data-testid={`row-action-${a.label}`}
+          disabled={a.disabled}
+          title={a.title}
+          onClick={() => a.onClick(row)}
+        >
+          {a.label}
+        </button>
+      ))}
+    </div>
+  ),
+}));
+
+const BUILD_OP = "POST /api/v1/attestation/manifests/build";
+const OFF_REASON = "not-configured: attestation";
+let capsOff: string[] = [];
 
 // The two manifests the issue measured: no host section, no signature.
 const unsignedManifests = {
@@ -144,5 +184,72 @@ describe("AttestationPage links", () => {
     );
     expect(screen.getByTestId("attestation-link-collect")).toBeTruthy();
     await screen.findAllByText("Unsigned");
+  });
+});
+
+// #2038: the "Request New Attestation" row action builds a manifest through
+// BuildManifest, so it waits for the server to offer the op and still asks
+// for a confirm before it sends anything.
+describe("AttestationPage Request New Attestation gate", () => {
+  beforeEach(() => {
+    service.listManifests.mockResolvedValue(unsignedManifests);
+    service.listDeviceReports.mockResolvedValue(reports());
+    service.buildManifest.mockResolvedValue({ data: {}, success: true });
+  });
+
+  afterEach(() => {
+    cleanup();
+    vi.clearAllMocks();
+    vi.unstubAllGlobals();
+    capsOff = [];
+  });
+
+  async function openRequestItem() {
+    await screen.findAllByText("Unsigned");
+    return screen.getAllByTestId("row-action-Request New Attestation")[0] as HTMLButtonElement;
+  }
+
+  it("disables the action with the server's reason when BuildManifest is off", async () => {
+    capsOff = [BUILD_OP];
+    const confirm = vi.fn(() => true);
+    vi.stubGlobal("confirm", confirm);
+    render(<AttestationPage />);
+
+    const item = await openRequestItem();
+    expect(item.disabled).toBe(true);
+    expect(item.getAttribute("title")).toBe(OFF_REASON);
+
+    fireEvent.click(item);
+    expect(confirm).not.toHaveBeenCalled();
+    expect(service.buildManifest).not.toHaveBeenCalled();
+  });
+
+  it("sends nothing when the confirm is cancelled", async () => {
+    const confirm = vi.fn(() => false);
+    vi.stubGlobal("confirm", confirm);
+    render(<AttestationPage />);
+
+    const item = await openRequestItem();
+    expect(item.disabled).toBe(false);
+    fireEvent.click(item);
+
+    expect(confirm).toHaveBeenCalledTimes(1);
+    expect(service.buildManifest).not.toHaveBeenCalled();
+  });
+
+  it("builds a manifest after the confirm when BuildManifest is on", async () => {
+    const confirm = vi.fn(() => true);
+    vi.stubGlobal("confirm", confirm);
+    render(<AttestationPage />);
+
+    const item = await openRequestItem();
+    fireEvent.click(item);
+
+    expect(confirm).toHaveBeenCalledTimes(1);
+    await vi.waitFor(() =>
+      expect(service.buildManifest).toHaveBeenCalledWith(
+        expect.objectContaining({ config: { hostId: "lab-node-1" } })
+      )
+    );
   });
 });
