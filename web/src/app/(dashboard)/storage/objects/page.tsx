@@ -37,6 +37,8 @@ import {
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import { usePlatformClient, useApi, useMutation, useToast } from "@/hooks";
+import { useCapabilities, type CapabilityAnswer } from "@/hooks/use-capabilities";
+import { Gated } from "@/components/features/capabilities/gated";
 import type {
   StoredObject,
   StorageBucket,
@@ -126,9 +128,29 @@ function fileToBase64(file: File): Promise<string> {
   });
 }
 
+// Props that withhold a control the server does not offer, with its reason.
+function gateProps(gate: CapabilityAnswer) {
+  return {
+    disabled: !gate.enabled,
+    title: gate.enabled ? undefined : gate.reason,
+  };
+}
+
+const bucketsListOp = "GET /api/v1/quicbaas/storage/buckets";
+const bucketCreateOp = "POST /api/v1/quicbaas/storage/buckets";
+const bucketDeleteOp = "DELETE /api/v1/quicbaas/storage/buckets/{name}";
+const objectsListOp = "GET /api/v1/quicbaas/storage/buckets/{name}/objects";
+const objectUploadOp = "POST /api/v1/quicbaas/storage/buckets/{name}/objects";
+const objectDeleteOp = "DELETE /api/v1/quicbaas/storage/buckets/{name}/objects/{object:.*}";
+
 export default function ObjectStoragePage() {
   const { toast } = useToast();
   const client = usePlatformClient();
+  const { loading: capsLoading, capability } = useCapabilities();
+  const bucketsCap = capability(bucketsListOp);
+  const objectsCap = capability(objectsListOp);
+  const uploadCap = capability(objectUploadOp);
+  const objectDeleteCap = capability(objectDeleteOp);
   const [selectedBucket, setSelectedBucket] = React.useState<string>("");
   const [prefixFilter, setPrefixFilter] = React.useState<string>("");
   const [isCreateBucketOpen, setIsCreateBucketOpen] = React.useState(false);
@@ -155,8 +177,10 @@ export default function ObjectStoragePage() {
     refetch: refetchBuckets,
   } = useApi(
     () => client.quicBaaSObjectStorageAdmin.listBuckets({}),
-    [],
+    [capsLoading, bucketsCap.enabled],
     {
+      // Fetch once the server says it offers the bucket list.
+      enabled: !capsLoading && bucketsCap.enabled,
       onError: (err) => {
         toast({
           title: "Error loading buckets",
@@ -209,9 +233,9 @@ export default function ObjectStoragePage() {
         prefix: prefixFilter || undefined,
         maxKeys: 100,
       }),
-    [selectedBucket, prefixFilter],
+    [selectedBucket, prefixFilter, capsLoading, objectsCap.enabled],
     {
-      enabled: !!selectedBucket,
+      enabled: !!selectedBucket && !capsLoading && objectsCap.enabled,
       onError: (err) => {
         toast({
           title: "Error loading objects",
@@ -596,6 +620,7 @@ export default function ObjectStoragePage() {
             <DropdownMenuItem
               className="text-destructive"
               onClick={() => handleDeleteObject(row.original)}
+              {...gateProps(objectDeleteCap)}
             >
               <Trash2 className="mr-2 h-4 w-4" />
               Delete
@@ -624,19 +649,23 @@ export default function ObjectStoragePage() {
           </p>
         </div>
         <div className="flex items-center gap-2">
-          <Button variant="outline" onClick={handleRefresh} disabled={loading}>
-            <RefreshCw
-              className={`mr-2 h-4 w-4 ${loading ? "animate-spin" : ""}`}
-            />
-            Refresh
-          </Button>
+          <Gated op={bucketsListOp}>
+            <Button variant="outline" onClick={handleRefresh} disabled={loading}>
+              <RefreshCw
+                className={`mr-2 h-4 w-4 ${loading ? "animate-spin" : ""}`}
+              />
+              Refresh
+            </Button>
+          </Gated>
           <Dialog open={isCreateBucketOpen} onOpenChange={setIsCreateBucketOpen}>
-            <DialogTrigger asChild>
-              <Button variant="outline">
-                <FolderOpen className="mr-2 h-4 w-4" />
-                Create Bucket
-              </Button>
-            </DialogTrigger>
+            <Gated op={bucketCreateOp}>
+              <DialogTrigger asChild>
+                <Button variant="outline">
+                  <FolderOpen className="mr-2 h-4 w-4" />
+                  Create Bucket
+                </Button>
+              </DialogTrigger>
+            </Gated>
             <DialogContent>
               <DialogHeader>
                 <DialogTitle>Create New Bucket</DialogTitle>
@@ -705,12 +734,16 @@ export default function ObjectStoragePage() {
             </DialogContent>
           </Dialog>
           <Dialog open={isUploadOpen} onOpenChange={setIsUploadOpen}>
-            <DialogTrigger asChild>
-              <Button disabled={!selectedBucket}>
-                <Plus className="mr-2 h-4 w-4" />
-                Upload Object
-              </Button>
-            </DialogTrigger>
+            <Gated op={objectUploadOp}>
+              <DialogTrigger asChild>
+                {/* The Button's own disabled outranks the trigger's, so it
+                    carries the gate too. */}
+                <Button disabled={!selectedBucket || !uploadCap.enabled}>
+                  <Plus className="mr-2 h-4 w-4" />
+                  Upload Object
+                </Button>
+              </DialogTrigger>
+            </Gated>
             <DialogContent>
               <DialogHeader>
                 <DialogTitle>Upload Object</DialogTitle>
@@ -918,6 +951,18 @@ export default function ObjectStoragePage() {
         </CardContent>
       </Card>
 
+      {/* Buckets not offered by the server: its reason in place of the list */}
+      {!capsLoading && !bucketsCap.enabled && (
+        <Card data-testid="buckets-not-enabled">
+          <CardHeader>
+            <CardTitle className="text-lg">Buckets are not enabled on this server</CardTitle>
+          </CardHeader>
+          <CardContent>
+            <p className="text-sm text-muted-foreground">{bucketsCap.reason}</p>
+          </CardContent>
+        </Card>
+      )}
+
       {/* Buckets List (collapsible) */}
       {buckets.length > 0 && (
         <Card>
@@ -950,17 +995,19 @@ export default function ObjectStoragePage() {
                   {bucket.encryption && (
                     <Badge variant="secondary" className="text-xs">E</Badge>
                   )}
-                  <Button
-                    variant="ghost"
-                    size="icon"
-                    className="h-6 w-6 ml-1"
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      handleDeleteBucket(bucket);
-                    }}
-                  >
-                    <Trash2 className="h-3 w-3 text-destructive" />
-                  </Button>
+                  <Gated op={bucketDeleteOp}>
+                    <Button
+                      variant="ghost"
+                      size="icon"
+                      className="h-6 w-6 ml-1"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        handleDeleteBucket(bucket);
+                      }}
+                    >
+                      <Trash2 className="h-3 w-3 text-destructive" />
+                    </Button>
+                  </Gated>
                 </div>
               ))}
             </div>
@@ -994,24 +1041,28 @@ export default function ObjectStoragePage() {
                     : "Select a bucket to view objects"}
                 </p>
                 {selectedBucket && (
-                  <Button
+                  <Gated op={objectUploadOp}>
+                    <Button
                     variant="outline"
                     size="sm"
                     onClick={() => setIsUploadOpen(true)}
                   >
                     <Plus className="mr-2 h-4 w-4" />
                     Upload your first object
-                  </Button>
+                    </Button>
+                  </Gated>
                 )}
                 {!selectedBucket && buckets.length === 0 && (
-                  <Button
+                  <Gated op={bucketCreateOp}>
+                    <Button
                     variant="outline"
                     size="sm"
                     onClick={() => setIsCreateBucketOpen(true)}
                   >
                     <Plus className="mr-2 h-4 w-4" />
                     Create your first bucket
-                  </Button>
+                    </Button>
+                  </Gated>
                 )}
               </div>
             }
@@ -1030,6 +1081,7 @@ export default function ObjectStoragePage() {
                   }
                 },
                 variant: "destructive",
+                ...gateProps(objectDeleteCap),
               },
             ]}
           />
