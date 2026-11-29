@@ -181,6 +181,7 @@ export default function APIGatewayPage() {
 
   // The BGP peer and IP allocation reads run only when the server offers
   // them; a withheld read shows the server's reason instead (#2051).
+  // Allocations are shown only for the pool they were read for.
   const { loading: capsLoading, capability } = useCapabilities();
   const peersCap = capability(OP_LIST_BGP_PEERS);
   const allocationsCap = capability(OP_LIST_ALLOCATIONS);
@@ -196,18 +197,50 @@ export default function APIGatewayPage() {
 
   const [pickedPoolId, setPickedPoolId] = React.useState<string>('');
   const poolId = pickedPoolId || ipamPools[0]?.id || '';
-  const {
-    data: allocationsData,
-    error: allocationsError,
-    isLoading: allocationsLoading,
-    refetch: refetchAllocations,
-  } = useApi(() => gateway.listAllocations({ poolId }), [poolId, allocationsCap.enabled], {
-    enabled: !capsLoading && allocationsCap.enabled && poolId !== '',
-  });
-  const allocations = allocationsData?.allocations || [];
+  type AllocationsAnswer = Awaited<ReturnType<typeof gateway.listAllocations>>;
+  const [heldAllocations, setHeldAllocations] = React.useState<{
+    poolId: string;
+    allocations: NonNullable<AllocationsAnswer['data']>['allocations'];
+    error?: { message?: string };
+  } | null>(null);
+  const [reloadTick, setReloadTick] = React.useState(0);
+  const allocationsReadable = !capsLoading && allocationsCap.enabled && poolId !== '';
+  React.useEffect(() => {
+    if (!allocationsReadable) return;
+    let cancelled = false;
+    const askedPoolId = poolId;
+    gateway.listAllocations({ poolId: askedPoolId }).then(
+      (response) => {
+        if (cancelled) return;
+        setHeldAllocations({
+          poolId: askedPoolId,
+          allocations: response.data?.allocations || [],
+          error: response.error,
+        });
+      },
+      (err: unknown) => {
+        if (cancelled) return;
+        setHeldAllocations({
+          poolId: askedPoolId,
+          allocations: [],
+          error: { message: err instanceof Error ? err.message : String(err) },
+        });
+      },
+    );
+    return () => {
+      cancelled = true;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- the read reruns on the pool, the capability and a reload only
+  }, [poolId, allocationsReadable, reloadTick]);
+  const refetchAllocations = () => setReloadTick((tick) => tick + 1);
+  const held = heldAllocations !== null && heldAllocations.poolId === poolId ? heldAllocations : null;
+  const allocationsLoading = held === null;
+  const allocationsError = held?.error;
+  const allocations = held?.allocations || [];
 
   const [newPrefix, setNewPrefix] = React.useState('');
   const [newNextHop, setNewNextHop] = React.useState('');
+  const [newDeviceId, setNewDeviceId] = React.useState('');
   const [newHostname, setNewHostname] = React.useState('');
   const [writing, setWriting] = React.useState(false);
 
@@ -269,17 +302,21 @@ export default function APIGatewayPage() {
 
   const allocateIP = async (event: React.FormEvent) => {
     event.preventDefault();
-    if (poolId === '') return;
+    const deviceId = newDeviceId.trim();
+    if (poolId === '' || deviceId === '') return;
     const hostname = newHostname.trim();
     const done = await runWrite(
       'AllocateIP',
-      () => gateway.allocateIP(hostname === '' ? { poolId } : { poolId, hostname }),
+      () => gateway.allocateIP(hostname === '' ? { poolId, deviceId } : { poolId, deviceId, hostname }),
       () => {
         void refetchAllocations();
         refetchIPAMPools();
       },
     );
-    if (done) setNewHostname('');
+    if (done) {
+      setNewDeviceId('');
+      setNewHostname('');
+    }
   };
 
   const releaseIP = async (ip: string) => {
@@ -489,7 +526,7 @@ export default function APIGatewayPage() {
                     </TableRow>
                   </TableHeader>
                   <TableBody>
-                    {announcedPrefixes.slice(0, 5).map((prefix, index) => (
+                    {announcedPrefixes.map((prefix, index) => (
                       <TableRow key={index}>
                         <TableCell className="font-mono text-sm">
                           {prefix.prefix}
@@ -617,7 +654,7 @@ export default function APIGatewayPage() {
           )}
 
         <div className="grid gap-6 md:grid-cols-2">
-          <Card>
+          <Card data-testid="bgp-peers-card">
             <CardHeader>
               <CardTitle>BGP Peers</CardTitle>
               <CardDescription>Sessions the local BGP speaker holds.</CardDescription>
@@ -692,6 +729,16 @@ export default function APIGatewayPage() {
                   </select>
                 </div>
                 <div className="space-y-1">
+                  <Label htmlFor="allocation-device">Device ID</Label>
+                  <Input
+                    id="allocation-device"
+                    placeholder="device-1"
+                    required
+                    value={newDeviceId}
+                    onChange={(e) => setNewDeviceId(e.target.value)}
+                  />
+                </div>
+                <div className="space-y-1">
                   <Label htmlFor="allocation-hostname">Hostname (optional)</Label>
                   <Input
                     id="allocation-hostname"
@@ -701,7 +748,7 @@ export default function APIGatewayPage() {
                   />
                 </div>
                 <Gated op={OP_ALLOCATE_IP}>
-                  <Button type="submit" disabled={writing || poolId === ''}>
+                  <Button type="submit" disabled={writing || poolId === '' || newDeviceId.trim() === ''}>
                     Allocate IP
                   </Button>
                 </Gated>

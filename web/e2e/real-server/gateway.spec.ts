@@ -52,7 +52,7 @@ async function assertGate(sdk: PlatformClient, control: Locator, op: string): Pr
 
 async function openGateway(page: Page): Promise<void> {
   await page.goto('/networking/gateway');
-  await expect(page.getByText('BGP Peers', { exact: true })).toBeVisible();
+  await expect(page.getByTestId('bgp-peers-card')).toBeVisible();
   await expect(page.getByText('IP Allocations', { exact: true })).toBeVisible();
 }
 

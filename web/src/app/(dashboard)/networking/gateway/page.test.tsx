@@ -109,7 +109,7 @@ describe("APIGatewayPage", () => {
     expect(toast).not.toHaveBeenCalled();
   });
 
-  it("shows only the first five prefixes and pools", async () => {
+  it("shows every announced prefix and only the first five pools", async () => {
     allOk();
     gateway.listAnnouncedPrefixes.mockResolvedValue({
       data: { prefixes: Array.from({ length: 7 }, (_, i) => ({ prefix: `10.${i}.0.0/16`, nextHop: "192.0.2.9" })) },
@@ -120,7 +120,7 @@ describe("APIGatewayPage", () => {
     render(<APIGatewayPage />);
 
     expect(await screen.findByText("10.4.0.0/16")).toBeTruthy();
-    expect(screen.queryByText("10.5.0.0/16")).toBeNull();
+    expect(screen.getByText("10.6.0.0/16")).toBeTruthy();
     expect(screen.getByText("p-4")).toBeTruthy();
     expect(screen.queryByText("p-5")).toBeNull();
     expect(statValue("IPAM Pools")).toBe("6");
