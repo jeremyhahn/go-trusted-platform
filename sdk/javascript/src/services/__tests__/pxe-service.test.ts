@@ -67,7 +67,7 @@ describe('PXEService device routes', () => {
       });
 
       expect(mockClient.get).toHaveBeenCalledTimes(1);
-      const url = vi.mocked(mockClient.get).mock.calls[0][0] as string;
+      const url = vi.mocked(mockClient.get).mock.calls[0]?.[0] ?? '';
       const [path, query = ''] = url.split('?');
       expect(path).toBe('/v1/pxe/devices');
       const params = new URLSearchParams(query);
