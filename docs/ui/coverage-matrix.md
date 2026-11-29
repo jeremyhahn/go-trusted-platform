@@ -232,7 +232,7 @@ Issue #1666, slice 1 of the UI epic #1665. One row per gRPC operation (`Service.
 | `DeviceService.BootDelivery` | `POST /device/boot` | - | - | - | missing |
 | `DeviceService.CreateTemplate` | `POST /device/templates` | `(dashboard)/devices/templates/page.tsx` | - | - | partial |
 | `DeviceService.GetTemplate` | `GET /device/templates/{id:[0-9]+}` | `(dashboard)/devices/templates/[id]/create-profile/page.tsx`<br>`(dashboard)/devices/templates/[id]/page.tsx` | - | - | partial |
-| `DeviceService.ListTemplates` | `GET /device/templates` | `(dashboard)/devices/templates/page.tsx`<br>`(dashboard)/provisioning/sessions/[sessionId]/page.tsx`<br>`(dashboard)/provisioning/sessions/page.tsx` | - | `provisioning.spec.ts` | covered |
+| `DeviceService.ListTemplates` | `GET /device/templates` | `(dashboard)/devices/templates/page.tsx`<br>`(dashboard)/provisioning/sessions/[sessionId]/page.tsx`<br>`(dashboard)/provisioning/sessions/page.tsx` | - | `web/e2e/real-server/provisioning-sessions.spec.ts` | covered |
 | `DeviceService.UpdateTemplate` | `PUT /device/templates/{id:[0-9]+}` | `(dashboard)/devices/templates/[id]/create-profile/page.tsx`<br>`(dashboard)/devices/templates/[id]/page.tsx`<br>`(dashboard)/devices/templates/page.tsx` (+2) (read-only) | - | - | partial |
 | `DeviceService.DeleteTemplate` | `DELETE /device/templates/{id:[0-9]+}` | `(dashboard)/devices/templates/[id]/page.tsx`<br>`(dashboard)/devices/templates/page.tsx` | - | - | partial |
 | `DeviceService.CreateProfileFromTemplate` | `POST /device/templates/{id:[0-9]+}/create-profile` | `(dashboard)/devices/templates/[id]/create-profile/page.tsx`<br>`(dashboard)/provisioning/sessions/[sessionId]/page.tsx` | - | - | partial |
