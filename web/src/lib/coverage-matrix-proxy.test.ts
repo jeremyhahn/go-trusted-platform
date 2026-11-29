@@ -60,6 +60,10 @@ describe('coverage matrix: ProxyService', () => {
     expect(open).toEqual([])
   })
 
+  it('counts every ProxyService row as covered in the status summary', () => {
+    expect(matrix.filter((line) => line === '| ProxyService | 14 | 14 | 0 | 0 | 0 | 0 |')).toHaveLength(1)
+  })
+
   it('names files that exist', () => {
     for (const file of [
       'src/app/(dashboard)/networking/proxy/page.tsx',
