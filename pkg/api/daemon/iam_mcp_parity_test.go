@@ -102,7 +102,7 @@ func iamUsersScript(ctx context.Context, t *testing.T, c *platformiam.Client) []
 func TestIAMGRPCService_CreateUserDerivesUsernameFromEmail(t *testing.T) {
 	iam := newMemIAM()
 	svc := wiredIAMGRPCService(iam)
-	ctx := context.Background()
+	ctx := operatorContext()
 
 	_, err := svc.CreateUser(ctx, &platformv1.CreateIAMUserRequest{TenantId: "acme", Email: "alice@acme.test"})
 	require.NoError(t, err)
@@ -115,7 +115,7 @@ func TestIAMGRPCService_CreateUserDerivesUsernameFromEmail(t *testing.T) {
 func TestIAMGRPCService_CreateUserWithoutEmailIsRefused(t *testing.T) {
 	svc := wiredIAMGRPCService(newMemIAM())
 
-	_, err := svc.CreateUser(context.Background(), &platformv1.CreateIAMUserRequest{TenantId: "acme"})
+	_, err := svc.CreateUser(operatorContext(), &platformv1.CreateIAMUserRequest{TenantId: "acme"})
 	require.Error(t, err)
 }
 
@@ -238,7 +238,7 @@ func TestIAMMCPParity(t *testing.T) {
 		"tenants":          iamTenantsScript,
 		"check_permission": iamCheckPermissionScript,
 	}
-	ctx := context.Background()
+	ctx := operatorContext()
 
 	for group, script := range scripts {
 		t.Run(group, func(t *testing.T) {
@@ -424,7 +424,7 @@ func iamErrorCases() map[string]iamErrorCase {
 // input. The SDK's MCP wire client retries every error one second apart, so
 // the MCP side is asserted at the tool registry the MCP server runs.
 func TestIAMMCPErrorParity(t *testing.T) {
-	ctx := context.Background()
+	ctx := operatorContext()
 	svc := wiredIAMGRPCService(newMemIAM())
 	registry := wiredIAMToolRegistry(newMemIAM())
 
@@ -444,7 +444,7 @@ func TestIAMMCPErrorParity(t *testing.T) {
 // above answers the typed unavailable error over both transports, before
 // any input check.
 func TestIAMMCPUnavailableParity(t *testing.T) {
-	ctx := context.Background()
+	ctx := operatorContext()
 	svc := NewIAMGRPCService(slog.Default(), nil, nil)
 	registry := mcp.NewToolRegistry(NewMCPServiceProvider(&MCPServiceProviderConfig{}), logging.DefaultLogger())
 
@@ -539,7 +539,7 @@ func newMCPTestDaemon(t *testing.T, socketPath string) *Daemon {
 // TestCreateMCPServer_HandsTheIAMClientsToTheProvider: with QuicBaaS IAM the
 // MCP IAM tools answer from the daemon's IAM client and its PEP.
 func TestCreateMCPServer_HandsTheIAMClientsToTheProvider(t *testing.T) {
-	ctx := context.Background()
+	ctx := operatorContext()
 	iam := newMemIAM()
 	_, err := iam.User().Create(ctx, "acme", &sdkiam.CreateUserRequest{Username: "alice", Email: "alice@acme.test"})
 	require.NoError(t, err)
@@ -567,7 +567,7 @@ func TestCreateMCPServer_HandsTheIAMClientsToTheProvider(t *testing.T) {
 // TestCreateMCPServer_WithoutIAMTheToolsAreUnavailable: without QuicBaaS IAM
 // the MCP IAM tools answer the typed unavailable error.
 func TestCreateMCPServer_WithoutIAMTheToolsAreUnavailable(t *testing.T) {
-	ctx := context.Background()
+	ctx := operatorContext()
 	d := newMCPTestDaemon(t, "/tmp/test-mcp-iam-absent.sock")
 	d.iamService = nil
 	_, err := d.createMCPServer()
