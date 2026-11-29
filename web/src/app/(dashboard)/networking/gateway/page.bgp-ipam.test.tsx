@@ -69,7 +69,7 @@ function routes(off: string[] = []): Record<string, Answer> {
 function urls(): string[] {
   const calls = (fetch as unknown as { mock: { calls: [RequestInfo | URL, RequestInit | undefined][] } }).mock.calls;
   return calls.map(([input, init]) => {
-    const url = new URL(input instanceof Request ? input.url : String(input));
+    const url = new URL(input instanceof Request ? input.url : String(input), 'https://control-plane.test');
     return `${(init?.method ?? 'GET').toUpperCase()} ${url.pathname}${url.search}`;
   });
 }

@@ -31,6 +31,17 @@ vi.mock("@/hooks", async (importOriginal) => ({
   useReportedGateways: () => reported.current,
 }));
 
+// This file renders without a PlatformProvider; the gated BGP peer and IP
+// allocation controls (covered in page.bgp-ipam.test.tsx) stay withheld here.
+vi.mock("@/hooks/use-capabilities", () => ({
+  useCapabilities: () => ({
+    loading: false,
+    error: undefined,
+    capability: () => ({ enabled: false, reason: "withheld in this test" }),
+    reload: () => {},
+  }),
+}));
+
 vi.mock("@/components/features/networking/gateway-snapshot-detail", () => ({
   GatewaySnapshotDetail: ({ snapshot }: { snapshot: { gateway_id: string } }) => (
     <div data-testid="snapshot-detail">{snapshot.gateway_id}</div>

@@ -23,6 +23,18 @@ import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert';
 import { isServiceNotConfigured } from 'trusted-platform-sdk';
 import { useGateway, useApi, useToast, useReportedGateways } from '@/hooks';
 import { GatewaySnapshotDetail } from '@/components/features/networking/gateway-snapshot-detail';
+import { Gated } from '@/components/features/capabilities/gated';
+import { Input } from '@/components/ui/input';
+import { Label } from '@/components/ui/label';
+import { useCapabilities } from '@/hooks/use-capabilities';
+
+// The server's op strings gating the BGP and IP allocation controls (#2051).
+const OP_LIST_BGP_PEERS = 'GET /api/v1/gateway/bgp/peers';
+const OP_ANNOUNCE_PREFIX = 'POST /api/v1/gateway/bgp/prefixes';
+const OP_WITHDRAW_PREFIX = 'DELETE /api/v1/gateway/bgp/prefixes';
+const OP_LIST_ALLOCATIONS = 'GET /api/v1/gateway/ipam/allocations';
+const OP_ALLOCATE_IP = 'POST /api/v1/gateway/ipam/allocations';
+const OP_RELEASE_IP = 'DELETE /api/v1/gateway/ipam/allocations';
 
 export default function APIGatewayPage() {
   const { toast } = useToast();
@@ -166,6 +178,117 @@ export default function APIGatewayPage() {
   const bgpStatus = bgpStatusData?.status || null;
   const announcedPrefixes = prefixesData?.prefixes || [];
   const ipamPools = ipamPoolsData?.pools || [];
+
+  // The BGP peer and IP allocation reads run only when the server offers
+  // them; a withheld read shows the server's reason instead (#2051).
+  const { loading: capsLoading, capability } = useCapabilities();
+  const peersCap = capability(OP_LIST_BGP_PEERS);
+  const allocationsCap = capability(OP_LIST_ALLOCATIONS);
+
+  const {
+    data: peersData,
+    error: peersError,
+    isLoading: peersLoading,
+  } = useApi(() => gateway.listBGPPeers(), [peersCap.enabled], {
+    enabled: !capsLoading && peersCap.enabled,
+  });
+  const bgpPeers = peersData?.peers || [];
+
+  const [pickedPoolId, setPickedPoolId] = React.useState<string>('');
+  const poolId = pickedPoolId || ipamPools[0]?.id || '';
+  const {
+    data: allocationsData,
+    error: allocationsError,
+    isLoading: allocationsLoading,
+    refetch: refetchAllocations,
+  } = useApi(() => gateway.listAllocations({ poolId }), [poolId, allocationsCap.enabled], {
+    enabled: !capsLoading && allocationsCap.enabled && poolId !== '',
+  });
+  const allocations = allocationsData?.allocations || [];
+
+  const [newPrefix, setNewPrefix] = React.useState('');
+  const [newNextHop, setNewNextHop] = React.useState('');
+  const [newHostname, setNewHostname] = React.useState('');
+  const [writing, setWriting] = React.useState(false);
+
+  // runWrite sends one write, toasts the server's refusal, and reads the
+  // affected list again on success.
+  const runWrite = async (
+    label: string,
+    send: () => Promise<{ error?: { message?: string } }>,
+    after: () => unknown,
+  ): Promise<boolean> => {
+    setWriting(true);
+    try {
+      const response = await send();
+      if (response.error) {
+        toast({ title: `${label} failed`, description: response.error.message ?? 'request refused', variant: 'destructive' });
+        return false;
+      }
+      toast({ title: `${label} done` });
+      void after();
+      return true;
+    } catch (err) {
+      toast({
+        title: `${label} failed`,
+        description: err instanceof Error ? err.message : String(err),
+        variant: 'destructive',
+      });
+      return false;
+    } finally {
+      setWriting(false);
+    }
+  };
+
+  const announcePrefix = async (event: React.FormEvent) => {
+    event.preventDefault();
+    const prefix = newPrefix.trim();
+    if (prefix === '') return;
+    const nextHop = newNextHop.trim();
+    const done = await runWrite(
+      'AnnouncePrefix',
+      () => gateway.announcePrefix(nextHop === '' ? { prefix } : { prefix, nextHop }),
+      () => {
+        refetchPrefixes();
+        refetchBGPStatus();
+      },
+    );
+    if (done) {
+      setNewPrefix('');
+      setNewNextHop('');
+    }
+  };
+
+  const withdrawPrefix = async (prefix: string) => {
+    if (!window.confirm(`Withdraw ${prefix} from every BGP peer?`)) return;
+    await runWrite('WithdrawPrefix', () => gateway.withdrawPrefix({ prefix }), () => {
+      refetchPrefixes();
+      refetchBGPStatus();
+    });
+  };
+
+  const allocateIP = async (event: React.FormEvent) => {
+    event.preventDefault();
+    if (poolId === '') return;
+    const hostname = newHostname.trim();
+    const done = await runWrite(
+      'AllocateIP',
+      () => gateway.allocateIP(hostname === '' ? { poolId } : { poolId, hostname }),
+      () => {
+        void refetchAllocations();
+        refetchIPAMPools();
+      },
+    );
+    if (done) setNewHostname('');
+  };
+
+  const releaseIP = async (ip: string) => {
+    if (!window.confirm(`Release ${ip}?`)) return;
+    await runWrite('ReleaseIP', () => gateway.releaseIP({ ip }), () => {
+      void refetchAllocations();
+      refetchIPAMPools();
+    });
+  };
 
   const fetchData = () => {
     void fetchReportedGateways();
@@ -362,6 +485,7 @@ export default function APIGatewayPage() {
                       <TableHead>Prefix</TableHead>
                       <TableHead>Next Hop</TableHead>
                       <TableHead>Announced</TableHead>
+                      <TableHead className="w-24" />
                     </TableRow>
                   </TableHeader>
                   <TableBody>
@@ -376,11 +500,49 @@ export default function APIGatewayPage() {
                         <TableCell className="text-sm">
                           {prefix.announcedAt ? new Date(prefix.announcedAt).toLocaleString() : '-'}
                         </TableCell>
+                        <TableCell>
+                          <Gated op={OP_WITHDRAW_PREFIX}>
+                            <Button
+                              variant="outline"
+                              size="sm"
+                              aria-label={`Withdraw ${prefix.prefix}`}
+                              disabled={writing}
+                              onClick={() => void withdrawPrefix(prefix.prefix)}
+                            >
+                              Withdraw
+                            </Button>
+                          </Gated>
+                        </TableCell>
                       </TableRow>
                     ))}
                   </TableBody>
                 </Table>
               )}
+              <form className="mt-4 grid gap-3 md:grid-cols-3 items-end" onSubmit={(e) => void announcePrefix(e)}>
+                <div className="space-y-1">
+                  <Label htmlFor="announce-prefix">Prefix (CIDR)</Label>
+                  <Input
+                    id="announce-prefix"
+                    placeholder="203.0.113.0/24"
+                    value={newPrefix}
+                    onChange={(e) => setNewPrefix(e.target.value)}
+                  />
+                </div>
+                <div className="space-y-1">
+                  <Label htmlFor="announce-next-hop">Next hop (optional)</Label>
+                  <Input
+                    id="announce-next-hop"
+                    placeholder="192.0.2.1"
+                    value={newNextHop}
+                    onChange={(e) => setNewNextHop(e.target.value)}
+                  />
+                </div>
+                <Gated op={OP_ANNOUNCE_PREFIX}>
+                  <Button type="submit" disabled={writing || newPrefix.trim() === ''}>
+                    Announce prefix
+                  </Button>
+                </Gated>
+              </form>
             </CardContent>
           </Card>
 
@@ -453,6 +615,154 @@ export default function APIGatewayPage() {
             </CardContent>
           </Card>
           )}
+
+        <div className="grid gap-6 md:grid-cols-2">
+          <Card>
+            <CardHeader>
+              <CardTitle>BGP Peers</CardTitle>
+              <CardDescription>Sessions the local BGP speaker holds.</CardDescription>
+            </CardHeader>
+            <CardContent>
+              {capsLoading ? (
+                <p className="text-sm text-muted-foreground">Checking what the server offers…</p>
+              ) : !peersCap.enabled ? (
+                <p className="text-sm text-muted-foreground" data-testid="bgp-peers-withheld">
+                  BGP peers are withheld: {peersCap.reason}
+                </p>
+              ) : peersError ? (
+                <p className="text-sm text-destructive" data-testid="bgp-peers-error">
+                  {peersError.message}
+                </p>
+              ) : peersLoading ? (
+                <p className="text-sm text-muted-foreground">Loading BGP peers…</p>
+              ) : bgpPeers.length === 0 ? (
+                <p className="text-sm text-muted-foreground" data-testid="bgp-peers-empty">
+                  No BGP peers
+                </p>
+              ) : (
+                <Table data-testid="bgp-peers-table">
+                  <TableHeader>
+                    <TableRow>
+                      <TableHead>Address</TableHead>
+                      <TableHead>ASN</TableHead>
+                      <TableHead>State</TableHead>
+                      <TableHead>Received / Sent</TableHead>
+                    </TableRow>
+                  </TableHeader>
+                  <TableBody>
+                    {bgpPeers.map((peer) => (
+                      <TableRow key={peer.address}>
+                        <TableCell className="font-mono text-sm">{peer.address}</TableCell>
+                        <TableCell>{peer.asn}</TableCell>
+                        <TableCell>
+                          <Badge variant={peer.state === 'Established' ? 'secondary' : 'outline'}>{peer.state}</Badge>
+                        </TableCell>
+                        <TableCell className="text-sm">
+                          {peer.prefixesReceived ?? 0} / {peer.prefixesSent ?? 0}
+                        </TableCell>
+                      </TableRow>
+                    ))}
+                  </TableBody>
+                </Table>
+              )}
+            </CardContent>
+          </Card>
+
+          <Card>
+            <CardHeader>
+              <CardTitle>IP Allocations</CardTitle>
+              <CardDescription>Addresses handed out from the picked IPAM pool.</CardDescription>
+            </CardHeader>
+            <CardContent className="space-y-4">
+              <form className="grid gap-3 md:grid-cols-3 items-end" onSubmit={(e) => void allocateIP(e)}>
+                <div className="space-y-1">
+                  <Label htmlFor="allocation-pool">Pool</Label>
+                  <select
+                    id="allocation-pool"
+                    className="flex h-9 w-full rounded-md border border-input bg-transparent px-3 py-1 text-sm"
+                    value={poolId}
+                    onChange={(e) => setPickedPoolId(e.target.value)}
+                  >
+                    {ipamPools.length === 0 && <option value="">No pools</option>}
+                    {ipamPools.map((pool) => (
+                      <option key={pool.id} value={pool.id}>
+                        {pool.id} ({pool.cidr})
+                      </option>
+                    ))}
+                  </select>
+                </div>
+                <div className="space-y-1">
+                  <Label htmlFor="allocation-hostname">Hostname (optional)</Label>
+                  <Input
+                    id="allocation-hostname"
+                    placeholder="web-1"
+                    value={newHostname}
+                    onChange={(e) => setNewHostname(e.target.value)}
+                  />
+                </div>
+                <Gated op={OP_ALLOCATE_IP}>
+                  <Button type="submit" disabled={writing || poolId === ''}>
+                    Allocate IP
+                  </Button>
+                </Gated>
+              </form>
+              {capsLoading ? (
+                <p className="text-sm text-muted-foreground">Checking what the server offers…</p>
+              ) : !allocationsCap.enabled ? (
+                <p className="text-sm text-muted-foreground" data-testid="ip-allocations-withheld">
+                  IP allocations are withheld: {allocationsCap.reason}
+                </p>
+              ) : poolId === '' ? (
+                <p className="text-sm text-muted-foreground">No IPAM pool to list allocations from</p>
+              ) : allocationsError ? (
+                <p className="text-sm text-destructive" data-testid="ip-allocations-error">
+                  {allocationsError.message}
+                </p>
+              ) : allocationsLoading ? (
+                <p className="text-sm text-muted-foreground">Loading allocations…</p>
+              ) : allocations.length === 0 ? (
+                <p className="text-sm text-muted-foreground" data-testid="ip-allocations-empty">
+                  No allocations in {poolId}
+                </p>
+              ) : (
+                <Table data-testid="ip-allocations-table">
+                  <TableHeader>
+                    <TableRow>
+                      <TableHead>IP</TableHead>
+                      <TableHead>Hostname</TableHead>
+                      <TableHead>Allocated</TableHead>
+                      <TableHead className="w-24" />
+                    </TableRow>
+                  </TableHeader>
+                  <TableBody>
+                    {allocations.map((allocation) => (
+                      <TableRow key={allocation.ip}>
+                        <TableCell className="font-mono text-sm">{allocation.ip}</TableCell>
+                        <TableCell>{allocation.hostname || allocation.deviceId || '-'}</TableCell>
+                        <TableCell className="text-sm">
+                          {allocation.allocatedAt ? new Date(allocation.allocatedAt).toLocaleString() : '-'}
+                        </TableCell>
+                        <TableCell>
+                          <Gated op={OP_RELEASE_IP}>
+                            <Button
+                              variant="outline"
+                              size="sm"
+                              aria-label={`Release ${allocation.ip}`}
+                              disabled={writing}
+                              onClick={() => void releaseIP(allocation.ip)}
+                            >
+                              Release
+                            </Button>
+                          </Gated>
+                        </TableCell>
+                      </TableRow>
+                    ))}
+                  </TableBody>
+                </Table>
+              )}
+            </CardContent>
+          </Card>
+        </div>
         </>
       )}
     </div>
