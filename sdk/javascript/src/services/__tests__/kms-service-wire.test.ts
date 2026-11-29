@@ -1,0 +1,136 @@
+/**
+ * KMSService wire shapes (#2057): the crypto helpers post the server's
+ * snake_case bodies (pkg/webservice/v1/rest/kms/types.go) to the routes the
+ * KMS router serves (/hash, /random, /hmac/{name}, /hmac/{name}/verify,
+ * /data-keys, /data-keys/wrapped, /backend/status), and map the server's
+ * snake_case answers onto the SDK's camelCase response types. The API client
+ * does no case conversion, so a mismatch here is a broken call.
+ */
+
+import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { KMSService } from '../kms-service.js';
+import type { ApiClient } from '../../client/api-client.js';
+
+function createMockApiClient(): ApiClient {
+  return {
+    get: vi.fn(),
+    post: vi.fn(),
+    put: vi.fn(),
+    patch: vi.fn(),
+    delete: vi.fn(),
+  } as unknown as ApiClient;
+}
+
+/** The URL and body of the first POST the service sent. */
+function posted(mockClient: ApiClient): { url: string; body: unknown } {
+  const call = vi.mocked(mockClient.post).mock.calls[0];
+  return { url: String(call?.[0]), body: call?.[1] };
+}
+
+function answer(mockClient: ApiClient, method: 'get' | 'post', data: unknown): void {
+  vi.mocked(mockClient[method]).mockResolvedValue({ success: true, data } as never);
+}
+
+describe('KMSService crypto wire shapes', () => {
+  let service: KMSService;
+  let mockClient: ApiClient;
+
+  beforeEach(() => {
+    mockClient = createMockApiClient();
+    answer(mockClient, 'get', {});
+    answer(mockClient, 'post', {});
+    service = new KMSService(mockClient);
+  });
+
+  it('hash posts { data, hash } to /v1/kms/hash and maps digest', async () => {
+    answer(mockClient, 'post', { hash: 'SHA256', digest: 'ZGlnZXN0' });
+    const resp = await service.hash({ data: 'aGVsbG8=', algorithm: 'SHA256' as never });
+    const { url, body } = posted(mockClient);
+    expect(url.endsWith('/v1/kms/hash')).toBe(true);
+    expect(body).toEqual({ data: 'aGVsbG8=', hash: 'SHA256' });
+    expect(resp.data?.hash).toBe('ZGlnZXN0');
+    expect(resp.data?.algorithm).toBe('SHA256');
+  });
+
+  it('hmac posts { data } to /v1/kms/hmac/<keyId> and maps key_id and hmac', async () => {
+    answer(mockClient, 'post', { key_id: 'mac key', hmac: 'bWFj' });
+    const resp = await service.hmac({ keyId: 'mac key', message: 'bXNn' });
+    const { url, body } = posted(mockClient);
+    expect(url.endsWith('/v1/kms/hmac/mac%20key')).toBe(true);
+    expect(body).toEqual({ data: 'bXNn' });
+    expect(resp.data?.keyId).toBe('mac key');
+    expect(resp.data?.hmac).toBe('bWFj');
+  });
+
+  it('hmac sends the hash algorithm as hash', async () => {
+    await service.hmac({ keyId: 'k', message: 'bXNn', hashAlgorithm: 'SHA384' as never });
+    expect(posted(mockClient).body).toEqual({ data: 'bXNn', hash: 'SHA384' });
+  });
+
+  it('verifyHMAC posts { data, hmac } to /v1/kms/hmac/<keyId>/verify and maps valid', async () => {
+    answer(mockClient, 'post', { valid: true });
+    const resp = await service.verifyHMAC({ keyId: 'k1', message: 'bXNn', hmac: 'bWFj' });
+    const { url, body } = posted(mockClient);
+    expect(url.endsWith('/v1/kms/hmac/k1/verify')).toBe(true);
+    expect(body).toEqual({ data: 'bXNn', hmac: 'bWFj' });
+    expect(resp.data?.valid).toBe(true);
+    expect(resp.data?.keyId).toBe('k1');
+  });
+
+  it('generateRandom posts { num_bytes } to /v1/kms/random and maps bytes', async () => {
+    answer(mockClient, 'post', { bytes: 'AAEC' });
+    const resp = await service.generateRandom({ numBytes: 3 });
+    const { url, body } = posted(mockClient);
+    expect(url.endsWith('/v1/kms/random')).toBe(true);
+    expect(body).toEqual({ num_bytes: 3 });
+    expect(resp.data?.randomBytes).toBe('AAEC');
+  });
+
+  it('generateDataKey posts { key_id } to /v1/kms/data-keys and maps both keys', async () => {
+    answer(mockClient, 'post', { key_id: 'kek', plaintext_key: 'cGxhaW4=', encrypted_key: 'ZW5j' });
+    const resp = await service.generateDataKey({ keyId: 'kek' });
+    const { url, body } = posted(mockClient);
+    expect(url.endsWith('/v1/kms/data-keys')).toBe(true);
+    expect(body).toEqual({ key_id: 'kek' });
+    expect(resp.data?.keyId).toBe('kek');
+    expect(resp.data?.plaintextKey).toBe('cGxhaW4=');
+    expect(resp.data?.encryptedKey).toBe('ZW5j');
+  });
+
+  it('generateDataKey sends algorithm, key_size and context when given', async () => {
+    await service.generateDataKey({ keyId: 'kek', algorithm: 'AES256' as never, keySize: 256, context: 'Y3R4' });
+    expect(posted(mockClient).body).toEqual({ key_id: 'kek', algorithm: 'AES256', key_size: 256, context: 'Y3R4' });
+  });
+
+  it('generateWrappedDataKey posts to /v1/kms/data-keys/wrapped and maps wrapped_key', async () => {
+    answer(mockClient, 'post', { wrapping_key_id: 'wk', wrapped_key: 'd3JhcA==' });
+    const resp = await service.generateWrappedDataKey({ wrappingKeyId: 'wk', keyAlgorithm: 'AES256' as never, keySize: 256 });
+    const { url, body } = posted(mockClient);
+    expect(url.endsWith('/v1/kms/data-keys/wrapped')).toBe(true);
+    expect(body).toEqual({ wrapping_key_id: 'wk', key_algorithm: 'AES256', key_size: 256 });
+    expect(resp.data?.wrappingKeyId).toBe('wk');
+    expect(resp.data?.wrappedKey).toBe('d3JhcA==');
+  });
+
+  it('getBackendStatus maps backend_type, status, device and capabilities', async () => {
+    answer(mockClient, 'get', {
+      backend_type: 'software',
+      status: 'ready',
+      device: '/dev/x',
+      capabilities: { sign: true },
+    });
+    const resp = await service.getBackendStatus();
+    expect(String(vi.mocked(mockClient.get).mock.calls[0]?.[0]).endsWith('/v1/kms/backend/status')).toBe(true);
+    expect(resp.data?.backendType).toBe('software');
+    expect(resp.data?.backendStatus).toBe('ready');
+    expect(resp.data?.device).toBe('/dev/x');
+    expect(resp.data?.capabilities).toEqual({ sign: true });
+  });
+
+  it('passes a refusal through unchanged', async () => {
+    vi.mocked(mockClient.post).mockResolvedValue({ success: false, error: { code: 'x', message: 'no kms' } } as never);
+    const resp = await service.hash({ data: 'aA==', algorithm: 'SHA256' as never });
+    expect(resp.success).toBe(false);
+    expect(resp.data).toBeUndefined();
+  });
+});
