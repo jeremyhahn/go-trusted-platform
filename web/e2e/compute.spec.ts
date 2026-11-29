@@ -384,6 +384,37 @@ export function createMockSnapshot(params: CreateMockSnapshotParams = {}): Snaps
 // API Mock Configuration
 // ============================================================================
 
+const COMPUTE_OPS = [
+  'GET /api/v1/compute/vms',
+  'POST /api/v1/compute/vms',
+  'GET /api/v1/compute/vms/{id}',
+  'DELETE /api/v1/compute/vms/{id}',
+  'GET /api/v1/compute/vms/{id}/metrics',
+  'POST /api/v1/compute/vms/{id}/start',
+  'POST /api/v1/compute/vms/{id}/stop',
+  'POST /api/v1/compute/vms/{id}/reboot',
+  'POST /api/v1/compute/vms/{id}/suspend',
+  'POST /api/v1/compute/vms/{id}/resume',
+  'POST /api/v1/compute/vms/{id}/migrate',
+  'POST /api/v1/compute/vms/{id}/attest',
+  'POST /api/v1/compute/vms/{id}/disks',
+  'PATCH /api/v1/compute/vms/{id}/disks/{diskId}',
+  'DELETE /api/v1/compute/vms/{id}/disks/{diskId}',
+  'GET /api/v1/compute/vms/{id}/snapshots',
+  'POST /api/v1/compute/vms/{id}/snapshots',
+  'GET /api/v1/compute/vms/{id}/snapshots/{snapshotId}',
+  'DELETE /api/v1/compute/vms/{id}/snapshots/{snapshotId}',
+  'POST /api/v1/compute/vms/{id}/snapshots/{snapshotId}/restore',
+  'GET /api/v1/compute/containers',
+  'POST /api/v1/compute/containers',
+  'DELETE /api/v1/compute/containers/{id}',
+  'POST /api/v1/compute/containers/{id}/start',
+  'POST /api/v1/compute/containers/{id}/stop',
+  'GET /api/v1/compute/images/status',
+  'POST /api/v1/compute/migrations/prepare',
+  'POST /api/v1/compute/migrations/{receiverId}/finalize',
+] as const;
+
 export interface ComputeApiMockConfig {
   // VMs
   initialVMs?: VM[];
@@ -460,6 +491,19 @@ export async function mockComputeApi(
       ...config,
     },
   };
+
+  // #2044: the compute pages gate their reads and controls on GET /api/v1/capabilities and fail closed; the mocked server offers every compute op.
+  await page.route('**/api/v1/capabilities*', (route) =>
+    route.fulfill({
+      status: 200,
+      contentType: 'application/json',
+      body: JSON.stringify({
+        capabilities: COMPUTE_OPS.map((op) => ({ op, kind: 'route', enabled: true })),
+        total: COMPUTE_OPS.length,
+        enabled: COMPUTE_OPS.length,
+      }),
+    })
+  );
 
   // ============================================================================
   // VMs API Routes
