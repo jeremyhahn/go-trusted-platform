@@ -29,7 +29,9 @@ import (
 // PascalCase Go structs RegistryStatusResponse and RegistryArtifactDetail.
 // Each reply has a decoder that places the payload on the pb response. An
 // empty Inspect repository or reference is refused by the templated path
-// substitution with InvalidArgument before any request.
+// substitution with InvalidArgument before any request. List carries only
+// repository, limit and offset, so it refuses a type, label selector,
+// cursor or sort order with InvalidArgument before any request too.
 func init() {
 	templatedRouteTable[platformv1.RegistryService_List_FullMethodName] = templatedRoute{
 		path:   "/api/v1/compute/images",
@@ -39,6 +41,7 @@ func init() {
 			{name: "limit", field: "limit"},
 			{name: "offset", field: "offset"},
 		},
+		encodeBody: refuseRegistryListUnsupported,
 	}
 	templatedRouteTable[platformv1.RegistryService_Status_FullMethodName] = templatedRoute{
 		path:   "/api/v1/compute/images/status",
@@ -68,6 +71,34 @@ func refuseRegistryInspectDigest(body interface{}) (interface{}, error) {
 		return nil, fmt.Errorf("REST Inspect request cannot pin digest %q; it resolves the reference only, use gRPC", req.GetDigest())
 	}
 	return body, nil
+}
+
+// refuseRegistryListUnsupported refuses a List carrying an option the REST
+// route cannot carry: the route sends repository, limit and offset only,
+// and the server ignores a GET body, so a type, label selector, cursor or
+// sort order would come back as an unfiltered first page, unlike gRPC.
+// Any other request goes on unchanged.
+func refuseRegistryListUnsupported(body interface{}) (interface{}, error) {
+	req, ok := body.(*platformv1.ListArtifactsRequest)
+	if !ok {
+		return body, nil
+	}
+	var field string
+	switch sel := req.GetSelector(); {
+	case req.GetType() != platformv1.ArtifactType(0):
+		field = "type"
+	case len(sel.GetMatchLabels()) > 0 || len(sel.GetMatchExpressions()) > 0:
+		field = "selector"
+	case req.GetCursor() != "":
+		field = "cursor"
+	case req.GetSortBy() != "":
+		field = "sort_by"
+	case req.GetAscending():
+		field = "ascending"
+	default:
+		return body, nil
+	}
+	return nil, fmt.Errorf("REST List request cannot carry %s; it filters by repository, limit and offset only, use gRPC", field)
 }
 
 // registryTimestamp maps a zero time to an unset timestamp.
