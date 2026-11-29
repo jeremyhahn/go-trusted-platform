@@ -684,20 +684,42 @@ func (r *Registry) List(ctx context.Context, opts RegistryListOptions) ([]*Image
 		"limit", opts.Limit,
 	)
 
-	sopts := ListOptions{
-		Repository:  opts.Repository,
-		Prefix:      opts.TagPrefix,
-		Limit:       opts.Limit,
-		IncludeTags: true,
-	}
-	res, err := r.storage.ListManifests(ctx, sopts)
-	if err != nil {
-		return nil, err
-	}
-	out := make([]*ImageManifest, len(res.Manifests))
-	for i := range res.Manifests {
-		m := res.Manifests[i]
-		out[i] = &m
+	// Walk every storage page, drop the digest-keyed copies the OCI /v2/
+	// PutManifest path stores beside each tag, then apply offset and
+	// limit so the page counts match the rows callers show.
+	out := []*ImageManifest{}
+	skipped := 0
+	cursor := ""
+	for {
+		res, err := r.storage.ListManifests(ctx, ListOptions{
+			Repository:  opts.Repository,
+			Prefix:      opts.TagPrefix,
+			Limit:       500,
+			Cursor:      cursor,
+			IncludeTags: true,
+		})
+		if err != nil {
+			return nil, err
+		}
+		for i := range res.Manifests {
+			m := res.Manifests[i]
+			repo, tag := splitRef(m.Reference)
+			if endsWithSha256Sentinel(repo) && isHex64(tag) {
+				continue
+			}
+			if skipped < opts.Offset {
+				skipped++
+				continue
+			}
+			out = append(out, &m)
+			if opts.Limit > 0 && len(out) >= opts.Limit {
+				return out, nil
+			}
+		}
+		if !res.HasMore || res.NextCursor == "" || res.NextCursor == cursor {
+			break
+		}
+		cursor = res.NextCursor
 	}
 	return out, nil
 }

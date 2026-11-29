@@ -19,6 +19,9 @@ export interface UseRegistryOptions {
 }
 
 /** One page of the image list; the server defaults limit to 200. */
+/** REGISTRY_IMAGE_PAGE is the Images card page size, for the mount read and the page controls. */
+export const REGISTRY_IMAGE_PAGE = 50;
+
 export interface RegistryImageRange {
   limit?: number;
   offset?: number;
@@ -245,7 +248,7 @@ export function useRegistry(options: UseRegistryOptions = {}): UseRegistryResult
   React.useEffect(() => {
     if (!imagesEnabled) return;
     let live = true;
-    readImages().then(
+    readImages(undefined, { limit: REGISTRY_IMAGE_PAGE, offset: 0 }).then(
       (list) => {
         if (live) {
           setImagesError(null);

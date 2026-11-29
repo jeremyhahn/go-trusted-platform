@@ -31,12 +31,12 @@ import {
 } from "@/components/ui/dialog";
 import { useRegistry, useToast } from "@/hooks";
 import type { RegistryHealthCode } from "@/hooks";
-import type { RegistryInspection } from "@/hooks/use-registry";
+import { REGISTRY_IMAGE_PAGE, type RegistryInspection } from "@/hooks/use-registry";
 import { useCapabilities } from "@/hooks/use-capabilities";
 import { Gated } from "@/components/features/capabilities/gated";
 
 /** The server ops each registry control is gated on (#2063, #1665). */
-export const REGISTRY_OPS = {
+const REGISTRY_OPS = {
   list: "GET /api/v1/compute/images",
   inspect: "GET /api/v1/compute/images/{repository:.+}",
   status: "GET /api/v1/compute/images/status",
@@ -45,8 +45,6 @@ export const REGISTRY_OPS = {
 } as const;
 
 /** Images per page of the Images card. */
-const IMAGE_PAGE = 50;
-
 /** gateAttrs marks a non-control region (a card) the way <Gated> marks a control. */
 function gateAttrs(op: string, answer: { enabled: boolean; reason?: string }) {
   return {
@@ -182,7 +180,7 @@ export default function RegistryPage() {
 
   const showImages = (nextOffset: number) => {
     setOffset(nextOffset);
-    void listImages(filter, { limit: IMAGE_PAGE, offset: nextOffset });
+    void listImages(filter, { limit: REGISTRY_IMAGE_PAGE, offset: nextOffset });
   };
 
   const onFilter = (e: React.FormEvent) => {
@@ -200,7 +198,7 @@ export default function RegistryPage() {
   };
 
   const onConfirmDelete = async () => {
-    if (!tags || !pending) return;
+    if (!tags || !pending || status?.ReadOnly) return;
     const ref = `${tags.name}:${pending}`;
     setDeleting(true);
     try {
@@ -355,7 +353,7 @@ export default function RegistryPage() {
                     variant="outline"
                     size="sm"
                     disabled={offset === 0}
-                    onClick={() => showImages(Math.max(0, offset - IMAGE_PAGE))}
+                    onClick={() => showImages(Math.max(0, offset - REGISTRY_IMAGE_PAGE))}
                   >
                     Previous
                   </Button>
@@ -364,8 +362,8 @@ export default function RegistryPage() {
                   <Button
                     variant="outline"
                     size="sm"
-                    disabled={images.length < IMAGE_PAGE}
-                    onClick={() => showImages(offset + IMAGE_PAGE)}
+                    disabled={images.length < REGISTRY_IMAGE_PAGE}
+                    onClick={() => showImages(offset + REGISTRY_IMAGE_PAGE)}
                   >
                     Next
                   </Button>
@@ -433,7 +431,8 @@ export default function RegistryPage() {
                           size="icon"
                           onClick={() => setPending(tag)}
                           aria-label={`Delete ${tag}`}
-                          title="Delete manifest"
+                          disabled={status?.ReadOnly === true}
+                          title={status?.ReadOnly === true ? "The registry is read-only" : "Delete manifest"}
                         >
                           <Trash2 className="h-4 w-4" />
                         </Button>
