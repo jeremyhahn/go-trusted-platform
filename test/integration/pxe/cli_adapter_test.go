@@ -47,6 +47,28 @@ func fakeBinary(t *testing.T, reply any) (*CLIAdapter, string) {
 	return &CLIAdapter{binaryPath: bin, commandTimeout: 10 * time.Second}, argsPath
 }
 
+// fakeBinaryPerVerb is fakeBinary for an adapter method that runs more than
+// one command: it answers each `pxe <verb>` with replies[verb], exits 1 for a
+// verb with no reply, and appends every call's arguments to the args file.
+func fakeBinaryPerVerb(t *testing.T, replies map[string]any) (*CLIAdapter, string) {
+	t.Helper()
+	dir := t.TempDir()
+	for verb, reply := range replies {
+		var out bytes.Buffer
+		require.NoError(t, cli.NewPrinterWithWriter(cli.OutputFormatJSON, true, &out).Print(reply))
+		require.NoError(t, os.WriteFile(filepath.Join(dir, "reply-"+verb+".json"), out.Bytes(), 0o600))
+	}
+	argsPath := filepath.Join(dir, "args")
+	// $1..$3 are --output json pxe, so $4 is the verb.
+	script := "#!/bin/sh\nprintf '%s\\n' \"$@\" >> " + argsPath + "\n" +
+		"reply=" + dir + "/reply-$4.json\n" +
+		"[ -f \"$reply\" ] || { echo \"not found\" >&2; exit 1; }\n" +
+		"cat \"$reply\"\n"
+	bin := filepath.Join(dir, "platformctl")
+	require.NoError(t, os.WriteFile(bin, []byte(script), 0o700))
+	return &CLIAdapter{binaryPath: bin, commandTimeout: 10 * time.Second}, argsPath
+}
+
 func recordedArgs(t *testing.T, path string) string {
 	t.Helper()
 	b, err := os.ReadFile(path)
@@ -181,23 +203,43 @@ func TestCLIAdapter_RemoveReportsRemoved(t *testing.T) {
 
 func TestCLIAdapter_UpdateStatePassesStateAndReason(t *testing.T) {
 	at := time.Date(2026, 11, 13, 10, 0, 0, 0, time.UTC)
-	cliAdapter, argsPath := fakeBinary(t, &platformv1.UpdatePXEStateResponse{Device: &platformv1.PXEDeviceInfo{
-		Id:          "dev-1",
-		State:       platformv1.ProvisioningState_PROVISIONING_STATE_BOOTING,
-		StateReason: "re-image",
-		UpdatedAt:   timestamppb.New(at),
-	}})
+	cliAdapter, argsPath := fakeBinaryPerVerb(t, map[string]any{
+		"get": &platformv1.GetPXEDeviceResponse{Device: &platformv1.PXEDeviceInfo{
+			Id:    "dev-1",
+			State: platformv1.ProvisioningState_PROVISIONING_STATE_DISCOVERED,
+		}},
+		"set-state": &platformv1.UpdatePXEStateResponse{Device: &platformv1.PXEDeviceInfo{
+			Id:          "dev-1",
+			State:       platformv1.ProvisioningState_PROVISIONING_STATE_BOOTING,
+			StateReason: "re-image",
+			UpdatedAt:   timestamppb.New(at),
+		}},
+	})
 
 	got, err := cliAdapter.UpdateDeviceState(context.Background(), UpdateStateOptions{
 		DeviceID: "dev-1", State: StateBooting, Reason: "re-image",
 	})
 	require.NoError(t, err)
 	assert.Equal(t, "dev-1", got.ID)
+	assert.Equal(t, StateDiscovered, got.FromState, "the state the device was read in before the update")
 	assert.Equal(t, StateBooting, got.ToState)
 	assert.Equal(t, "re-image", got.Reason)
-	assert.Empty(t, got.FromState, "the reply carries no previous state")
 	assert.True(t, at.Equal(got.UpdatedAt), "updated at = %v", got.UpdatedAt)
-	assert.Equal(t, "--output\njson\npxe\nset-state\ndev-1\n--state\nbooting\n--reason\nre-image\n", recordedArgs(t, argsPath))
+	assert.Equal(t,
+		"--output\njson\npxe\nget\ndev-1\n"+
+			"--output\njson\npxe\nset-state\ndev-1\n--state\nbooting\n--reason\nre-image\n",
+		recordedArgs(t, argsPath), "a get of the device, then the set-state")
+}
+
+func TestCLIAdapter_UpdateStateFailsWhenTheDeviceReadFails(t *testing.T) {
+	cliAdapter, argsPath := fakeBinaryPerVerb(t, map[string]any{})
+
+	_, err := cliAdapter.UpdateDeviceState(context.Background(), UpdateStateOptions{
+		DeviceID: "missing", State: StateBooting, Reason: "re-image",
+	})
+	require.Error(t, err, "a device that cannot be read is not updated")
+	assert.Equal(t, "--output\njson\npxe\nget\nmissing\n", recordedArgs(t, argsPath),
+		"no set-state after the failed read")
 }
 
 func TestCLIAdapter_SetEnrolledPassesSerial(t *testing.T) {
