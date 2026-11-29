@@ -11,9 +11,17 @@ import { expect, test } from './fixtures';
  * gap (no Group AddMember/RemoveMember, IAM decision point not configured;
  * docs/SPEC.md, #949): they keep their op, are disabled and carry
  * data-integration-gap="true" whatever the server answers.
- * The spec only reads: it never submits a form, clicks a write control or
- * makes a write call, so it creates and deletes nothing.
+ * The tenant routes are system-only: the tenants test runs as the system
+ * admin (systemPage / systemRequest) and creates and deletes one disposable
+ * tenant; a separate test checks the tenant admin is refused.
  */
+
+/** The tenants array of a list response, whether or not it is enveloped. */
+function tenantsOf(body: unknown): unknown {
+  if (Array.isArray(body)) return body;
+  const b = body as { tenants?: unknown; data?: { tenants?: unknown } } | null;
+  return b?.tenants ?? b?.data?.tenants;
+}
 
 interface CapabilityEntry {
   op: string;
@@ -102,50 +110,68 @@ test.describe('IAM group members, permission check and tenants against the real 
     await expect(card.getByTestId('iam-permission-check-unavailable')).toBeVisible();
   });
 
-  test('tenants page shows rows or the refusal and gates create and delete', async ({
-    adminPage,
-    sdk,
+  test('the system admin creates, lists and deletes a disposable tenant', async ({
+    systemPage,
+    systemRequest,
   }) => {
-    const caps = await capabilityList(sdk);
-    const list = entry(caps, TENANT_LIST_OP);
-
-    await adminPage.goto('/iam/tenants');
-    if (!list.enabled) {
-      const card = adminPage.getByTestId('iam-tenants-not-enabled');
-      await expect(card).toBeVisible();
-      if (list.reason) {
-        await expect(card).toContainText(list.reason);
-      }
-      return;
+    const capsRes = await systemRequest.get('/api/v1/capabilities');
+    expect(capsRes.ok(), `capabilities: HTTP ${capsRes.status()}`).toBeTruthy();
+    const caps = ((await capsRes.json()) as { capabilities?: CapabilityEntry[] }).capabilities ?? [];
+    for (const op of [TENANT_LIST_OP, TENANT_CREATE_OP, TENANT_DELETE_OP]) {
+      const e = entry(caps, op);
+      expect(e.enabled, `the system session needs ${op}: ${e.reason ?? ''}`).toBe(true);
     }
 
-    const create = adminPage.getByRole('button', { name: 'Create tenant', exact: true });
+    const id = `e2e-t-${Date.now().toString(36)}`;
+    const listed = async (): Promise<boolean> => {
+      const res = await systemRequest.get('/api/v1/iam/tenants');
+      expect(res.status(), 'the system session lists tenants').toBe(200);
+      const tenants = tenantsOf(await res.json());
+      return Array.isArray(tenants) && tenants.some((t) => (t as { id?: string } | null)?.id === id);
+    };
+
+    await systemPage.goto('/iam/tenants');
+    const create = systemPage.getByRole('button', { name: 'Create tenant', exact: true });
     await expect(create).toHaveAttribute('data-capability-op', TENANT_CREATE_OP);
-    await expect(create).toHaveAttribute(
-      'data-capability-enabled',
-      String(entry(caps, TENANT_CREATE_OP).enabled),
-    );
+    await expect(create).toHaveAttribute('data-capability-enabled', 'true');
+    await systemPage.locator('#tenant-new-id').fill(id);
+    await systemPage.locator('#tenant-new-name').fill(`E2E tenant ${id}`);
+    await create.click();
+    try {
+      const table = systemPage.getByTestId('iam-tenants-table');
+      await expect(table).toContainText(id);
+      expect(await listed(), `the API lists ${id} after create`).toBe(true);
 
+      const remove = systemPage.getByRole('button', { name: `Delete tenant ${id}`, exact: true });
+      await expect(remove).toHaveAttribute('data-capability-op', TENANT_DELETE_OP);
+      await expect(remove).toHaveAttribute('data-capability-enabled', 'true');
+      await remove.click();
+      const dialog = systemPage.getByRole('dialog');
+      await expect(dialog).toContainText(`Delete tenant ${id}?`);
+      await dialog.getByRole('button', { name: 'Cancel', exact: true }).click();
+      await expect(dialog).toBeHidden();
+      await expect(table).toContainText(id);
+      expect(await listed(), `the API still lists ${id} after a cancelled delete`).toBe(true);
+
+      await remove.click();
+      await expect(dialog).toContainText(`Delete tenant ${id}?`);
+      await dialog.getByRole('button', { name: 'Delete', exact: true }).click();
+      await expect(dialog).toBeHidden();
+      await expect(table).not.toContainText(id);
+      expect(await listed(), `the API no longer lists ${id} after delete`).toBe(false);
+    } finally {
+      if (await listed()) {
+        await systemRequest.delete(`/api/v1/iam/tenants/${encodeURIComponent(id)}`);
+      }
+    }
+  });
+
+  test('the tenant admin cannot list tenants', async ({ adminPage, sdk }) => {
     const res = await sdk.iam.listTenants();
-    if (!res.success) {
-      await expect(adminPage.getByText('Error Loading Tenants')).toBeVisible();
-      return;
-    }
-
-    const table = adminPage.getByTestId('iam-tenants-table');
-    await expect(table).toBeVisible();
-    const tenants = res.data?.tenants ?? [];
-    if (tenants.length === 0) {
-      await expect(table).toContainText('No tenants');
-      return;
-    }
-    const first = tenants[0]!;
-    await expect(table).toContainText(first.id);
-    const remove = adminPage.getByRole('button', { name: `Delete tenant ${first.id}`, exact: true });
-    await expect(remove).toHaveAttribute('data-capability-op', TENANT_DELETE_OP);
-    await expect(remove).toHaveAttribute(
-      'data-capability-enabled',
-      String(entry(caps, TENANT_DELETE_OP).enabled),
-    );
+    expect(res.success, 'the tenant routes are system-only').toBe(false);
+    await adminPage.goto('/iam/tenants');
+    await expect(
+      adminPage.getByTestId('iam-tenants-not-enabled').or(adminPage.getByText('Error Loading Tenants')),
+    ).toBeVisible();
   });
 });
