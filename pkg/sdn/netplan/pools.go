@@ -14,6 +14,7 @@
 package netplan
 
 import (
+	"encoding/binary"
 	"net/netip"
 	"slices"
 
@@ -118,6 +119,44 @@ func (p *Plan) IPAMPool() netip.Prefix {
 func (p *Plan) Range(kind RangeKind) (netip.Prefix, bool) {
 	r, ok := p.ranges[kind]
 	return r, ok
+}
+
+// MaxPlatformHost is the highest platform-VRF host number: the
+// platform-hosts /20 holds 4096 addresses, less its network and broadcast
+// addresses.
+const MaxPlatformHost = 4094
+
+// PlatformHost returns the platform-VRF address of host n: the address n
+// positions above the network address of the platform-hosts range
+// (docs/architecture/reference-network.md, "Platform-VRF hosts"). Host
+// numbers run 1-MaxPlatformHost; any other number is refused with
+// ErrPlatformHost.
+func (p *Plan) PlatformHost(n int) (netip.Addr, error) {
+	r, ok := p.Range(RangePlatformHosts)
+	if !ok || n < 1 || n > MaxPlatformHost {
+		return netip.Addr{}, ErrPlatformHost{Range: r, Host: n}
+	}
+	a, err := Host(r, uint32(n))
+	if err != nil {
+		return netip.Addr{}, ErrPlatformHost{Range: r, Host: n}
+	}
+	return a, nil
+}
+
+// PlatformHostNumber returns the host number of a platform-VRF address, the
+// inverse of PlatformHost. The range's network and broadcast addresses and
+// any address outside the range are refused with ErrPlatformHost.
+func (p *Plan) PlatformHostNumber(a netip.Addr) (int, error) {
+	r, ok := p.Range(RangePlatformHosts)
+	if !ok || !a.IsValid() || !a.Is4() || !r.Contains(a) {
+		return 0, ErrPlatformHost{Range: r, Addr: a}
+	}
+	base, addr := r.Masked().Addr().As4(), a.As4()
+	n := int(binary.BigEndian.Uint32(addr[:]) - binary.BigEndian.Uint32(base[:]))
+	if n < 1 || n > MaxPlatformHost {
+		return 0, ErrPlatformHost{Range: r, Addr: a}
+	}
+	return n, nil
 }
 
 // GatewayHASync returns the /31 of the gateway HA sync link: the first /31
