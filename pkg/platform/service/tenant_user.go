@@ -690,8 +690,11 @@ func (s *TenantUserService) Workspace(ctx context.Context, email string) (string
 // IAM, so the idempotent IAM mirror (invitedMirrorRoles) is retried before
 // Accept; a mirror error returns ErrIAMMirrorFailed, accepts nothing and
 // keeps the user, so the login fails closed and a later one retries. Once
-// accepted, the recorded credential is cleared; a failure to save that is
-// logged, not returned, since the invitation is already accepted.
+// accepted, the user record is not written again: a whole-record save of the
+// snapshot read before Accept could overwrite a concurrent change such as an
+// ownership transfer. The recorded credential stays but resumes nothing,
+// because every resume requires the originating invitation to be pending and
+// an accepted invitation never returns to pending.
 func (s *TenantUserService) ResumeRedemption(ctx context.Context, email, credentialID string) error {
 	if email == "" || credentialID == "" {
 		return nil
@@ -738,12 +741,6 @@ func (s *TenantUserService) ResumeRedemption(ctx context.Context, email, credent
 			"tenant_id", user.TenantID,
 		)
 		return err
-	}
-	user.InvitationCredentialID = ""
-	if err := s.userService.Save(ctx, user); err != nil {
-		s.logger.Error(err, "invitation accepted on login, but clearing the recorded credential failed",
-			"user_id", user.ID,
-		)
 	}
 	s.logger.Info("invitation redemption resumed on login",
 		"user_id", user.ID,

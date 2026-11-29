@@ -32,9 +32,9 @@ type User struct {
 	// invitation, while still pending, may retry the redemption (#2362).
 	InvitationID uint64 `yaml:"invitation-id,omitempty" json:"invitation_id,omitempty"`
 	// InvitationCredentialID is the passkey credential the invited
-	// registration verified, kept until the invitation is accepted. A login
-	// with that credential resumes an Accept that failed after the
-	// ceremony (#2490).
+	// registration verified, consulted only while that invitation is
+	// pending. A login with that credential resumes an Accept that failed
+	// after the ceremony (#2490).
 	InvitationCredentialID string    `yaml:"invitation-credential-id,omitempty" json:"invitation_credential_id,omitempty"`
 	DisplayName            string    `yaml:"display" json:"display"`
 	Email                  string    `yaml:"email" json:"email"`
