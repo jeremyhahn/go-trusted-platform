@@ -133,4 +133,51 @@ describe('KMSService crypto wire shapes', () => {
     expect(resp.success).toBe(false);
     expect(resp.data).toBeUndefined();
   });
+
+  it('getKeyVersions gets /v1/kms/keys/<keyId>/versions and maps the versions to epoch seconds', async () => {
+    answer(mockClient, 'get', {
+      versions: [
+        {
+          version: 2,
+          status: 'DISABLED',
+          algorithm: 'AES_256_GCM',
+          created_at: '2026-01-02T03:04:05Z',
+          disabled_at: '2026-01-02T03:04:05Z',
+        },
+        {
+          version: 1,
+          status: 'ENABLED',
+          algorithm: 'AES_256_GCM',
+          created_at: '2026-01-02T03:04:05Z',
+          disabled_at: '0001-01-01T00:00:00Z',
+        },
+      ],
+    });
+    const resp = await service.getKeyVersions({ keyId: 'my key' });
+    const url = String(vi.mocked(mockClient.get).mock.calls[0]?.[0]);
+    expect(url.split('?')[0]?.endsWith('/v1/kms/keys/my%20key/versions')).toBe(true);
+    expect(resp.data?.keyId).toBe('my key');
+    expect(resp.data?.hasMore).toBe(false);
+    expect(resp.data?.versions[0]).toEqual({
+      version: 2,
+      status: 'DISABLED',
+      algorithm: 'AES_256_GCM',
+      createdAt: 1767323045,
+      disabledAt: 1767323045,
+    });
+    expect(resp.data?.versions[1]).toEqual({
+      version: 1,
+      status: 'ENABLED',
+      algorithm: 'AES_256_GCM',
+      createdAt: 1767323045,
+    });
+  });
+
+  it('getKeyVersions passes a refusal through unchanged', async () => {
+    vi.mocked(mockClient.get).mockResolvedValue({ success: false, error: { code: 'x', message: 'no such key' } } as never);
+    const resp = await service.getKeyVersions({ keyId: 'k1' });
+    expect(resp.success).toBe(false);
+    expect(resp.error?.message).toBe('no such key');
+    expect(resp.data).toBeUndefined();
+  });
 });
