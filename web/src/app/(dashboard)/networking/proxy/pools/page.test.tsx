@@ -272,6 +272,19 @@ describe('ProxyPoolsPage', () => {
     });
   });
 
+  it('enables the controls the server offers', async () => {
+    stubControlPlane(shared());
+    await renderPage();
+
+    await waitFor(() => {
+      for (const name of ['New pool', 'Edit p1', 'Delete p1']) {
+        const button = screen.getByRole('button', { name }) as HTMLButtonElement;
+        expect(button.disabled).toBe(false);
+        expect(button.getAttribute('data-capability-enabled')).toBe('true');
+      }
+    });
+  });
+
   it('makes no proxy read when the server does not offer them', async () => {
     const sent = stubControlPlane({
       ...shared(),

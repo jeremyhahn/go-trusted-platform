@@ -271,6 +271,17 @@ describe('ProxyRoutesPage', () => {
     expect(screen.queryByRole('heading', { name: 'New route' })).toBeNull();
   });
 
+  it('enables the controls the server offers', async () => {
+    stubControlPlane(shared());
+    await renderLoaded();
+
+    for (const name of ['New route', 'Reload config', 'Edit r1', 'Delete r1']) {
+      const button = screen.getByRole('button', { name }) as HTMLButtonElement;
+      expect(button.disabled).toBe(false);
+      expect(button.getAttribute('data-capability-enabled')).toBe('true');
+    }
+  });
+
   it('makes no proxy read when the server does not offer them', async () => {
     const sent = stubControlPlane({
       ...shared(),
