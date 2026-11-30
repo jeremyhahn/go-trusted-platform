@@ -1730,6 +1730,82 @@ func TestCoverage_ProcessZone_NewZone(t *testing.T) {
 	assert.Equal(t, 1, mockDAO.ZoneCount())
 }
 
+// With no public address configured (the default since the outside lookup is
+// opt-in), ${PUBLIC_IPv4} and ${PUBLIC_IPv6} expand to "". processZone must
+// not sign or save an A or AAAA record with no address, or the DNSSEC type
+// bitmap claims a record that resolves to nothing.
+func TestProcessZone_NoPublicAddressDropsUnresolvedRecords(t *testing.T) {
+	origConfig := Configuration
+	origKeyStore := KeyStore
+	origAdapter := XKMSAdapter
+	origIPv4 := macros["PUBLIC_IPv4"]
+	origIPv6 := macros["PUBLIC_IPv6"]
+	defer func() {
+		Configuration = origConfig
+		KeyStore = origKeyStore
+		XKMSAdapter = origAdapter
+		macros["PUBLIC_IPv4"] = origIPv4
+		macros["PUBLIC_IPv6"] = origIPv6
+	}()
+
+	Configuration = &Config{
+		Logger: logging.DefaultLogger(),
+		DNSSEC: &DNSSECConfig{
+			Enabled: true,
+			DefaultKey: &common.KeyConfig{
+				KeyAlgorithm: "ECDSA",
+				ECCConfig:    &common.ECCConfig{Curve: "P-256"},
+			},
+			SignatureExpiry: "30d",
+			NSECMode:        "nsec",
+		},
+	}
+	KeyStore = NewMockKeyStore()
+	XKMSAdapter = nil
+	macros["PUBLIC_IPv4"] = ""
+	macros["PUBLIC_IPv6"] = ""
+
+	mockDAO := mocks.NewMockZoneDAO()
+	zone := entities.Zone{
+		Name:     "newzone.com.",
+		TenantID: "test-tenant",
+		TTL:      3600,
+		RecordSet: entities.RecordSet{
+			SOARecord: entities.SOARecord{
+				Name:  "newzone.com.",
+				MName: "ns1.newzone.com.",
+				RName: "hostmaster.newzone.com.",
+			},
+			ARecords: []*entities.ARecord{
+				{Name: "www", Value: "${PUBLIC_IPv4}", TTL: 3600},
+				{Name: "app", Value: "192.0.2.10", TTL: 3600},
+			},
+			AAAARecords: []*entities.AAAARecord{
+				{Name: "www", Value: "${PUBLIC_IPv6}", TTL: 3600},
+			},
+		},
+	}
+
+	err := processZone(zone, mockDAO, "public")
+	require.NoError(t, err)
+
+	saved, err := mockDAO.GetByName(context.Background(), "newzone.com.")
+	require.NoError(t, err)
+	require.NotNil(t, saved)
+
+	for _, r := range saved.RecordSet.ARecords {
+		assert.NotEmpty(t, r.Value, "A record %q saved with no address", r.Name)
+	}
+	for _, r := range saved.RecordSet.AAAARecords {
+		assert.NotEmpty(t, r.Value, "AAAA record %q saved with no address", r.Name)
+	}
+	require.Len(t, saved.RecordSet.ARecords, 1)
+	assert.Equal(t, "app", saved.RecordSet.ARecords[0].Name)
+	assert.Equal(t, "192.0.2.10", saved.RecordSet.ARecords[0].Value)
+	assert.Empty(t, saved.RecordSet.AAAARecords)
+	assert.Greater(t, len(saved.RecordSet.RRSIGRecords), 0)
+}
+
 func TestProcessZone_FailureNamesTheZone(t *testing.T) {
 	origConfig := Configuration
 	defer func() { Configuration = origConfig }()
