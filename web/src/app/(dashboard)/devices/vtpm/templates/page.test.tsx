@@ -127,10 +127,44 @@ describe('VTPMTemplatesPage', () => {
       expect(sent).toContainEqual({
         method: 'POST',
         path: TEMPLATES,
-        body: { id: 't-2', description: 'second', ek_algorithm: 'ECC', secure_boot_enabled: true },
+        body: { id: 't-2', description: 'second', ek_algorithm: 'ECC', secure_boot_enabled: false },
       }),
     );
     await waitFor(() => expect(listReads(sent)).toBeGreaterThan(before));
+  });
+
+  it('creates a template with Secure Boot on by default and resets the form to it', async () => {
+    const sent = stubControlPlane(routes());
+    await renderPage();
+    await screen.findByTestId('vtpm-template-golden');
+
+    const trigger = screen.getByRole('button', { name: 'New template' });
+    await waitFor(() => expect((trigger as HTMLButtonElement).disabled).toBe(false));
+    await act(async () => {
+      fireEvent.click(trigger);
+    });
+
+    const idField = await screen.findByLabelText('Template ID');
+    expect((screen.getByLabelText('Secure Boot') as HTMLInputElement).checked).toBe(true);
+    fireEvent.change(idField, { target: { value: 't-3' } });
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: 'Create' }));
+    });
+
+    await waitFor(() =>
+      expect(sent).toContainEqual({
+        method: 'POST',
+        path: TEMPLATES,
+        body: { id: 't-3', ek_algorithm: 'RSA', secure_boot_enabled: true },
+      }),
+    );
+
+    await waitFor(() => expect(screen.queryByLabelText('Template ID')).toBeNull());
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: 'New template' }));
+    });
+    expect(((await screen.findByLabelText('Template ID')) as HTMLInputElement).value).toBe('');
+    expect((screen.getByLabelText('Secure Boot') as HTMLInputElement).checked).toBe(true);
   });
 
   it('deletes a template after the confirm', async () => {
