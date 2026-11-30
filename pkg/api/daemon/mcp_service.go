@@ -40,6 +40,7 @@ import (
 	"github.com/jeremyhahn/go-trusted-platform/pkg/api/tpmcertify"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/api/tpmclear"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/api/tpmek"
+	"github.com/jeremyhahn/go-trusted-platform/pkg/api/tpmlock"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/api/tpmnv"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/api/tpmpcr"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/api/tpmsrk"
@@ -259,6 +260,19 @@ var _ mcp.ServiceProvider = (*MCPServiceProvider)(nil)
 // This allows dynamic injection of the TPM2 service.
 func (p *MCPServiceProvider) SetTPM2Service(svc xkmssdk.TrustedPlatformModule) {
 	p.tpm2Service = svc
+}
+
+// lockTPM takes the TPM device's command lock, shared with the gRPC
+// services and the QUIC handler that hold the same TPM, and returns its
+// release. With no TPM it returns ErrServiceNotAvailable; when ctx ends
+// before the lock is free it returns ctx.Err() and never reaches the TPM.
+// The gRPC-backed tools (TPMQuote, TPMVerifyQuote, TPMSeal, TPMUnseal) do
+// not call it: the gRPC service takes the lock itself.
+func (p *MCPServiceProvider) lockTPM(ctx context.Context) (func(), error) {
+	if p.tpm2Service == nil {
+		return nil, ErrServiceNotAvailable{Service: "tpm"}
+	}
+	return tpmlock.For(p.tpm2Service).Acquire(ctx)
 }
 
 // SetIDevIDService injects the shared IDevID gRPC service that serves the MCP
@@ -3013,9 +3027,11 @@ func zoneVLAN(ctx context.Context, svc gateway.ZoneService, zoneName string) (ui
 
 // TPMInfo retrieves TPM device information.
 func (p *MCPServiceProvider) TPMInfo(ctx context.Context) (interface{}, error) {
-	if p.tpm2Service == nil {
-		return nil, ErrServiceNotAvailable{Service: "tpm"}
+	unlock, lockErr := p.lockTPM(ctx)
+	if lockErr != nil {
+		return nil, lockErr
 	}
+	defer unlock()
 
 	info, err := p.tpm2Service.Info()
 	if err != nil {
@@ -3055,9 +3071,11 @@ func (p *MCPServiceProvider) TPMInfo(ctx context.Context) (interface{}, error) {
 
 // TPMProvision provisions the TPM with owner authorization.
 func (p *MCPServiceProvider) TPMProvision(ctx context.Context, ownerPassword string) (interface{}, error) {
-	if p.tpm2Service == nil {
-		return nil, ErrServiceNotAvailable{Service: "tpm"}
+	unlock, lockErr := p.lockTPM(ctx)
+	if lockErr != nil {
+		return nil, lockErr
 	}
+	defer unlock()
 
 	var ownerPwd xkmssdk.Password
 	if ownerPassword != "" {
@@ -3081,9 +3099,11 @@ func (p *MCPServiceProvider) TPMProvision(ctx context.Context, ownerPassword str
 
 // TPMClear clears the TPM.
 func (p *MCPServiceProvider) TPMClear(ctx context.Context, ownerPassword string) (interface{}, error) {
-	if p.tpm2Service == nil {
-		return nil, ErrServiceNotAvailable{Service: "tpm"}
+	unlock, lockErr := p.lockTPM(ctx)
+	if lockErr != nil {
+		return nil, lockErr
 	}
+	defer unlock()
 
 	var lockoutAuth []byte
 	if ownerPassword != "" {
@@ -3102,9 +3122,11 @@ func (p *MCPServiceProvider) TPMClear(ctx context.Context, ownerPassword string)
 
 // TPMGetEK retrieves the Endorsement Key.
 func (p *MCPServiceProvider) TPMGetEK(ctx context.Context) (interface{}, error) {
-	if p.tpm2Service == nil {
-		return nil, ErrServiceNotAvailable{Service: "tpm"}
+	unlock, lockErr := p.lockTPM(ctx)
+	if lockErr != nil {
+		return nil, lockErr
 	}
+	defer unlock()
 
 	ekAttrs, err := p.tpm2Service.EKAttributes()
 	if err != nil {
@@ -3120,9 +3142,11 @@ func (p *MCPServiceProvider) TPMGetEK(ctx context.Context) (interface{}, error) 
 
 // TPMGetEKCert retrieves the EK certificate.
 func (p *MCPServiceProvider) TPMGetEKCert(ctx context.Context) (interface{}, error) {
-	if p.tpm2Service == nil {
-		return nil, ErrServiceNotAvailable{Service: "tpm"}
+	unlock, lockErr := p.lockTPM(ctx)
+	if lockErr != nil {
+		return nil, lockErr
 	}
+	defer unlock()
 
 	cert, err := p.tpm2Service.EKCertificate()
 	if err != nil {
@@ -3140,9 +3164,11 @@ func (p *MCPServiceProvider) TPMGetEKCert(ctx context.Context) (interface{}, err
 
 // TPMImportEKCert imports an EK certificate.
 func (p *MCPServiceProvider) TPMImportEKCert(ctx context.Context, certDER []byte) (interface{}, error) {
-	if p.tpm2Service == nil {
-		return nil, ErrServiceNotAvailable{Service: "tpm"}
+	unlock, lockErr := p.lockTPM(ctx)
+	if lockErr != nil {
+		return nil, lockErr
 	}
+	defer unlock()
 
 	if err := p.tpm2Service.ProvisionEKCert(nil, certDER); err != nil {
 		return nil, mapTPMError(err)
@@ -3156,9 +3182,11 @@ func (p *MCPServiceProvider) TPMImportEKCert(ctx context.Context, certDER []byte
 
 // TPMCreateEK creates an Endorsement Key.
 func (p *MCPServiceProvider) TPMCreateEK(ctx context.Context) (interface{}, error) {
-	if p.tpm2Service == nil {
-		return nil, ErrServiceNotAvailable{Service: "tpm"}
+	unlock, lockErr := p.lockTPM(ctx)
+	if lockErr != nil {
+		return nil, lockErr
 	}
+	defer unlock()
 
 	ekAttrs, err := tpmek.Create(p.tpm2Service)
 	if err != nil {
@@ -3174,9 +3202,11 @@ func (p *MCPServiceProvider) TPMCreateEK(ctx context.Context) (interface{}, erro
 
 // TPMDeleteEK deletes the Endorsement Key.
 func (p *MCPServiceProvider) TPMDeleteEK(ctx context.Context, requested uint32) (interface{}, error) {
-	if p.tpm2Service == nil {
-		return nil, ErrServiceNotAvailable{Service: "tpm"}
+	unlock, lockErr := p.lockTPM(ctx)
+	if lockErr != nil {
+		return nil, lockErr
 	}
+	defer unlock()
 
 	handle, err := tpmek.Delete(p.tpm2Service, requested)
 	if err != nil {
@@ -3192,9 +3222,11 @@ func (p *MCPServiceProvider) TPMDeleteEK(ctx context.Context, requested uint32) 
 
 // TPMGetSRK retrieves the Storage Root Key.
 func (p *MCPServiceProvider) TPMGetSRK(ctx context.Context, handle uint32) (interface{}, error) {
-	if p.tpm2Service == nil {
-		return nil, ErrServiceNotAvailable{Service: "tpm"}
+	unlock, lockErr := p.lockTPM(ctx)
+	if lockErr != nil {
+		return nil, lockErr
 	}
+	defer unlock()
 
 	srkAttrs, err := resolveTPMSRK(p.tpm2Service, handle)
 	if err != nil {
@@ -3210,9 +3242,11 @@ func (p *MCPServiceProvider) TPMGetSRK(ctx context.Context, handle uint32) (inte
 
 // TPMCreateSRK creates a Storage Root Key.
 func (p *MCPServiceProvider) TPMCreateSRK(ctx context.Context) (interface{}, error) {
-	if p.tpm2Service == nil {
-		return nil, ErrServiceNotAvailable{Service: "tpm"}
+	unlock, lockErr := p.lockTPM(ctx)
+	if lockErr != nil {
+		return nil, lockErr
 	}
+	defer unlock()
 
 	srkAttrs, err := tpmsrk.Create(p.tpm2Service)
 	if err != nil {
@@ -3228,9 +3262,11 @@ func (p *MCPServiceProvider) TPMCreateSRK(ctx context.Context) (interface{}, err
 
 // TPMDeleteSRK deletes the Storage Root Key.
 func (p *MCPServiceProvider) TPMDeleteSRK(ctx context.Context, requested uint32) (interface{}, error) {
-	if p.tpm2Service == nil {
-		return nil, ErrServiceNotAvailable{Service: "tpm"}
+	unlock, lockErr := p.lockTPM(ctx)
+	if lockErr != nil {
+		return nil, lockErr
 	}
+	defer unlock()
 
 	handle, err := tpmsrk.Delete(p.tpm2Service, requested)
 	if err != nil {
@@ -3246,9 +3282,11 @@ func (p *MCPServiceProvider) TPMDeleteSRK(ctx context.Context, requested uint32)
 
 // TPMGetIAK retrieves the Initial Attestation Key.
 func (p *MCPServiceProvider) TPMGetIAK(ctx context.Context) (interface{}, error) {
-	if p.tpm2Service == nil {
-		return nil, ErrServiceNotAvailable{Service: "tpm"}
+	unlock, lockErr := p.lockTPM(ctx)
+	if lockErr != nil {
+		return nil, lockErr
 	}
+	defer unlock()
 
 	iakAttrs, err := tpmIAKAttributes(p.tpm2Service)
 	if err != nil {
@@ -3265,9 +3303,11 @@ func (p *MCPServiceProvider) TPMGetIAK(ctx context.Context) (interface{}, error)
 
 // TPMCreateIAK creates an Initial Attestation Key.
 func (p *MCPServiceProvider) TPMCreateIAK(ctx context.Context) (interface{}, error) {
-	if p.tpm2Service == nil {
-		return nil, ErrServiceNotAvailable{Service: "tpm"}
+	unlock, lockErr := p.lockTPM(ctx)
+	if lockErr != nil {
+		return nil, lockErr
 	}
+	defer unlock()
 
 	ekAttrs, err := p.tpm2Service.EKAttributes()
 	if err != nil {
@@ -3311,9 +3351,11 @@ func (p *MCPServiceProvider) TPMVerifyQuote(ctx context.Context, req *mcp.TPMVer
 
 // TPMReadPCRs reads PCR values.
 func (p *MCPServiceProvider) TPMReadPCRs(ctx context.Context, indices []int) (interface{}, error) {
-	if p.tpm2Service == nil {
-		return nil, ErrServiceNotAvailable{Service: "tpm"}
+	unlock, lockErr := p.lockTPM(ctx)
+	if lockErr != nil {
+		return nil, lockErr
 	}
+	defer unlock()
 
 	pcrIndices := make([]uint, len(indices))
 	for i, idx := range indices {
@@ -3356,9 +3398,11 @@ func (p *MCPServiceProvider) TPMReadPCRs(ctx context.Context, indices []int) (in
 // TPMExtendPCR extends a PCR in the hashAlg bank (sha256 when empty)
 // through the shared tpmpcr layer the QUIC handler uses.
 func (p *MCPServiceProvider) TPMExtendPCR(ctx context.Context, pcrIndex int, hashAlg string, data []byte) (interface{}, error) {
-	if p.tpm2Service == nil {
-		return nil, ErrServiceNotAvailable{Service: "tpm"}
+	unlock, lockErr := p.lockTPM(ctx)
+	if lockErr != nil {
+		return nil, lockErr
 	}
+	defer unlock()
 
 	if err := tpmpcr.Extend(p.tpm2Service, pcrIndex, hashAlg, data); err != nil {
 		return nil, err
@@ -3372,9 +3416,11 @@ func (p *MCPServiceProvider) TPMExtendPCR(ctx context.Context, pcrIndex int, has
 
 // TPMEventLog retrieves the TPM event log.
 func (p *MCPServiceProvider) TPMEventLog(ctx context.Context) (interface{}, error) {
-	if p.tpm2Service == nil {
-		return nil, ErrServiceNotAvailable{Service: "tpm"}
+	unlock, lockErr := p.lockTPM(ctx)
+	if lockErr != nil {
+		return nil, lockErr
 	}
+	defer unlock()
 
 	rawLog, err := p.tpm2Service.EventLog()
 	if err != nil {
@@ -3397,9 +3443,11 @@ func (p *MCPServiceProvider) TPMEventLog(ctx context.Context) (interface{}, erro
 
 // TPMCapabilities retrieves TPM capabilities.
 func (p *MCPServiceProvider) TPMCapabilities(ctx context.Context) (interface{}, error) {
-	if p.tpm2Service == nil {
-		return nil, ErrServiceNotAvailable{Service: "tpm"}
+	unlock, lockErr := p.lockTPM(ctx)
+	if lockErr != nil {
+		return nil, lockErr
 	}
+	defer unlock()
 
 	caps, err := tpmattrs.ReadCapabilities(p.tpm2Service)
 	if err != nil {
@@ -3415,9 +3463,11 @@ func (p *MCPServiceProvider) TPMCapabilities(ctx context.Context) (interface{}, 
 
 // TPMRandom generates random bytes from the TPM.
 func (p *MCPServiceProvider) TPMRandom(ctx context.Context, numBytes int) ([]byte, error) {
-	if p.tpm2Service == nil {
-		return nil, ErrServiceNotAvailable{Service: "tpm"}
+	unlock, lockErr := p.lockTPM(ctx)
+	if lockErr != nil {
+		return nil, lockErr
 	}
+	defer unlock()
 
 	if numBytes <= 0 {
 		numBytes = 32
@@ -3477,9 +3527,11 @@ func (p *MCPServiceProvider) TPMUnseal(ctx context.Context, cn, password string)
 // TPMCertify has the IAK certify the key at a persistent handle through the
 // shared tpmcertify layer the gRPC, REST and QUIC transports use.
 func (p *MCPServiceProvider) TPMCertify(ctx context.Context, keyHandle uint32, keyPassword string, nonce []byte) (interface{}, error) {
-	if p.tpm2Service == nil {
-		return nil, ErrServiceNotAvailable{Service: "tpm"}
+	unlock, lockErr := p.lockTPM(ctx)
+	if lockErr != nil {
+		return nil, lockErr
 	}
+	defer unlock()
 
 	res, err := tpmcertify.Certify(p.tpm2Service, keyHandle, keyPassword, nonce)
 	if err != nil {
@@ -3504,9 +3556,11 @@ func (p *MCPServiceProvider) TPMCertify(ctx context.Context, keyHandle uint32, k
 // TPMNVList lists the NV indexes defined on the TPM, from the same
 // FixedProperties inventory the QUIC and gRPC transports report.
 func (p *MCPServiceProvider) TPMNVList(ctx context.Context) (interface{}, error) {
-	if p.tpm2Service == nil {
-		return nil, ErrServiceNotAvailable{Service: "tpm"}
+	unlock, lockErr := p.lockTPM(ctx)
+	if lockErr != nil {
+		return nil, lockErr
 	}
+	defer unlock()
 
 	props, err := p.tpm2Service.FixedProperties()
 	if err != nil {
@@ -3530,9 +3584,11 @@ func (p *MCPServiceProvider) TPMNVList(ctx context.Context) (interface{}, error)
 // TPMNVRead reads size bytes (the whole index when 0) at offset from an
 // NV index through the shared tpmnv layer.
 func (p *MCPServiceProvider) TPMNVRead(ctx context.Context, index uint32, size, offset uint16, password string) ([]byte, error) {
-	if p.tpm2Service == nil {
-		return nil, ErrServiceNotAvailable{Service: "tpm"}
+	unlock, lockErr := p.lockTPM(ctx)
+	if lockErr != nil {
+		return nil, lockErr
 	}
+	defer unlock()
 
 	return tpmnv.Read(p.tpm2Service.Transport(), index, size, offset, tpmnv.Password(password))
 }
@@ -3540,9 +3596,11 @@ func (p *MCPServiceProvider) TPMNVRead(ctx context.Context, index uint32, size, 
 // TPMNVWrite writes data at offset to an NV index through the shared
 // tpmnv layer.
 func (p *MCPServiceProvider) TPMNVWrite(ctx context.Context, index uint32, data []byte, offset uint16, password string) (interface{}, error) {
-	if p.tpm2Service == nil {
-		return nil, ErrServiceNotAvailable{Service: "tpm"}
+	unlock, lockErr := p.lockTPM(ctx)
+	if lockErr != nil {
+		return nil, lockErr
 	}
+	defer unlock()
 
 	if err := tpmnv.Write(p.tpm2Service.Transport(), index, data, offset, tpmnv.Password(password)); err != nil {
 		return nil, err
@@ -3557,9 +3615,11 @@ func (p *MCPServiceProvider) TPMNVWrite(ctx context.Context, index uint32, data 
 // TPMNVDelete undefines an NV index under the owner hierarchy, which
 // parentPassword authorizes, through the shared tpmnv layer.
 func (p *MCPServiceProvider) TPMNVDelete(ctx context.Context, index uint32, parentPassword string) (interface{}, error) {
-	if p.tpm2Service == nil {
-		return nil, ErrServiceNotAvailable{Service: "tpm"}
+	unlock, lockErr := p.lockTPM(ctx)
+	if lockErr != nil {
+		return nil, lockErr
 	}
+	defer unlock()
 
 	if err := tpmnv.Undefine(p.tpm2Service.Transport(), index, tpmnv.Password(parentPassword)); err != nil {
 		return nil, err
@@ -3573,9 +3633,11 @@ func (p *MCPServiceProvider) TPMNVDelete(ctx context.Context, index uint32, pare
 
 // TPMPlatform retrieves platform-level TPM attributes.
 func (p *MCPServiceProvider) TPMPlatform(ctx context.Context) (interface{}, error) {
-	if p.tpm2Service == nil {
-		return nil, ErrServiceNotAvailable{Service: "tpm"}
+	unlock, lockErr := p.lockTPM(ctx)
+	if lockErr != nil {
+		return nil, lockErr
 	}
+	defer unlock()
 
 	platform, err := tpmattrs.ReadPlatform(p.tpm2Service)
 	if err != nil {
@@ -3609,9 +3671,11 @@ func addKeyRef(result map[string]interface{}, name string, ref *tpmattrs.KeyRef)
 // TPMMakeCredential creates a TPM2_MakeCredential challenge, delegating to
 // the shared makeCredential path so every transport routes identically.
 func (p *MCPServiceProvider) TPMMakeCredential(ctx context.Context, akName, secret, ekCert, iakPub []byte) (interface{}, error) {
-	if p.tpm2Service == nil {
-		return nil, ErrServiceNotAvailable{Service: "tpm"}
+	unlock, lockErr := p.lockTPM(ctx)
+	if lockErr != nil {
+		return nil, lockErr
 	}
+	defer unlock()
 
 	credentialBlob, encryptedSecret, plaintextSecret, err := makeCredential(p.tpm2Service, akName, secret, ekCert, iakPub)
 	if err != nil {
@@ -3628,9 +3692,11 @@ func (p *MCPServiceProvider) TPMMakeCredential(ctx context.Context, akName, secr
 // TPMActivateCredential activates a TPM2_MakeCredential challenge, delegating
 // to the shared activateCredential path.
 func (p *MCPServiceProvider) TPMActivateCredential(ctx context.Context, credentialBlob, encryptedSecret []byte) (interface{}, error) {
-	if p.tpm2Service == nil {
-		return nil, ErrServiceNotAvailable{Service: "tpm"}
+	unlock, lockErr := p.lockTPM(ctx)
+	if lockErr != nil {
+		return nil, lockErr
 	}
+	defer unlock()
 
 	secret, err := activateCredential(p.tpm2Service, credentialBlob, encryptedSecret)
 	if err != nil {
