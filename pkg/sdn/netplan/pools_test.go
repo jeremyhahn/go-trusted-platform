@@ -121,6 +121,75 @@ func TestRangePool(t *testing.T) {
 	assert.False(t, ok)
 }
 
+func TestPlatformHost(t *testing.T) {
+	p := referencePlan(t)
+	tests := []struct {
+		name string
+		n    int
+		want string
+	}{
+		{"first host", 1, "10.4.144.1"},
+		{"second host", 2, "10.4.144.2"},
+		{"crosses an octet", 256, "10.4.145.0"},
+		{"last host", 4094, "10.4.159.254"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			a, err := p.PlatformHost(tt.n)
+			require.NoError(t, err)
+			assert.Equal(t, tt.want, a.String())
+
+			n, err := p.PlatformHostNumber(a)
+			require.NoError(t, err)
+			assert.Equal(t, tt.n, n)
+		})
+	}
+}
+
+func TestPlatformHost_Refused(t *testing.T) {
+	p := referencePlan(t)
+	for _, n := range []int{-1, 0, 4095, 4096, 1 << 20} {
+		_, err := p.PlatformHost(n)
+		var hostErr netplan.ErrPlatformHost
+		require.Error(t, err, "host %d", n)
+		require.True(t, errors.As(err, &hostErr), "host %d: %v", n, err)
+		assert.Equal(t, n, hostErr.Host)
+		assert.Equal(t, "10.4.144.0/20", hostErr.Range.String())
+	}
+}
+
+func TestPlatformHostNumber_Refused(t *testing.T) {
+	p := referencePlan(t)
+	for _, s := range []string{
+		"10.4.144.0",        // network address
+		"10.4.159.255",      // broadcast address
+		"10.4.143.255",      // just below the range
+		"10.4.160.0",        // just above the range
+		"10.5.144.1",        // another environment
+		"192.0.2.1",         // outside the plan
+		"2001:db8::1",       // IPv6
+		"::ffff:10.4.144.1", // IPv4-mapped IPv6
+	} {
+		_, err := p.PlatformHostNumber(netip.MustParseAddr(s))
+		var hostErr netplan.ErrPlatformHost
+		require.Error(t, err, s)
+		require.True(t, errors.As(err, &hostErr), "%s: %v", s, err)
+		assert.Equal(t, s, hostErr.Addr.String())
+	}
+	_, err := p.PlatformHostNumber(netip.Addr{})
+	var hostErr netplan.ErrPlatformHost
+	require.True(t, errors.As(err, &hostErr), "zero address: %v", err)
+}
+
+func TestErrPlatformHost_Error(t *testing.T) {
+	r := netip.MustParsePrefix("10.4.144.0/20")
+	assert.Contains(t, netplan.ErrPlatformHost{Range: r, Host: 0}.Error(), "host 0")
+	assert.Contains(t, netplan.ErrPlatformHost{Range: r, Host: 0}.Error(), "10.4.144.0/20")
+	msg := netplan.ErrPlatformHost{Range: r, Addr: netip.MustParseAddr("192.0.2.1")}.Error()
+	assert.Contains(t, msg, "192.0.2.1")
+	assert.Contains(t, msg, "10.4.144.0/20")
+}
+
 // TestPools lists one pool per zone, then one per range, leaving out the
 // tenant default range (tenant subnets are carved from it).
 func TestPools(t *testing.T) {

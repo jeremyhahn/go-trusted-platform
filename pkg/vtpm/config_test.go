@@ -16,8 +16,38 @@ package vtpm
 import (
 	"os"
 	"path/filepath"
+	"reflect"
+	"strings"
 	"testing"
+
+	"github.com/spf13/viper"
 )
+
+// TestConfigDecodesThroughViperMapstructure checks that the vtpm block of a
+// daemon config file reaches Config through viper, which matches fields by
+// mapstructure tags (the daemon loads its config with viper.Unmarshal).
+func TestConfigDecodesThroughViperMapstructure(t *testing.T) {
+	v := viper.New()
+	v.SetConfigType("yaml")
+	yaml := "vtpm:\n  base-dir: trusted-data/vtpm\n  pcr-banks:\n    - sha256\n"
+	if err := v.ReadConfig(strings.NewReader(yaml)); err != nil {
+		t.Fatalf("ReadConfig: %v", err)
+	}
+	sub := v.Sub("vtpm")
+	if sub == nil {
+		t.Fatal("viper.Sub(\"vtpm\") returned nil")
+	}
+	var cfg Config
+	if err := sub.Unmarshal(&cfg); err != nil {
+		t.Fatalf("Unmarshal: %v", err)
+	}
+	if cfg.BaseDir != "trusted-data/vtpm" {
+		t.Errorf("BaseDir = %q, want %q", cfg.BaseDir, "trusted-data/vtpm")
+	}
+	if want := []string{"sha256"}; !reflect.DeepEqual(cfg.PCRBanks, want) {
+		t.Errorf("PCRBanks = %v, want %v", cfg.PCRBanks, want)
+	}
+}
 
 func TestDefaultConfig(t *testing.T) {
 	config := DefaultConfig()

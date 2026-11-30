@@ -4838,6 +4838,111 @@ func (x *ApplyPolicyResponse) GetPolicy() *Policy {
 	return nil
 }
 
+// CreatePolicyRequest creates a policy only when its ID has no record.
+type CreatePolicyRequest struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	PolicyId      string                 `protobuf:"bytes,1,opt,name=policy_id,json=policyId,proto3" json:"policy_id,omitempty"`
+	Config        *PolicyConfig          `protobuf:"bytes,2,opt,name=config,proto3" json:"config,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *CreatePolicyRequest) Reset() {
+	*x = CreatePolicyRequest{}
+	mi := &file_sdn_proto_msgTypes[64]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *CreatePolicyRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*CreatePolicyRequest) ProtoMessage() {}
+
+func (x *CreatePolicyRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_sdn_proto_msgTypes[64]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use CreatePolicyRequest.ProtoReflect.Descriptor instead.
+func (*CreatePolicyRequest) Descriptor() ([]byte, []int) {
+	return file_sdn_proto_rawDescGZIP(), []int{64}
+}
+
+func (x *CreatePolicyRequest) GetPolicyId() string {
+	if x != nil {
+		return x.PolicyId
+	}
+	return ""
+}
+
+func (x *CreatePolicyRequest) GetConfig() *PolicyConfig {
+	if x != nil {
+		return x.Config
+	}
+	return nil
+}
+
+type CreatePolicyResponse struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Status        *Status                `protobuf:"bytes,1,opt,name=status,proto3" json:"status,omitempty"`
+	Policy        *Policy                `protobuf:"bytes,2,opt,name=policy,proto3" json:"policy,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *CreatePolicyResponse) Reset() {
+	*x = CreatePolicyResponse{}
+	mi := &file_sdn_proto_msgTypes[65]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *CreatePolicyResponse) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*CreatePolicyResponse) ProtoMessage() {}
+
+func (x *CreatePolicyResponse) ProtoReflect() protoreflect.Message {
+	mi := &file_sdn_proto_msgTypes[65]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use CreatePolicyResponse.ProtoReflect.Descriptor instead.
+func (*CreatePolicyResponse) Descriptor() ([]byte, []int) {
+	return file_sdn_proto_rawDescGZIP(), []int{65}
+}
+
+func (x *CreatePolicyResponse) GetStatus() *Status {
+	if x != nil {
+		return x.Status
+	}
+	return nil
+}
+
+func (x *CreatePolicyResponse) GetPolicy() *Policy {
+	if x != nil {
+		return x.Policy
+	}
+	return nil
+}
+
 type GetPolicyRequest struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
 	PolicyId      string                 `protobuf:"bytes,1,opt,name=policy_id,json=policyId,proto3" json:"policy_id,omitempty"`
@@ -4847,7 +4952,7 @@ type GetPolicyRequest struct {
 
 func (x *GetPolicyRequest) Reset() {
 	*x = GetPolicyRequest{}
-	mi := &file_sdn_proto_msgTypes[64]
+	mi := &file_sdn_proto_msgTypes[66]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4859,7 +4964,7 @@ func (x *GetPolicyRequest) String() string {
 func (*GetPolicyRequest) ProtoMessage() {}
 
 func (x *GetPolicyRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_sdn_proto_msgTypes[64]
+	mi := &file_sdn_proto_msgTypes[66]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4872,7 +4977,7 @@ func (x *GetPolicyRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GetPolicyRequest.ProtoReflect.Descriptor instead.
 func (*GetPolicyRequest) Descriptor() ([]byte, []int) {
-	return file_sdn_proto_rawDescGZIP(), []int{64}
+	return file_sdn_proto_rawDescGZIP(), []int{66}
 }
 
 func (x *GetPolicyRequest) GetPolicyId() string {
@@ -4891,7 +4996,7 @@ type GetPolicyResponse struct {
 
 func (x *GetPolicyResponse) Reset() {
 	*x = GetPolicyResponse{}
-	mi := &file_sdn_proto_msgTypes[65]
+	mi := &file_sdn_proto_msgTypes[67]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4903,7 +5008,7 @@ func (x *GetPolicyResponse) String() string {
 func (*GetPolicyResponse) ProtoMessage() {}
 
 func (x *GetPolicyResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_sdn_proto_msgTypes[65]
+	mi := &file_sdn_proto_msgTypes[67]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4916,7 +5021,7 @@ func (x *GetPolicyResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GetPolicyResponse.ProtoReflect.Descriptor instead.
 func (*GetPolicyResponse) Descriptor() ([]byte, []int) {
-	return file_sdn_proto_rawDescGZIP(), []int{65}
+	return file_sdn_proto_rawDescGZIP(), []int{67}
 }
 
 func (x *GetPolicyResponse) GetPolicy() *Policy {
@@ -4937,7 +5042,7 @@ type ListPoliciesRequest struct {
 
 func (x *ListPoliciesRequest) Reset() {
 	*x = ListPoliciesRequest{}
-	mi := &file_sdn_proto_msgTypes[66]
+	mi := &file_sdn_proto_msgTypes[68]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4949,7 +5054,7 @@ func (x *ListPoliciesRequest) String() string {
 func (*ListPoliciesRequest) ProtoMessage() {}
 
 func (x *ListPoliciesRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_sdn_proto_msgTypes[66]
+	mi := &file_sdn_proto_msgTypes[68]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4962,7 +5067,7 @@ func (x *ListPoliciesRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ListPoliciesRequest.ProtoReflect.Descriptor instead.
 func (*ListPoliciesRequest) Descriptor() ([]byte, []int) {
-	return file_sdn_proto_rawDescGZIP(), []int{66}
+	return file_sdn_proto_rawDescGZIP(), []int{68}
 }
 
 func (x *ListPoliciesRequest) GetType() string {
@@ -4996,7 +5101,7 @@ type ListPoliciesResponse struct {
 
 func (x *ListPoliciesResponse) Reset() {
 	*x = ListPoliciesResponse{}
-	mi := &file_sdn_proto_msgTypes[67]
+	mi := &file_sdn_proto_msgTypes[69]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -5008,7 +5113,7 @@ func (x *ListPoliciesResponse) String() string {
 func (*ListPoliciesResponse) ProtoMessage() {}
 
 func (x *ListPoliciesResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_sdn_proto_msgTypes[67]
+	mi := &file_sdn_proto_msgTypes[69]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -5021,7 +5126,7 @@ func (x *ListPoliciesResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ListPoliciesResponse.ProtoReflect.Descriptor instead.
 func (*ListPoliciesResponse) Descriptor() ([]byte, []int) {
-	return file_sdn_proto_rawDescGZIP(), []int{67}
+	return file_sdn_proto_rawDescGZIP(), []int{69}
 }
 
 func (x *ListPoliciesResponse) GetPolicies() []*Policy {
@@ -5047,7 +5152,7 @@ type DeletePolicyRequest struct {
 
 func (x *DeletePolicyRequest) Reset() {
 	*x = DeletePolicyRequest{}
-	mi := &file_sdn_proto_msgTypes[68]
+	mi := &file_sdn_proto_msgTypes[70]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -5059,7 +5164,7 @@ func (x *DeletePolicyRequest) String() string {
 func (*DeletePolicyRequest) ProtoMessage() {}
 
 func (x *DeletePolicyRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_sdn_proto_msgTypes[68]
+	mi := &file_sdn_proto_msgTypes[70]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -5072,7 +5177,7 @@ func (x *DeletePolicyRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use DeletePolicyRequest.ProtoReflect.Descriptor instead.
 func (*DeletePolicyRequest) Descriptor() ([]byte, []int) {
-	return file_sdn_proto_rawDescGZIP(), []int{68}
+	return file_sdn_proto_rawDescGZIP(), []int{70}
 }
 
 func (x *DeletePolicyRequest) GetPolicyId() string {
@@ -5091,7 +5196,7 @@ type DeletePolicyResponse struct {
 
 func (x *DeletePolicyResponse) Reset() {
 	*x = DeletePolicyResponse{}
-	mi := &file_sdn_proto_msgTypes[69]
+	mi := &file_sdn_proto_msgTypes[71]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -5103,7 +5208,7 @@ func (x *DeletePolicyResponse) String() string {
 func (*DeletePolicyResponse) ProtoMessage() {}
 
 func (x *DeletePolicyResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_sdn_proto_msgTypes[69]
+	mi := &file_sdn_proto_msgTypes[71]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -5116,7 +5221,7 @@ func (x *DeletePolicyResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use DeletePolicyResponse.ProtoReflect.Descriptor instead.
 func (*DeletePolicyResponse) Descriptor() ([]byte, []int) {
-	return file_sdn_proto_rawDescGZIP(), []int{69}
+	return file_sdn_proto_rawDescGZIP(), []int{71}
 }
 
 func (x *DeletePolicyResponse) GetStatus() *Status {
@@ -5137,7 +5242,7 @@ type StreamFlowLogsRequest struct {
 
 func (x *StreamFlowLogsRequest) Reset() {
 	*x = StreamFlowLogsRequest{}
-	mi := &file_sdn_proto_msgTypes[70]
+	mi := &file_sdn_proto_msgTypes[72]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -5149,7 +5254,7 @@ func (x *StreamFlowLogsRequest) String() string {
 func (*StreamFlowLogsRequest) ProtoMessage() {}
 
 func (x *StreamFlowLogsRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_sdn_proto_msgTypes[70]
+	mi := &file_sdn_proto_msgTypes[72]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -5162,7 +5267,7 @@ func (x *StreamFlowLogsRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use StreamFlowLogsRequest.ProtoReflect.Descriptor instead.
 func (*StreamFlowLogsRequest) Descriptor() ([]byte, []int) {
-	return file_sdn_proto_rawDescGZIP(), []int{70}
+	return file_sdn_proto_rawDescGZIP(), []int{72}
 }
 
 func (x *StreamFlowLogsRequest) GetBridgeId() string {
@@ -5193,7 +5298,7 @@ type NetworkZonePath struct {
 
 func (x *NetworkZonePath) Reset() {
 	*x = NetworkZonePath{}
-	mi := &file_sdn_proto_msgTypes[71]
+	mi := &file_sdn_proto_msgTypes[73]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -5205,7 +5310,7 @@ func (x *NetworkZonePath) String() string {
 func (*NetworkZonePath) ProtoMessage() {}
 
 func (x *NetworkZonePath) ProtoReflect() protoreflect.Message {
-	mi := &file_sdn_proto_msgTypes[71]
+	mi := &file_sdn_proto_msgTypes[73]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -5218,7 +5323,7 @@ func (x *NetworkZonePath) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use NetworkZonePath.ProtoReflect.Descriptor instead.
 func (*NetworkZonePath) Descriptor() ([]byte, []int) {
-	return file_sdn_proto_rawDescGZIP(), []int{71}
+	return file_sdn_proto_rawDescGZIP(), []int{73}
 }
 
 func (x *NetworkZonePath) GetZone() string {
@@ -5250,7 +5355,7 @@ type NetworkZonePrivilegedAccess struct {
 
 func (x *NetworkZonePrivilegedAccess) Reset() {
 	*x = NetworkZonePrivilegedAccess{}
-	mi := &file_sdn_proto_msgTypes[72]
+	mi := &file_sdn_proto_msgTypes[74]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -5262,7 +5367,7 @@ func (x *NetworkZonePrivilegedAccess) String() string {
 func (*NetworkZonePrivilegedAccess) ProtoMessage() {}
 
 func (x *NetworkZonePrivilegedAccess) ProtoReflect() protoreflect.Message {
-	mi := &file_sdn_proto_msgTypes[72]
+	mi := &file_sdn_proto_msgTypes[74]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -5275,7 +5380,7 @@ func (x *NetworkZonePrivilegedAccess) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use NetworkZonePrivilegedAccess.ProtoReflect.Descriptor instead.
 func (*NetworkZonePrivilegedAccess) Descriptor() ([]byte, []int) {
-	return file_sdn_proto_rawDescGZIP(), []int{72}
+	return file_sdn_proto_rawDescGZIP(), []int{74}
 }
 
 func (x *NetworkZonePrivilegedAccess) GetReason() string {
@@ -5331,7 +5436,7 @@ type NetworkZoneConfig struct {
 
 func (x *NetworkZoneConfig) Reset() {
 	*x = NetworkZoneConfig{}
-	mi := &file_sdn_proto_msgTypes[73]
+	mi := &file_sdn_proto_msgTypes[75]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -5343,7 +5448,7 @@ func (x *NetworkZoneConfig) String() string {
 func (*NetworkZoneConfig) ProtoMessage() {}
 
 func (x *NetworkZoneConfig) ProtoReflect() protoreflect.Message {
-	mi := &file_sdn_proto_msgTypes[73]
+	mi := &file_sdn_proto_msgTypes[75]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -5356,7 +5461,7 @@ func (x *NetworkZoneConfig) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use NetworkZoneConfig.ProtoReflect.Descriptor instead.
 func (*NetworkZoneConfig) Descriptor() ([]byte, []int) {
-	return file_sdn_proto_rawDescGZIP(), []int{73}
+	return file_sdn_proto_rawDescGZIP(), []int{75}
 }
 
 func (x *NetworkZoneConfig) GetName() string {
@@ -5461,7 +5566,7 @@ type NetworkZoneNumbering struct {
 
 func (x *NetworkZoneNumbering) Reset() {
 	*x = NetworkZoneNumbering{}
-	mi := &file_sdn_proto_msgTypes[74]
+	mi := &file_sdn_proto_msgTypes[76]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -5473,7 +5578,7 @@ func (x *NetworkZoneNumbering) String() string {
 func (*NetworkZoneNumbering) ProtoMessage() {}
 
 func (x *NetworkZoneNumbering) ProtoReflect() protoreflect.Message {
-	mi := &file_sdn_proto_msgTypes[74]
+	mi := &file_sdn_proto_msgTypes[76]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -5486,7 +5591,7 @@ func (x *NetworkZoneNumbering) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use NetworkZoneNumbering.ProtoReflect.Descriptor instead.
 func (*NetworkZoneNumbering) Descriptor() ([]byte, []int) {
-	return file_sdn_proto_rawDescGZIP(), []int{74}
+	return file_sdn_proto_rawDescGZIP(), []int{76}
 }
 
 func (x *NetworkZoneNumbering) GetVlan() uint32 {
@@ -5535,7 +5640,7 @@ type NetworkZone struct {
 
 func (x *NetworkZone) Reset() {
 	*x = NetworkZone{}
-	mi := &file_sdn_proto_msgTypes[75]
+	mi := &file_sdn_proto_msgTypes[77]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -5547,7 +5652,7 @@ func (x *NetworkZone) String() string {
 func (*NetworkZone) ProtoMessage() {}
 
 func (x *NetworkZone) ProtoReflect() protoreflect.Message {
-	mi := &file_sdn_proto_msgTypes[75]
+	mi := &file_sdn_proto_msgTypes[77]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -5560,7 +5665,7 @@ func (x *NetworkZone) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use NetworkZone.ProtoReflect.Descriptor instead.
 func (*NetworkZone) Descriptor() ([]byte, []int) {
-	return file_sdn_proto_rawDescGZIP(), []int{75}
+	return file_sdn_proto_rawDescGZIP(), []int{77}
 }
 
 func (x *NetworkZone) GetConfig() *NetworkZoneConfig {
@@ -5608,7 +5713,7 @@ type CreateNetworkZoneRequest struct {
 
 func (x *CreateNetworkZoneRequest) Reset() {
 	*x = CreateNetworkZoneRequest{}
-	mi := &file_sdn_proto_msgTypes[76]
+	mi := &file_sdn_proto_msgTypes[78]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -5620,7 +5725,7 @@ func (x *CreateNetworkZoneRequest) String() string {
 func (*CreateNetworkZoneRequest) ProtoMessage() {}
 
 func (x *CreateNetworkZoneRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_sdn_proto_msgTypes[76]
+	mi := &file_sdn_proto_msgTypes[78]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -5633,7 +5738,7 @@ func (x *CreateNetworkZoneRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use CreateNetworkZoneRequest.ProtoReflect.Descriptor instead.
 func (*CreateNetworkZoneRequest) Descriptor() ([]byte, []int) {
-	return file_sdn_proto_rawDescGZIP(), []int{76}
+	return file_sdn_proto_rawDescGZIP(), []int{78}
 }
 
 func (x *CreateNetworkZoneRequest) GetConfig() *NetworkZoneConfig {
@@ -5653,7 +5758,7 @@ type CreateNetworkZoneResponse struct {
 
 func (x *CreateNetworkZoneResponse) Reset() {
 	*x = CreateNetworkZoneResponse{}
-	mi := &file_sdn_proto_msgTypes[77]
+	mi := &file_sdn_proto_msgTypes[79]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -5665,7 +5770,7 @@ func (x *CreateNetworkZoneResponse) String() string {
 func (*CreateNetworkZoneResponse) ProtoMessage() {}
 
 func (x *CreateNetworkZoneResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_sdn_proto_msgTypes[77]
+	mi := &file_sdn_proto_msgTypes[79]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -5678,7 +5783,7 @@ func (x *CreateNetworkZoneResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use CreateNetworkZoneResponse.ProtoReflect.Descriptor instead.
 func (*CreateNetworkZoneResponse) Descriptor() ([]byte, []int) {
-	return file_sdn_proto_rawDescGZIP(), []int{77}
+	return file_sdn_proto_rawDescGZIP(), []int{79}
 }
 
 func (x *CreateNetworkZoneResponse) GetStatus() *Status {
@@ -5707,7 +5812,7 @@ type UpdateNetworkZoneRequest struct {
 
 func (x *UpdateNetworkZoneRequest) Reset() {
 	*x = UpdateNetworkZoneRequest{}
-	mi := &file_sdn_proto_msgTypes[78]
+	mi := &file_sdn_proto_msgTypes[80]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -5719,7 +5824,7 @@ func (x *UpdateNetworkZoneRequest) String() string {
 func (*UpdateNetworkZoneRequest) ProtoMessage() {}
 
 func (x *UpdateNetworkZoneRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_sdn_proto_msgTypes[78]
+	mi := &file_sdn_proto_msgTypes[80]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -5732,7 +5837,7 @@ func (x *UpdateNetworkZoneRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use UpdateNetworkZoneRequest.ProtoReflect.Descriptor instead.
 func (*UpdateNetworkZoneRequest) Descriptor() ([]byte, []int) {
-	return file_sdn_proto_rawDescGZIP(), []int{78}
+	return file_sdn_proto_rawDescGZIP(), []int{80}
 }
 
 func (x *UpdateNetworkZoneRequest) GetName() string {
@@ -5759,7 +5864,7 @@ type UpdateNetworkZoneResponse struct {
 
 func (x *UpdateNetworkZoneResponse) Reset() {
 	*x = UpdateNetworkZoneResponse{}
-	mi := &file_sdn_proto_msgTypes[79]
+	mi := &file_sdn_proto_msgTypes[81]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -5771,7 +5876,7 @@ func (x *UpdateNetworkZoneResponse) String() string {
 func (*UpdateNetworkZoneResponse) ProtoMessage() {}
 
 func (x *UpdateNetworkZoneResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_sdn_proto_msgTypes[79]
+	mi := &file_sdn_proto_msgTypes[81]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -5784,7 +5889,7 @@ func (x *UpdateNetworkZoneResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use UpdateNetworkZoneResponse.ProtoReflect.Descriptor instead.
 func (*UpdateNetworkZoneResponse) Descriptor() ([]byte, []int) {
-	return file_sdn_proto_rawDescGZIP(), []int{79}
+	return file_sdn_proto_rawDescGZIP(), []int{81}
 }
 
 func (x *UpdateNetworkZoneResponse) GetStatus() *Status {
@@ -5812,7 +5917,7 @@ type DeleteNetworkZoneRequest struct {
 
 func (x *DeleteNetworkZoneRequest) Reset() {
 	*x = DeleteNetworkZoneRequest{}
-	mi := &file_sdn_proto_msgTypes[80]
+	mi := &file_sdn_proto_msgTypes[82]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -5824,7 +5929,7 @@ func (x *DeleteNetworkZoneRequest) String() string {
 func (*DeleteNetworkZoneRequest) ProtoMessage() {}
 
 func (x *DeleteNetworkZoneRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_sdn_proto_msgTypes[80]
+	mi := &file_sdn_proto_msgTypes[82]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -5837,7 +5942,7 @@ func (x *DeleteNetworkZoneRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use DeleteNetworkZoneRequest.ProtoReflect.Descriptor instead.
 func (*DeleteNetworkZoneRequest) Descriptor() ([]byte, []int) {
-	return file_sdn_proto_rawDescGZIP(), []int{80}
+	return file_sdn_proto_rawDescGZIP(), []int{82}
 }
 
 func (x *DeleteNetworkZoneRequest) GetName() string {
@@ -5858,7 +5963,7 @@ type DeleteNetworkZoneResponse struct {
 
 func (x *DeleteNetworkZoneResponse) Reset() {
 	*x = DeleteNetworkZoneResponse{}
-	mi := &file_sdn_proto_msgTypes[81]
+	mi := &file_sdn_proto_msgTypes[83]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -5870,7 +5975,7 @@ func (x *DeleteNetworkZoneResponse) String() string {
 func (*DeleteNetworkZoneResponse) ProtoMessage() {}
 
 func (x *DeleteNetworkZoneResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_sdn_proto_msgTypes[81]
+	mi := &file_sdn_proto_msgTypes[83]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -5883,7 +5988,7 @@ func (x *DeleteNetworkZoneResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use DeleteNetworkZoneResponse.ProtoReflect.Descriptor instead.
 func (*DeleteNetworkZoneResponse) Descriptor() ([]byte, []int) {
-	return file_sdn_proto_rawDescGZIP(), []int{81}
+	return file_sdn_proto_rawDescGZIP(), []int{83}
 }
 
 func (x *DeleteNetworkZoneResponse) GetStatus() *Status {
@@ -5911,7 +6016,7 @@ type ListNetworkZonesRequest struct {
 
 func (x *ListNetworkZonesRequest) Reset() {
 	*x = ListNetworkZonesRequest{}
-	mi := &file_sdn_proto_msgTypes[82]
+	mi := &file_sdn_proto_msgTypes[84]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -5923,7 +6028,7 @@ func (x *ListNetworkZonesRequest) String() string {
 func (*ListNetworkZonesRequest) ProtoMessage() {}
 
 func (x *ListNetworkZonesRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_sdn_proto_msgTypes[82]
+	mi := &file_sdn_proto_msgTypes[84]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -5936,7 +6041,7 @@ func (x *ListNetworkZonesRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ListNetworkZonesRequest.ProtoReflect.Descriptor instead.
 func (*ListNetworkZonesRequest) Descriptor() ([]byte, []int) {
-	return file_sdn_proto_rawDescGZIP(), []int{82}
+	return file_sdn_proto_rawDescGZIP(), []int{84}
 }
 
 func (x *ListNetworkZonesRequest) GetLifecycleRole() string {
@@ -5955,7 +6060,7 @@ type ListNetworkZonesResponse struct {
 
 func (x *ListNetworkZonesResponse) Reset() {
 	*x = ListNetworkZonesResponse{}
-	mi := &file_sdn_proto_msgTypes[83]
+	mi := &file_sdn_proto_msgTypes[85]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -5967,7 +6072,7 @@ func (x *ListNetworkZonesResponse) String() string {
 func (*ListNetworkZonesResponse) ProtoMessage() {}
 
 func (x *ListNetworkZonesResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_sdn_proto_msgTypes[83]
+	mi := &file_sdn_proto_msgTypes[85]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -5980,7 +6085,7 @@ func (x *ListNetworkZonesResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ListNetworkZonesResponse.ProtoReflect.Descriptor instead.
 func (*ListNetworkZonesResponse) Descriptor() ([]byte, []int) {
-	return file_sdn_proto_rawDescGZIP(), []int{83}
+	return file_sdn_proto_rawDescGZIP(), []int{85}
 }
 
 func (x *ListNetworkZonesResponse) GetZones() []*NetworkZone {
@@ -6357,6 +6462,12 @@ const file_sdn_proto_rawDesc = "" +
 	"\x06config\x18\x02 \x01(\v2\x19.platform.v1.PolicyConfigR\x06config\"o\n" +
 	"\x13ApplyPolicyResponse\x12+\n" +
 	"\x06status\x18\x01 \x01(\v2\x13.platform.v1.StatusR\x06status\x12+\n" +
+	"\x06policy\x18\x02 \x01(\v2\x13.platform.v1.PolicyR\x06policy\"e\n" +
+	"\x13CreatePolicyRequest\x12\x1b\n" +
+	"\tpolicy_id\x18\x01 \x01(\tR\bpolicyId\x121\n" +
+	"\x06config\x18\x02 \x01(\v2\x19.platform.v1.PolicyConfigR\x06config\"p\n" +
+	"\x14CreatePolicyResponse\x12+\n" +
+	"\x06status\x18\x01 \x01(\v2\x13.platform.v1.StatusR\x06status\x12+\n" +
 	"\x06policy\x18\x02 \x01(\v2\x13.platform.v1.PolicyR\x06policy\"/\n" +
 	"\x10GetPolicyRequest\x12\x1b\n" +
 	"\tpolicy_id\x18\x01 \x01(\tR\bpolicyId\"@\n" +
@@ -6510,7 +6621,7 @@ const file_sdn_proto_rawDesc = "" +
 	"\x19POLICY_TARGET_TYPE_BRIDGE\x10\x01\x12\x1b\n" +
 	"\x17POLICY_TARGET_TYPE_PORT\x10\x02\x12\x1b\n" +
 	"\x17POLICY_TARGET_TYPE_VLAN\x10\x03\x12 \n" +
-	"\x1cPOLICY_TARGET_TYPE_INTERFACE\x10\x042\xf8\x12\n" +
+	"\x1cPOLICY_TARGET_TYPE_INTERFACE\x10\x042\xcd\x13\n" +
 	"\n" +
 	"SDNService\x12S\n" +
 	"\fCreateBridge\x12 .platform.v1.CreateBridgeRequest\x1a!.platform.v1.CreateBridgeResponse\x12S\n" +
@@ -6538,7 +6649,8 @@ const file_sdn_proto_rawDesc = "" +
 	"\x0eRevokePortAuth\x12\".platform.v1.RevokePortAuthRequest\x1a#.platform.v1.RevokePortAuthResponse\x12S\n" +
 	"\fGetPortStats\x12 .platform.v1.GetPortStatsRequest\x1a!.platform.v1.GetPortStatsResponse\x12S\n" +
 	"\fGetFlowStats\x12 .platform.v1.GetFlowStatsRequest\x1a!.platform.v1.GetFlowStatsResponse\x12P\n" +
-	"\vApplyPolicy\x12\x1f.platform.v1.ApplyPolicyRequest\x1a .platform.v1.ApplyPolicyResponse\x12J\n" +
+	"\vApplyPolicy\x12\x1f.platform.v1.ApplyPolicyRequest\x1a .platform.v1.ApplyPolicyResponse\x12S\n" +
+	"\fCreatePolicy\x12 .platform.v1.CreatePolicyRequest\x1a!.platform.v1.CreatePolicyResponse\x12J\n" +
 	"\tGetPolicy\x12\x1d.platform.v1.GetPolicyRequest\x1a\x1e.platform.v1.GetPolicyResponse\x12S\n" +
 	"\fListPolicies\x12 .platform.v1.ListPoliciesRequest\x1a!.platform.v1.ListPoliciesResponse\x12S\n" +
 	"\fDeletePolicy\x12 .platform.v1.DeletePolicyRequest\x1a!.platform.v1.DeletePolicyResponse\x12b\n" +
@@ -6561,7 +6673,7 @@ func file_sdn_proto_rawDescGZIP() []byte {
 }
 
 var file_sdn_proto_enumTypes = make([]protoimpl.EnumInfo, 11)
-var file_sdn_proto_msgTypes = make([]protoimpl.MessageInfo, 92)
+var file_sdn_proto_msgTypes = make([]protoimpl.MessageInfo, 94)
 var file_sdn_proto_goTypes = []any{
 	(BridgeType)(0),                     // 0: platform.v1.BridgeType
 	(PortType)(0),                       // 1: platform.v1.PortType
@@ -6638,77 +6750,79 @@ var file_sdn_proto_goTypes = []any{
 	(*GetFlowStatsResponse)(nil),        // 72: platform.v1.GetFlowStatsResponse
 	(*ApplyPolicyRequest)(nil),          // 73: platform.v1.ApplyPolicyRequest
 	(*ApplyPolicyResponse)(nil),         // 74: platform.v1.ApplyPolicyResponse
-	(*GetPolicyRequest)(nil),            // 75: platform.v1.GetPolicyRequest
-	(*GetPolicyResponse)(nil),           // 76: platform.v1.GetPolicyResponse
-	(*ListPoliciesRequest)(nil),         // 77: platform.v1.ListPoliciesRequest
-	(*ListPoliciesResponse)(nil),        // 78: platform.v1.ListPoliciesResponse
-	(*DeletePolicyRequest)(nil),         // 79: platform.v1.DeletePolicyRequest
-	(*DeletePolicyResponse)(nil),        // 80: platform.v1.DeletePolicyResponse
-	(*StreamFlowLogsRequest)(nil),       // 81: platform.v1.StreamFlowLogsRequest
-	(*NetworkZonePath)(nil),             // 82: platform.v1.NetworkZonePath
-	(*NetworkZonePrivilegedAccess)(nil), // 83: platform.v1.NetworkZonePrivilegedAccess
-	(*NetworkZoneConfig)(nil),           // 84: platform.v1.NetworkZoneConfig
-	(*NetworkZoneNumbering)(nil),        // 85: platform.v1.NetworkZoneNumbering
-	(*NetworkZone)(nil),                 // 86: platform.v1.NetworkZone
-	(*CreateNetworkZoneRequest)(nil),    // 87: platform.v1.CreateNetworkZoneRequest
-	(*CreateNetworkZoneResponse)(nil),   // 88: platform.v1.CreateNetworkZoneResponse
-	(*UpdateNetworkZoneRequest)(nil),    // 89: platform.v1.UpdateNetworkZoneRequest
-	(*UpdateNetworkZoneResponse)(nil),   // 90: platform.v1.UpdateNetworkZoneResponse
-	(*DeleteNetworkZoneRequest)(nil),    // 91: platform.v1.DeleteNetworkZoneRequest
-	(*DeleteNetworkZoneResponse)(nil),   // 92: platform.v1.DeleteNetworkZoneResponse
-	(*ListNetworkZonesRequest)(nil),     // 93: platform.v1.ListNetworkZonesRequest
-	(*ListNetworkZonesResponse)(nil),    // 94: platform.v1.ListNetworkZonesResponse
-	nil,                                 // 95: platform.v1.BridgeConfig.OptionsEntry
-	nil,                                 // 96: platform.v1.BridgeConfig.LabelsEntry
-	nil,                                 // 97: platform.v1.PortConfig.OptionsEntry
-	nil,                                 // 98: platform.v1.PortConfig.LabelsEntry
-	nil,                                 // 99: platform.v1.FlowMatch.MetadataEntry
-	nil,                                 // 100: platform.v1.FlowConfig.MetadataEntry
-	nil,                                 // 101: platform.v1.VLANConfig.LabelsEntry
-	nil,                                 // 102: platform.v1.FlowLogEntry.MetadataEntry
-	(*timestamppb.Timestamp)(nil),       // 103: google.protobuf.Timestamp
-	(*Status)(nil),                      // 104: platform.v1.Status
-	(*LabelSelector)(nil),               // 105: platform.v1.LabelSelector
-	(*PaginationRequest)(nil),           // 106: platform.v1.PaginationRequest
-	(*PaginationResponse)(nil),          // 107: platform.v1.PaginationResponse
+	(*CreatePolicyRequest)(nil),         // 75: platform.v1.CreatePolicyRequest
+	(*CreatePolicyResponse)(nil),        // 76: platform.v1.CreatePolicyResponse
+	(*GetPolicyRequest)(nil),            // 77: platform.v1.GetPolicyRequest
+	(*GetPolicyResponse)(nil),           // 78: platform.v1.GetPolicyResponse
+	(*ListPoliciesRequest)(nil),         // 79: platform.v1.ListPoliciesRequest
+	(*ListPoliciesResponse)(nil),        // 80: platform.v1.ListPoliciesResponse
+	(*DeletePolicyRequest)(nil),         // 81: platform.v1.DeletePolicyRequest
+	(*DeletePolicyResponse)(nil),        // 82: platform.v1.DeletePolicyResponse
+	(*StreamFlowLogsRequest)(nil),       // 83: platform.v1.StreamFlowLogsRequest
+	(*NetworkZonePath)(nil),             // 84: platform.v1.NetworkZonePath
+	(*NetworkZonePrivilegedAccess)(nil), // 85: platform.v1.NetworkZonePrivilegedAccess
+	(*NetworkZoneConfig)(nil),           // 86: platform.v1.NetworkZoneConfig
+	(*NetworkZoneNumbering)(nil),        // 87: platform.v1.NetworkZoneNumbering
+	(*NetworkZone)(nil),                 // 88: platform.v1.NetworkZone
+	(*CreateNetworkZoneRequest)(nil),    // 89: platform.v1.CreateNetworkZoneRequest
+	(*CreateNetworkZoneResponse)(nil),   // 90: platform.v1.CreateNetworkZoneResponse
+	(*UpdateNetworkZoneRequest)(nil),    // 91: platform.v1.UpdateNetworkZoneRequest
+	(*UpdateNetworkZoneResponse)(nil),   // 92: platform.v1.UpdateNetworkZoneResponse
+	(*DeleteNetworkZoneRequest)(nil),    // 93: platform.v1.DeleteNetworkZoneRequest
+	(*DeleteNetworkZoneResponse)(nil),   // 94: platform.v1.DeleteNetworkZoneResponse
+	(*ListNetworkZonesRequest)(nil),     // 95: platform.v1.ListNetworkZonesRequest
+	(*ListNetworkZonesResponse)(nil),    // 96: platform.v1.ListNetworkZonesResponse
+	nil,                                 // 97: platform.v1.BridgeConfig.OptionsEntry
+	nil,                                 // 98: platform.v1.BridgeConfig.LabelsEntry
+	nil,                                 // 99: platform.v1.PortConfig.OptionsEntry
+	nil,                                 // 100: platform.v1.PortConfig.LabelsEntry
+	nil,                                 // 101: platform.v1.FlowMatch.MetadataEntry
+	nil,                                 // 102: platform.v1.FlowConfig.MetadataEntry
+	nil,                                 // 103: platform.v1.VLANConfig.LabelsEntry
+	nil,                                 // 104: platform.v1.FlowLogEntry.MetadataEntry
+	(*timestamppb.Timestamp)(nil),       // 105: google.protobuf.Timestamp
+	(*Status)(nil),                      // 106: platform.v1.Status
+	(*LabelSelector)(nil),               // 107: platform.v1.LabelSelector
+	(*PaginationRequest)(nil),           // 108: platform.v1.PaginationRequest
+	(*PaginationResponse)(nil),          // 109: platform.v1.PaginationResponse
 }
 var file_sdn_proto_depIdxs = []int32{
 	0,   // 0: platform.v1.BridgeConfig.type:type_name -> platform.v1.BridgeType
-	95,  // 1: platform.v1.BridgeConfig.options:type_name -> platform.v1.BridgeConfig.OptionsEntry
-	96,  // 2: platform.v1.BridgeConfig.labels:type_name -> platform.v1.BridgeConfig.LabelsEntry
+	97,  // 1: platform.v1.BridgeConfig.options:type_name -> platform.v1.BridgeConfig.OptionsEntry
+	98,  // 2: platform.v1.BridgeConfig.labels:type_name -> platform.v1.BridgeConfig.LabelsEntry
 	11,  // 3: platform.v1.Bridge.config:type_name -> platform.v1.BridgeConfig
 	2,   // 4: platform.v1.Bridge.status:type_name -> platform.v1.BridgeStatus
-	103, // 5: platform.v1.Bridge.created_at:type_name -> google.protobuf.Timestamp
-	103, // 6: platform.v1.Bridge.updated_at:type_name -> google.protobuf.Timestamp
+	105, // 5: platform.v1.Bridge.created_at:type_name -> google.protobuf.Timestamp
+	105, // 6: platform.v1.Bridge.updated_at:type_name -> google.protobuf.Timestamp
 	15,  // 7: platform.v1.Bridge.ports:type_name -> platform.v1.Port
 	13,  // 8: platform.v1.Bridge.stats:type_name -> platform.v1.BridgeStats
 	1,   // 9: platform.v1.PortConfig.type:type_name -> platform.v1.PortType
-	97,  // 10: platform.v1.PortConfig.options:type_name -> platform.v1.PortConfig.OptionsEntry
-	98,  // 11: platform.v1.PortConfig.labels:type_name -> platform.v1.PortConfig.LabelsEntry
+	99,  // 10: platform.v1.PortConfig.options:type_name -> platform.v1.PortConfig.OptionsEntry
+	100, // 11: platform.v1.PortConfig.labels:type_name -> platform.v1.PortConfig.LabelsEntry
 	14,  // 12: platform.v1.Port.config:type_name -> platform.v1.PortConfig
 	3,   // 13: platform.v1.Port.status:type_name -> platform.v1.PortStatus
-	103, // 14: platform.v1.Port.created_at:type_name -> google.protobuf.Timestamp
-	103, // 15: platform.v1.Port.updated_at:type_name -> google.protobuf.Timestamp
+	105, // 14: platform.v1.Port.created_at:type_name -> google.protobuf.Timestamp
+	105, // 15: platform.v1.Port.updated_at:type_name -> google.protobuf.Timestamp
 	16,  // 16: platform.v1.Port.stats:type_name -> platform.v1.PortStats
 	17,  // 17: platform.v1.Port.auth:type_name -> platform.v1.PortAuth
-	103, // 18: platform.v1.PortAuth.authenticated_at:type_name -> google.protobuf.Timestamp
-	103, // 19: platform.v1.PortAuth.expires_at:type_name -> google.protobuf.Timestamp
-	99,  // 20: platform.v1.FlowMatch.metadata:type_name -> platform.v1.FlowMatch.MetadataEntry
+	105, // 18: platform.v1.PortAuth.authenticated_at:type_name -> google.protobuf.Timestamp
+	105, // 19: platform.v1.PortAuth.expires_at:type_name -> google.protobuf.Timestamp
+	101, // 20: platform.v1.FlowMatch.metadata:type_name -> platform.v1.FlowMatch.MetadataEntry
 	4,   // 21: platform.v1.FlowAction.type:type_name -> platform.v1.FlowActionType
 	5,   // 22: platform.v1.FlowConfig.table:type_name -> platform.v1.FlowTable
 	18,  // 23: platform.v1.FlowConfig.match:type_name -> platform.v1.FlowMatch
 	19,  // 24: platform.v1.FlowConfig.actions:type_name -> platform.v1.FlowAction
-	100, // 25: platform.v1.FlowConfig.metadata:type_name -> platform.v1.FlowConfig.MetadataEntry
+	102, // 25: platform.v1.FlowConfig.metadata:type_name -> platform.v1.FlowConfig.MetadataEntry
 	20,  // 26: platform.v1.Flow.config:type_name -> platform.v1.FlowConfig
-	103, // 27: platform.v1.Flow.created_at:type_name -> google.protobuf.Timestamp
+	105, // 27: platform.v1.Flow.created_at:type_name -> google.protobuf.Timestamp
 	22,  // 28: platform.v1.Flow.stats:type_name -> platform.v1.FlowStats
-	101, // 29: platform.v1.VLANConfig.labels:type_name -> platform.v1.VLANConfig.LabelsEntry
+	103, // 29: platform.v1.VLANConfig.labels:type_name -> platform.v1.VLANConfig.LabelsEntry
 	23,  // 30: platform.v1.VLAN.config:type_name -> platform.v1.VLANConfig
-	103, // 31: platform.v1.VLAN.created_at:type_name -> google.protobuf.Timestamp
+	105, // 31: platform.v1.VLAN.created_at:type_name -> google.protobuf.Timestamp
 	25,  // 32: platform.v1.VLAN.stats:type_name -> platform.v1.VLANStats
-	103, // 33: platform.v1.FlowLogEntry.timestamp:type_name -> google.protobuf.Timestamp
+	105, // 33: platform.v1.FlowLogEntry.timestamp:type_name -> google.protobuf.Timestamp
 	18,  // 34: platform.v1.FlowLogEntry.match:type_name -> platform.v1.FlowMatch
-	102, // 35: platform.v1.FlowLogEntry.metadata:type_name -> platform.v1.FlowLogEntry.MetadataEntry
+	104, // 35: platform.v1.FlowLogEntry.metadata:type_name -> platform.v1.FlowLogEntry.MetadataEntry
 	27,  // 36: platform.v1.PolicyRule.match:type_name -> platform.v1.PolicyRuleMatch
 	9,   // 37: platform.v1.PolicyRule.action:type_name -> platform.v1.PolicyRuleAction
 	10,  // 38: platform.v1.PolicyTarget.type:type_name -> platform.v1.PolicyTargetType
@@ -6718,135 +6832,140 @@ var file_sdn_proto_depIdxs = []int32{
 	30,  // 42: platform.v1.PolicyConfig.schedule:type_name -> platform.v1.PolicySchedule
 	31,  // 43: platform.v1.Policy.config:type_name -> platform.v1.PolicyConfig
 	8,   // 44: platform.v1.Policy.status:type_name -> platform.v1.PolicyStatus
-	103, // 45: platform.v1.Policy.created_at:type_name -> google.protobuf.Timestamp
-	103, // 46: platform.v1.Policy.updated_at:type_name -> google.protobuf.Timestamp
+	105, // 45: platform.v1.Policy.created_at:type_name -> google.protobuf.Timestamp
+	105, // 46: platform.v1.Policy.updated_at:type_name -> google.protobuf.Timestamp
 	11,  // 47: platform.v1.CreateBridgeRequest.config:type_name -> platform.v1.BridgeConfig
-	104, // 48: platform.v1.CreateBridgeResponse.status:type_name -> platform.v1.Status
+	106, // 48: platform.v1.CreateBridgeResponse.status:type_name -> platform.v1.Status
 	12,  // 49: platform.v1.CreateBridgeResponse.bridge:type_name -> platform.v1.Bridge
-	104, // 50: platform.v1.DeleteBridgeResponse.status:type_name -> platform.v1.Status
+	106, // 50: platform.v1.DeleteBridgeResponse.status:type_name -> platform.v1.Status
 	12,  // 51: platform.v1.GetBridgeResponse.bridge:type_name -> platform.v1.Bridge
-	105, // 52: platform.v1.ListBridgesRequest.selector:type_name -> platform.v1.LabelSelector
-	106, // 53: platform.v1.ListBridgesRequest.pagination:type_name -> platform.v1.PaginationRequest
+	107, // 52: platform.v1.ListBridgesRequest.selector:type_name -> platform.v1.LabelSelector
+	108, // 53: platform.v1.ListBridgesRequest.pagination:type_name -> platform.v1.PaginationRequest
 	12,  // 54: platform.v1.ListBridgesResponse.bridges:type_name -> platform.v1.Bridge
-	107, // 55: platform.v1.ListBridgesResponse.pagination:type_name -> platform.v1.PaginationResponse
+	109, // 55: platform.v1.ListBridgesResponse.pagination:type_name -> platform.v1.PaginationResponse
 	14,  // 56: platform.v1.AddPortRequest.config:type_name -> platform.v1.PortConfig
-	104, // 57: platform.v1.AddPortResponse.status:type_name -> platform.v1.Status
+	106, // 57: platform.v1.AddPortResponse.status:type_name -> platform.v1.Status
 	15,  // 58: platform.v1.AddPortResponse.port:type_name -> platform.v1.Port
-	104, // 59: platform.v1.DeletePortResponse.status:type_name -> platform.v1.Status
+	106, // 59: platform.v1.DeletePortResponse.status:type_name -> platform.v1.Status
 	15,  // 60: platform.v1.GetPortResponse.port:type_name -> platform.v1.Port
-	105, // 61: platform.v1.ListPortsRequest.selector:type_name -> platform.v1.LabelSelector
-	106, // 62: platform.v1.ListPortsRequest.pagination:type_name -> platform.v1.PaginationRequest
+	107, // 61: platform.v1.ListPortsRequest.selector:type_name -> platform.v1.LabelSelector
+	108, // 62: platform.v1.ListPortsRequest.pagination:type_name -> platform.v1.PaginationRequest
 	15,  // 63: platform.v1.ListPortsResponse.ports:type_name -> platform.v1.Port
-	107, // 64: platform.v1.ListPortsResponse.pagination:type_name -> platform.v1.PaginationResponse
-	104, // 65: platform.v1.SetPortStateResponse.status:type_name -> platform.v1.Status
+	109, // 64: platform.v1.ListPortsResponse.pagination:type_name -> platform.v1.PaginationResponse
+	106, // 65: platform.v1.SetPortStateResponse.status:type_name -> platform.v1.Status
 	15,  // 66: platform.v1.SetPortStateResponse.port:type_name -> platform.v1.Port
 	20,  // 67: platform.v1.AddFlowRequest.config:type_name -> platform.v1.FlowConfig
-	104, // 68: platform.v1.AddFlowResponse.status:type_name -> platform.v1.Status
+	106, // 68: platform.v1.AddFlowResponse.status:type_name -> platform.v1.Status
 	21,  // 69: platform.v1.AddFlowResponse.flow:type_name -> platform.v1.Flow
-	104, // 70: platform.v1.DeleteFlowResponse.status:type_name -> platform.v1.Status
+	106, // 70: platform.v1.DeleteFlowResponse.status:type_name -> platform.v1.Status
 	5,   // 71: platform.v1.ListFlowsRequest.table:type_name -> platform.v1.FlowTable
-	106, // 72: platform.v1.ListFlowsRequest.pagination:type_name -> platform.v1.PaginationRequest
+	108, // 72: platform.v1.ListFlowsRequest.pagination:type_name -> platform.v1.PaginationRequest
 	21,  // 73: platform.v1.ListFlowsResponse.flows:type_name -> platform.v1.Flow
-	107, // 74: platform.v1.ListFlowsResponse.pagination:type_name -> platform.v1.PaginationResponse
+	109, // 74: platform.v1.ListFlowsResponse.pagination:type_name -> platform.v1.PaginationResponse
 	5,   // 75: platform.v1.FlushFlowsRequest.table:type_name -> platform.v1.FlowTable
-	104, // 76: platform.v1.FlushFlowsResponse.status:type_name -> platform.v1.Status
+	106, // 76: platform.v1.FlushFlowsResponse.status:type_name -> platform.v1.Status
 	23,  // 77: platform.v1.CreateVLANRequest.config:type_name -> platform.v1.VLANConfig
-	104, // 78: platform.v1.CreateVLANResponse.status:type_name -> platform.v1.Status
+	106, // 78: platform.v1.CreateVLANResponse.status:type_name -> platform.v1.Status
 	24,  // 79: platform.v1.CreateVLANResponse.vlan:type_name -> platform.v1.VLAN
-	104, // 80: platform.v1.DeleteVLANResponse.status:type_name -> platform.v1.Status
-	105, // 81: platform.v1.ListVLANsRequest.selector:type_name -> platform.v1.LabelSelector
+	106, // 80: platform.v1.DeleteVLANResponse.status:type_name -> platform.v1.Status
+	107, // 81: platform.v1.ListVLANsRequest.selector:type_name -> platform.v1.LabelSelector
 	24,  // 82: platform.v1.ListVLANsResponse.vlans:type_name -> platform.v1.VLAN
-	104, // 83: platform.v1.AuthenticatePortResponse.status:type_name -> platform.v1.Status
+	106, // 83: platform.v1.AuthenticatePortResponse.status:type_name -> platform.v1.Status
 	17,  // 84: platform.v1.AuthenticatePortResponse.auth:type_name -> platform.v1.PortAuth
-	104, // 85: platform.v1.RevokePortAuthResponse.status:type_name -> platform.v1.Status
+	106, // 85: platform.v1.RevokePortAuthResponse.status:type_name -> platform.v1.Status
 	16,  // 86: platform.v1.GetPortStatsResponse.stats:type_name -> platform.v1.PortStats
 	22,  // 87: platform.v1.GetFlowStatsResponse.stats:type_name -> platform.v1.FlowStats
 	31,  // 88: platform.v1.ApplyPolicyRequest.config:type_name -> platform.v1.PolicyConfig
-	104, // 89: platform.v1.ApplyPolicyResponse.status:type_name -> platform.v1.Status
+	106, // 89: platform.v1.ApplyPolicyResponse.status:type_name -> platform.v1.Status
 	32,  // 90: platform.v1.ApplyPolicyResponse.policy:type_name -> platform.v1.Policy
-	32,  // 91: platform.v1.GetPolicyResponse.policy:type_name -> platform.v1.Policy
-	106, // 92: platform.v1.ListPoliciesRequest.pagination:type_name -> platform.v1.PaginationRequest
-	32,  // 93: platform.v1.ListPoliciesResponse.policies:type_name -> platform.v1.Policy
-	107, // 94: platform.v1.ListPoliciesResponse.pagination:type_name -> platform.v1.PaginationResponse
-	104, // 95: platform.v1.DeletePolicyResponse.status:type_name -> platform.v1.Status
-	18,  // 96: platform.v1.StreamFlowLogsRequest.filter:type_name -> platform.v1.FlowMatch
-	82,  // 97: platform.v1.NetworkZoneConfig.allow_to:type_name -> platform.v1.NetworkZonePath
-	83,  // 98: platform.v1.NetworkZoneConfig.privileged_access:type_name -> platform.v1.NetworkZonePrivilegedAccess
-	84,  // 99: platform.v1.NetworkZone.config:type_name -> platform.v1.NetworkZoneConfig
-	103, // 100: platform.v1.NetworkZone.created_at:type_name -> google.protobuf.Timestamp
-	103, // 101: platform.v1.NetworkZone.updated_at:type_name -> google.protobuf.Timestamp
-	85,  // 102: platform.v1.NetworkZone.numbering:type_name -> platform.v1.NetworkZoneNumbering
-	84,  // 103: platform.v1.CreateNetworkZoneRequest.config:type_name -> platform.v1.NetworkZoneConfig
-	104, // 104: platform.v1.CreateNetworkZoneResponse.status:type_name -> platform.v1.Status
-	86,  // 105: platform.v1.CreateNetworkZoneResponse.zone:type_name -> platform.v1.NetworkZone
-	84,  // 106: platform.v1.UpdateNetworkZoneRequest.config:type_name -> platform.v1.NetworkZoneConfig
-	104, // 107: platform.v1.UpdateNetworkZoneResponse.status:type_name -> platform.v1.Status
-	86,  // 108: platform.v1.UpdateNetworkZoneResponse.zone:type_name -> platform.v1.NetworkZone
-	104, // 109: platform.v1.DeleteNetworkZoneResponse.status:type_name -> platform.v1.Status
-	86,  // 110: platform.v1.ListNetworkZonesResponse.zones:type_name -> platform.v1.NetworkZone
-	33,  // 111: platform.v1.SDNService.CreateBridge:input_type -> platform.v1.CreateBridgeRequest
-	35,  // 112: platform.v1.SDNService.DeleteBridge:input_type -> platform.v1.DeleteBridgeRequest
-	37,  // 113: platform.v1.SDNService.GetBridge:input_type -> platform.v1.GetBridgeRequest
-	39,  // 114: platform.v1.SDNService.ListBridges:input_type -> platform.v1.ListBridgesRequest
-	41,  // 115: platform.v1.SDNService.AddPort:input_type -> platform.v1.AddPortRequest
-	43,  // 116: platform.v1.SDNService.DeletePort:input_type -> platform.v1.DeletePortRequest
-	45,  // 117: platform.v1.SDNService.GetPort:input_type -> platform.v1.GetPortRequest
-	47,  // 118: platform.v1.SDNService.ListPorts:input_type -> platform.v1.ListPortsRequest
-	49,  // 119: platform.v1.SDNService.SetPortState:input_type -> platform.v1.SetPortStateRequest
-	51,  // 120: platform.v1.SDNService.AddFlow:input_type -> platform.v1.AddFlowRequest
-	53,  // 121: platform.v1.SDNService.DeleteFlow:input_type -> platform.v1.DeleteFlowRequest
-	55,  // 122: platform.v1.SDNService.ListFlows:input_type -> platform.v1.ListFlowsRequest
-	57,  // 123: platform.v1.SDNService.FlushFlows:input_type -> platform.v1.FlushFlowsRequest
-	59,  // 124: platform.v1.SDNService.CreateVLAN:input_type -> platform.v1.CreateVLANRequest
-	61,  // 125: platform.v1.SDNService.DeleteVLAN:input_type -> platform.v1.DeleteVLANRequest
-	63,  // 126: platform.v1.SDNService.ListVLANs:input_type -> platform.v1.ListVLANsRequest
-	65,  // 127: platform.v1.SDNService.AuthenticatePort:input_type -> platform.v1.AuthenticatePortRequest
-	67,  // 128: platform.v1.SDNService.RevokePortAuth:input_type -> platform.v1.RevokePortAuthRequest
-	69,  // 129: platform.v1.SDNService.GetPortStats:input_type -> platform.v1.GetPortStatsRequest
-	71,  // 130: platform.v1.SDNService.GetFlowStats:input_type -> platform.v1.GetFlowStatsRequest
-	73,  // 131: platform.v1.SDNService.ApplyPolicy:input_type -> platform.v1.ApplyPolicyRequest
-	75,  // 132: platform.v1.SDNService.GetPolicy:input_type -> platform.v1.GetPolicyRequest
-	77,  // 133: platform.v1.SDNService.ListPolicies:input_type -> platform.v1.ListPoliciesRequest
-	79,  // 134: platform.v1.SDNService.DeletePolicy:input_type -> platform.v1.DeletePolicyRequest
-	87,  // 135: platform.v1.SDNService.CreateNetworkZone:input_type -> platform.v1.CreateNetworkZoneRequest
-	89,  // 136: platform.v1.SDNService.UpdateNetworkZone:input_type -> platform.v1.UpdateNetworkZoneRequest
-	91,  // 137: platform.v1.SDNService.DeleteNetworkZone:input_type -> platform.v1.DeleteNetworkZoneRequest
-	93,  // 138: platform.v1.SDNService.ListNetworkZones:input_type -> platform.v1.ListNetworkZonesRequest
-	81,  // 139: platform.v1.SDNService.StreamFlowLogs:input_type -> platform.v1.StreamFlowLogsRequest
-	34,  // 140: platform.v1.SDNService.CreateBridge:output_type -> platform.v1.CreateBridgeResponse
-	36,  // 141: platform.v1.SDNService.DeleteBridge:output_type -> platform.v1.DeleteBridgeResponse
-	38,  // 142: platform.v1.SDNService.GetBridge:output_type -> platform.v1.GetBridgeResponse
-	40,  // 143: platform.v1.SDNService.ListBridges:output_type -> platform.v1.ListBridgesResponse
-	42,  // 144: platform.v1.SDNService.AddPort:output_type -> platform.v1.AddPortResponse
-	44,  // 145: platform.v1.SDNService.DeletePort:output_type -> platform.v1.DeletePortResponse
-	46,  // 146: platform.v1.SDNService.GetPort:output_type -> platform.v1.GetPortResponse
-	48,  // 147: platform.v1.SDNService.ListPorts:output_type -> platform.v1.ListPortsResponse
-	50,  // 148: platform.v1.SDNService.SetPortState:output_type -> platform.v1.SetPortStateResponse
-	52,  // 149: platform.v1.SDNService.AddFlow:output_type -> platform.v1.AddFlowResponse
-	54,  // 150: platform.v1.SDNService.DeleteFlow:output_type -> platform.v1.DeleteFlowResponse
-	56,  // 151: platform.v1.SDNService.ListFlows:output_type -> platform.v1.ListFlowsResponse
-	58,  // 152: platform.v1.SDNService.FlushFlows:output_type -> platform.v1.FlushFlowsResponse
-	60,  // 153: platform.v1.SDNService.CreateVLAN:output_type -> platform.v1.CreateVLANResponse
-	62,  // 154: platform.v1.SDNService.DeleteVLAN:output_type -> platform.v1.DeleteVLANResponse
-	64,  // 155: platform.v1.SDNService.ListVLANs:output_type -> platform.v1.ListVLANsResponse
-	66,  // 156: platform.v1.SDNService.AuthenticatePort:output_type -> platform.v1.AuthenticatePortResponse
-	68,  // 157: platform.v1.SDNService.RevokePortAuth:output_type -> platform.v1.RevokePortAuthResponse
-	70,  // 158: platform.v1.SDNService.GetPortStats:output_type -> platform.v1.GetPortStatsResponse
-	72,  // 159: platform.v1.SDNService.GetFlowStats:output_type -> platform.v1.GetFlowStatsResponse
-	74,  // 160: platform.v1.SDNService.ApplyPolicy:output_type -> platform.v1.ApplyPolicyResponse
-	76,  // 161: platform.v1.SDNService.GetPolicy:output_type -> platform.v1.GetPolicyResponse
-	78,  // 162: platform.v1.SDNService.ListPolicies:output_type -> platform.v1.ListPoliciesResponse
-	80,  // 163: platform.v1.SDNService.DeletePolicy:output_type -> platform.v1.DeletePolicyResponse
-	88,  // 164: platform.v1.SDNService.CreateNetworkZone:output_type -> platform.v1.CreateNetworkZoneResponse
-	90,  // 165: platform.v1.SDNService.UpdateNetworkZone:output_type -> platform.v1.UpdateNetworkZoneResponse
-	92,  // 166: platform.v1.SDNService.DeleteNetworkZone:output_type -> platform.v1.DeleteNetworkZoneResponse
-	94,  // 167: platform.v1.SDNService.ListNetworkZones:output_type -> platform.v1.ListNetworkZonesResponse
-	26,  // 168: platform.v1.SDNService.StreamFlowLogs:output_type -> platform.v1.FlowLogEntry
-	140, // [140:169] is the sub-list for method output_type
-	111, // [111:140] is the sub-list for method input_type
-	111, // [111:111] is the sub-list for extension type_name
-	111, // [111:111] is the sub-list for extension extendee
-	0,   // [0:111] is the sub-list for field type_name
+	31,  // 91: platform.v1.CreatePolicyRequest.config:type_name -> platform.v1.PolicyConfig
+	106, // 92: platform.v1.CreatePolicyResponse.status:type_name -> platform.v1.Status
+	32,  // 93: platform.v1.CreatePolicyResponse.policy:type_name -> platform.v1.Policy
+	32,  // 94: platform.v1.GetPolicyResponse.policy:type_name -> platform.v1.Policy
+	108, // 95: platform.v1.ListPoliciesRequest.pagination:type_name -> platform.v1.PaginationRequest
+	32,  // 96: platform.v1.ListPoliciesResponse.policies:type_name -> platform.v1.Policy
+	109, // 97: platform.v1.ListPoliciesResponse.pagination:type_name -> platform.v1.PaginationResponse
+	106, // 98: platform.v1.DeletePolicyResponse.status:type_name -> platform.v1.Status
+	18,  // 99: platform.v1.StreamFlowLogsRequest.filter:type_name -> platform.v1.FlowMatch
+	84,  // 100: platform.v1.NetworkZoneConfig.allow_to:type_name -> platform.v1.NetworkZonePath
+	85,  // 101: platform.v1.NetworkZoneConfig.privileged_access:type_name -> platform.v1.NetworkZonePrivilegedAccess
+	86,  // 102: platform.v1.NetworkZone.config:type_name -> platform.v1.NetworkZoneConfig
+	105, // 103: platform.v1.NetworkZone.created_at:type_name -> google.protobuf.Timestamp
+	105, // 104: platform.v1.NetworkZone.updated_at:type_name -> google.protobuf.Timestamp
+	87,  // 105: platform.v1.NetworkZone.numbering:type_name -> platform.v1.NetworkZoneNumbering
+	86,  // 106: platform.v1.CreateNetworkZoneRequest.config:type_name -> platform.v1.NetworkZoneConfig
+	106, // 107: platform.v1.CreateNetworkZoneResponse.status:type_name -> platform.v1.Status
+	88,  // 108: platform.v1.CreateNetworkZoneResponse.zone:type_name -> platform.v1.NetworkZone
+	86,  // 109: platform.v1.UpdateNetworkZoneRequest.config:type_name -> platform.v1.NetworkZoneConfig
+	106, // 110: platform.v1.UpdateNetworkZoneResponse.status:type_name -> platform.v1.Status
+	88,  // 111: platform.v1.UpdateNetworkZoneResponse.zone:type_name -> platform.v1.NetworkZone
+	106, // 112: platform.v1.DeleteNetworkZoneResponse.status:type_name -> platform.v1.Status
+	88,  // 113: platform.v1.ListNetworkZonesResponse.zones:type_name -> platform.v1.NetworkZone
+	33,  // 114: platform.v1.SDNService.CreateBridge:input_type -> platform.v1.CreateBridgeRequest
+	35,  // 115: platform.v1.SDNService.DeleteBridge:input_type -> platform.v1.DeleteBridgeRequest
+	37,  // 116: platform.v1.SDNService.GetBridge:input_type -> platform.v1.GetBridgeRequest
+	39,  // 117: platform.v1.SDNService.ListBridges:input_type -> platform.v1.ListBridgesRequest
+	41,  // 118: platform.v1.SDNService.AddPort:input_type -> platform.v1.AddPortRequest
+	43,  // 119: platform.v1.SDNService.DeletePort:input_type -> platform.v1.DeletePortRequest
+	45,  // 120: platform.v1.SDNService.GetPort:input_type -> platform.v1.GetPortRequest
+	47,  // 121: platform.v1.SDNService.ListPorts:input_type -> platform.v1.ListPortsRequest
+	49,  // 122: platform.v1.SDNService.SetPortState:input_type -> platform.v1.SetPortStateRequest
+	51,  // 123: platform.v1.SDNService.AddFlow:input_type -> platform.v1.AddFlowRequest
+	53,  // 124: platform.v1.SDNService.DeleteFlow:input_type -> platform.v1.DeleteFlowRequest
+	55,  // 125: platform.v1.SDNService.ListFlows:input_type -> platform.v1.ListFlowsRequest
+	57,  // 126: platform.v1.SDNService.FlushFlows:input_type -> platform.v1.FlushFlowsRequest
+	59,  // 127: platform.v1.SDNService.CreateVLAN:input_type -> platform.v1.CreateVLANRequest
+	61,  // 128: platform.v1.SDNService.DeleteVLAN:input_type -> platform.v1.DeleteVLANRequest
+	63,  // 129: platform.v1.SDNService.ListVLANs:input_type -> platform.v1.ListVLANsRequest
+	65,  // 130: platform.v1.SDNService.AuthenticatePort:input_type -> platform.v1.AuthenticatePortRequest
+	67,  // 131: platform.v1.SDNService.RevokePortAuth:input_type -> platform.v1.RevokePortAuthRequest
+	69,  // 132: platform.v1.SDNService.GetPortStats:input_type -> platform.v1.GetPortStatsRequest
+	71,  // 133: platform.v1.SDNService.GetFlowStats:input_type -> platform.v1.GetFlowStatsRequest
+	73,  // 134: platform.v1.SDNService.ApplyPolicy:input_type -> platform.v1.ApplyPolicyRequest
+	75,  // 135: platform.v1.SDNService.CreatePolicy:input_type -> platform.v1.CreatePolicyRequest
+	77,  // 136: platform.v1.SDNService.GetPolicy:input_type -> platform.v1.GetPolicyRequest
+	79,  // 137: platform.v1.SDNService.ListPolicies:input_type -> platform.v1.ListPoliciesRequest
+	81,  // 138: platform.v1.SDNService.DeletePolicy:input_type -> platform.v1.DeletePolicyRequest
+	89,  // 139: platform.v1.SDNService.CreateNetworkZone:input_type -> platform.v1.CreateNetworkZoneRequest
+	91,  // 140: platform.v1.SDNService.UpdateNetworkZone:input_type -> platform.v1.UpdateNetworkZoneRequest
+	93,  // 141: platform.v1.SDNService.DeleteNetworkZone:input_type -> platform.v1.DeleteNetworkZoneRequest
+	95,  // 142: platform.v1.SDNService.ListNetworkZones:input_type -> platform.v1.ListNetworkZonesRequest
+	83,  // 143: platform.v1.SDNService.StreamFlowLogs:input_type -> platform.v1.StreamFlowLogsRequest
+	34,  // 144: platform.v1.SDNService.CreateBridge:output_type -> platform.v1.CreateBridgeResponse
+	36,  // 145: platform.v1.SDNService.DeleteBridge:output_type -> platform.v1.DeleteBridgeResponse
+	38,  // 146: platform.v1.SDNService.GetBridge:output_type -> platform.v1.GetBridgeResponse
+	40,  // 147: platform.v1.SDNService.ListBridges:output_type -> platform.v1.ListBridgesResponse
+	42,  // 148: platform.v1.SDNService.AddPort:output_type -> platform.v1.AddPortResponse
+	44,  // 149: platform.v1.SDNService.DeletePort:output_type -> platform.v1.DeletePortResponse
+	46,  // 150: platform.v1.SDNService.GetPort:output_type -> platform.v1.GetPortResponse
+	48,  // 151: platform.v1.SDNService.ListPorts:output_type -> platform.v1.ListPortsResponse
+	50,  // 152: platform.v1.SDNService.SetPortState:output_type -> platform.v1.SetPortStateResponse
+	52,  // 153: platform.v1.SDNService.AddFlow:output_type -> platform.v1.AddFlowResponse
+	54,  // 154: platform.v1.SDNService.DeleteFlow:output_type -> platform.v1.DeleteFlowResponse
+	56,  // 155: platform.v1.SDNService.ListFlows:output_type -> platform.v1.ListFlowsResponse
+	58,  // 156: platform.v1.SDNService.FlushFlows:output_type -> platform.v1.FlushFlowsResponse
+	60,  // 157: platform.v1.SDNService.CreateVLAN:output_type -> platform.v1.CreateVLANResponse
+	62,  // 158: platform.v1.SDNService.DeleteVLAN:output_type -> platform.v1.DeleteVLANResponse
+	64,  // 159: platform.v1.SDNService.ListVLANs:output_type -> platform.v1.ListVLANsResponse
+	66,  // 160: platform.v1.SDNService.AuthenticatePort:output_type -> platform.v1.AuthenticatePortResponse
+	68,  // 161: platform.v1.SDNService.RevokePortAuth:output_type -> platform.v1.RevokePortAuthResponse
+	70,  // 162: platform.v1.SDNService.GetPortStats:output_type -> platform.v1.GetPortStatsResponse
+	72,  // 163: platform.v1.SDNService.GetFlowStats:output_type -> platform.v1.GetFlowStatsResponse
+	74,  // 164: platform.v1.SDNService.ApplyPolicy:output_type -> platform.v1.ApplyPolicyResponse
+	76,  // 165: platform.v1.SDNService.CreatePolicy:output_type -> platform.v1.CreatePolicyResponse
+	78,  // 166: platform.v1.SDNService.GetPolicy:output_type -> platform.v1.GetPolicyResponse
+	80,  // 167: platform.v1.SDNService.ListPolicies:output_type -> platform.v1.ListPoliciesResponse
+	82,  // 168: platform.v1.SDNService.DeletePolicy:output_type -> platform.v1.DeletePolicyResponse
+	90,  // 169: platform.v1.SDNService.CreateNetworkZone:output_type -> platform.v1.CreateNetworkZoneResponse
+	92,  // 170: platform.v1.SDNService.UpdateNetworkZone:output_type -> platform.v1.UpdateNetworkZoneResponse
+	94,  // 171: platform.v1.SDNService.DeleteNetworkZone:output_type -> platform.v1.DeleteNetworkZoneResponse
+	96,  // 172: platform.v1.SDNService.ListNetworkZones:output_type -> platform.v1.ListNetworkZonesResponse
+	26,  // 173: platform.v1.SDNService.StreamFlowLogs:output_type -> platform.v1.FlowLogEntry
+	144, // [144:174] is the sub-list for method output_type
+	114, // [114:144] is the sub-list for method input_type
+	114, // [114:114] is the sub-list for extension type_name
+	114, // [114:114] is the sub-list for extension extendee
+	0,   // [0:114] is the sub-list for field type_name
 }
 
 func init() { file_sdn_proto_init() }
@@ -6861,7 +6980,7 @@ func file_sdn_proto_init() {
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_sdn_proto_rawDesc), len(file_sdn_proto_rawDesc)),
 			NumEnums:      11,
-			NumMessages:   92,
+			NumMessages:   94,
 			NumExtensions: 0,
 			NumServices:   1,
 		},
