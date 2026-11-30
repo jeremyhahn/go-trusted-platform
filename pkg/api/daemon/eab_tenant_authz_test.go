@@ -154,7 +154,7 @@ func TestEABGRPCService_RESTSessionTenantIsEnforced(t *testing.T) {
 func TestEABGRPCService_SystemTenantAndOperatorSeeEveryTenant(t *testing.T) {
 	for name, ctx := range map[string]context.Context{
 		"system tenant": tokenCallerContext("system"),
-		"operator":      context.Background(),
+		"operator":      operatorContext(),
 	} {
 		t.Run(name, func(t *testing.T) {
 			service, _, _, credB := newEABTwoTenantFixture(t)
@@ -167,6 +167,26 @@ func TestEABGRPCService_SystemTenantAndOperatorSeeEveryTenant(t *testing.T) {
 			}
 		})
 	}
+}
+
+// TestEABGRPCService_UnboundCallerWithoutPeerCredentialsRefused checks that a
+// caller with neither a tenant binding nor kernel peer credentials is refused
+// by every EAB entry point and changes nothing.
+func TestEABGRPCService_UnboundCallerWithoutPeerCredentialsRefused(t *testing.T) {
+	service, svc, _, credB := newEABTwoTenantFixture(t)
+	ctx := context.Background()
+
+	_, err := service.ListCredentials(ctx, &platformv1.ListEABCredentialsRequest{})
+	requireEABCode(t, "list", err, codes.PermissionDenied)
+	_, err = service.GetCredential(ctx, &platformv1.GetEABCredentialRequest{CredentialId: credB.ID})
+	requireEABCode(t, "get tenant-b", err, codes.PermissionDenied)
+	_, err = service.CreateCredential(ctx, &platformv1.CreateEABCredentialRequest{ProfileId: 1, TenantId: "tenant-b"})
+	requireEABCode(t, "create tenant-b", err, codes.PermissionDenied)
+	_, err = service.RevokeCredential(ctx, &platformv1.RevokeEABCredentialRequest{CredentialId: credB.ID})
+	requireEABCode(t, "revoke tenant-b", err, codes.PermissionDenied)
+	_, err = service.CleanupExpiredCredentials(ctx, &platformv1.CleanupExpiredEABCredentialsRequest{})
+	requireEABCode(t, "cleanup", err, codes.PermissionDenied)
+	requireEABUntouched(t, svc, credB.ID)
 }
 
 func TestEABCallerTenantScope(t *testing.T) {
