@@ -49,6 +49,21 @@ func TestVPNGRPCService_SetPosturePolicyWithoutOPAIsUnavailable(t *testing.T) {
 	assert.Empty(t, listed.GetPolicies(), "a refused policy must not be stored")
 }
 
+// An unbound caller, with neither a tenant binding nor peer credentials, is
+// denied before the missing engine is reached, and nothing is stored.
+func TestVPNGRPCService_SetPosturePolicyWithoutOPAUnboundCallerIsDenied(t *testing.T) {
+	server, _ := newVPNTestServer(t)
+
+	_, err := server.SetPosturePolicy(context.Background(), &platformv1.SetVPNPosturePolicyRequest{
+		Policy: &platformv1.VPNPosturePolicy{TenantId: "acme", Name: "corp", Module: vpnTestPolicy},
+	})
+	assert.Equal(t, codes.PermissionDenied, status.Code(err), "got %v", err)
+
+	listed, err := server.ListPosturePolicies(operatorContext(), &platformv1.ListVPNPosturePoliciesRequest{})
+	require.NoError(t, err)
+	assert.Empty(t, listed.GetPolicies(), "a denied policy must not be stored")
+}
+
 func TestMCPProvidersSetPosturePolicyWithoutOPAIsUnavailable(t *testing.T) {
 	server, _ := newVPNTestServer(t)
 
