@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"syscall"
 	"testing"
 
@@ -78,6 +79,68 @@ func TestListenUnixSocket_CreatesTheSocketAtItsMode(t *testing.T) {
 			names = append(names, e.Name())
 		}
 		t.Fatalf("socket dir holds %v, want only d.sock", names)
+	}
+
+	closed = true
+	if err := ln.Close(); err != nil {
+		t.Fatalf("close: %v", err)
+	}
+	if _, err := os.Stat(path); !os.IsNotExist(err) {
+		t.Fatalf("socket path after close: stat err %v, want not exist", err)
+	}
+}
+
+// A path that fits sun_path (107 bytes plus the NUL) must still listen,
+// although the private directory's name is longer than the path's parent.
+func TestListenUnixSocket_PathNearTheSunPathLimit(t *testing.T) {
+	const pathLen = 106
+	base := socktest.Dir(t)
+	pad := pathLen - len("/s") - len(base) - len("/")
+	if pad < 1 {
+		t.Skipf("socket base %q too long for a %d-byte path", base, pathLen)
+	}
+	parent := filepath.Join(base, strings.Repeat("p", pad))
+	if err := os.MkdirAll(parent, 0o755); err != nil {
+		t.Fatalf("mkdir: %v", err)
+	}
+	path := filepath.Join(parent, "s")
+	if len(path) != pathLen {
+		t.Fatalf("path is %d bytes, want %d", len(path), pathLen)
+	}
+
+	ln, err := listenUnixSocket(path, 0o600)
+	if err != nil {
+		t.Fatalf("listenUnixSocket: %v", err)
+	}
+	closed := false
+	t.Cleanup(func() {
+		if !closed {
+			_ = ln.Close()
+		}
+	})
+
+	info, err := os.Stat(path)
+	if err != nil {
+		t.Fatalf("stat: %v", err)
+	}
+	if perm := info.Mode().Perm(); perm != 0o600 {
+		t.Fatalf("socket mode = %#o, want 0600", perm)
+	}
+	conn, err := net.Dial("unix", path)
+	if err != nil {
+		t.Fatalf("dial: %v", err)
+	}
+	_ = conn.Close()
+	entries, err := os.ReadDir(parent)
+	if err != nil {
+		t.Fatalf("read socket dir: %v", err)
+	}
+	if len(entries) != 1 || entries[0].Name() != "s" {
+		names := make([]string, 0, len(entries))
+		for _, e := range entries {
+			names = append(names, e.Name())
+		}
+		t.Fatalf("socket dir holds %v, want only s", names)
 	}
 
 	closed = true
