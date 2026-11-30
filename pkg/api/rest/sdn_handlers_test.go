@@ -117,6 +117,10 @@ func (s *recordingSDN) ApplyPolicy(_ context.Context, req *platformv1.ApplyPolic
 	return &platformv1.ApplyPolicyResponse{}, s.record("ApplyPolicy", req)
 }
 
+func (s *recordingSDN) CreatePolicy(_ context.Context, req *platformv1.CreatePolicyRequest) (*platformv1.CreatePolicyResponse, error) {
+	return &platformv1.CreatePolicyResponse{}, s.record("CreatePolicy", req)
+}
+
 func (s *recordingSDN) ListPolicies(_ context.Context, req *platformv1.ListPoliciesRequest) (*platformv1.ListPoliciesResponse, error) {
 	return &platformv1.ListPoliciesResponse{}, s.record("ListPolicies", req)
 }
@@ -192,6 +196,8 @@ var sdnRoutes = []sdnRoute{
 		&platformv1.DeleteVLANRequest{BridgeId: "br0", VlanId: 100}},
 	{http.MethodPost, "/api/v1/sdn/policies", `{"policyId":"p1","config":{"name":"web","type":"POLICY_TYPE_ACL"}}`, "ApplyPolicy",
 		&platformv1.ApplyPolicyRequest{PolicyId: "p1", Config: &platformv1.PolicyConfig{Name: "web", Type: platformv1.PolicyType_POLICY_TYPE_ACL}}},
+	{http.MethodPost, "/api/v1/sdn/policies/create", `{"policyId":"p1","config":{"name":"web","type":"POLICY_TYPE_ACL"}}`, "CreatePolicy",
+		&platformv1.CreatePolicyRequest{PolicyId: "p1", Config: &platformv1.PolicyConfig{Name: "web", Type: platformv1.PolicyType_POLICY_TYPE_ACL}}},
 	{http.MethodGet, "/api/v1/sdn/policies?target_id=br0", "", "ListPolicies", &platformv1.ListPoliciesRequest{TargetId: "br0"}},
 	{http.MethodGet, "/api/v1/sdn/policies/p1", "", "GetPolicy", &platformv1.GetPolicyRequest{PolicyId: "p1"}},
 	{http.MethodDelete, "/api/v1/sdn/policies/p1", "", "DeletePolicy", &platformv1.DeletePolicyRequest{PolicyId: "p1"}},
@@ -206,7 +212,11 @@ func TestSDNHandlers_RoutesDecodeTheProtoRequest(t *testing.T) {
 
 			rec := sdnServe(sdnRouter(svc), route.method, route.path, route.body)
 
-			require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+			want := http.StatusOK
+			if route.rpc == "CreatePolicy" {
+				want = http.StatusCreated
+			}
+			require.Equal(t, want, rec.Code, rec.Body.String())
 			assert.Equal(t, route.rpc, svc.rpc)
 			assert.True(t, proto.Equal(route.want, svc.req), "got %v", svc.req)
 		})
@@ -256,6 +266,24 @@ func TestSDNHandlers_MapsServiceStatus(t *testing.T) {
 			assert.Equal(t, "SetPortState", svc.rpc)
 		})
 	}
+}
+
+// TestSDNHandlers_CreatePolicyConflictIs409: the create-only route answers
+// 201 on success, as the console listener does, and 409 when the service
+// refuses an existing policy ID (#2533).
+func TestSDNHandlers_CreatePolicyConflictIs409(t *testing.T) {
+	t.Parallel()
+	body := `{"policyId":"p1","config":{"name":"web"}}`
+
+	svc := &recordingSDN{}
+	rec := sdnServe(sdnRouter(svc), http.MethodPost, "/api/v1/sdn/policies/create", body)
+	assert.Equal(t, http.StatusCreated, rec.Code, rec.Body.String())
+	assert.Equal(t, "CreatePolicy", svc.rpc)
+
+	svc = &recordingSDN{err: status.Error(codes.AlreadyExists, `policy "p1" already exists`)}
+	rec = sdnServe(sdnRouter(svc), http.MethodPost, "/api/v1/sdn/policies/create", body)
+	assert.Equal(t, http.StatusConflict, rec.Code, rec.Body.String())
+	assert.Equal(t, "CreatePolicy", svc.rpc)
 }
 
 func TestSDNHandlers_RefusesWhatTheBindingCannotDecode(t *testing.T) {

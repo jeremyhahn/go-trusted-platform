@@ -23,7 +23,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"log/slog"
 	"net/http"
 
 	quicbaassdk "github.com/jeremyhahn/go-quicbaas/sdk/go"
@@ -188,13 +187,18 @@ func (h *WebAuthnRestHandler) FinishRegistration(w http.ResponseWriter, r *http.
 		h.responseWriter.Error400(w, r, ErrAuthenticationFailed)
 		return
 	}
-	h.logger.Debug("sdk FinishRegistration ok", slog.String("credential_id", credential.CredentialID))
+	h.logger.Debug("sdk FinishRegistration ok")
 	user := &entities.User{ID: userID, Email: registration.Email}
 	if existing, err := h.userService.Get(r.Context(), userID); err == nil {
 		user = existing
 	} else if !isNotFoundError(err) {
 		h.responseWriter.Error500(w, r, err)
 		return
+	}
+	if registration.InvitationToken != "" {
+		// The continuation record of the redemption: a login with this
+		// credential resumes an Accept that fails after the ceremony (#2490).
+		user.InvitationCredentialID = credential.CredentialID
 	}
 	tenantID, err := h.orchestrateTenant(r, user, registration.InvitationToken)
 	if err != nil {

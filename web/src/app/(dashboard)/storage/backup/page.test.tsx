@@ -91,7 +91,9 @@ describe("BackupPage", () => {
 
   it("maps every backup type and state, unknown values included", async () => {
     render(<BackupPage />);
-    await screen.findByText("nightly-full");
+    // Bounded wait for the listed rows: well inside the 10 s testTimeout on a loaded runner.
+    await screen.findByText("nightly-full", undefined, { timeout: 5000 });
+    await screen.findByText("odd-backup", undefined, { timeout: 5000 });
     expect(within(rowFor("nightly-full")).getByText("full")).toBeTruthy();
     expect(within(rowFor("nightly-full")).getByText("completed")).toBeTruthy();
     expect(within(rowFor("hourly-incr")).getByText("incremental")).toBeTruthy();

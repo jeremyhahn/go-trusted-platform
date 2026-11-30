@@ -24,47 +24,47 @@ type Config struct {
 	// BaseDir is the base directory for vTPM bundles and templates.
 	// Bundles are stored in BaseDir/bundles/{id}/
 	// Templates are stored in BaseDir/templates/{id}/
-	BaseDir string `yaml:"base-dir" json:"base_dir"`
+	BaseDir string `yaml:"base-dir" json:"base_dir" mapstructure:"base-dir"`
 
 	// OVMFCode is the path to OVMF firmware code.
-	OVMFCode string `yaml:"ovmf-code" json:"ovmf_code"`
+	OVMFCode string `yaml:"ovmf-code" json:"ovmf_code" mapstructure:"ovmf-code"`
 
 	// OVMFCodeSecure is the path to OVMF firmware code with Secure Boot.
-	OVMFCodeSecure string `yaml:"ovmf-code-secure" json:"ovmf_code_secure"`
+	OVMFCodeSecure string `yaml:"ovmf-code-secure" json:"ovmf_code_secure" mapstructure:"ovmf-code-secure"`
 
 	// OVMFVars is the path to OVMF NVRAM template.
-	OVMFVars string `yaml:"ovmf-vars" json:"ovmf_vars"`
+	OVMFVars string `yaml:"ovmf-vars" json:"ovmf_vars" mapstructure:"ovmf-vars"`
 
 	// PCRBanks specifies the PCR banks for swtpm initialization.
 	// Default: ["sha256"]
-	PCRBanks []string `yaml:"pcr-banks" json:"pcr_banks"`
+	PCRBanks []string `yaml:"pcr-banks" json:"pcr_banks" mapstructure:"pcr-banks"`
 
 	// SecureBootKeysDir is the optional path to existing Secure Boot keys.
 	// If not set, keys will be generated for each bundle/template.
-	SecureBootKeysDir string `yaml:"secure-boot-keys-dir" json:"secure_boot_keys_dir"`
+	SecureBootKeysDir string `yaml:"secure-boot-keys-dir" json:"secure_boot_keys_dir" mapstructure:"secure-boot-keys-dir"`
 
 	// SecureBootKeySize is the RSA key size for Secure Boot keys.
 	// Default: 2048
-	SecureBootKeySize int `yaml:"secure-boot-key-size" json:"secure_boot_key_size"`
+	SecureBootKeySize int `yaml:"secure-boot-key-size" json:"secure_boot_key_size" mapstructure:"secure-boot-key-size"`
 
 	// SecureBootValidYears is the certificate validity in years.
 	// Default: 10
-	SecureBootValidYears int `yaml:"secure-boot-valid-years" json:"secure_boot_valid_years"`
+	SecureBootValidYears int `yaml:"secure-boot-valid-years" json:"secure_boot_valid_years" mapstructure:"secure-boot-valid-years"`
 
 	// SecureBootCommonName is the CN prefix for Secure Boot certificates.
 	// Default: "Trusted Platform"
-	SecureBootCommonName string `yaml:"secure-boot-common-name" json:"secure_boot_common_name"`
+	SecureBootCommonName string `yaml:"secure-boot-common-name" json:"secure_boot_common_name" mapstructure:"secure-boot-common-name"`
 
 	// SecureBootOrganization is the organization for Secure Boot certificates.
 	// Default: "Trusted Platform"
-	SecureBootOrganization string `yaml:"secure-boot-organization" json:"secure_boot_organization"`
+	SecureBootOrganization string `yaml:"secure-boot-organization" json:"secure_boot_organization" mapstructure:"secure-boot-organization"`
 
 	// EKAlgorithm is the default EK key algorithm.
 	// Default: "RSA"
-	EKAlgorithm EKAlgorithm `yaml:"ek-algorithm" json:"ek_algorithm"`
+	EKAlgorithm EKAlgorithm `yaml:"ek-algorithm" json:"ek_algorithm" mapstructure:"ek-algorithm"`
 
 	// Debug enables debug output.
-	Debug bool `yaml:"debug" json:"debug"`
+	Debug bool `yaml:"debug" json:"debug" mapstructure:"debug"`
 }
 
 // DefaultConfig returns a Config with sensible defaults.
