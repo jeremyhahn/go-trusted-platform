@@ -170,6 +170,9 @@ func (f *fakeBMC) handleAccount(w http.ResponseWriter, r *http.Request) {
 		}
 		// A password in the patch is acknowledged but never stored; the fake
 		// only tracks the fields a caller can read back.
+		if patch.UserName != nil {
+			acc.Username = *patch.UserName
+		}
 		if patch.RoleID != nil {
 			acc.RoleID = *patch.RoleID
 		}
@@ -321,6 +324,69 @@ func TestRedfishUM_CreateUser(t *testing.T) {
 	}
 	if bmc.accounts[3].RoleID != "Operator" {
 		t.Errorf("RoleID = %q, want Operator", bmc.accounts[3].RoleID)
+	}
+}
+
+// TestRedfishUM_CreateUser_RequestedSlotNotAssigned covers a BMC whose POST
+// puts the account in a different slot than the one requested: the create
+// must fail and the stray account must be removed, so the daemon never
+// reports a slot that is not the real account.
+func TestRedfishUM_CreateUser_RequestedSlotNotAssigned(t *testing.T) {
+	bmc := newFakeBMC(t)
+	defer bmc.close()
+	um, _ := NewRedfishUserManager(bmc.cfg(), nil)
+	defer um.Close()
+	pwd := memguard.NewMemoryEnclave([]byte("welcome1"))
+	defer pwd.Destroy()
+
+	err := um.CreateUser(context.Background(), User{
+		Slot:      5,
+		Username:  "newbie",
+		Enabled:   true,
+		Privilege: PrivilegeOperator,
+	}, pwd)
+	if err == nil {
+		t.Fatal("CreateUser of slot 5 assigned as 3: want an error, got nil")
+	}
+	if _, ok := bmc.accounts[3]; ok {
+		t.Errorf("mis-slotted account 3 left behind; have slots: %v", slotKeys(bmc.accounts))
+	}
+}
+
+// TestRedfishUM_CreateUser_FillsEmptyFixedSlot covers a fixed-slot BMC that
+// exposes empty accounts: the requested slot is filled by PATCH, no POST.
+func TestRedfishUM_CreateUser_FillsEmptyFixedSlot(t *testing.T) {
+	bmc := newFakeBMC(t)
+	defer bmc.close()
+	bmc.accounts[5] = &redfishAccount{ODataID: "/redfish/v1/AccountService/Accounts/5", ID: "5"}
+	um, _ := NewRedfishUserManager(bmc.cfg(), nil)
+	defer um.Close()
+	pwd := memguard.NewMemoryEnclave([]byte("welcome1"))
+	defer pwd.Destroy()
+
+	err := um.CreateUser(context.Background(), User{
+		Slot:      5,
+		Username:  "newbie",
+		Enabled:   true,
+		Privilege: PrivilegeOperator,
+	}, pwd)
+	if err != nil {
+		t.Fatalf("CreateUser: %v", err)
+	}
+	acc := bmc.accounts[5]
+	if acc.Username != "newbie" {
+		t.Errorf("Username = %q, want newbie", acc.Username)
+	}
+	if acc.RoleID != "Operator" {
+		t.Errorf("RoleID = %q, want Operator", acc.RoleID)
+	}
+	if !acc.Enabled {
+		t.Error("Enabled = false, want true")
+	}
+	for _, req := range bmc.requests {
+		if req.method == http.MethodPost {
+			t.Errorf("unexpected POST %s; an empty fixed slot is filled by PATCH", req.path)
+		}
 	}
 }
 
