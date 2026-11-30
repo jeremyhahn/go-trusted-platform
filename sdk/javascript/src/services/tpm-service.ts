@@ -4,7 +4,7 @@
  * Provides operations for TPM key management, sealing/unsealing, quotes, and NVRAM.
  */
 
-import type { ApiClient } from '../client/api-client.js';
+import type { ApiClient, RequestOptions } from '../client/api-client.js';
 import type { Transport } from '../transport/transport.js';
 import type { ApiResponse } from '../types/api.js';
 import { BaseService } from './base-service.js';
@@ -34,6 +34,8 @@ import type {
   UndefineNVRAMRequest,
   GetRandomRequest,
   TPMInfoResponse,
+  TPMCapabilitiesResponse,
+  TPMPlatformAttributesResponse,
   TPMProvisionResponse,
   TPMClearResponse,
   CreateEKResponse,
@@ -160,6 +162,24 @@ export class TPMService extends BaseService {
    */
   async getInfo(): Promise<ApiResponse<TPMInfoResponse>> {
     return this.client.get<TPMInfoResponse>(this.buildUrl('/info'));
+  }
+
+  /**
+   * Get the TPM's algorithm, command and ECC-curve names (TPM2_GetCapability).
+   *
+   * @returns The capability lists
+   */
+  async getCapabilities(options?: RequestOptions): Promise<ApiResponse<TPMCapabilitiesResponse>> {
+    return this.client.get<TPMCapabilitiesResponse>(this.buildUrl('/capabilities'), options);
+  }
+
+  /**
+   * Get the TPM's platform attributes and the provisioned EK, SRK and IAK.
+   *
+   * @returns The platform attributes
+   */
+  async getPlatformAttributes(): Promise<ApiResponse<TPMPlatformAttributesResponse>> {
+    return this.client.get<TPMPlatformAttributesResponse>(this.buildUrl('/platform'));
   }
 
   /**

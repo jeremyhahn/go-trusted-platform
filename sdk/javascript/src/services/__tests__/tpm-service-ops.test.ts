@@ -71,6 +71,31 @@ describe('TPMService operations', () => {
   });
 });
 
+describe('TPMService admin reads', () => {
+  let service: TPMService;
+  let mockClient: ApiClient;
+
+  beforeEach(() => {
+    mockClient = createMockApiClient();
+    vi.mocked(mockClient.get).mockResolvedValue({ success: true, data: {} });
+    service = new TPMService(mockClient);
+  });
+
+  it('getCapabilities reads /capabilities', async () => {
+    await service.getCapabilities();
+
+    const url = vi.mocked(mockClient.get).mock.calls[0]?.[0];
+    expect(url).toMatch(/\/v1\/tpm\/capabilities$/);
+  });
+
+  it('getPlatformAttributes reads /platform', async () => {
+    await service.getPlatformAttributes();
+
+    const url = vi.mocked(mockClient.get).mock.calls[0]?.[0];
+    expect(url).toMatch(/\/v1\/tpm\/platform$/);
+  });
+});
+
 describe('extendPCR with a real ApiClient', () => {
   it('does not resend the extend when the response is lost', async () => {
     const spy = vi.fn(() => Promise.reject(new TypeError('network')));

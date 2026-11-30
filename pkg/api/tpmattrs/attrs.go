@@ -18,9 +18,11 @@
 package tpmattrs
 
 import (
+	"errors"
 	"fmt"
 	"strings"
 
+	"github.com/google/go-tpm/tpm2"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 
@@ -45,6 +47,9 @@ type PlatformReader interface {
 	EKAttributes() (*xkmssdk.KeyAttributes, error)
 	SSRKAttributes() (*xkmssdk.KeyAttributes, error)
 	IAKAttributes() (*xkmssdk.KeyAttributes, error)
+	// KeyAttributes reads a key's public area live from the TPM
+	// (TPM2_ReadPublic); it fails when the key is not resident.
+	KeyAttributes(handle xkmssdk.TPMHandle) (*xkmssdk.KeyAttributes, error)
 }
 
 // Capability list names, used in ErrCapabilityRead.
@@ -122,17 +127,29 @@ type Platform struct {
 	IAK *KeyRef
 }
 
-// ReadPlatform reads the platform attributes. It never fails: an
-// attribute the TPM cannot report is left at its zero value, and a key
-// that is not provisioned is nil, so the read describes a partly
+// ReadPlatform reads the platform attributes. Only a device error from the
+// live key-residency check fails the read: a key the TPM cannot be asked
+// about is unknown, not absent. Every other attribute the TPM cannot report
+// is left at its zero value, and a key that is not provisioned (or that the
+// TPM answers TPM_RC_HANDLE for) is nil, so the read describes a partly
 // provisioned TPM instead of refusing to.
-func ReadPlatform(tpm PlatformReader) Platform {
+func ReadPlatform(tpm PlatformReader) (Platform, error) {
 	platform := Platform{
 		Device:  tpm.Device(),
 		CanSeal: tpm.CanSeal(),
-		EK:      keyRef(tpm.EKAttributes()),
-		SRK:     keyRef(tpm.SSRKAttributes()),
-		IAK:     keyRef(tpm.IAKAttributes()),
+	}
+	var err error
+	ek, ekErr := tpm.EKAttributes()
+	if platform.EK, err = residentKeyRef(tpm, "EK", ek, ekErr); err != nil {
+		return Platform{}, err
+	}
+	srk, srkErr := tpm.SSRKAttributes()
+	if platform.SRK, err = residentKeyRef(tpm, "SRK", srk, srkErr); err != nil {
+		return Platform{}, err
+	}
+	iak, iakErr := tpm.IAKAttributes()
+	if platform.IAK, err = residentKeyRef(tpm, "IAK", iak, iakErr); err != nil {
+		return Platform{}, err
 	}
 	if isFIPS, err := tpm.IsFIPS140_2(); err == nil {
 		platform.IsFIPS = isFIPS
@@ -146,7 +163,7 @@ func ReadPlatform(tpm PlatformReader) Platform {
 	if props, err := tpm.FixedProperties(); err == nil && props != nil {
 		platform.Manufacturer = props.Manufacturer
 	}
-	return platform
+	return platform, nil
 }
 
 // keyRef returns the key's handle and algorithm, or nil when the key
@@ -159,6 +176,25 @@ func keyRef(attrs *xkmssdk.KeyAttributes, err error) *KeyRef {
 		Handle:    uint32(attrs.TPMAttributes.Handle),
 		Algorithm: attrs.KeyAlgorithm.String(),
 	}
+}
+
+// residentKeyRef describes a cached key only when the TPM still holds it:
+// the SDK caches key attributes, and a TPM2_Clear erases the keys without
+// resetting that cache, so the handle is checked with a live read. Only
+// TPM_RC_HANDLE establishes that the key is gone; any other live-read error
+// is a device fault and is returned, wrapped with the key name.
+func residentKeyRef(tpm PlatformReader, name string, attrs *xkmssdk.KeyAttributes, err error) (*KeyRef, error) {
+	ref := keyRef(attrs, err)
+	if ref == nil {
+		return nil, nil
+	}
+	if _, err := tpm.KeyAttributes(attrs.TPMAttributes.Handle); err != nil {
+		if errors.Is(err, tpm2.TPMRCHandle) {
+			return nil, nil
+		}
+		return nil, fmt.Errorf("tpmattrs: checking the %s is resident: %w", name, err)
+	}
+	return ref, nil
 }
 
 // Version is the TPM specification family Info reports on the
