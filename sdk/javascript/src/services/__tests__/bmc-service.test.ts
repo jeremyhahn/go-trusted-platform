@@ -229,21 +229,8 @@ describe('BMCService', () => {
     expect('replaceWebCertificate' in service).toBe(false);
   });
 
-  it('enrollBMC posts the options, or an empty object, to /v1/bmc/{id}/enroll with retries off', async () => {
-    vi.mocked(mockClient.post).mockResolvedValue({
-      success: true,
-      data: { device_id: 'd1', steps: [{ name: 'capture', ok: true }] },
-    });
-
-    // An empty body is a 400 at the handler (json.Decoder EOF): always send {}.
-    const result = await service.enrollBMC(7);
-    await service.enrollBMC(7, { rotate_password: true });
-
-    expect(result.data?.steps[0]?.name).toBe('capture');
-    expect(vi.mocked(mockClient.post).mock.calls).toEqual([
-      ['/v1/bmc/7/enroll', {}, certOp],
-      ['/v1/bmc/7/enroll', { rotate_password: true }, certOp],
-    ]);
+  it('has no enrollBMC method until the server enroll path takes a profile ID', () => {
+    expect('enrollBMC' in service).toBe(false);
   });
 
   it('restoreFactoryCert posts to /v1/bmc/{id}/cert/restore with retries off', async () => {
