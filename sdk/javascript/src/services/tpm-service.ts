@@ -185,27 +185,37 @@ export class TPMService extends BaseService {
   /**
    * Provision the TPM
    *
+   * The request is never retried: a replay after a lost response can fail on
+   * a handle the first attempt already filled.
+   *
    * @param request - Provisioning request
    * @returns Provisioning result
    */
   async provision(request: TPMProvisionRequest): Promise<ApiResponse<TPMProvisionResponse>> {
     const { ekAttributes, srkAttributes, akAttributes, ...rest } = request;
-    return this.client.post<TPMProvisionResponse>(this.buildUrl('/provision'), {
-      ...rest,
-      ...(ekAttributes !== undefined && { ekAttributes: toWireKeyAttributes(ekAttributes) }),
-      ...(srkAttributes !== undefined && { srkAttributes: toWireKeyAttributes(srkAttributes) }),
-      ...(akAttributes !== undefined && { akAttributes: toWireKeyAttributes(akAttributes) }),
-    });
+    return this.client.post<TPMProvisionResponse>(
+      this.buildUrl('/provision'),
+      {
+        ...rest,
+        ...(ekAttributes !== undefined && { ekAttributes: toWireKeyAttributes(ekAttributes) }),
+        ...(srkAttributes !== undefined && { srkAttributes: toWireKeyAttributes(srkAttributes) }),
+        ...(akAttributes !== undefined && { akAttributes: toWireKeyAttributes(akAttributes) }),
+      },
+      { retry: { enabled: false } }
+    );
   }
 
   /**
    * Clear the TPM (WARNING: destroys all keys)
    *
+   * The request is never retried: a replay after a lost response would run
+   * Clear again and erase keys created during the retry delay.
+   *
    * @param request - Clear request with confirmation
    * @returns Clear result
    */
   async clear(request: TPMClearRequest): Promise<ApiResponse<TPMClearResponse>> {
-    return this.client.post<TPMClearResponse>(this.buildUrl('/clear'), request);
+    return this.client.post<TPMClearResponse>(this.buildUrl('/clear'), request, { retry: { enabled: false } });
   }
 
   // =========================================================================
@@ -309,11 +319,16 @@ export class TPMService extends BaseService {
   /**
    * Create Attestation Key
    *
+   * The request is never retried: a replay after a lost response can fail on
+   * a handle the first attempt already filled.
+   *
    * @param request - AK creation request
    * @returns Created AK
    */
   async createAK(request?: CreateAKRequest): Promise<ApiResponse<CreateAKResponse>> {
-    return this.client.post<CreateAKResponse>(this.buildUrl('/ak'), withWireAttributes(request ?? {}));
+    return this.client.post<CreateAKResponse>(this.buildUrl('/ak'), withWireAttributes(request ?? {}), {
+      retry: { enabled: false },
+    });
   }
 
   /**
