@@ -124,7 +124,7 @@ describe('scripts/web-test-read-paths.sh', () => {
     ['a trailing /', "'config/'"],
     ['a // inside', "'config//x'"],
     ['a /./ inside', "'config/./x'"],
-    ['a /../ inside', "'config/" + '.'.repeat(2) + "/x'"],
+    ['a parent part between parts', "'config/" + '.'.repeat(2) + "/x'"],
     ['a trailing /.', "'config/.'"],
     ['a backslash', "'config\\\\x'"],
   ]

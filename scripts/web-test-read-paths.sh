@@ -9,19 +9,21 @@
 # Usage: web-test-read-paths.sh [dir]   (dir to scan, default web/src)
 #
 # It scans dir for *.test.ts and *.test.tsx. Every line that mentions the
-# working directory (process.cwd, or a cwd( call) or holds a literal starting
-# with .. is a candidate, whatever the syntax around it. It accepts, each
-# complete on one line with any whitespace between tokens:
+# working directory (process.cwd, or a cwd( call) or holds a literal with a ..
+# part (at its start or after a /) is a candidate, whatever the syntax around
+# it. It accepts, each complete on one line with any whitespace between tokens:
 #   path.resolve(process.cwd(), '..', 'seg', 'seg', ...)   listed: seg/seg
-#   path.resolve(process.cwd(), 'seg')  or  path.resolve(process.cwd(), name)
+#   path.resolve(process.cwd(), 'seg')
 #     a read inside web/, not listed; the literal must be a canonical
 #     relative path (no empty, . or .. part, no leading, trailing or doubled
 #     /, no backslash), or it could resolve outside web/
-# Any other candidate (a call split over lines, a join, a variable or
-# template segment after '..', a bare repo-root resolve, a '..' literal held
-# elsewhere, another use) is reported on stderr with its file and line, and
-# the script exits 1, so a read form it cannot parse fails CI instead of
-# being missed.
+# Any other candidate (a call split over lines, a join, a variable path or
+# segment, a template segment after '..', a bare repo-root resolve, a literal
+# with a .. part held elsewhere, another use) is reported on stderr with its
+# file and line, and the script exits 1, so a read form it cannot parse fails
+# CI instead of being missed. A test that reads a web/ file through a
+# variable calls webPath() from web/src/lib/web-path.ts, which refuses at run
+# time a path that leaves web/.
 set -euo pipefail
 
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -30,17 +32,18 @@ dir="${1:-web/src}"
 
 # Any mention of the working directory: candidates, independent of syntax.
 any_re='process[[:space:]]*\.[[:space:]]*cwd|cwd[[:space:]]*\('
-# Any literal that starts with the parent directory: '..' or '../...'
-# (not an ellipsis such as "... more").
-up_re="['\"\`]\\.\\.(['\"\`/\\\\\$]|\$)"
+# Any literal with a parent part, at its start or after a /: '..', '../...',
+# 'src/../...' or 'a/..' (not an ellipsis such as "... more").
+up_re="['\"\`]([^'\"\`]*/)?\\.\\.(['\"\`/\\\\\$]|\$)"
 s='[[:space:]]*'
 q="['\"]"
 lit="${q}[^'\"\`\$\\\\]+${q}"
 head="path${s}\\.${s}resolve${s}\\(${s}process\\.cwd\\(\\)${s},${s}"
 # The one form we list: literal segments after '..', closed on the same line.
 call_re="${head}${q}\\.\\.${q}(${s},${s}${lit})+${s},?${s}\\)"
-# A read inside web/: one literal not starting with . or /, or one name.
-in_re="${head}(${q}[^./'\"\`\$\\\\][^'\"\`\$\\\\]*${q}|[A-Za-z_][A-Za-z0-9_]*)${s},?${s}\\)"
+# A read inside web/: one literal not starting with . or /. A name is not
+# accepted: the scanner cannot confine it (tests read through webPath()).
+in_re="${head}(${q}[^./'\"\`\$\\\\][^'\"\`\$\\\\]*${q})${s},?${s}\\)"
 
 # True when $1 is a canonical relative path: not empty, no leading, trailing
 # or doubled /, no backslash, no . or .. part.
