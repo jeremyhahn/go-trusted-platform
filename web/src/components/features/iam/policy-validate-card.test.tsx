@@ -69,4 +69,18 @@ describe('PolicyValidateCard', () => {
 
     expect((screen.getByRole('button', { name: 'Validate' }) as HTMLButtonElement).disabled).toBe(true);
   });
+
+  it('says why Validate is off when the server returned no spec', () => {
+    render(<PolicyValidateCard specYaml="" validate={vi.fn()} />);
+
+    expect(screen.getByTestId('policy-validate-no-spec').textContent).toBe(
+      'The server returned no policy spec to validate',
+    );
+  });
+
+  it('gives no missing-spec reason when there is a spec', () => {
+    render(<PolicyValidateCard specYaml={spec} validate={vi.fn()} />);
+
+    expect(screen.queryByTestId('policy-validate-no-spec')).toBeNull();
+  });
 });

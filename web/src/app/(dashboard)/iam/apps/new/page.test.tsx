@@ -74,4 +74,17 @@ describe("NewAppPage", () => {
     expect(await screen.findByText("camel-secret")).toBeTruthy();
     expect(screen.getByText("c-2")).toBeTruthy();
   });
+
+  it("says the server returned no client secret instead of an empty secret", async () => {
+    // The pinned embedded RegisterApp answer carries no client secret.
+    registerApp.mockResolvedValue({ data: { client_id: "c-3", name: "App" } });
+    render(<NewAppPage />);
+
+    register();
+
+    const alert = await screen.findByRole("alert");
+    expect(alert.textContent).toMatch(/returned no client secret/);
+    expect(screen.queryByText("Save the client secret now")).toBeNull();
+    expect(screen.getByText("c-3")).toBeTruthy();
+  });
 });
