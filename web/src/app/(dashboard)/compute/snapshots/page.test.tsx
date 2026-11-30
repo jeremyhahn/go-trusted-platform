@@ -219,8 +219,13 @@ describe('SnapshotsPage read gates', () => {
     const sent = stubControlPlane(shared());
     await renderPage();
 
-    expect(reads(sent, '/api/v1/compute/vms').length).toBeGreaterThan(0);
-    expect(reads(sent, LIST).length).toBeGreaterThan(0);
+    // The empty state can show before the per-VM ListSnapshots read is sent,
+    // so wait for both reads rather than checking them at once (main CI run
+    // 46455616967 failed here).
+    await waitFor(() => {
+      expect(reads(sent, '/api/v1/compute/vms').length).toBeGreaterThan(0);
+      expect(reads(sent, LIST).length).toBeGreaterThan(0);
+    });
     expect(screen.queryByTestId('snapshots-vms-off')).toBeNull();
     expect(screen.queryByTestId('snapshots-list-off')).toBeNull();
   });
