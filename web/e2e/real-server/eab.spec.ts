@@ -8,7 +8,9 @@ import { unwrapPayload } from './fixtures/wire';
  * epic #1665): ListCredentials, CreateCredential, GetCredential,
  * RevokeCredential and DeleteCredential on /ca/eab; slice 2 adds
  * GetCredentialByKeyID, ValidateCredential, GetCredentialQRCode and
- * GetEnrollmentURL.
+ * GetEnrollmentURL; slice 3 adds MarkCredentialUsed (gate only: the
+ * revoke below needs an ACTIVE row) and CleanupExpiredCredentials (run
+ * only for a made-up tenant, so nothing real is removed).
  *
  * No page.route mocks: every assertion compares the page with what the
  * server answered the page itself, or with a read through the SDK. Each
@@ -26,7 +28,21 @@ const KEY_OP = 'GET /api/v1/eab/credentials/key/{key}';
 const VALIDATE_OP = 'POST /api/v1/eab/credentials/validate';
 const QRCODE_OP = 'GET /api/v1/eab/credentials/{id:[0-9]+}/qrcode';
 const URL_OP = 'GET /api/v1/eab/credentials/{id:[0-9]+}/url';
-const EAB_OPS = [LIST_OP, CREATE_OP, GET_OP, REVOKE_OP, DELETE_OP, KEY_OP, VALIDATE_OP, QRCODE_OP, URL_OP];
+const USED_OP = 'POST /api/v1/eab/credentials/{id:[0-9]+}/used';
+const CLEANUP_OP = 'POST /api/v1/eab/credentials/cleanup';
+const EAB_OPS = [
+  LIST_OP,
+  CREATE_OP,
+  GET_OP,
+  REVOKE_OP,
+  DELETE_OP,
+  KEY_OP,
+  VALIDATE_OP,
+  QRCODE_OP,
+  URL_OP,
+  USED_OP,
+  CLEANUP_OP,
+];
 
 interface ServerCapability {
   op: string;
@@ -219,6 +235,12 @@ test.describe('EAB credentials', () => {
           } else {
             await assertWithheld(adminPage, urlButton, sent, `GET /api/v1/eab/credentials/${id}/url`);
           }
+
+          // Gate only: never click it when offered, the revoke below needs an ACTIVE row.
+          const markUsedButton = adminPage.getByRole('button', { name: 'Mark used' });
+          if (!(await assertGate(sdk, markUsedButton, USED_OP))) {
+            await assertWithheld(adminPage, markUsedButton, sent, `POST /api/v1/eab/credentials/${id}/used`);
+          }
         }
       }
 
@@ -276,5 +298,33 @@ test.describe('EAB credentials', () => {
     expect(body.valid ?? false).toBe(false);
     await expect(adminPage.getByTestId('eab-validate-result')).toHaveText(body.errorMessage || 'Invalid');
     await expect(adminPage.getByText('bm90LWEtcmVhbC1rZXk')).toHaveCount(0);
+  });
+
+  test('cleanup of expired credentials is gated, and shows the count the server answered', async ({
+    adminPage,
+    sdk,
+  }) => {
+    const sent = eabRequests(adminPage);
+    await adminPage.goto('/ca/eab');
+    adminPage.on('dialog', (d) => void d.accept());
+
+    const cleanupButton = adminPage.getByRole('button', { name: 'Clean up expired' });
+    if (!(await assertGate(sdk, cleanupButton, CLEANUP_OP))) {
+      await assertWithheld(adminPage, cleanupButton, sent, 'POST /api/v1/eab/credentials/cleanup');
+      return;
+    }
+    // A made-up tenant, so nothing real is removed.
+    await adminPage.getByLabel('Cleanup tenant ID (optional)').fill('e2e-no-such-tenant');
+    const answered = apiResponse(adminPage, 'POST', /^\/api\/v1\/eab\/credentials\/cleanup$/);
+    await cleanupButton.click();
+    const resp = await answered;
+    if (!resp.ok()) {
+      await expect(adminPage.getByText(/CleanupExpiredCredentials failed/).first()).toBeVisible();
+      return;
+    }
+    const body = unwrapPayload<{ deletedCount?: number }>(await resp.json());
+    await expect(adminPage.getByTestId('eab-cleanup-result')).toHaveText(
+      `Removed ${body.deletedCount ?? 0} expired credentials`,
+    );
   });
 });
