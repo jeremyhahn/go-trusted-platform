@@ -49,6 +49,8 @@ import type {
   GenerateWrappedDataKeyResponse,
   BackendStatusResponse,
   HashAlgorithm,
+  KeyStatus,
+  KMSKeyAlgorithm,
   KMSStatus,
   WrappingAlgorithm,
 } from '../types/kms.js';
@@ -90,6 +92,16 @@ interface WireBackendStatusResponse {
   pcr_registers?: number[];
   capabilities?: Record<string, boolean>;
 }
+interface WireKeyVersion {
+  version?: number;
+  status?: string;
+  algorithm?: string;
+  created_at?: string;
+  disabled_at?: string;
+}
+interface WireListKeyVersionsResponse {
+  versions?: WireKeyVersion[];
+}
 
 /** The server's answers carry no operation status; a 2xx answer is a success. */
 const OK_STATUS: KMSStatus = { success: true, message: 'ok' };
@@ -97,6 +109,18 @@ const OK_STATUS: KMSStatus = { success: true, message: 'ok' };
 /** The server's answers carry no timestamp: the time the SDK received it. */
 function receivedAt(): number {
   return Math.floor(Date.now() / 1000);
+}
+
+/**
+ * epochSeconds reads an RFC 3339 time from the wire as unix seconds; a
+ * missing or unparsable time, or Go's zero time (0001-01-01T00:00:00Z), is 0.
+ */
+function epochSeconds(s?: string): number {
+  if (s === undefined) {
+    return 0;
+  }
+  const ms = Date.parse(s);
+  return Number.isFinite(ms) && ms > 0 ? Math.floor(ms / 1000) : 0;
 }
 
 /** mapAnswer maps a successful answer's data and passes a refusal through. */
@@ -260,17 +284,35 @@ export class KMSService extends BaseService {
   }
 
   /**
-   * Get key versions
+   * Get key versions, GET /keys/{name}/versions
+   *
+   * The server answers every version at once with RFC 3339 times; they are
+   * mapped to unix seconds, and a version never disabled has no disabledAt.
    *
    * @param request - Request with key ID and pagination
    * @returns List of key versions
    */
   async getKeyVersions(request: GetKeyVersionsRequest): Promise<ApiResponse<GetKeyVersionsResponse>> {
-    return this.client.get<GetKeyVersionsResponse>(
+    const resp = await this.client.get<WireListKeyVersionsResponse>(
       this.buildUrl(`/keys/${this.encodePathSegment(request.keyId)}/versions`, {
         limit: request.limit,
       })
     );
+    return mapAnswer(resp, (w) => ({
+      keyId: request.keyId,
+      versions: (w.versions ?? []).map((v) => {
+        const disabledAt = epochSeconds(v.disabled_at);
+        return {
+          version: v.version ?? 0,
+          status: (v.status ?? '') as KeyStatus,
+          algorithm: (v.algorithm ?? '') as KMSKeyAlgorithm,
+          createdAt: epochSeconds(v.created_at),
+          ...(disabledAt > 0 && { disabledAt }),
+        };
+      }),
+      hasMore: false,
+      timestamp: receivedAt(),
+    }));
   }
 
   // =========================================================================
