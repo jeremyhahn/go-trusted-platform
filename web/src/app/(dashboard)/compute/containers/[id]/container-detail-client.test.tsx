@@ -143,7 +143,9 @@ describe('ContainerDetailPage', () => {
     await act(async () => {
       fireEvent.click(await enabledButton('Run'));
     });
-    expect(await screen.findByText('Exec failed')).toBeDefined();
+    await waitFor(() => {
+      expect(screen.getAllByTestId('toast').some((t) => t.textContent?.startsWith('Exec failed'))).toBe(true);
+    });
     expect(execPosts()).toHaveLength(2);
   });
 

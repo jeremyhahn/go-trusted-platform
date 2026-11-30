@@ -13,6 +13,8 @@ import { Gated } from '@/components/features/capabilities/gated';
 import { ServiceUnavailableState } from '@/components/features/platform';
 import { useCompute, useToast } from '@/hooks';
 import { useCapabilities } from '@/hooks/use-capabilities';
+import { base64ToText } from '@/hooks/use-vtpm-runtime';
+import { splitCommand } from '@/lib/command-argv';
 
 const GET_OP = 'GET /api/v1/compute/containers/{id}';
 const METRICS_OP = 'GET /api/v1/compute/containers/{id}/metrics';
@@ -27,11 +29,11 @@ function errorText(err: unknown): string {
   return 'the control plane refused the request';
 }
 
-// decodeOutput turns the base64 stdout/stderr of ExecContainer into text.
+// decodeOutput turns the base64 stdout/stderr of ExecContainer into UTF-8 text.
 function decodeOutput(value?: string): string {
   if (!value) return '';
   try {
-    return atob(value);
+    return base64ToText(value);
   } catch {
     return value;
   }
@@ -67,6 +69,7 @@ export default function ContainerDetailPage() {
 
   const [container, setContainer] = useState<Container | null>(null);
   const [metrics, setMetrics] = useState<ContainerMetrics | null>(null);
+  const [metricsError, setMetricsError] = useState<string | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [unavailable, setUnavailable] = useState(false);
   const [command, setCommand] = useState('');
@@ -118,11 +121,19 @@ export default function ContainerDetailPage() {
     if (canMetrics) {
       try {
         const res = await compute.getContainerMetrics(containerId);
-        if (!cancelled && res.success !== false && res.data?.metrics) {
+        if (cancelled) return;
+        if (res.success === false || !res.data?.metrics) {
+          setMetrics(null);
+          setMetricsError(errorText(res.error ?? 'the control plane returned no metrics'));
+        } else {
           setMetrics(res.data.metrics);
+          setMetricsError(null);
         }
-      } catch {
-        // The metrics card keeps its empty state; the info card reports errors.
+      } catch (err) {
+        if (cancelled) return;
+        // A failed read clears the old readings so stale numbers never show.
+        setMetrics(null);
+        setMetricsError(errorText(err));
       }
     }
     };
@@ -133,7 +144,13 @@ export default function ContainerDetailPage() {
   }, [compute, containerId, canGet, canMetrics, reloadTick]);
 
   const handleRun = async () => {
-    const argv = command.trim().split(/\s+/).filter(Boolean);
+    let argv: string[];
+    try {
+      argv = splitCommand(command);
+    } catch (err) {
+      fail('Exec failed', err);
+      return;
+    }
     if (argv.length === 0) {
       fail('Exec failed', 'enter a command to run');
       return;
@@ -239,6 +256,10 @@ export default function ContainerDetailPage() {
           <CardContent className="space-y-4" data-testid="container-metrics">
             {!capsLoading && !metricsAnswer.enabled ? (
               <p className="text-sm text-muted-foreground">{metricsAnswer.reason}</p>
+            ) : metricsError ? (
+              <p data-testid="container-metrics-error" className="text-sm text-destructive">
+                Could not load metrics: {metricsError}
+              </p>
             ) : !metrics ? (
               <p className="text-sm text-muted-foreground">No metrics</p>
             ) : (
