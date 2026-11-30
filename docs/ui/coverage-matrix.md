@@ -493,13 +493,13 @@ Issue #1666, slice 1 of the UI epic #1665. One row per gRPC operation (`Service.
 | Operation | REST | Web page | platformctl | Playwright spec | Status |
 |---|---|---|---|---|---|
 | `DNSService.CreateZone` | `POST /zones` | `(dashboard)/networking/dns/page.tsx` | - | `networking.spec.ts` | covered |
-| `DNSService.GetZone` | `GET /zones/{zone}` | `(dashboard)/networking/dns/[zone]/page.tsx` | - | - | partial |
+| `DNSService.GetZone` | `GET /zones/{zone}` | `(dashboard)/networking/dns/[zone]/page.tsx` | - | `real-server/dns.spec.ts` ("DNS zone and record writes") | covered |
 | `DNSService.UpdateZone` | `PUT /zones/{zone}` | `(dashboard)/networking/dns/[zone]/page.tsx`<br>`(dashboard)/networking/dns/page.tsx` (read-only) | - | - | partial |
 | `DNSService.DeleteZone` | `DELETE /zones/{zone}` | `(dashboard)/networking/dns/page.tsx` | - | `networking.spec.ts` | covered |
 | `DNSService.ListZones` | `GET /zones` | `(dashboard)/networking/dns/page.tsx` | - | `networking.spec.ts` | covered |
-| `DNSService.AddRecord` | `POST /zones/{zone}/records` | `(dashboard)/networking/dns/[zone]/page.tsx` | - | - | partial |
-| `DNSService.DeleteRecord` | `DELETE /zones/{zone}/records/{type}/{name}` | `(dashboard)/networking/dns/[zone]/page.tsx` | - | - | partial |
-| `DNSService.UpdateRecord` | `PUT /zones/{zone}/records` | `(dashboard)/networking/dns/[zone]/page.tsx` | - | - | partial |
+| `DNSService.AddRecord` | `POST /zones/{zone}/records` | `(dashboard)/networking/dns/[zone]/page.tsx` | - | `real-server/dns.spec.ts` ("DNS zone and record writes") | covered |
+| `DNSService.DeleteRecord` | `DELETE /zones/{zone}/records/{type}/{name}` | `(dashboard)/networking/dns/[zone]/page.tsx` | - | `real-server/dns.spec.ts` ("DNS zone and record writes") | covered |
+| `DNSService.UpdateRecord` | `PUT /zones/{zone}/records` | `(dashboard)/networking/dns/[zone]/page.tsx` | - | `real-server/dns.spec.ts` ("DNS zone and record writes") | covered |
 | `DNSService.ListRecords` | `GET /zones/{zone}/records` | `(dashboard)/networking/dns/[zone]/page.tsx` | - | `real-server/dns.spec.ts` | covered |
 | `DNSService.SignZone` | `POST /zones/{zone}/sign` | `(dashboard)/networking/dns/[zone]/page.tsx` | - | `real-server/dns.spec.ts` | covered |
 | `DNSService.GetDNSSECStatus` | `GET /zones/{zone}/dnssec` | `(dashboard)/networking/dns/[zone]/page.tsx` | - | `real-server/dns.spec.ts` | covered |
@@ -754,7 +754,7 @@ Issue #1666, slice 1 of the UI epic #1665. One row per gRPC operation (`Service.
 | ObjectStorageService | 8 | 0 | 0 | 0 | 0 | 8 |
 | OverlayService | 10 | 10 | 0 | 0 | 0 | 0 |
 | PIVService | 8 | 0 | 0 | 0 | 8 | 0 |
-| DNSService | 13 | 3 | 5 | 5 | 0 | 0 |
+| DNSService | 13 | 12 | 1 | 0 | 0 | 0 |
 | ProvisioningGateway | 4 | 0 | 0 | 0 | 4 | 0 |
 | ProxyService | 14 | 14 | 0 | 0 | 0 | 0 |
 | PXEService | 15 | 3 | 1 | 11 | 0 | 0 |
@@ -766,7 +766,7 @@ Issue #1666, slice 1 of the UI epic #1665. One row per gRPC operation (`Service.
 | TPMService | 31 | 17 | 7 | 7 | 0 | 0 |
 | VPNService | 8 | 8 | 0 | 0 | 0 | 0 |
 | VTPMService | 23 | 3 | 10 | 9 | 1 | 0 |
-| **Total** | **529** | **220** | **47** | **181** | **50** | **31** |
+| **Total** | **529** | **249** | **42** | **157** | **50** | **31** |
 
 ## Proposed slices
 
