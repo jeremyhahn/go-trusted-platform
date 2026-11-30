@@ -113,7 +113,6 @@ var daemonMTLSOnlyRoutes = []string{
 	"/api/v1/tpm/device/attributes",              // TPM device attributes (registerIDevIDRoutes)
 	"/api/v1/idevid/ldevid",                      // LDevID issuance (registerIDevIDRoutes)
 	"/api/v1/provisioning/",                      // boot-time config delivery (SetConfigDeliveryHandler)
-	"/api/v1/bmc/",                               // BMC management (SetBMCHandler)
 	"/api/v1/ca/info",                            // CA routes SetCAHandlers mounts without its guard
 	"/api/v1/ca/certificates",                    // as above
 	"/api/v1/ca/crl",                             // as above
