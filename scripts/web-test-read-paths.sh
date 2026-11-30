@@ -14,7 +14,9 @@
 # complete on one line with any whitespace between tokens:
 #   path.resolve(process.cwd(), '..', 'seg', 'seg', ...)   listed: seg/seg
 #   path.resolve(process.cwd(), 'seg')  or  path.resolve(process.cwd(), name)
-#     a read inside web/ (the literal does not start with . or /), not listed
+#     a read inside web/, not listed; the literal must be a canonical
+#     relative path (no empty, . or .. part, no leading, trailing or doubled
+#     /, no backslash), or it could resolve outside web/
 # Any other candidate (a call split over lines, a join, a variable or
 # template segment after '..', a bare repo-root resolve, a '..' literal held
 # elsewhere, another use) is reported on stderr with its file and line, and
@@ -40,6 +42,14 @@ call_re="${head}${q}\\.\\.${q}(${s},${s}${lit})+${s},?${s}\\)"
 # A read inside web/: one literal not starting with . or /, or one name.
 in_re="${head}(${q}[^./'\"\`\$\\\\][^'\"\`\$\\\\]*${q}|[A-Za-z_][A-Za-z0-9_]*)${s},?${s}\\)"
 
+# True when $1 is a canonical relative path: not empty, no leading, trailing
+# or doubled /, no backslash, no . or .. part.
+canonical() {
+  local p="$1"
+  [[ -n "$p" && "$p" != /* && "$p" != */ && "$p" != *//* && "$p" != *\\* &&
+    "/$p/" != */./* && "/$p/" != */../* ]]
+}
+
 bad=0
 out=()
 while IFS= read -r hit; do
@@ -61,6 +71,19 @@ while IFS= read -r hit; do
     bad=1
     continue
   fi
+  # A read inside web/ is exempted, not listed: its literal must be canonical
+  # too, or a .. part could resolve outside web/ and go unlisted.
+  if [ "$inweb" -ne 0 ]; then
+    while IFS= read -r m; do
+      p=$(printf '%s\n' "${m#*cwd()}" | grep -oE "$lit" || true)
+      [ -n "$p" ] || continue
+      p="${p:1:${#p}-2}"
+      if ! canonical "$p"; then
+        echo "web-test-read-paths: $file:$lineno: inside-web literal '$p' is not a canonical web/-relative path (no empty, . or .. part, no leading, trailing or doubled /, no backslash)" >&2
+        bad=1
+      fi
+    done < <(printf '%s\n' "$text" | grep -oE "$in_re")
+  fi
   while IFS= read -r call; do
     [ -n "$call" ] || continue
     # The quoted tokens after process.cwd(): '..' first, then the segments.
@@ -76,8 +99,7 @@ while IFS= read -r hit; do
       # Segments are joined, not resolved: refuse any that is not canonical
       # (an empty, . or .. part, a leading, trailing or doubled /, a
       # backslash), so every listed path is exactly the path git reports.
-      if [[ -z "$p" || "$p" == /* || "$p" == */ || "$p" == *//* || "$p" == *\\* ||
-        "/$p/" == */./* || "/$p/" == */../* ]]; then
+      if ! canonical "$p"; then
         echo "web-test-read-paths: $file:$lineno: segment '$p' is not a canonical repo-relative path (no empty, . or .. part, no leading, trailing or doubled /, no backslash)" >&2
         bad=1
         rel=""
