@@ -249,30 +249,30 @@ func (r *runner) authorizeCommand() *cobra.Command {
 			}
 			return r.call(cmd, "Authorize", func(ctx context.Context, c platformv1.PXEServiceClient) (any, *cli.TableData, error) {
 				// The service authorizes only a device in authorizing.
-				// Authorize is tried first, so a credential with pxe:write
-				// alone authorizes a device already there. Only when the
-				// service answers FailedPrecondition (wrong state) does the
-				// command read the device (pxe:read) and move an enrolled
-				// one to authorizing through UpdateState, which applies the
-				// service's own transition checks, then retry once. If the
-				// read fails or the device is not enrolled, the first
-				// Authorize error is returned.
+				// Authorize is tried first, so a device already there is
+				// authorized in one call. When the service answers
+				// FailedPrecondition (wrong state), the command asks it to
+				// move the device to authorizing through UpdateState and
+				// retries once. The service's transition table allows only
+				// enrolled -> authorizing, so the state check stays on the
+				// server and no pxe:read lookup is needed: pxe:write covers
+				// both calls. If UpdateState refuses the transition, the
+				// first Authorize error is returned.
 				req := &platformv1.AuthorizePXEDeviceRequest{DeviceId: id, TargetVlan: targetVLAN}
 				resp, err := c.Authorize(ctx, req)
 				if err != nil {
 					if status.Code(err) != codes.FailedPrecondition {
 						return nil, nil, err
 					}
-					cur, getErr := c.GetDevice(ctx, &platformv1.GetPXEDeviceRequest{DeviceId: id})
-					if getErr != nil || cur.GetDevice().GetState() != platformv1.ProvisioningState_PROVISIONING_STATE_ENROLLED {
-						return nil, nil, err
-					}
-					if _, err := c.UpdateState(ctx, &platformv1.UpdatePXEStateRequest{
+					if _, upErr := c.UpdateState(ctx, &platformv1.UpdatePXEStateRequest{
 						DeviceId: id,
 						State:    platformv1.ProvisioningState_PROVISIONING_STATE_AUTHORIZING,
 						Reason:   "authorize requested via platformctl pxe",
-					}); err != nil {
-						return nil, nil, err
+					}); upErr != nil {
+						if status.Code(upErr) == codes.FailedPrecondition {
+							return nil, nil, err
+						}
+						return nil, nil, upErr
 					}
 					resp, err = c.Authorize(ctx, req)
 					if err != nil {

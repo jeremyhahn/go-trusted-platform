@@ -567,6 +567,23 @@ func (s *service) UpdateDeviceState(ctx context.Context, deviceID string, state 
 		}
 	}
 
+	// Record the VLAN the flows just put the port on, as QuarantineDevice
+	// does, so get and list --vlan report where the device really is.
+	if s.vlanManager != nil {
+		if vlan, ok := s.vlanForState(state); ok {
+			updateErr := s.stateManager.UpdateDevice(deviceID, func(d *DeviceInfo) error {
+				d.CurrentVLAN = vlan
+				return nil
+			})
+			if updateErr != nil {
+				s.logger.Warn("Failed to update current VLAN in state",
+					"device_id", deviceID,
+					"error", updateErr.Error(),
+				)
+			}
+		}
+	}
+
 	if err := s.stateManager.Transition(deviceID, state, reason); err != nil {
 		return ErrProvisioningFailed{
 			DeviceID: deviceID,
@@ -902,5 +919,20 @@ func (s *service) applyVLANForState(ctx context.Context, device *DeviceInfo, sta
 
 	default:
 		return nil
+	}
+}
+
+// vlanForState returns the VLAN applyVLANForState puts a device's port on
+// for state, and false for states whose flows it leaves alone.
+func (s *service) vlanForState(state ProvisioningState) (uint16, bool) {
+	switch state {
+	case StateBooting, StateInstalling, StateInstallComplete, StateEnrolling, StateEnrolled, StateAuthorizing:
+		return s.config.ProvisioningVLAN, true
+
+	case StateQuarantined, StateFailed:
+		return s.config.QuarantineVLAN, true
+
+	default:
+		return 0, false
 	}
 }
