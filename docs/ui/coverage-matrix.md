@@ -157,15 +157,15 @@ Issue #1666, slice 1 of the UI epic #1665. One row per gRPC operation (`Service.
 | `ComputeService.StartContainer` | `POST /containers/{id}/start` | `(dashboard)/compute/containers/page.tsx` | - | `compute.spec.ts` | covered |
 | `ComputeService.StopContainer` | `POST /containers/{id}/stop` | `(dashboard)/compute/containers/page.tsx` | - | `compute.spec.ts` | covered |
 | `ComputeService.DeleteContainer` | `DELETE /containers/{id}` | `(dashboard)/compute/containers/page.tsx` | - | `compute.spec.ts` | covered |
-| `ComputeService.GetContainer` | `GET /containers/{id}` | - | - | - | missing |
+| `ComputeService.GetContainer` | `GET /containers/{id}` | `(dashboard)/compute/containers/[id]/page.tsx` | - | `real-server/compute-containers.spec.ts` | covered |
 | `ComputeService.ListContainers` | `GET /containers` | `(dashboard)/compute/containers/page.tsx` | - | `compute.spec.ts` | covered |
 | `ComputeService.AttachContainer` | - | - | - | - | not-UI: streaming plumbing |
-| `ComputeService.ExecContainer` | `POST /containers/{id}/exec` | - | - | - | missing |
+| `ComputeService.ExecContainer` | `POST /containers/{id}/exec` | `(dashboard)/compute/containers/[id]/page.tsx` | - | `real-server/compute-containers.spec.ts` | covered |
 | `ComputeService.GetContainerLogs` | `GET /containers/{id}` | - | - | - | not-UI: streaming plumbing |
-| `ComputeService.GetContainerMetrics` | `GET /containers/{id}/metrics` | - | - | - | missing |
+| `ComputeService.GetContainerMetrics` | `GET /containers/{id}/metrics` | `(dashboard)/compute/containers/[id]/page.tsx` | - | `real-server/compute-containers.spec.ts` | covered |
 | `ComputeService.AttestVM` | `POST /vms/{id}/attest` | `(dashboard)/compute/vms/[id]/page.tsx` | - | `real-server/compute-vm-detail.spec.ts` | covered |
-| `ComputeService.VerifyVMAttestation` | `POST /vms/{id}/attest/verify` | - | - | - | missing |
-| `ComputeService.AttestContainer` | `POST /containers/{id}/attest` | - | - | - | missing |
+| `ComputeService.VerifyVMAttestation` | `POST /vms/{id}/attest/verify` | `(dashboard)/compute/vms/[id]/page.tsx` | - | `real-server/compute-containers.spec.ts` | covered |
+| `ComputeService.AttestContainer` | `POST /containers/{id}/attest` | `(dashboard)/compute/containers/[id]/page.tsx` | - | `real-server/compute-containers.spec.ts` | covered |
 
 ## ConfigDeliveryService (`configdelivery.proto`)
 
@@ -737,7 +737,7 @@ Issue #1666, slice 1 of the UI epic #1665. One row per gRPC operation (`Service.
 | CacheService | 4 | 0 | 0 | 0 | 0 | 4 |
 | CeremonyService | 7 | 0 | 0 | 7 | 0 | 0 |
 | ClusterService | 5 | 0 | 0 | 5 | 0 | 0 |
-| ComputeService | 37 | 27 | 0 | 5 | 5 | 0 |
+| ComputeService | 37 | 32 | 0 | 0 | 5 | 0 |
 | ConfigDeliveryService | 7 | 3 | 0 | 0 | 4 | 0 |
 | PlatformDaemon | 19 | 15 | 0 | 0 | 4 | 0 |
 | DeviceService | 32 | 10 | 7 | 15 | 0 | 0 |
@@ -766,7 +766,7 @@ Issue #1666, slice 1 of the UI epic #1665. One row per gRPC operation (`Service.
 | TPMService | 31 | 17 | 7 | 7 | 0 | 0 |
 | VPNService | 8 | 8 | 0 | 0 | 0 | 0 |
 | VTPMService | 23 | 3 | 10 | 9 | 1 | 0 |
-| **Total** | **529** | **203** | **47** | **198** | **50** | **31** |
+| **Total** | **529** | **208** | **47** | **193** | **50** | **31** |
 
 ## Proposed slices
 
