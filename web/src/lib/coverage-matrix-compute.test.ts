@@ -53,7 +53,7 @@ describe('coverage matrix: ComputeService (1/2)', () => {
     }
     const summary = lines.filter((l) => l.startsWith('| ComputeService |'))
     expect(summary).toHaveLength(1)
-    expect(summary[0]).toBe('| ComputeService | 37 | 27 | 0 | 5 | 5 | 0 |')
+    expect(summary[0]).toBe('| ComputeService | 37 | 32 | 0 | 0 | 5 | 0 |')
     expect(
       `| ComputeService | ${ops.length} | ${counts.covered} | ${counts.partial} | ${counts.missing} | ${counts.notUI} | ${counts.blocked} |`,
     ).toBe(summary[0])
