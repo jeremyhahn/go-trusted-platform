@@ -318,6 +318,13 @@ func TestIAMTenantDecisions(t *testing.T) {
 	require.ErrorAs(t, iamTenantDecision(iamRESTTenantA, iamRESTTenantB), &forbidden)
 	assert.Equal(t, iamRESTTenantB, forbidden.Requested)
 
+	// A bound caller with no tenant is never admitted, even when the request
+	// names no tenant either.
+	forbidden = ErrIAMTenantForbidden{}
+	require.ErrorAs(t, iamTenantDecision("", ""), &forbidden)
+	assert.Equal(t, "", forbidden.Requested)
+	require.Error(t, iamTenantDecision("", iamRESTTenantA))
+
 	require.NoError(t, systemCallerDecision(iamRESTSystemTenant, iamRESTSystemTenant, "POST /api/v1/iam/tenants"))
 	require.Error(t, systemCallerDecision(iamRESTSystemTenant, iamRESTTenantA, "POST /api/v1/iam/tenants"))
 }

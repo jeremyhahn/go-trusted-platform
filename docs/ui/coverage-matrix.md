@@ -135,9 +135,9 @@ Issue #1666, slice 1 of the UI epic #1665. One row per gRPC operation (`Service.
 | `ComputeService.RebootVM` | `POST /vms/{id}/reboot` | `(dashboard)/compute/vms/[id]/page.tsx`<br>`(dashboard)/compute/vms/page.tsx` | - | `compute.spec.ts` | covered |
 | `ComputeService.SuspendVM` | `POST /vms/{id}/suspend` | `(dashboard)/compute/vms/[id]/page.tsx` | - | `real-server/compute.spec.ts` | covered |
 | `ComputeService.ResumeVM` | `POST /vms/{id}/resume` | `(dashboard)/compute/vms/[id]/page.tsx` | - | `real-server/compute.spec.ts` | covered |
-| `ComputeService.DeleteVM` | `DELETE /vms/{id}` | `(dashboard)/compute/vms/[id]/page.tsx`<br>`(dashboard)/compute/vms/page.tsx` | - | `compute.spec.ts` | covered |
+| `ComputeService.DeleteVM` | `DELETE /vms/{id}` | `(dashboard)/compute/vms/[id]/page.tsx`<br>`(dashboard)/compute/vms/page.tsx` | - | `compute.spec.ts`<br>`real-server/compute.spec.ts` | covered |
 | `ComputeService.GetVM` | `GET /vms/{id}` | `(dashboard)/compute/vms/[id]/page.tsx` | - | `real-server/compute.spec.ts` | covered |
-| `ComputeService.ListVMs` | `GET /vms` | `(dashboard)/compute/snapshots/page.tsx`<br>`(dashboard)/compute/vms/page.tsx` | - | `compute.spec.ts` | covered |
+| `ComputeService.ListVMs` | `GET /vms` | `(dashboard)/compute/snapshots/page.tsx`<br>`(dashboard)/compute/vms/page.tsx` | - | `compute.spec.ts`<br>`real-server/compute.spec.ts` | covered |
 | `ComputeService.AttachVMConsole` | - | - | - | - | not-UI: streaming plumbing |
 | `ComputeService.SendVMConsoleInput` | - | - | - | - | not-UI: streaming plumbing |
 | `ComputeService.GetVMLogs` | - | - | - | - | not-UI: streaming plumbing |
@@ -148,7 +148,7 @@ Issue #1666, slice 1 of the UI epic #1665. One row per gRPC operation (`Service.
 | `ComputeService.CreateSnapshot` | `POST /vms/{id}/snapshots` | `(dashboard)/compute/snapshots/page.tsx` | - | `real-server/compute.spec.ts` | covered |
 | `ComputeService.RestoreSnapshot` | `POST /vms/{id}/snapshots/{snapshotId}/restore` | `(dashboard)/compute/snapshots/page.tsx` | - | `compute.spec.ts` | covered |
 | `ComputeService.DeleteSnapshot` | `DELETE /vms/{id}/snapshots/{snapshotId}` | `(dashboard)/compute/snapshots/page.tsx` | - | `compute.spec.ts` | covered |
-| `ComputeService.ListSnapshots` | `GET /vms/{id}/snapshots` | `(dashboard)/compute/snapshots/page.tsx` | - | `compute.spec.ts` | covered |
+| `ComputeService.ListSnapshots` | `GET /vms/{id}/snapshots` | `(dashboard)/compute/snapshots/page.tsx`<br>`(dashboard)/compute/vms/[id]/page.tsx` | - | `compute.spec.ts`<br>`real-server/compute.spec.ts` | covered |
 | `ComputeService.GetSnapshot` | `GET /vms/{id}/snapshots/{snapshotId}` | `(dashboard)/compute/snapshots/[snapshotId]/page.tsx` | - | `real-server/compute.spec.ts` | covered |
 | `ComputeService.MigrateVM` | `POST /vms/{id}/migrate` | `(dashboard)/compute/vms/[id]/page.tsx` | - | `real-server/compute-vm-detail.spec.ts` | covered |
 | `ComputeService.PrepareMigration` | `POST /migrations/prepare` | `(dashboard)/compute/migrations/page.tsx` | - | `real-server/compute-migrations.spec.ts` | covered |
@@ -157,15 +157,15 @@ Issue #1666, slice 1 of the UI epic #1665. One row per gRPC operation (`Service.
 | `ComputeService.StartContainer` | `POST /containers/{id}/start` | `(dashboard)/compute/containers/page.tsx` | - | `compute.spec.ts` | covered |
 | `ComputeService.StopContainer` | `POST /containers/{id}/stop` | `(dashboard)/compute/containers/page.tsx` | - | `compute.spec.ts` | covered |
 | `ComputeService.DeleteContainer` | `DELETE /containers/{id}` | `(dashboard)/compute/containers/page.tsx` | - | `compute.spec.ts` | covered |
-| `ComputeService.GetContainer` | `GET /containers/{id}` | - | - | - | missing |
+| `ComputeService.GetContainer` | `GET /containers/{id}` | `(dashboard)/compute/containers/[id]/page.tsx` | - | `real-server/compute-containers.spec.ts` | covered |
 | `ComputeService.ListContainers` | `GET /containers` | `(dashboard)/compute/containers/page.tsx` | - | `compute.spec.ts` | covered |
 | `ComputeService.AttachContainer` | - | - | - | - | not-UI: streaming plumbing |
-| `ComputeService.ExecContainer` | `POST /containers/{id}/exec` | - | - | - | missing |
+| `ComputeService.ExecContainer` | `POST /containers/{id}/exec` | `(dashboard)/compute/containers/[id]/page.tsx` | - | `real-server/compute-containers.spec.ts` | covered |
 | `ComputeService.GetContainerLogs` | `GET /containers/{id}` | - | - | - | not-UI: streaming plumbing |
-| `ComputeService.GetContainerMetrics` | `GET /containers/{id}/metrics` | - | - | - | missing |
+| `ComputeService.GetContainerMetrics` | `GET /containers/{id}/metrics` | `(dashboard)/compute/containers/[id]/page.tsx` | - | `real-server/compute-containers.spec.ts` | covered |
 | `ComputeService.AttestVM` | `POST /vms/{id}/attest` | `(dashboard)/compute/vms/[id]/page.tsx` | - | `real-server/compute-vm-detail.spec.ts` | covered |
-| `ComputeService.VerifyVMAttestation` | `POST /vms/{id}/attest/verify` | - | - | - | missing |
-| `ComputeService.AttestContainer` | `POST /containers/{id}/attest` | - | - | - | missing |
+| `ComputeService.VerifyVMAttestation` | `POST /vms/{id}/attest/verify` | `(dashboard)/compute/vms/[id]/page.tsx` | - | `real-server/compute-containers.spec.ts` | covered |
+| `ComputeService.AttestContainer` | `POST /containers/{id}/attest` | `(dashboard)/compute/containers/[id]/page.tsx` | - | `real-server/compute-containers.spec.ts` | covered |
 
 ## ConfigDeliveryService (`configdelivery.proto`)
 
@@ -354,19 +354,19 @@ Issue #1666, slice 1 of the UI epic #1665. One row per gRPC operation (`Service.
 | `IDevIDService.GetIDevIDInfo` | `GET /info` | `(dashboard)/devices/idevid/[id]/page.tsx`<br>`(dashboard)/tpm/keys/page.tsx`<br>`(dashboard)/tpm/status/page.tsx` | - | `tpm-attestation.spec.ts` | covered |
 | `IDevIDService.HasIDevID` | `GET /exists` | - | - | - | missing |
 | `IDevIDService.DeleteIDevID` | `DELETE /tpm/idevid` | `(dashboard)/devices/idevid/[id]/page.tsx`<br>`(dashboard)/devices/idevid/page.tsx` | - | `devices.spec.ts` | covered |
-| `IDevIDService.GenerateIAK` | `POST /iak/generate` | - | - | - | missing |
+| `IDevIDService.GenerateIAK` | `POST /iak/generate` | `(dashboard)/devices/idevid/iak/page.tsx` | - | `real-server/idevid-iak.spec.ts` | covered |
 | `IDevIDService.GetIAKInfo` | `GET /iak` | `(dashboard)/tpm/keys/page.tsx`<br>`(dashboard)/tpm/status/page.tsx` | - | `tpm-attestation.spec.ts` | covered |
-| `IDevIDService.HasIAK` | `GET /iak/exists` | - | - | - | missing |
-| `IDevIDService.DeleteIAK` | `DELETE /iak` | - | - | - | missing |
+| `IDevIDService.HasIAK` | `GET /iak/exists` | `(dashboard)/devices/idevid/iak/page.tsx` | - | `real-server/idevid-iak.spec.ts` | covered |
+| `IDevIDService.DeleteIAK` | `DELETE /iak` | `(dashboard)/devices/idevid/iak/page.tsx` | - | `real-server/idevid-iak.spec.ts` | covered |
 | `IDevIDService.CreateIDevIDCSR` | `POST /csr` | `(dashboard)/devices/idevid/page.tsx` | - | `devices.spec.ts` | covered |
-| `IDevIDService.CreateIAKCSR` | `POST /iak/csr` | - | - | - | missing |
+| `IDevIDService.CreateIAKCSR` | `POST /iak/csr` | `(dashboard)/devices/idevid/iak/page.tsx` | - | `real-server/idevid-iak.spec.ts` | covered |
 | `IDevIDService.CreateLDevID` | `POST /ldevid` | - | - | - | missing |
 | `IDevIDService.InstallIDevIDCertificate` | `POST /certificate` | - | - | - | missing |
-| `IDevIDService.InstallIAKCertificate` | `POST /iak/certificate` | - | - | - | missing |
+| `IDevIDService.InstallIAKCertificate` | `POST /iak/certificate` | `(dashboard)/devices/idevid/iak/page.tsx` | - | `real-server/idevid-iak.spec.ts` | covered |
 | `IDevIDService.GetIDevIDCertificate` | `GET /certificate` | `(dashboard)/devices/idevid/[id]/page.tsx`<br>`(dashboard)/devices/idevid/page.tsx`<br>`(dashboard)/tpm/keys/page.tsx` | - | `devices.spec.ts`<br>`tpm-attestation.spec.ts` | covered |
 | `IDevIDService.GetIAKCertificate` | `GET /iak/certificate` | `(dashboard)/tpm/keys/page.tsx` | - | `tpm-attestation.spec.ts` | covered |
 | `IDevIDService.DeleteIDevIDCertificate` | `DELETE /certificate` | `(dashboard)/devices/idevid/[id]/page.tsx`<br>`(dashboard)/devices/idevid/page.tsx` | - | `devices.spec.ts` | covered |
-| `IDevIDService.DeleteIAKCertificate` | `DELETE /iak/certificate` | `(dashboard)/tpm/keys/page.tsx` (read-only) | - | - | partial |
+| `IDevIDService.DeleteIAKCertificate` | `DELETE /iak/certificate` | `(dashboard)/devices/idevid/iak/page.tsx`<br>`(dashboard)/tpm/keys/page.tsx` (read-only) | - | `real-server/idevid-iak.spec.ts` | covered |
 | `IDevIDService.GetDeviceAttributes` | `GET /attributes` | - | - | - | missing |
 | `IDevIDService.FlushTransientContexts` | `POST /flush` | - | - | - | missing |
 | `IDevIDService.ActivateCredential` | `POST /activate-credential` | - | - | - | missing |
@@ -703,7 +703,7 @@ Issue #1666, slice 1 of the UI epic #1665. One row per gRPC operation (`Service.
 | Operation | REST | Web page | platformctl | Playwright spec | Status |
 |---|---|---|---|---|---|
 | `VTPMService.CreateBundle` | `POST /bundles` | `(dashboard)/devices/vtpm/page.tsx` | - | `devices.spec.ts` | covered |
-| `VTPMService.GetBundle` | `GET /bundles/{id}` | `(dashboard)/devices/vtpm/[id]/page.tsx` | - | - | partial |
+| `VTPMService.GetBundle` | `GET /bundles/{id}` | `(dashboard)/devices/vtpm/[id]/page.tsx` | - | `real-server/vtpm-bundle-detail.spec.ts` | covered |
 | `VTPMService.DeleteBundle` | `DELETE /bundles/{id}` | `(dashboard)/devices/vtpm/[id]/page.tsx`<br>`(dashboard)/devices/vtpm/page.tsx` | - | `devices.spec.ts` | covered |
 | `VTPMService.ListBundles` | `GET /bundles` | `(dashboard)/devices/vtpm/page.tsx` | - | `devices.spec.ts` | covered |
 | `VTPMService.CreateTemplate` | `POST /templates` | - | - | - | missing |
@@ -713,10 +713,10 @@ Issue #1666, slice 1 of the UI epic #1665. One row per gRPC operation (`Service.
 | `VTPMService.CloneTemplate` | `POST /templates/{id}/clone` | - | - | - | missing |
 | `VTPMService.ExportBundle` | `GET /bundles/{id}/export` | - | - | - | not-UI: streaming plumbing |
 | `VTPMService.ImportBundle` | `POST /bundles/import` | `(dashboard)/devices/vtpm/[id]/page.tsx`<br>`(dashboard)/devices/vtpm/page.tsx` (read-only) | - | - | partial |
-| `VTPMService.ValidateBundle` | `POST /bundles/{id}/validate` | - | - | - | missing |
-| `VTPMService.GetBundlePath` | `GET /bundles/{id}/path` | - | - | - | missing |
-| `VTPMService.GetTPMSocketPath` | `GET /bundles/{id}/tpm-socket` | - | - | - | missing |
-| `VTPMService.GetNVRAMPath` | `GET /bundles/{id}/nvram` | - | - | - | missing |
+| `VTPMService.ValidateBundle` | `POST /bundles/{id}/validate` | `(dashboard)/devices/vtpm/[id]/page.tsx` | - | `real-server/vtpm-bundle-detail.spec.ts` | covered |
+| `VTPMService.GetBundlePath` | `GET /bundles/{id}/path` | `(dashboard)/devices/vtpm/[id]/page.tsx` | - | `real-server/vtpm-bundle-detail.spec.ts` | covered |
+| `VTPMService.GetTPMSocketPath` | `GET /bundles/{id}/tpm-socket` | `(dashboard)/devices/vtpm/[id]/page.tsx` | - | `real-server/vtpm-bundle-detail.spec.ts` | covered |
+| `VTPMService.GetNVRAMPath` | `GET /bundles/{id}/nvram` | `(dashboard)/devices/vtpm/[id]/page.tsx` | - | `real-server/vtpm-bundle-detail.spec.ts` | covered |
 | `VTPMService.StartVTPM` | `POST /bundles/{id}/start` | `(dashboard)/tpm/vtpm/[id]/page.tsx` | - | `real-server/vtpm-runtime.spec.ts` (capability gate; runtime flow when the runner has swtpm)<br>`vtpm-runtime.spec.ts` (api-mock) | partial: the Web Console E2E runner has no swtpm, so the flow test records createBundle's refusal there |
 | `VTPMService.StopVTPM` | `POST /bundles/{id}/stop` | `(dashboard)/tpm/vtpm/[id]/page.tsx` | - | `real-server/vtpm-runtime.spec.ts` (capability gate; runtime flow when the runner has swtpm)<br>`vtpm-runtime.spec.ts` (api-mock) | partial: the Web Console E2E runner has no swtpm, so the flow test records createBundle's refusal there |
 | `VTPMService.IsVTPMRunning` | `GET /bundles/{id}/state` | `(dashboard)/tpm/vtpm/[id]/page.tsx` | - | `real-server/vtpm-runtime.spec.ts` (capability gate; runtime flow when the runner has swtpm)<br>`vtpm-runtime.spec.ts` (api-mock) | partial: the Web Console E2E runner has no swtpm, so the flow test records createBundle's refusal there |
@@ -737,7 +737,7 @@ Issue #1666, slice 1 of the UI epic #1665. One row per gRPC operation (`Service.
 | CacheService | 4 | 0 | 0 | 0 | 0 | 4 |
 | CeremonyService | 7 | 0 | 0 | 7 | 0 | 0 |
 | ClusterService | 5 | 0 | 0 | 5 | 0 | 0 |
-| ComputeService | 37 | 27 | 0 | 5 | 5 | 0 |
+| ComputeService | 37 | 32 | 0 | 0 | 5 | 0 |
 | ConfigDeliveryService | 7 | 3 | 0 | 0 | 4 | 0 |
 | PlatformDaemon | 19 | 15 | 0 | 0 | 4 | 0 |
 | DeviceService | 32 | 10 | 7 | 15 | 0 | 0 |
@@ -766,7 +766,7 @@ Issue #1666, slice 1 of the UI epic #1665. One row per gRPC operation (`Service.
 | TPMService | 31 | 17 | 7 | 7 | 0 | 0 |
 | VPNService | 8 | 8 | 0 | 0 | 0 | 0 |
 | VTPMService | 23 | 3 | 10 | 9 | 1 | 0 |
-| **Total** | **529** | **204** | **48** | **196** | **50** | **31** |
+| **Total** | **529** | **209** | **48** | **191** | **50** | **31** |
 
 ## Proposed slices
 
