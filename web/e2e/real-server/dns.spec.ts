@@ -1,5 +1,5 @@
 import type { Locator, Page, Response } from '@playwright/test';
-import type { PlatformClient } from 'trusted-platform-sdk';
+import type { PlatformClient, RRSIGRecord } from 'trusted-platform-sdk';
 import { expect, test } from './fixtures';
 import { unwrapPayload } from './fixtures/wire';
 
@@ -27,6 +27,7 @@ const SIGN_OP = 'POST /api/v1/dns/zones/{zone}/sign';
 const RESOLVE_OP = 'GET /api/v1/dns/resolve';
 const REGISTER_OP = 'POST /api/v1/dns/register';
 const DELETE_ZONE_OP = 'DELETE /api/v1/dns/zones/{zone}';
+const GET_ZONE_OP = 'GET /api/v1/dns/zones/{zone}';
 
 interface ServerCapability {
   enabled: boolean;
@@ -104,6 +105,22 @@ async function deleteDisposableZone(sdk: PlatformClient, zone: string): Promise<
   expect(resp.success, `deleteZone ${zone} failed: ${JSON.stringify(resp.error)}`).toBeTruthy();
 }
 
+/**
+ * The RRSIGs the server persisted for zone, read through GET
+ * /dns/zones/{zone} (ListRecords carries no RRSIG). A failed read fails the
+ * test.
+ */
+async function zoneRRSIGs(sdk: PlatformClient, zone: string): Promise<RRSIGRecord[]> {
+  const resp = await sdk.dns.getZone(zone);
+  expect(resp.success, `getZone ${zone} failed: ${JSON.stringify(resp.error)}`).toBeTruthy();
+  return resp.data?.zone?.records?.rrsigRecords ?? [];
+}
+
+/** A key naming one signature: its owner, covered type and signature bytes. */
+function rrsigKey(s: RRSIGRecord): string {
+  return `${s.name ?? ''}|${s.typeCovered}|${s.signature}`;
+}
+
 test.describe('DNS access', () => {
   test('redirects the DNS page to login when not authenticated', async ({ page }) => {
     await page.goto('/networking/dns');
@@ -174,7 +191,7 @@ test.describe('DNS zone DNSSEC', () => {
     test.skip(signCap?.enabled !== true, `${SIGN_OP} is not offered: ${signCap?.reason ?? 'not listed'}`);
     // Register signs the new zone before it saves it when DNSSEC is on, and the
     // server has no unsign call: the zone starts signed and Sign zone re-signs it.
-    for (const op of [REGISTER_OP, DELETE_ZONE_OP]) {
+    for (const op of [REGISTER_OP, DELETE_ZONE_OP, GET_ZONE_OP]) {
       const cap = await serverCapability(sdk, op);
       test.skip(cap?.enabled !== true, `${op} is not offered: ${cap?.reason ?? 'not listed'}`);
     }
@@ -189,6 +206,16 @@ test.describe('DNS zone DNSSEC', () => {
       const before = await sdk.dns.getDNSSECStatus(zone);
       expect(before.success, `getDNSSECStatus failed: ${JSON.stringify(before.error)}`).toBeTruthy();
       expect(before.data?.status?.zoneSigned, 'Register signs the new zone when DNSSEC is on').toBe(true);
+
+      // A no-op Sign zone would pass every status check: compare the
+      // persisted RRSIGs before and after it instead.
+      const beforeSigs = await zoneRRSIGs(sdk, zone);
+      const readSecond = Math.floor(Date.now() / 1000);
+      expect(beforeSigs.length, 'Register signs the zone, so it has RRSIGs').toBeGreaterThan(0);
+      const beforeMax = Math.max(...beforeSigs.map((s) => Number(s.inception)));
+      expect(Number.isFinite(beforeMax), `RRSIG inceptions are not Unix seconds: ${JSON.stringify(beforeSigs)}`).toBe(
+        true
+      );
 
       await adminPage.goto(`/networking/dns/${encodeURIComponent(zone)}`);
       const card = adminPage.getByTestId('dns-dnssec-card');
@@ -212,6 +239,11 @@ test.describe('DNS zone DNSSEC', () => {
           r.request().method() === 'GET' &&
           /^\/api\/v1\/dns\/zones\/[^/]+\/dnssec$/.test(new URL(r.url()).pathname)
       );
+      // Inception has one-second resolution: let the clock pass the second of
+      // the before read and of the newest signature, so a re-sign is distinct.
+      await expect
+        .poll(() => Math.floor(Date.now() / 1000), { timeout: 5000, intervals: [100] })
+        .toBeGreaterThan(Math.max(readSecond, beforeMax));
       await sign.click();
       const resp = await signedResp;
       expect(resp.ok(), `POST .../sign answered ${resp.status()}`).toBeTruthy();
@@ -226,6 +258,18 @@ test.describe('DNS zone DNSSEC', () => {
       expect(status.data?.status?.zoneSigned).toBe(true);
       expect(status.data?.status?.keys?.length ?? 0, 'a signed zone lists its keys').toBeGreaterThan(0);
       await expect(card.getByText('Signed', { exact: true })).toBeVisible();
+
+      const afterSigs = await zoneRRSIGs(sdk, zone);
+      expect(afterSigs.length, 'a re-signed zone has RRSIGs').toBeGreaterThan(0);
+      for (const s of afterSigs) {
+        expect(
+          Number(s.inception),
+          `Sign zone must persist renewed signatures with a later inception: ${rrsigKey(s)}`
+        ).toBeGreaterThan(beforeMax);
+      }
+      const beforeKeys = new Set(beforeSigs.map(rrsigKey));
+      const reused = afterSigs.map(rrsigKey).filter((k) => beforeKeys.has(k));
+      expect(reused, 'the persisted signatures must be new').toEqual([]);
     } finally {
       // A refused Register created no zone: report the refusal, not a delete failure.
       if (registered) {
