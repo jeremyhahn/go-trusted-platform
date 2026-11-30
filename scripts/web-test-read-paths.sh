@@ -73,8 +73,19 @@ while IFS= read -r hit; do
         continue
       fi
       p="${p:1:${#p}-2}"
+      # Segments are joined, not resolved: refuse any that is not canonical
+      # (an empty, . or .. part, a leading, trailing or doubled /, a
+      # backslash), so every listed path is exactly the path git reports.
+      if [[ -z "$p" || "$p" == /* || "$p" == */ || "$p" == *//* || "$p" == *\\* ||
+        "/$p/" == */./* || "/$p/" == */../* ]]; then
+        echo "web-test-read-paths: $file:$lineno: segment '$p' is not a canonical repo-relative path (no empty, . or .. part, no leading, trailing or doubled /, no backslash)" >&2
+        bad=1
+        rel=""
+        break
+      fi
       rel="${rel:+$rel/}$p"
     done <<<"$segs"
+    [ -n "$rel" ] || continue
     out+=("$rel")
   done <<<"$calls"
 done < <(grep -rnE --include='*.test.ts' --include='*.test.tsx' "$any_re|$up_re" "$dir" || true)

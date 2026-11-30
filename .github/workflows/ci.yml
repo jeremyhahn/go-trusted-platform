@@ -725,7 +725,9 @@ jobs:
                 && ! printf '%s\n' "$files" | grep -qE "$DOCS_TESTED_PATTERN"; then
                 docs_only=true
               fi
+              # CUSTOMIZE (main CI run 46355026591): the scanner itself also sets web_changed, so its guard test runs.
               if [ "$web_read" = true ] \
+                || printf '%s\n' "$files" | grep -qxF 'scripts/web-test-read-paths.sh' \
                 || printf '%s\n' "$files" | grep -qE '^(web/|pkg/api/rest/|pkg/api/daemon/|pkg/webservice/)'; then
                 web_changed=true
               fi
