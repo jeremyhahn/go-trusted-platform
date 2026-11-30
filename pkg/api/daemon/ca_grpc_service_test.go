@@ -30,6 +30,9 @@ import (
 	"testing"
 	"time"
 
+	qberrors "github.com/jeremyhahn/go-quicbaas/pkg/errors"
+	"github.com/jeremyhahn/go-quicbaas/sdk/go/client/objectstorage"
+	sdkerrors "github.com/jeremyhahn/go-quicbaas/sdk/go/errors"
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/platformtoken"
 	xkmssdk "github.com/jeremyhahn/go-quicbaas/sdk/go/xkms"
 	xkmsbackend "github.com/jeremyhahn/go-quicbaas/sdk/go/xkms/backend"
@@ -1255,6 +1258,121 @@ func TestCAGRPCService_VerifyCertificate_ValidDER(t *testing.T) {
 	}
 	if !resp.Valid {
 		t.Errorf("expected valid certificate, errors: %v", resp.Errors)
+	}
+}
+
+// revocationObjectsDaemon is an object store that holds revocation records
+// at the keys in keys, answers every lookup with fail when it is set, and
+// records the keys requested.
+type revocationObjectsDaemon struct {
+	objectstorage.Client
+	keys      map[string]bool
+	fail      error
+	requested []string
+}
+
+func (o *revocationObjectsDaemon) GetObject(_ context.Context, req *objectstorage.GetObjectRequest) (*objectstorage.GetObjectResponse, error) {
+	o.requested = append(o.requested, req.Key)
+	if o.fail != nil {
+		return nil, o.fail
+	}
+	if !o.keys[req.Key] {
+		return nil, sdkerrors.NewNotFound("objectstorage.GetObject", "object not found")
+	}
+	return &objectstorage.GetObjectResponse{}, nil
+}
+
+// failingNotFoundObjects answers every lookup with the embedded transport's
+// server not-found error.
+type failingNotFoundObjects struct {
+	objectstorage.Client
+}
+
+func (o *failingNotFoundObjects) GetObject(_ context.Context, _ *objectstorage.GetObjectRequest) (*objectstorage.GetObjectResponse, error) {
+	return nil, &qberrors.QBError{Code: qberrors.ErrNotFound, Op: "objectstorage.GetObject"}
+}
+
+func TestCAGRPCService_VerifyCertificate_RevocationFailsClosed(t *testing.T) {
+	t.Parallel()
+
+	rootCA := createTestCAWithKey(t, "Test Root CA")
+	leafCert := createCertSignedByCA(t, "test.example.com", rootCA)
+	revocationKey := "revocations/" + leafCert.SerialNumber.Text(10) + ".json"
+	const unknown = "revocation status could not be determined"
+
+	tests := []struct {
+		name        string
+		revokedErr  error
+		objects     objectstorage.Client
+		wantValid   bool
+		wantRevoked bool
+		wantErrors  []string
+	}{
+		{
+			name:       "store failure is not valid",
+			objects:    &revocationObjectsDaemon{fail: errors.New("store unavailable")},
+			wantErrors: []string{unknown},
+		},
+		{
+			name:       "CA lookup error is not valid",
+			revokedErr: errors.New("lookup failed"),
+			wantErrors: []string{unknown},
+		},
+		{
+			name:      "SDK not-found means not revoked",
+			objects:   &revocationObjectsDaemon{},
+			wantValid: true,
+		},
+		{
+			name:      "server not-found means not revoked",
+			objects:   &failingNotFoundObjects{},
+			wantValid: true,
+		},
+		{
+			name:        "revocation record means revoked",
+			objects:     &revocationObjectsDaemon{keys: map[string]bool{revocationKey: true}},
+			wantRevoked: true,
+			wantErrors:  []string{"certificate has been revoked"},
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			mockCA := &configurableMockCA{
+				trustedRoot: rootCA.cert,
+				revokedErr:  tc.revokedErr,
+			}
+			svc := &CAGRPCService{ca: mockCA, objStorage: tc.objects}
+
+			resp, err := svc.VerifyCertificate(context.Background(), &platformv1.VerifyCertificateRequest{
+				CertificateDer:   leafCert.Raw,
+				VerifyRevocation: true,
+			})
+			if err != nil {
+				t.Fatalf("unexpected error: %v", err)
+			}
+			if resp.Valid != tc.wantValid {
+				t.Errorf("Valid = %v, want %v (errors: %v)", resp.Valid, tc.wantValid, resp.Errors)
+			}
+			if resp.Revoked != tc.wantRevoked {
+				t.Errorf("Revoked = %v, want %v", resp.Revoked, tc.wantRevoked)
+			}
+			if len(resp.Errors) != len(tc.wantErrors) {
+				t.Fatalf("Errors = %v, want %v", resp.Errors, tc.wantErrors)
+			}
+			for i := range tc.wantErrors {
+				if resp.Errors[i] != tc.wantErrors[i] {
+					t.Errorf("Errors[%d] = %q, want %q", i, resp.Errors[i], tc.wantErrors[i])
+				}
+			}
+			if store, ok := tc.objects.(*revocationObjectsDaemon); ok && tc.wantRevoked {
+				if len(store.requested) != 1 || store.requested[0] != revocationKey {
+					t.Errorf("requested keys = %v, want [%s]", store.requested, revocationKey)
+				}
+			}
+		})
 	}
 }
 
@@ -2798,6 +2916,7 @@ type configurableMockCA struct {
 	issuedCert             *x509.Certificate
 	issueCertErr           error
 	revokeErr              error
+	revokedErr             error
 	bundleErr              error
 	bundleFilteredErr      error
 	bundle                 []byte
@@ -2876,7 +2995,7 @@ func (m *configurableMockCA) GenerateCRL(_ context.Context) ([]byte, error) {
 	return nil, errors.New("CRL generation not supported")
 }
 func (m *configurableMockCA) IsRevoked(serial *big.Int) (bool, error) {
-	return false, nil
+	return false, m.revokedErr
 }
 
 // mockCAWithCRL extends configurableMockCA with CRL generation support
