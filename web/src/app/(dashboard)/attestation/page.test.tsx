@@ -253,3 +253,37 @@ describe("AttestationPage Request New Attestation gate", () => {
     );
   });
 });
+
+// #2038: the overview lists host manifests through ListManifests only when
+// the server offers the op; when it is off the list is not read, the
+// server's reason stands in for the table and no row action is offered.
+describe("AttestationPage ListManifests gate", () => {
+  beforeEach(() => {
+    service.listManifests.mockResolvedValue(unsignedManifests);
+    service.listDeviceReports.mockResolvedValue(reports());
+  });
+
+  afterEach(() => {
+    cleanup();
+    vi.clearAllMocks();
+    capsOff = [];
+  });
+
+  it("does not read the list and shows the server's reason when ListManifests is off", async () => {
+    capsOff = ["GET /api/v1/attestation/manifests"];
+    render(<AttestationPage />);
+
+    const card = await screen.findByTestId("attestation-manifests-not-enabled");
+    expect(card.textContent).toContain(OFF_REASON);
+    expect(service.listManifests).not.toHaveBeenCalled();
+    expect(screen.queryByTestId("row-action-Request New Attestation")).toBeNull();
+  });
+
+  it("reads the list when ListManifests is on", async () => {
+    render(<AttestationPage />);
+
+    expect(await screen.findAllByText("Unsigned")).toHaveLength(2);
+    expect(service.listManifests).toHaveBeenCalled();
+    expect(screen.queryByTestId("attestation-manifests-not-enabled")).toBeNull();
+  });
+});
