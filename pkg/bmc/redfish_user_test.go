@@ -40,6 +40,10 @@ type fakeBMC struct {
 	// Force errors when these flags are set.
 	listFails  bool
 	patchFails bool
+	// readsFailAfterPost makes every GET answer 500 once a POST has
+	// created an account (readsFail is then set); DELETE still works.
+	readsFailAfterPost bool
+	readsFail          bool
 }
 
 type recordedReq struct {
@@ -100,7 +104,7 @@ func (f *fakeBMC) handleCollection(w http.ResponseWriter, r *http.Request) {
 	case http.MethodGet:
 		f.mu.Lock()
 		defer f.mu.Unlock()
-		if f.listFails {
+		if f.listFails || f.readsFail {
 			http.Error(w, `{"error":{"message":"forced failure"}}`, http.StatusInternalServerError)
 			return
 		}
@@ -127,14 +131,21 @@ func (f *fakeBMC) handleCollection(w http.ResponseWriter, r *http.Request) {
 		f.mu.Lock()
 		defer f.mu.Unlock()
 		nextSlot := uint8(len(f.accounts) + 1)
-		f.accounts[nextSlot] = &redfishAccount{
+		acc := &redfishAccount{
 			ODataID:  "/redfish/v1/AccountService/Accounts/" + strconv.Itoa(int(nextSlot)),
 			ID:       strconv.Itoa(int(nextSlot)),
 			Username: body.UserName,
 			RoleID:   body.RoleID,
 			Enabled:  body.Enabled,
 		}
+		f.accounts[nextSlot] = acc
+		if f.readsFailAfterPost {
+			f.readsFail = true
+		}
+		w.Header().Set("Location", acc.ODataID)
+		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(http.StatusCreated)
+		_ = json.NewEncoder(w).Encode(acc)
 	default:
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 	}
@@ -157,6 +168,10 @@ func (f *fakeBMC) handleAccount(w http.ResponseWriter, r *http.Request) {
 	}
 	switch r.Method {
 	case http.MethodGet:
+		if f.readsFail {
+			http.Error(w, `{"error":{"message":"forced failure"}}`, http.StatusInternalServerError)
+			return
+		}
 		writeJSON(w, acc)
 	case http.MethodPatch:
 		if f.patchFails {
@@ -358,6 +373,42 @@ func TestRedfishUM_CreateUser_RequestedSlotNotAssigned(t *testing.T) {
 	}
 	if _, ok := bmc.accounts[3]; ok {
 		t.Errorf("mis-slotted account 3 left behind; have slots: %v", slotKeys(bmc.accounts))
+	}
+}
+
+// TestRedfishUM_CreateUser_VerifyReadFailsRollsBack covers a create whose
+// check after the POST fails: the account the POST made must be removed.
+func TestRedfishUM_CreateUser_VerifyReadFailsRollsBack(t *testing.T) {
+	bmc := newFakeBMC(t)
+	defer bmc.close()
+	bmc.readsFailAfterPost = true
+	um, _ := NewRedfishUserManager(bmc.cfg(), nil)
+	defer um.Close()
+	pwd := memguard.NewMemoryEnclave([]byte("welcome1"))
+	defer pwd.Destroy()
+
+	err := um.CreateUser(context.Background(), User{
+		Slot:      3,
+		Username:  "newbie",
+		Enabled:   true,
+		Privilege: PrivilegeAdministrator,
+	}, pwd)
+	if err == nil {
+		t.Fatal("CreateUser with a failing check after POST: want an error, got nil")
+	}
+	bmc.mu.Lock()
+	defer bmc.mu.Unlock()
+	if _, ok := bmc.accounts[3]; ok {
+		t.Errorf("created account 3 left behind after a failed check; have slots: %v", slotKeys(bmc.accounts))
+	}
+	deleted := false
+	for _, r := range bmc.requests {
+		if r.method == http.MethodDelete && r.path == "/redfish/v1/AccountService/Accounts/3" {
+			deleted = true
+		}
+	}
+	if !deleted {
+		t.Error("no DELETE of /redfish/v1/AccountService/Accounts/3 recorded")
 	}
 }
 
