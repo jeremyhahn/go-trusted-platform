@@ -114,7 +114,8 @@ func (h *handler) parseSlot(r *http.Request) (uint8, error) {
 		return 0, ErrInvalidUserSlot{}
 	}
 	slot, err := strconv.ParseUint(slotStr, 10, 8)
-	if err != nil {
+	if err != nil || slot == 0 {
+		// No Redfish or IPMI account has ID 0.
 		return 0, ErrInvalidUserSlot{Slot: slotStr}
 	}
 	return uint8(slot), nil
@@ -824,6 +825,14 @@ func (h *handler) writeBMCError(w http.ResponseWriter, r *http.Request, profileI
 	var slotOccupied bmcpkg.ErrSlotOccupied
 	if errors.As(err, &slotOccupied) {
 		h.responseWriter.Write(w, r, http.StatusConflict, restwire.WebServiceResponse{Code: http.StatusConflict, Error: slotOccupied.Error(), Success: false})
+		return
+	}
+	// A slot the profile's BMC cannot have (IPMI slot 64) is the caller's
+	// error. Other ErrInvalidConfig fields come from the stored profile and
+	// stay a 500.
+	var badCfg bmcpkg.ErrInvalidConfig
+	if errors.As(err, &badCfg) && badCfg.Field == "slot" {
+		h.responseWriter.Error400(w, r, badCfg)
 		return
 	}
 	var connAccount bmcpkg.ErrConnectionAccount

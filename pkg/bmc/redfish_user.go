@@ -143,9 +143,11 @@ func (m *redfishUserManager) ListUsers(ctx context.Context) ([]User, error) {
 	return users, nil
 }
 
-// CreateUser creates an account, honoring u.Slot when it is set.
+// CreateUser creates an account in slot u.Slot.
 //
-//   - u.Slot == 0: POST to the Accounts collection; the BMC picks the slot.
+//   - u.Slot == 0: ErrInvalidConfig on the slot field, as on IPMI: the
+//     account a Redfish POST lands in is not reported back to the caller,
+//     so a create without a slot could not say which account it made.
 //   - u.Slot names an existing account with an empty UserName (a fixed-slot
 //     BMC's free account): PATCH that account with the new user.
 //   - u.Slot names an account in use: ErrSlotOccupied.
@@ -170,24 +172,25 @@ func (m *redfishUserManager) CreateUser(ctx context.Context, u User, password *m
 		role = "ReadOnly"
 	}
 	enabled := u.Enabled && u.Privilege != PrivilegeNoAccess
+	if u.Slot == 0 {
+		return ErrInvalidConfig{Field: "slot", Reason: "a slot is required: the account the Redfish service picks is not reported back"}
+	}
 
-	if u.Slot != 0 {
-		var acc redfishAccount
-		status, err := m.transport.doJSON(ctx, "GET", accountPath(u.Slot), nil, &acc)
-		switch {
-		case err == nil && acc.Username == "":
-			// A fixed-slot BMC's empty account: fill it in place.
-			return password.Open(func(pw []byte) error {
-				name, pass := u.Username, string(pw)
-				body := redfishAccountPatch{UserName: &name, Password: &pass, RoleID: &role, Enabled: &enabled}
-				_, err := m.transport.doJSON(ctx, "PATCH", accountPath(u.Slot), body, nil)
-				return err
-			})
-		case err == nil:
-			return ErrSlotOccupied{Slot: u.Slot}
-		case status != http.StatusNotFound:
+	var acc redfishAccount
+	status, err := m.transport.doJSON(ctx, "GET", accountPath(u.Slot), nil, &acc)
+	switch {
+	case err == nil && acc.Username == "":
+		// A fixed-slot BMC's empty account: fill it in place.
+		return password.Open(func(pw []byte) error {
+			name, pass := u.Username, string(pw)
+			body := redfishAccountPatch{UserName: &name, Password: &pass, RoleID: &role, Enabled: &enabled}
+			_, err := m.transport.doJSON(ctx, "PATCH", accountPath(u.Slot), body, nil)
 			return err
-		}
+		})
+	case err == nil:
+		return ErrSlotOccupied{Slot: u.Slot}
+	case status != http.StatusNotFound:
+		return err
 	}
 
 	if err := password.Open(func(pw []byte) error {
@@ -206,9 +209,6 @@ func (m *redfishUserManager) CreateUser(ctx context.Context, u User, password *m
 		return err
 	}); err != nil {
 		return err
-	}
-	if u.Slot == 0 {
-		return nil
 	}
 
 	// The BMC picks the account identifier on POST; make sure it is the
