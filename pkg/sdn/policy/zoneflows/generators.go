@@ -281,8 +281,21 @@ func compileMatrix(cfg MatrixRuleConfig, onlyFrom zone.Zone, ingress func(Networ
 					Match:    fmt.Sprintf("%s,%s", in, f.ipMatch(f.toDst(toSubnet))),
 					Actions:  "drop",
 				}
+				reverseScoped := false
+				if _, ok := fromNet.subnetFor(f); ok && toNet.VLAN != 0 {
+					reverseScoped = serviceScoped(f, cfg.Matrix.Allowed(to.Name, from.Name))
+				}
+				dst := f.ipMatch(f.toDst(toSubnet))
 				if !verdict.Allowed {
-					// Emit a deny rule for this (from→to) pair.
+					// Emit a deny rule for this (from→to) pair. When
+					// the reverse pair is service-scoped it commits its
+					// connections, so the denied pair is tracked too:
+					// the conntrack gate, the invalid drop and the
+					// established/related forwards sit above the deny,
+					// and only new connections reach it (#1694).
+					if reverseScoped {
+						flows = append(flows, matrixCTRules(in, dst, cfg.ReturnCTZone)...)
+					}
 					flows = append(flows, deny)
 					continue
 				}
@@ -305,13 +318,10 @@ func compileMatrix(cfg MatrixRuleConfig, onlyFrom zone.Zone, ingress func(Networ
 				// connection the reverse pair opened pass above the deny
 				// as established/related (#1694). A pair the reverse of
 				// which is service-scoped commits its own traffic, so
-				// the replies to it pass the reverse deny.
+				// the replies to it pass the reverse deny. A denied pair
+				// the reverse of which is service-scoped is tracked as
+				// well (above).
 				scoped := serviceScoped(f, verdict)
-				reverseScoped := false
-				if _, ok := fromNet.subnetFor(f); ok && toNet.VLAN != 0 {
-					reverseScoped = serviceScoped(f, cfg.Matrix.Allowed(to.Name, from.Name))
-				}
-				dst := f.ipMatch(f.toDst(toSubnet))
 				commit := fmt.Sprintf("ct(commit,zone=%d),normal", cfg.ReturnCTZone)
 				if scoped || reverseScoped {
 					flows = append(flows, matrixCTRules(in, dst, cfg.ReturnCTZone)...)
