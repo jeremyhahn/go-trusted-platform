@@ -127,6 +127,9 @@ func (s *Service) CreateBundle(ctx context.Context, opts *CreateBundleOptions) (
 	// Generate bundle ID
 	bundleID := s.generateBundleID(opts.Hostname)
 	bundlePath := s.config.BundlePath(bundleID)
+	if err := s.checkBundlePathContained(bundlePath); err != nil {
+		return nil, err
+	}
 
 	// Check if bundle already exists
 	if _, err := os.Stat(bundlePath); err == nil {
@@ -160,6 +163,50 @@ func (s *Service) CreateBundle(ctx context.Context, opts *CreateBundleOptions) (
 func checkBundleHostname(hostname string) error {
 	if strings.HasPrefix(hostname, importStagingPrefix) {
 		return ErrInvalidConfig{Field: "Hostname", Reason: fmt.Sprintf("must not start with %q", importStagingPrefix)}
+	}
+	if hostname == "" {
+		// CreateBundle allows no hostname outside pre-assigned mode;
+		// CloneTemplate refuses an empty hostname before this check.
+		return nil
+	}
+	if !isDNSHostname(hostname) {
+		return ErrInvalidConfig{Field: "Hostname", Reason: "must be a DNS hostname: labels of letters, digits and hyphens joined by dots"}
+	}
+	return nil
+}
+
+// isDNSHostname reports whether hostname is one DNS name: at most 253
+// bytes of dot-separated labels, each 1-63 bytes of letters, digits and
+// hyphens that neither starts nor ends with a hyphen. Such a name holds
+// no path separator and is never "." or "..", so the bundle ID built
+// from it stays one element of the bundles dir.
+func isDNSHostname(hostname string) bool {
+	if len(hostname) > 253 {
+		return false
+	}
+	for _, label := range strings.Split(hostname, ".") {
+		if len(label) == 0 || len(label) > 63 {
+			return false
+		}
+		if label[0] == '-' || label[len(label)-1] == '-' {
+			return false
+		}
+		for i := 0; i < len(label); i++ {
+			c := label[i]
+			isAlnum := (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9')
+			if !isAlnum && c != '-' {
+				return false
+			}
+		}
+	}
+	return true
+}
+
+// checkBundlePathContained refuses a bundle path that is not a direct
+// child of the bundles dir.
+func (s *Service) checkBundlePathContained(bundlePath string) error {
+	if filepath.Dir(bundlePath) != filepath.Clean(s.config.BundlesDir()) {
+		return ErrInvalidConfig{Field: "Hostname", Reason: "bundle path must stay inside the bundles dir"}
 	}
 	return nil
 }
@@ -841,6 +888,9 @@ func (s *Service) CloneTemplate(ctx context.Context, opts *CloneOptions) (*Bundl
 	// Generate new bundle ID
 	bundleID := s.generateBundleID(opts.Hostname)
 	bundlePath := s.config.BundlePath(bundleID)
+	if err := s.checkBundlePathContained(bundlePath); err != nil {
+		return nil, err
+	}
 
 	// Create bundle directories
 	if err := s.createBundleDirectories(bundlePath); err != nil {
