@@ -161,7 +161,9 @@ func (m *redfishUserManager) ListUsers(ctx context.Context) ([]User, error) {
 //     fails, or the BMC put the account in another slot, the account is
 //     deleted on a bounded cleanup context that ignores the request's
 //     cancel, and the error (ErrRedfishSlotNotHonored for a wrong slot) is
-//     returned, so a failed create leaves no account behind.
+//     returned, so a failed create leaves no account behind. The search by
+//     user name also runs on that cleanup context, so a cancel after the
+//     POST cannot skip it, and a user name not in the list is an error.
 //
 // Some BMCs require all four fields (UserName, Password, RoleId,
 // Enabled) on creation; we always send them.
@@ -261,13 +263,22 @@ func (m *redfishUserManager) CreateUser(ctx context.Context, u User, password *m
 
 	// The POST did not report the created URI: look the account up by name
 	// and make sure it is the slot that was asked for.
-	users, err := m.ListUsers(ctx)
-	if err != nil {
-		return fmt.Errorf("bmc: locating the created Redfish account %q: %w", u.Username, err)
+	// Like the cleanup, the lookup runs on the bounded cancel-independent
+	// context: a cancel after the POST must not leave the account unchecked.
+	var users []User
+	if lerr := cleanup(func(c context.Context) error {
+		var e error
+		users, e = m.ListUsers(c)
+		return e
+	}); lerr != nil {
+		return fmt.Errorf("bmc: locating the created Redfish account %q: %w", u.Username, lerr)
 	}
 	for _, found := range users {
-		if found.Username != u.Username || found.Slot == u.Slot {
+		if found.Username != u.Username {
 			continue
+		}
+		if found.Slot == u.Slot {
+			return nil
 		}
 		notHonored := ErrRedfishSlotNotHonored{Requested: u.Slot, Assigned: found.Slot}
 		if derr := cleanup(func(c context.Context) error { return m.DeleteUser(c, found.Slot) }); derr != nil {
@@ -275,7 +286,7 @@ func (m *redfishUserManager) CreateUser(ctx context.Context, u User, password *m
 		}
 		return notHonored
 	}
-	return nil
+	return fmt.Errorf("bmc: the created Redfish account %q is not in the account list", u.Username)
 }
 
 // redfishCleanupTimeout bounds the DELETE that removes an account a failed
