@@ -6,7 +6,7 @@ import TPMAdminPage from './page';
 
 // The TPM admin page drives the real SDK client through the stubbed fetch
 // (#2068): it reads the TPM capabilities and platform attributes on load,
-// provisions the TPM with the ticked keys, clears it only after the confirm
+// provisions the TPM (EK and SRK) with the owner password only, clears it only after the confirm
 // dialog, and shows, creates and deletes the attestation key. Every control
 // is gated on the server's capabilities listing, and a read whose op is off
 // is never sent.
@@ -92,11 +92,13 @@ describe('TPMAdminPage', () => {
     expect(sent.some((r) => r.method === 'GET' && r.path === '/api/v1/tpm/platform')).toBe(true);
   });
 
-  it('provisions the TPM with the ticked keys', async () => {
+  it('provisions the TPM (EK and SRK) with the owner password only', async () => {
     const sent = stubControlPlane(allRoutes({ [PROVISION_PATH]: ok({ status: 'TPM_STATUS_SUCCESS' }) }));
     renderPage();
 
-    fireEvent.click(screen.getByLabelText('Create SRK'));
+    // The server always creates the EK and SRK: the page offers no key choice it would ignore.
+    expect(screen.queryByLabelText('Create SRK')).toBeNull();
+    fireEvent.change(screen.getByLabelText('Owner password'), { target: { value: 'pw' } });
     await waitEnabled('Provision');
     await click('Provision');
 
@@ -104,9 +106,13 @@ describe('TPMAdminPage', () => {
       expect(sent).toContainEqual({
         method: 'POST',
         path: '/api/v1/tpm/provision',
-        body: { createEk: true, createSrk: false, createAk: true },
+        body: { ownerPassword: 'pw' },
       }),
     );
+    const body = sent.find((r) => r.path === '/api/v1/tpm/provision')?.body as Record<string, unknown>;
+    for (const key of ['createEk', 'createSrk', 'createAk']) {
+      expect(body).not.toHaveProperty(key);
+    }
   });
 
   it('clears the TPM only after the confirm dialog', async () => {
@@ -135,15 +141,18 @@ describe('TPMAdminPage', () => {
     const sent = stubControlPlane(allRoutes({ [CREATE_AK_PATH]: ok({ status: 'TPM_STATUS_SUCCESS', handle: 2164326403 }) }));
     renderPage();
 
-    fireEvent.click(screen.getByLabelText('Persistent'));
+    // CreateAK always persists the AK at its configured handle: no Persistent choice.
+    expect(screen.queryByLabelText('Persistent')).toBeNull();
     await waitEnabled('Create AK');
     await click('Create AK');
 
     await waitFor(() =>
       expect(sent).toContainEqual(
-        expect.objectContaining({ method: 'POST', path: '/api/v1/tpm/ak', body: expect.objectContaining({ persistent: true }) }),
+        expect.objectContaining({ method: 'POST', path: '/api/v1/tpm/ak', body: expect.anything() }),
       ),
     );
+    const body = sent.find((r) => r.method === 'POST' && r.path === '/api/v1/tpm/ak')?.body as Record<string, unknown>;
+    expect(body).not.toHaveProperty('persistent');
   });
 
   it('deletes the current AK by its handle', async () => {
