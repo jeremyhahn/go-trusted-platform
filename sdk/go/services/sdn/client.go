@@ -328,6 +328,19 @@ func (c *Client) ApplyPolicy(ctx context.Context, policyID string, config *platf
 	return resp.Policy, nil
 }
 
+// CreatePolicy creates a policy only when policyID has no record; the server
+// answers AlreadyExists (REST 409) when it does, and never replaces it.
+func (c *Client) CreatePolicy(ctx context.Context, policyID string, config *platformv1.PolicyConfig) (*platformv1.Policy, error) {
+	resp, err := c.grpc.CreatePolicy(ctx, &platformv1.CreatePolicyRequest{
+		PolicyId: policyID,
+		Config:   config,
+	})
+	if err != nil {
+		return nil, &ErrCreatePolicyFailed{PolicyID: policyID, Cause: err}
+	}
+	return resp.Policy, nil
+}
+
 // GetPolicy retrieves a policy by ID.
 func (c *Client) GetPolicy(ctx context.Context, policyID string) (*platformv1.Policy, error) {
 	resp, err := c.grpc.GetPolicy(ctx, &platformv1.GetPolicyRequest{
