@@ -58,6 +58,21 @@ type TPMGRPCService struct {
 	tpm    quicbaassdk.TrustedPlatformModule
 	logger *logging.Logger
 	mu     sync.RWMutex
+	// cmdMu serializes TPM commands: the TPM has one command transport,
+	// and interleaved commands from concurrent RPCs corrupt it (the
+	// /tpm/admin page reads capabilities, platform and AK at once).
+	cmdMu sync.Mutex
+}
+
+// lockTPM takes the TPM command lock and returns the current TPM with the
+// function that releases the lock. Every method that talks to the TPM holds
+// it for the whole of its TPM calls, so reads and writes cannot interleave.
+func (s *TPMGRPCService) lockTPM() (quicbaassdk.TrustedPlatformModule, func()) {
+	s.cmdMu.Lock()
+	s.mu.RLock()
+	tpm := s.tpm
+	s.mu.RUnlock()
+	return tpm, s.cmdMu.Unlock
 }
 
 // NewTPMGRPCService creates a new TPMGRPCService.
@@ -92,9 +107,8 @@ func (s *TPMGRPCService) Info(
 	req *platformv1.TPMInfoRequest,
 ) (*platformv1.TPMInfoResponse, error) {
 
-	s.mu.RLock()
-	tpm := s.tpm
-	s.mu.RUnlock()
+	tpm, unlock := s.lockTPM()
+	defer unlock()
 
 	if tpm == nil {
 		return nil, status.Error(codes.Unavailable, "TPM service not available")
@@ -207,9 +221,8 @@ func (s *TPMGRPCService) Provision(
 	req *platformv1.TPMProvisionRequest,
 ) (*platformv1.TPMProvisionResponse, error) {
 
-	s.mu.RLock()
-	tpm := s.tpm
-	s.mu.RUnlock()
+	tpm, unlock := s.lockTPM()
+	defer unlock()
 
 	if tpm == nil {
 		return nil, status.Error(codes.Unavailable, "TPM service not available")
@@ -249,9 +262,8 @@ func (s *TPMGRPCService) Clear(
 	req *platformv1.TPMClearRequest,
 ) (*platformv1.TPMClearResponse, error) {
 
-	s.mu.RLock()
-	tpm := s.tpm
-	s.mu.RUnlock()
+	tpm, unlock := s.lockTPM()
+	defer unlock()
 
 	if tpm == nil {
 		return nil, status.Error(codes.Unavailable, "TPM service not available")
@@ -285,9 +297,8 @@ func (s *TPMGRPCService) CreateEK(
 	req *platformv1.CreateEKRequest,
 ) (*platformv1.CreateEKResponse, error) {
 
-	s.mu.RLock()
-	tpm := s.tpm
-	s.mu.RUnlock()
+	tpm, unlock := s.lockTPM()
+	defer unlock()
 
 	if tpm == nil {
 		return nil, status.Error(codes.Unavailable, "TPM service not available")
@@ -317,9 +328,8 @@ func (s *TPMGRPCService) GetEK(
 	req *platformv1.GetEKRequest,
 ) (*platformv1.GetEKResponse, error) {
 
-	s.mu.RLock()
-	tpm := s.tpm
-	s.mu.RUnlock()
+	tpm, unlock := s.lockTPM()
+	defer unlock()
 
 	if tpm == nil {
 		return nil, status.Error(codes.Unavailable, "TPM service not available")
@@ -347,9 +357,8 @@ func (s *TPMGRPCService) GetEKCertificate(
 	req *platformv1.GetEKCertificateRequest,
 ) (*platformv1.GetEKCertificateResponse, error) {
 
-	s.mu.RLock()
-	tpm := s.tpm
-	s.mu.RUnlock()
+	tpm, unlock := s.lockTPM()
+	defer unlock()
 
 	if tpm == nil {
 		return nil, status.Error(codes.Unavailable, "TPM service not available")
@@ -375,9 +384,8 @@ func (s *TPMGRPCService) ImportEKCertificate(
 	req *platformv1.ImportEKCertificateRequest,
 ) (*platformv1.ImportEKCertificateResponse, error) {
 
-	s.mu.RLock()
-	tpm := s.tpm
-	s.mu.RUnlock()
+	tpm, unlock := s.lockTPM()
+	defer unlock()
 
 	if tpm == nil {
 		return nil, status.Error(codes.Unavailable, "TPM service not available")
@@ -411,9 +419,8 @@ func (s *TPMGRPCService) DeleteEK(
 	req *platformv1.DeleteEKRequest,
 ) (*platformv1.DeleteEKResponse, error) {
 
-	s.mu.RLock()
-	tpm := s.tpm
-	s.mu.RUnlock()
+	tpm, unlock := s.lockTPM()
+	defer unlock()
 
 	if tpm == nil {
 		return nil, status.Error(codes.Unavailable, "TPM service not available")
@@ -441,9 +448,8 @@ func (s *TPMGRPCService) CreateSRK(
 	req *platformv1.CreateSRKRequest,
 ) (*platformv1.CreateSRKResponse, error) {
 
-	s.mu.RLock()
-	tpm := s.tpm
-	s.mu.RUnlock()
+	tpm, unlock := s.lockTPM()
+	defer unlock()
 
 	if tpm == nil {
 		return nil, status.Error(codes.Unavailable, "TPM service not available")
@@ -485,9 +491,8 @@ func (s *TPMGRPCService) GetSRK(
 	req *platformv1.GetSRKRequest,
 ) (*platformv1.GetSRKResponse, error) {
 
-	s.mu.RLock()
-	tpm := s.tpm
-	s.mu.RUnlock()
+	tpm, unlock := s.lockTPM()
+	defer unlock()
 
 	if tpm == nil {
 		return nil, status.Error(codes.Unavailable, "TPM service not available")
@@ -531,9 +536,8 @@ func (s *TPMGRPCService) DeleteSRK(
 	req *platformv1.DeleteSRKRequest,
 ) (*platformv1.DeleteSRKResponse, error) {
 
-	s.mu.RLock()
-	tpm := s.tpm
-	s.mu.RUnlock()
+	tpm, unlock := s.lockTPM()
+	defer unlock()
 
 	if tpm == nil {
 		return nil, status.Error(codes.Unavailable, "TPM service not available")
@@ -561,9 +565,8 @@ func (s *TPMGRPCService) CreateAK(
 	req *platformv1.CreateAKRequest,
 ) (*platformv1.CreateAKResponse, error) {
 
-	s.mu.RLock()
-	tpm := s.tpm
-	s.mu.RUnlock()
+	tpm, unlock := s.lockTPM()
+	defer unlock()
 
 	if tpm == nil {
 		return nil, status.Error(codes.Unavailable, "TPM service not available")
@@ -601,9 +604,8 @@ func (s *TPMGRPCService) GetAK(
 	req *platformv1.GetAKRequest,
 ) (*platformv1.GetAKResponse, error) {
 
-	s.mu.RLock()
-	tpm := s.tpm
-	s.mu.RUnlock()
+	tpm, unlock := s.lockTPM()
+	defer unlock()
 
 	if tpm == nil {
 		return nil, status.Error(codes.Unavailable, "TPM service not available")
@@ -661,9 +663,8 @@ func (s *TPMGRPCService) Seal(
 	req *platformv1.SealRequest,
 ) (*platformv1.SealResponse, error) {
 
-	s.mu.RLock()
-	tpm := s.tpm
-	s.mu.RUnlock()
+	tpm, unlock := s.lockTPM()
+	defer unlock()
 
 	if tpm == nil {
 		return nil, status.Error(codes.Unavailable, "TPM service not available")
@@ -861,9 +862,8 @@ func (s *TPMGRPCService) Unseal(
 	req *platformv1.UnsealRequest,
 ) (*platformv1.UnsealResponse, error) {
 
-	s.mu.RLock()
-	tpm := s.tpm
-	s.mu.RUnlock()
+	tpm, unlock := s.lockTPM()
+	defer unlock()
 
 	if tpm == nil {
 		return nil, status.Error(codes.Unavailable, "TPM service not available")
@@ -906,9 +906,8 @@ func (s *TPMGRPCService) Quote(
 	req *platformv1.QuoteRequest,
 ) (*platformv1.QuoteResponse, error) {
 
-	s.mu.RLock()
-	tpm := s.tpm
-	s.mu.RUnlock()
+	tpm, unlock := s.lockTPM()
+	defer unlock()
 
 	if tpm == nil {
 		return nil, status.Error(codes.Unavailable, "TPM service not available")
@@ -984,9 +983,8 @@ func (s *TPMGRPCService) VerifyQuote(
 	req *platformv1.VerifyQuoteRequest,
 ) (*platformv1.VerifyQuoteResponse, error) {
 
-	s.mu.RLock()
-	tpm := s.tpm
-	s.mu.RUnlock()
+	tpm, unlock := s.lockTPM()
+	defer unlock()
 
 	if tpm == nil {
 		return nil, status.Error(codes.Unavailable, "TPM service not available")
@@ -1073,9 +1071,8 @@ func (s *TPMGRPCService) Certify(
 	req *platformv1.CertifyRequest,
 ) (*platformv1.CertifyResponse, error) {
 
-	s.mu.RLock()
-	tpm := s.tpm
-	s.mu.RUnlock()
+	tpm, unlock := s.lockTPM()
+	defer unlock()
 
 	if tpm == nil {
 		return nil, status.Error(codes.Unavailable, "TPM service not available")
@@ -1130,9 +1127,8 @@ func (s *TPMGRPCService) GetEventLog(
 	req *platformv1.GetEventLogRequest,
 ) (*platformv1.GetEventLogResponse, error) {
 
-	s.mu.RLock()
-	tpm := s.tpm
-	s.mu.RUnlock()
+	tpm, unlock := s.lockTPM()
+	defer unlock()
 
 	if tpm == nil {
 		return nil, status.Error(codes.Unavailable, "TPM service not available")
@@ -1180,9 +1176,8 @@ func (s *TPMGRPCService) GetPCRs(
 	req *platformv1.GetPCRsRequest,
 ) (*platformv1.GetPCRsResponse, error) {
 
-	s.mu.RLock()
-	tpm := s.tpm
-	s.mu.RUnlock()
+	tpm, unlock := s.lockTPM()
+	defer unlock()
 
 	if tpm == nil {
 		return nil, status.Error(codes.Unavailable, "TPM service not available")
@@ -1254,9 +1249,8 @@ func (s *TPMGRPCService) DefineNVRAM(
 	req *platformv1.DefineNVRAMRequest,
 ) (*platformv1.DefineNVRAMResponse, error) {
 
-	s.mu.RLock()
-	tpm := s.tpm
-	s.mu.RUnlock()
+	tpm, unlock := s.lockTPM()
+	defer unlock()
 
 	if tpm == nil {
 		return nil, status.Error(codes.Unavailable, "TPM service not available")
@@ -1383,9 +1377,8 @@ func (s *TPMGRPCService) WriteNVRAM(
 	req *platformv1.WriteNVRAMRequest,
 ) (*platformv1.WriteNVRAMResponse, error) {
 
-	s.mu.RLock()
-	tpm := s.tpm
-	s.mu.RUnlock()
+	tpm, unlock := s.lockTPM()
+	defer unlock()
 
 	if tpm == nil {
 		return nil, status.Error(codes.Unavailable, "TPM service not available")
@@ -1426,9 +1419,8 @@ func (s *TPMGRPCService) ReadNVRAM(
 	req *platformv1.ReadNVRAMRequest,
 ) (*platformv1.ReadNVRAMResponse, error) {
 
-	s.mu.RLock()
-	tpm := s.tpm
-	s.mu.RUnlock()
+	tpm, unlock := s.lockTPM()
+	defer unlock()
 
 	if tpm == nil {
 		return nil, status.Error(codes.Unavailable, "TPM service not available")
@@ -1472,9 +1464,8 @@ func (s *TPMGRPCService) UndefineNVRAM(
 	req *platformv1.UndefineNVRAMRequest,
 ) (*platformv1.UndefineNVRAMResponse, error) {
 
-	s.mu.RLock()
-	tpm := s.tpm
-	s.mu.RUnlock()
+	tpm, unlock := s.lockTPM()
+	defer unlock()
 
 	if tpm == nil {
 		return nil, status.Error(codes.Unavailable, "TPM service not available")
@@ -1500,9 +1491,8 @@ func (s *TPMGRPCService) GetRandom(
 	req *platformv1.GetRandomRequest,
 ) (*platformv1.GetRandomResponse, error) {
 
-	s.mu.RLock()
-	tpm := s.tpm
-	s.mu.RUnlock()
+	tpm, unlock := s.lockTPM()
+	defer unlock()
 
 	if tpm == nil {
 		return nil, status.Error(codes.Unavailable, "TPM service not available")
@@ -1538,9 +1528,8 @@ func (s *TPMGRPCService) GetCapabilities(
 	req *platformv1.TPMCapabilitiesRequest,
 ) (*platformv1.TPMCapabilitiesResponse, error) {
 
-	s.mu.RLock()
-	tpm := s.tpm
-	s.mu.RUnlock()
+	tpm, unlock := s.lockTPM()
+	defer unlock()
 
 	if tpm == nil {
 		return nil, status.Error(codes.Unavailable, "TPM service not available")
@@ -1567,9 +1556,8 @@ func (s *TPMGRPCService) GetPlatformAttributes(
 	req *platformv1.TPMPlatformAttributesRequest,
 ) (*platformv1.TPMPlatformAttributesResponse, error) {
 
-	s.mu.RLock()
-	tpm := s.tpm
-	s.mu.RUnlock()
+	tpm, unlock := s.lockTPM()
+	defer unlock()
 
 	if tpm == nil {
 		return nil, status.Error(codes.Unavailable, "TPM service not available")
@@ -1605,9 +1593,8 @@ func (s *TPMGRPCService) ExtendPCR(
 	req *platformv1.ExtendPCRRequest,
 ) (*platformv1.ExtendPCRResponse, error) {
 
-	s.mu.RLock()
-	tpm := s.tpm
-	s.mu.RUnlock()
+	tpm, unlock := s.lockTPM()
+	defer unlock()
 
 	if tpm == nil {
 		return nil, status.Error(codes.Unavailable, "TPM service not available")
@@ -1642,9 +1629,8 @@ func (s *TPMGRPCService) MakeCredential(
 	req *platformv1.MakeCredentialRequest,
 ) (*platformv1.MakeCredentialResponse, error) {
 
-	s.mu.RLock()
-	tpm := s.tpm
-	s.mu.RUnlock()
+	tpm, unlock := s.lockTPM()
+	defer unlock()
 
 	if tpm == nil {
 		return nil, status.Error(codes.Unavailable, "TPM service not available")
@@ -1675,9 +1661,8 @@ func (s *TPMGRPCService) ActivateCredential(
 	req *platformv1.TPMActivateCredentialRequest,
 ) (*platformv1.TPMActivateCredentialResponse, error) {
 
-	s.mu.RLock()
-	tpm := s.tpm
-	s.mu.RUnlock()
+	tpm, unlock := s.lockTPM()
+	defer unlock()
 
 	if tpm == nil {
 		return nil, status.Error(codes.Unavailable, "TPM service not available")
