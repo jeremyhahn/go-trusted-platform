@@ -4,7 +4,9 @@
  * fixtures/registry-seed.ts, because the SDK has no push; no page.route mocks,
  * every answer comes from the server. The Images card lists the seeded image
  * (GET /compute/images), Inspect shows its tags (GET /compute/images/{repo}:{tag}),
- * and every op the page gates is in the server's capabilities listing.
+ * the Status card shows GET /compute/images/status (version, mode, components)
+ * and Refresh reads it again, and every op the page gates is in the server's
+ * capabilities listing.
  */
 import type { Page, Response } from '@playwright/test';
 
@@ -144,6 +146,28 @@ test.describe('Registry with a seeded image', () => {
     expect(tags).not.toContain('v1');
     expect(tags).toContain('v2');
     await expect(adminPage.getByText('Manifest deleted')).toBeVisible();
+  });
+
+  test('the Status card shows the server registry status and Refresh reads it again', async ({ adminPage }) => {
+    const isStatusGet = (r: Response) =>
+      r.request().method() === 'GET' && new URL(r.url()).pathname === '/api/v1/compute/images/status';
+
+    const first = adminPage.waitForResponse(isStatusGet);
+    await adminPage.goto('/compute/registry');
+    const res = await first;
+    expect(res.ok(), `GET /api/v1/compute/images/status answered ${res.status()}`).toBe(true);
+    const body = (await res.json()) as { Version?: string; ReadOnly?: boolean; Components?: unknown[] | null };
+
+    const card = adminPage.getByTestId('registry-status');
+    await expect(card).toContainText(body.Version || '—');
+    await expect(card).toContainText(body.ReadOnly ? 'Read-only' : 'Read-write');
+    await expect(card).toContainText(String(body.Components?.length ?? 0));
+    await expect(card).not.toContainText('Failed to load status');
+
+    const again = adminPage.waitForResponse(isStatusGet);
+    await adminPage.getByRole('button', { name: 'Refresh', exact: true }).click();
+    expect((await again).ok()).toBe(true);
+    await expect(card).not.toContainText('Failed to load status');
   });
 
   test('cancel keeps the tag', async ({ adminPage, baseURL }) => {
