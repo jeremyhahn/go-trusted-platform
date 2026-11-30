@@ -118,16 +118,9 @@ func (c *Client) DeleteFlow(ctx context.Context, bridgeName string, match string
 		return &WrappedError{Msg: "failed to get OpenFlow client", Err: err}
 	}
 
-	// Build OpenFlow FlowMod for delete
-	ofFlow := openflow.NewFlowMod(0)
-	ofFlow.Command = openflow.OFPFCDelete
-	ofFlow.TableID = openflow.OFPTTAll
-	ofFlow.OutPort = openflow.OFPPAny
-	ofFlow.OutGroup = 0xffffffff
-
-	// Parse match string and add to flow
-	if err := parseMatchString(ofFlow.Match, match); err != nil {
-		return &WrappedError{Msg: "failed to parse match", Err: err}
+	ofFlow, err := deleteFlowMod(match)
+	if err != nil {
+		return err
 	}
 
 	if err := ofClient.DeleteFlow(ctx, ofFlow); err != nil {
@@ -135,6 +128,32 @@ func (c *Client) DeleteFlow(ctx context.Context, bridgeName string, match string
 	}
 
 	return nil
+}
+
+// deleteFlowMod builds the non-strict OFPFC_DELETE flow mod for an
+// ovs-ofctl del-flows style match. As with del-flows, "cookie=VALUE[/MASK]"
+// restricts the delete to the flows whose cookie matches under the mask and
+// "table=N" to one table; the remaining fields are the packet match. A
+// masked cookie lets a caller delete a port's flows while keeping a flow it
+// tagged with a reserved cookie bit (#1694).
+func deleteFlowMod(match string) (*openflow.FlowMod, error) {
+	fields, filter, err := splitStatsFilter(match)
+	if err != nil {
+		return nil, &WrappedError{Msg: "failed to parse match", Err: err}
+	}
+
+	ofFlow := openflow.NewFlowMod(0)
+	ofFlow.Command = openflow.OFPFCDelete
+	ofFlow.TableID = filter.TableID
+	ofFlow.OutPort = openflow.OFPPAny
+	ofFlow.OutGroup = 0xffffffff
+	ofFlow.Cookie = filter.Cookie
+	ofFlow.CookieMask = filter.CookieMask
+
+	if err := parseMatchString(ofFlow.Match, fields); err != nil {
+		return nil, &WrappedError{Msg: "failed to parse match", Err: err}
+	}
+	return ofFlow, nil
 }
 
 // DeleteFlowsByCookie deletes all OpenFlow rules on a bridge whose cookie
