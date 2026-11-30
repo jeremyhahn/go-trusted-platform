@@ -6,7 +6,7 @@
 // through the SDK's VTPMService.
 
 import { useMemo, useState, type FormEvent } from 'react';
-import { Plus, Trash2 } from 'lucide-react';
+import { Copy, Eye, Plus, Trash2 } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import {
   Dialog,
@@ -24,6 +24,8 @@ import { useCapabilities } from '@/hooks/use-capabilities';
 const LIST_OP = 'GET /api/v1/vtpm/templates';
 const CREATE_OP = 'POST /api/v1/vtpm/templates';
 const DELETE_OP = 'DELETE /api/v1/vtpm/templates/{id}';
+const GET_OP = 'GET /api/v1/vtpm/templates/{id}';
+const CLONE_OP = 'POST /api/v1/vtpm/templates/{id}/clone';
 
 // The server writes TemplateResponse in snake_case (pkg/webservice/v1/rest/vtpm/types.go);
 // the SDK's VTPMTemplate type is camelCase, so the page reads the wire fields itself.
@@ -67,6 +69,7 @@ export default function VTPMTemplatesPage() {
   const [description, setDescription] = useState('');
   const [ekAlgorithm, setEkAlgorithm] = useState<EKChoice>('RSA');
   const [secureBoot, setSecureBoot] = useState(false);
+  const [detail, setDetail] = useState<WireTemplate | null>(null);
 
   const fail = (message: string) => {
     toast({ title: 'Error', description: message, variant: 'destructive' });
@@ -132,6 +135,43 @@ export default function VTPMTemplatesPage() {
       }
       toast({ title: 'Template deleted', description: templateId });
       refetch();
+    } catch (err) {
+      fail(err instanceof Error ? err.message : String(err));
+    }
+  };
+
+  const handleDetail = async (templateId: string) => {
+    try {
+      const answer = await vtpm.getTemplate(templateId);
+      const refused = refusalText(answer);
+      if (refused) {
+        fail(refused);
+        return;
+      }
+      const template = (answer as unknown as { data?: WireTemplate }).data;
+      if (!template) {
+        fail(`no detail for vTPM template ${templateId}`);
+        return;
+      }
+      setDetail(template);
+    } catch (err) {
+      fail(err instanceof Error ? err.message : String(err));
+    }
+  };
+
+  const handleClone = async (templateId: string) => {
+    const hostname = window.prompt('Hostname for the new vTPM bundle');
+    if (hostname === null || hostname.trim() === '') return;
+    try {
+      const answer = await vtpm.cloneTemplate({ options: { templateId, hostname: hostname.trim() } });
+      const refused = refusalText(answer);
+      if (refused) {
+        fail(refused);
+        return;
+      }
+      // The server answers the snake_case BundleResponse; the bundle id is its id.
+      const bundleId = (answer as unknown as { data?: { id?: string } }).data?.id;
+      toast({ title: 'Bundle cloned', description: bundleId || '-' });
     } catch (err) {
       fail(err instanceof Error ? err.message : String(err));
     }
@@ -252,11 +292,45 @@ export default function VTPMTemplatesPage() {
                       Delete
                     </Button>
                   </Gated>
+                  <Gated op={GET_OP}>
+                    <Button variant="ghost" size="sm" onClick={() => handleDetail(t.id)}>
+                      <Eye className="mr-1 h-4 w-4" />
+                      Details
+                    </Button>
+                  </Gated>
+                  <Gated op={CLONE_OP}>
+                    <Button variant="ghost" size="sm" onClick={() => handleClone(t.id)}>
+                      <Copy className="mr-1 h-4 w-4" />
+                      Clone
+                    </Button>
+                  </Gated>
                 </td>
               </tr>
             ))}
           </tbody>
         </table>
+      )}
+
+      {detail && (
+        <div data-testid="vtpm-template-detail" className="rounded-lg border border-border bg-card p-6 text-sm">
+          <div className="mb-2 font-medium">Template {detail.id}</div>
+          <dl className="grid grid-cols-[max-content_1fr] gap-x-4 gap-y-1">
+            <dt className="text-muted-foreground">ID</dt>
+            <dd className="font-mono">{detail.id}</dd>
+            <dt className="text-muted-foreground">Description</dt>
+            <dd>{detail.description || '-'}</dd>
+            <dt className="text-muted-foreground">TPM state dir</dt>
+            <dd className="font-mono">{detail.tpm_state_dir || '-'}</dd>
+            <dt className="text-muted-foreground">NVRAM path</dt>
+            <dd className="font-mono">{detail.nvram_path || '-'}</dd>
+            <dt className="text-muted-foreground">EK algorithm</dt>
+            <dd>{detail.ek_algorithm || '-'}</dd>
+            <dt className="text-muted-foreground">Secure Boot</dt>
+            <dd>{detail.secure_boot_enabled ? 'Secure Boot on' : 'Secure Boot off'}</dd>
+            <dt className="text-muted-foreground">Created</dt>
+            <dd>{detail.created_at ? new Date(detail.created_at).toLocaleString() : '-'}</dd>
+          </dl>
+        </div>
       )}
     </div>
   );
