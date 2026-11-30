@@ -27,6 +27,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/jeremyhahn/go-trusted-platform/pkg/memguard"
 )
@@ -44,6 +45,16 @@ type fakeBMC struct {
 	// created an account (readsFail is then set); DELETE still works.
 	readsFailAfterPost bool
 	readsFail          bool
+	// postNoURI makes the POST answer with no Location header and an
+	// empty JSON body, so the created URI is not reported.
+	postNoURI bool
+	// postDropsAccount makes the POST answer 201 but store no account.
+	postDropsAccount bool
+	// onLookup, when set, runs once at the first collection GET after a
+	// POST (outside f.mu); the handler then holds its answer briefly so a
+	// request canceled by the hook is seen as canceled by the client.
+	onLookup func()
+	posted   bool
 }
 
 type recordedReq struct {
@@ -103,6 +114,23 @@ func (f *fakeBMC) handleCollection(w http.ResponseWriter, r *http.Request) {
 	switch r.Method {
 	case http.MethodGet:
 		f.mu.Lock()
+		hook := f.onLookup
+		if !f.posted {
+			hook = nil
+		}
+		if hook != nil {
+			f.onLookup = nil
+		}
+		f.mu.Unlock()
+		if hook != nil {
+			hook()
+			select {
+			case <-r.Context().Done():
+				return
+			case <-time.After(200 * time.Millisecond):
+			}
+		}
+		f.mu.Lock()
 		defer f.mu.Unlock()
 		if f.listFails || f.readsFail {
 			http.Error(w, `{"error":{"message":"forced failure"}}`, http.StatusInternalServerError)
@@ -129,7 +157,6 @@ func (f *fakeBMC) handleCollection(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		f.mu.Lock()
-		defer f.mu.Unlock()
 		nextSlot := uint8(len(f.accounts) + 1)
 		acc := &redfishAccount{
 			ODataID:  "/redfish/v1/AccountService/Accounts/" + strconv.Itoa(int(nextSlot)),
@@ -138,12 +165,22 @@ func (f *fakeBMC) handleCollection(w http.ResponseWriter, r *http.Request) {
 			RoleID:   body.RoleID,
 			Enabled:  body.Enabled,
 		}
-		f.accounts[nextSlot] = acc
+		if !f.postDropsAccount {
+			f.accounts[nextSlot] = acc
+		}
 		if f.readsFailAfterPost {
 			f.readsFail = true
 		}
-		w.Header().Set("Location", acc.ODataID)
+		f.posted = true
+		noURI := f.postNoURI
+		f.mu.Unlock()
 		w.Header().Set("Content-Type", "application/json")
+		if noURI {
+			w.WriteHeader(http.StatusCreated)
+			_, _ = w.Write([]byte("{}"))
+			return
+		}
+		w.Header().Set("Location", acc.ODataID)
 		w.WriteHeader(http.StatusCreated)
 		_ = json.NewEncoder(w).Encode(acc)
 	default:
@@ -400,6 +437,73 @@ func TestRedfishUM_CreateUser_VerifyReadFailsRollsBack(t *testing.T) {
 	defer bmc.mu.Unlock()
 	if _, ok := bmc.accounts[3]; ok {
 		t.Errorf("created account 3 left behind after a failed check; have slots: %v", slotKeys(bmc.accounts))
+	}
+	deleted := false
+	for _, r := range bmc.requests {
+		if r.method == http.MethodDelete && r.path == "/redfish/v1/AccountService/Accounts/3" {
+			deleted = true
+		}
+	}
+	if !deleted {
+		t.Error("no DELETE of /redfish/v1/AccountService/Accounts/3 recorded")
+	}
+}
+
+// A POST that reports no created URI and leaves no account behind must not
+// pass as success: the lookup by name has to find the account.
+func TestRedfishUM_CreateUser_NoURIAbsentAccountRefused(t *testing.T) {
+	bmc := newFakeBMC(t)
+	defer bmc.close()
+	bmc.postNoURI = true
+	bmc.postDropsAccount = true
+	um, _ := NewRedfishUserManager(bmc.cfg(), nil)
+	defer um.Close()
+	pwd := memguard.NewMemoryEnclave([]byte("welcome1"))
+	defer pwd.Destroy()
+
+	err := um.CreateUser(context.Background(), User{
+		Slot:      3,
+		Username:  "newbie",
+		Enabled:   true,
+		Privilege: PrivilegeAdministrator,
+	}, pwd)
+	if err == nil {
+		t.Fatal("CreateUser with no URI and no account in the list: want an error, got nil")
+	}
+}
+
+// A URI-less create whose request is canceled after the POST must still look
+// the account up and remove it when it landed in another slot. The cancel
+// fires when the lookup's first request reaches the BMC.
+func TestRedfishUM_CreateUser_NoURICanceledLookupCleansUp(t *testing.T) {
+	bmc := newFakeBMC(t)
+	defer bmc.close()
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	bmc.postNoURI = true
+	bmc.onLookup = cancel
+	um, _ := NewRedfishUserManager(bmc.cfg(), nil)
+	defer um.Close()
+	pwd := memguard.NewMemoryEnclave([]byte("welcome1"))
+	defer pwd.Destroy()
+
+	err := um.CreateUser(ctx, User{
+		Slot:      5,
+		Username:  "newbie",
+		Enabled:   true,
+		Privilege: PrivilegeAdministrator,
+	}, pwd)
+	var notHonored ErrRedfishSlotNotHonored
+	if !errors.As(err, &notHonored) {
+		t.Fatalf("CreateUser after a cancel: want ErrRedfishSlotNotHonored, got %v", err)
+	}
+	if notHonored.Requested != 5 || notHonored.Assigned != 3 {
+		t.Errorf("ErrRedfishSlotNotHonored = %+v, want Requested 5, Assigned 3", notHonored)
+	}
+	bmc.mu.Lock()
+	defer bmc.mu.Unlock()
+	if _, ok := bmc.accounts[3]; ok {
+		t.Errorf("created account 3 left behind after a canceled lookup; have slots: %v", slotKeys(bmc.accounts))
 	}
 	deleted := false
 	for _, r := range bmc.requests {
