@@ -62,8 +62,10 @@ afterEach(() => {
 });
 
 describe("MembersPage Invite Member", () => {
-  it("sends the invitation through the SDK create hook and toasts success", async () => {
-    invitationHooks.create.mutateAsync.mockResolvedValue(undefined);
+  it("creates the invitation through the SDK create hook and shows its token", async () => {
+    invitationHooks.create.mutateAsync.mockResolvedValue({
+      invitation: { token: "tok-123" },
+    });
     render(<MembersPage />);
 
     await act(async () => {
@@ -78,8 +80,30 @@ describe("MembersPage Invite Member", () => {
       expiresIn: 72,
     });
     expect(toastResult.toast).toHaveBeenCalledWith(
-      expect.objectContaining({ title: "Invitation sent", variant: "success" }),
+      expect.objectContaining({
+        title: "Invitation created",
+        variant: "success",
+        description: expect.stringContaining("tok-123"),
+      }),
     );
+  });
+
+  it("says created, not sent, when the response carries no token", async () => {
+    invitationHooks.create.mutateAsync.mockResolvedValue({ invitation: {} });
+    render(<MembersPage />);
+
+    await act(async () => {
+      screen.getByRole("button", { name: "Invite" }).click();
+      await submitted;
+    });
+
+    expect(toastResult.toast).toHaveBeenCalledTimes(1);
+    const shown = toastResult.toast.mock.calls[0][0] as {
+      title?: string;
+      description?: string;
+    };
+    expect(shown.title).toBe("Invitation created");
+    expect(`${shown.title} ${shown.description ?? ""}`).not.toMatch(/sent/i);
   });
 
   it("toasts the create failure and rejects so the form stays open", async () => {

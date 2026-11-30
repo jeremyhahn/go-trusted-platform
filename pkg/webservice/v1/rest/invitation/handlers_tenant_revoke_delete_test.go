@@ -90,3 +90,24 @@ func TestRevokeDeleteInvitation_RefusesAnotherTenantsInvitation(t *testing.T) {
 		assert.True(t, srv.revoked)
 	})
 }
+
+// revokerCapturingServer records the RevokerId the REST handler delegates.
+type revokerCapturingServer struct {
+	tenantBInvitationServer
+	revokerID uint64
+}
+
+func (s *revokerCapturingServer) RevokeInvitation(ctx context.Context, req *platformv1.RevokeInvitationRequest) (*platformv1.RevokeInvitationResponse, error) {
+	s.revokerID = req.GetRevokerId()
+	return s.tenantBInvitationServer.RevokeInvitation(ctx, req)
+}
+
+// The revoker is the verified session's user, never a value from the body.
+func TestRevokeInvitation_RevokerComesFromTheSession(t *testing.T) {
+	srv := &revokerCapturingServer{}
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/invitations/42/revoke", strings.NewReader(`{"revokerId":"99"}`))
+	rec := serve(srv, withSession(req, "tenant-b", "42"))
+	assert.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	assert.True(t, srv.revoked)
+	assert.Equal(t, uint64(42), srv.revokerID)
+}
