@@ -47,7 +47,9 @@ func newOverlapTPM() *overlapTPM {
 	}
 }
 
-func (t *overlapTPM) RandomBytes(n int) ([]byte, error) {
+// hold records the command as in flight, signals entered and holds the
+// transport until release is closed.
+func (t *overlapTPM) hold() {
 	cur := t.inflight.Add(1)
 	for {
 		prev := t.maxInflight.Load()
@@ -58,7 +60,21 @@ func (t *overlapTPM) RandomBytes(n int) ([]byte, error) {
 	t.entered <- struct{}{}
 	<-t.release
 	t.inflight.Add(-1)
+}
+
+func (t *overlapTPM) RandomBytes(n int) ([]byte, error) {
+	t.hold()
 	return make([]byte, n), nil
+}
+
+func (t *overlapTPM) FixedProperties() (*xkmssdk.PropertiesFixed, error) {
+	t.hold()
+	return &xkmssdk.PropertiesFixed{}, nil
+}
+
+func (t *overlapTPM) IAKAttributes() (*xkmssdk.KeyAttributes, error) {
+	t.hold()
+	return &xkmssdk.KeyAttributes{}, nil
 }
 
 // TestTPMCommandLock_TransportsNeverOverlap drives TPM commands at one
@@ -127,5 +143,83 @@ func TestTPMCommandLock_TransportsNeverOverlap(t *testing.T) {
 		require.NoError(t, err)
 	}
 	require.Equal(t, quicwire.StatusOK, <-quicStatus)
+	require.Equal(t, int32(1), tpm.maxInflight.Load(), "TPM commands overlapped")
+}
+
+// TestTPMCommandLock_IdentityCallersNeverOverlap drives the IDevID gRPC
+// service, the legacy QUIC identity dispatcher and the MCP device attributes
+// tool at the device while a TPM gRPC command holds it: none may reach the
+// TPM until the first command ends.
+func TestTPMCommandLock_IdentityCallersNeverOverlap(t *testing.T) {
+	tpm := newOverlapTPM()
+	logger := logging.NewLogger(0, nil)
+
+	grpcTPM := newTPMGRPCServiceWith(tpm)
+	idevid := NewIDevIDGRPCService(logger)
+	idevid.SetTPM2Service(tpm)
+	mcp := newMCPProviderWithTPM(tpm)
+	quicHandler := newTestQUICServiceHandler(logger, WithQUICTPM2Service(tpm))
+
+	ctx := context.Background()
+	errs := make(chan error, 8)
+	var wg sync.WaitGroup
+	run := func(fn func() error) {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			errs <- fn()
+		}()
+	}
+
+	run(func() error {
+		_, err := grpcTPM.GetRandom(ctx, &platformv1.GetRandomRequest{NumBytes: 8})
+		return err
+	})
+	select {
+	case <-tpm.entered:
+	case <-time.After(5 * time.Second):
+		close(tpm.release)
+		t.Fatal("first gRPC command never reached the TPM")
+	}
+
+	run(func() error {
+		_, err := idevid.GetDeviceAttributes(ctx, &platformv1.GetDeviceAttributesRequest{})
+		return err
+	})
+	run(func() error {
+		_, err := idevid.HasIAK(ctx, &platformv1.HasIAKRequest{})
+		return err
+	})
+	run(func() error {
+		_, err := mcp.DeviceAttributes(ctx)
+		return err
+	})
+	quicStatus := make(chan byte, 2)
+	for _, op := range []byte{quicwire.OpDeviceAttributes, quicwire.OpHasIAK} {
+		run(func() error {
+			resp := quicHandler.handleIDevIDOperation(ctx, &quicwire.Request{Opcode: op, Payload: []byte{}})
+			quicStatus <- resp.Status
+			return nil
+		})
+	}
+
+	overlapped := false
+	select {
+	case <-tpm.entered:
+		overlapped = true
+	case <-time.After(200 * time.Millisecond):
+	}
+	close(tpm.release)
+	wg.Wait()
+	close(errs)
+	close(quicStatus)
+
+	require.False(t, overlapped, "an identity caller reached the TPM while another command held the transport")
+	for err := range errs {
+		require.NoError(t, err)
+	}
+	for st := range quicStatus {
+		require.Equal(t, quicwire.StatusOK, st)
+	}
 	require.Equal(t, int32(1), tpm.maxInflight.Load(), "TPM commands overlapped")
 }
