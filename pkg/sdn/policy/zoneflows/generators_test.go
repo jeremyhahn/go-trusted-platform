@@ -451,11 +451,19 @@ func TestCompileMatrixRules_ServiceScopedRepliesPass(t *testing.T) {
 		// newReverse is the verdict on a new connection opened from
 		// control-plane to the client's ephemeral port.
 		newReverse string
+		// reverseDenied leaves control-plane → provisioning default-denied
+		// (no AllowTo): the replies to the scoped pair must still pass.
+		reverseDenied bool
 	}{
-		{"both directions DNS-only", []string{"dns"}, "drop"},
-		{"reverse unscoped", nil, commit},
+		{"both directions DNS-only", []string{"dns"}, "drop", false},
+		{"reverse unscoped", nil, commit, false},
+		{"reverse default-denied", nil, "drop", true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			reverseAllow := []zone.ZonePath{{Zone: zone.ZoneProvisioning, Services: tc.reverse}}
+			if tc.reverseDenied {
+				reverseAllow = nil
+			}
 			zones := []zone.ZoneConfig{
 				{
 					Name:    zone.ZoneProvisioning,
@@ -465,7 +473,7 @@ func TestCompileMatrixRules_ServiceScopedRepliesPass(t *testing.T) {
 				{
 					Name:    zone.ZoneControlPlane,
 					Isolate: true,
-					AllowTo: []zone.ZonePath{{Zone: zone.ZoneProvisioning, Services: tc.reverse}},
+					AllowTo: reverseAllow,
 				},
 			}
 			nets := map[zone.Zone]zoneflows.NetworkSummary{
