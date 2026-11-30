@@ -352,7 +352,7 @@ Issue #1666, slice 1 of the UI epic #1665. One row per gRPC operation (`Service.
 |---|---|---|---|---|---|
 | `IDevIDService.GenerateIDevID` | `POST /generate` | `(dashboard)/devices/idevid/[id]/page.tsx`<br>`(dashboard)/devices/idevid/page.tsx` | - | `devices.spec.ts` | covered |
 | `IDevIDService.GetIDevIDInfo` | `GET /info` | `(dashboard)/devices/idevid/[id]/page.tsx`<br>`(dashboard)/tpm/keys/page.tsx`<br>`(dashboard)/tpm/status/page.tsx` | - | `tpm-attestation.spec.ts` | covered |
-| `IDevIDService.HasIDevID` | `GET /exists` | - | - | - | missing |
+| `IDevIDService.HasIDevID` | `GET /exists` | `(dashboard)/devices/idevid/identity/page.tsx` | - | `real-server/idevid-identity.spec.ts` | covered |
 | `IDevIDService.DeleteIDevID` | `DELETE /tpm/idevid` | `(dashboard)/devices/idevid/[id]/page.tsx`<br>`(dashboard)/devices/idevid/page.tsx` | - | `devices.spec.ts` | covered |
 | `IDevIDService.GenerateIAK` | `POST /iak/generate` | `(dashboard)/devices/idevid/iak/page.tsx` | - | `real-server/idevid-iak.spec.ts` | covered |
 | `IDevIDService.GetIAKInfo` | `GET /iak` | `(dashboard)/tpm/keys/page.tsx`<br>`(dashboard)/tpm/status/page.tsx` | - | `tpm-attestation.spec.ts` | covered |
@@ -361,14 +361,14 @@ Issue #1666, slice 1 of the UI epic #1665. One row per gRPC operation (`Service.
 | `IDevIDService.CreateIDevIDCSR` | `POST /csr` | `(dashboard)/devices/idevid/page.tsx` | - | `devices.spec.ts` | covered |
 | `IDevIDService.CreateIAKCSR` | `POST /iak/csr` | `(dashboard)/devices/idevid/iak/page.tsx` | - | `real-server/idevid-iak.spec.ts` | covered |
 | `IDevIDService.CreateLDevID` | `POST /ldevid` | - | - | - | missing |
-| `IDevIDService.InstallIDevIDCertificate` | `POST /certificate` | - | - | - | missing |
+| `IDevIDService.InstallIDevIDCertificate` | `POST /certificate` | `(dashboard)/devices/idevid/identity/page.tsx` | - | `real-server/idevid-identity.spec.ts` | covered |
 | `IDevIDService.InstallIAKCertificate` | `POST /iak/certificate` | `(dashboard)/devices/idevid/iak/page.tsx` | - | `real-server/idevid-iak.spec.ts` | covered |
 | `IDevIDService.GetIDevIDCertificate` | `GET /certificate` | `(dashboard)/devices/idevid/[id]/page.tsx`<br>`(dashboard)/devices/idevid/page.tsx`<br>`(dashboard)/tpm/keys/page.tsx` | - | `devices.spec.ts`<br>`tpm-attestation.spec.ts` | covered |
 | `IDevIDService.GetIAKCertificate` | `GET /iak/certificate` | `(dashboard)/tpm/keys/page.tsx` | - | `tpm-attestation.spec.ts` | covered |
 | `IDevIDService.DeleteIDevIDCertificate` | `DELETE /certificate` | `(dashboard)/devices/idevid/[id]/page.tsx`<br>`(dashboard)/devices/idevid/page.tsx` | - | `devices.spec.ts` | covered |
 | `IDevIDService.DeleteIAKCertificate` | `DELETE /iak/certificate` | `(dashboard)/devices/idevid/iak/page.tsx`<br>`(dashboard)/tpm/keys/page.tsx` (read-only) | - | `real-server/idevid-iak.spec.ts` | covered |
-| `IDevIDService.GetDeviceAttributes` | `GET /attributes` | - | - | - | missing |
-| `IDevIDService.FlushTransientContexts` | `POST /flush` | - | - | - | missing |
+| `IDevIDService.GetDeviceAttributes` | `GET /attributes` | `(dashboard)/devices/idevid/identity/page.tsx` | - | `real-server/idevid-identity.spec.ts` | covered |
+| `IDevIDService.FlushTransientContexts` | `POST /flush` | `(dashboard)/devices/idevid/identity/page.tsx` | - | `real-server/idevid-identity.spec.ts` | covered |
 | `IDevIDService.ActivateCredential` | `POST /activate-credential` | - | - | - | missing |
 
 ## InvitationService (`invitation.proto`)
@@ -745,7 +745,7 @@ Issue #1666, slice 1 of the UI epic #1665. One row per gRPC operation (`Service.
 | FIDO2Service | 5 | 0 | 0 | 0 | 5 | 0 |
 | GatewayService | 29 | 4 | 3 | 22 | 0 | 0 |
 | PlatformIAMService | 41 | 20 | 8 | 13 | 0 | 0 |
-| IDevIDService | 20 | 8 | 1 | 11 | 0 | 0 |
+| IDevIDService | 20 | 18 | 0 | 2 | 0 | 0 |
 | InvitationService | 7 | 4 | 0 | 3 | 0 | 0 |
 | KeyManagementService | 23 | 10 | 1 | 12 | 0 | 0 |
 | LUKSService | 10 | 0 | 0 | 0 | 10 | 0 |
@@ -766,7 +766,7 @@ Issue #1666, slice 1 of the UI epic #1665. One row per gRPC operation (`Service.
 | TPMService | 31 | 17 | 7 | 7 | 0 | 0 |
 | VPNService | 8 | 8 | 0 | 0 | 0 | 0 |
 | VTPMService | 23 | 3 | 10 | 9 | 1 | 0 |
-| **Total** | **529** | **209** | **48** | **191** | **50** | **31** |
+| **Total** | **529** | **219** | **47** | **182** | **50** | **31** |
 
 ## Proposed slices
 
@@ -789,7 +789,7 @@ Each slice builds the missing pages and the missing specs for at most 15 operati
 15. **GatewayService (2/2): VIP, VIPBackend, LBStatus, NAT64Status, PerfFlow, PerfDatapath…**: 10 operations (10 missing, 0 partial): AddVIP, RemoveVIP, GetVIP, ListVIPs, SetVIPBackends, GetLBStatus, GetNAT64Status, GetPerfFlows, GetPerfDatapath, GetPerfConntrack.
 16. **PlatformIAMService (1/2): Group, GroupMember, Permission, Token, Tenant**: 14 operations (11 missing, 3 partial): CreateGroup, GetGroup, UpdateGroup, AddGroupMember, RemoveGroupMember, CheckPermission, CreateToken, RevokeToken, VerifyToken, CreateTenant, GetTenant, ListTenants, UpdateTenant, DeleteTenant.
 17. **PlatformIAMService (2/2): Policy, App**: 7 operations (2 missing, 5 partial): CreatePolicy, GetPolicy, UpdatePolicy, ValidatePolicy, TestPolicy, GetApp, UpdateApp.
-18. **IDevIDService: IDevID, IAK, IAKCSR, LDevID, IDevIDCertificate, IAKCertificate…**: 12 operations (11 missing, 1 partial): HasIDevID, GenerateIAK, HasIAK, DeleteIAK, CreateIAKCSR, CreateLDevID, InstallIDevIDCertificate, InstallIAKCertificate, DeleteIAKCertificate, GetDeviceAttributes, FlushTransientContexts, ActivateCredential.
+18. **IDevIDService: IDevID, IAK, IAKCSR, LDevID, IDevIDCertificate, IAKCertificate…**: 2 operations left (2 missing): CreateLDevID (no SDK method yet), ActivateCredential. Covered by #2055: GenerateIAK, HasIAK, DeleteIAK, CreateIAKCSR, InstallIAKCertificate, DeleteIAKCertificate (`devices/idevid/iak`); HasIDevID, InstallIDevIDCertificate, GetDeviceAttributes, FlushTransientContexts (`devices/idevid/identity`).
 19. **InvitationService: Invitation, InvitationByToken, AcceptInvitation**: 3 operations (3 missing, 0 partial): GetInvitation, GetInvitationByToken, AcceptInvitation.
 20. **KeyManagementService: Key, KeyStatus, KeyVersion, Encrypt, Decrypt, Rewrap…**: 13 operations (12 missing, 1 partial): ImportKey, UpdateKeyStatus, GetKeyVersions, BatchEncrypt, BatchDecrypt, Rewrap, Hash, HMAC, VerifyHMAC, GenerateRandom, GenerateDataKey, GenerateWrappedDataKey, BackendStatus.
 21. **NTPService: Status, Source, Step**: 3 operations (3 missing, 0 partial): GetStatus, ListSources, Step.
