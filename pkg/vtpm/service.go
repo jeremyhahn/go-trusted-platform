@@ -59,6 +59,30 @@ type Service struct {
 	ca        CertificateAuthority
 	mu        sync.RWMutex
 	instances map[string]*runningInstance // bundleID -> running instance
+
+	// newCloneSWTPM builds the swtpm a clone uses for its TPM state.
+	// Tests replace it with a fake that needs no swtpm binary.
+	newCloneSWTPM func(*swtpm.Config, *logging.Logger) (cloneSWTPM, error)
+}
+
+// cloneSWTPM is the part of *swtpm.SWTPM the clone path uses.
+type cloneSWTPM interface {
+	Initialize(ctx context.Context) error
+	Start(ctx context.Context) error
+	Stop() error
+	WaitForSocket(timeout time.Duration) error
+	SendStartup() error
+	SocketPath() string
+}
+
+// newSWTPMForClone builds a real swtpm for the clone path. It returns an
+// untyped nil on error so a typed nil *swtpm.SWTPM never escapes.
+func newSWTPMForClone(config *swtpm.Config, logger *logging.Logger) (cloneSWTPM, error) {
+	sw, err := swtpm.NewSWTPM(config, logger)
+	if err != nil {
+		return nil, err
+	}
+	return sw, nil
 }
 
 // NewService creates a new vTPM service.
@@ -90,6 +114,8 @@ func NewService(config *Config, logger *logging.Logger, ca CertificateAuthority)
 		logger:    logger,
 		ca:        ca,
 		instances: make(map[string]*runningInstance),
+
+		newCloneSWTPM: newSWTPMForClone,
 	}, nil
 }
 
@@ -430,7 +456,7 @@ func (s *Service) injectEKCertificateForClone(ctx context.Context, bundlePath st
 		Debug:    s.config.Debug,
 	}
 
-	sw, err := swtpm.NewSWTPM(swtpmConfig, s.logger)
+	sw, err := s.newCloneSWTPM(swtpmConfig, s.logger)
 	if err != nil {
 		return nil, &WrappedError{Msg: "failed to create swtpm for EK certificate injection", Err: err}
 	}

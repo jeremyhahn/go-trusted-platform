@@ -1,0 +1,249 @@
+package vtpm
+
+import (
+	"context"
+	"crypto"
+	"crypto/rand"
+	"crypto/rsa"
+	"crypto/x509"
+	"crypto/x509/pkix"
+	"encoding/binary"
+	"encoding/json"
+	"fmt"
+	"math/big"
+	"net"
+	"os"
+	"path/filepath"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/google/go-tpm-tools/simulator"
+	"github.com/google/go-tpm/tpm2/transport"
+	"github.com/stretchr/testify/require"
+
+	"github.com/jeremyhahn/go-trusted-platform/pkg/logging"
+	"github.com/jeremyhahn/go-trusted-platform/pkg/swtpm"
+)
+
+// seededStateSize is the size of the fake TPM state: an 8-byte seed for the
+// go-tpm-tools simulator, so the EK depends only on the state file.
+const seededStateSize = 8
+
+// seededSWTPM is a fake swtpm for the clone path. Initialize is a fresh
+// manufacture (new random seed in the state file); Start serves a simulator
+// seeded from that state file on a unix socket.
+type seededSWTPM struct {
+	t        *testing.T
+	stateDir string
+
+	socketPath  string
+	listener    net.Listener
+	sim         *simulator.Simulator
+	connections sync.WaitGroup
+	stopOnce    sync.Once
+	stopErr     error
+}
+
+func (f *seededSWTPM) permallPath() string {
+	return filepath.Join(f.stateDir, "tpm2-00.permall")
+}
+
+func (f *seededSWTPM) Initialize(context.Context) error {
+	seed := make([]byte, seededStateSize)
+	if _, err := rand.Read(seed); err != nil {
+		return err
+	}
+	if err := os.MkdirAll(f.stateDir, 0700); err != nil {
+		return err
+	}
+	return os.WriteFile(f.permallPath(), seed, 0600)
+}
+
+func (f *seededSWTPM) Start(context.Context) error {
+	state, err := os.ReadFile(f.permallPath())
+	if err != nil {
+		return err
+	}
+	if len(state) != seededStateSize {
+		return fmt.Errorf("fake swtpm: state is %d bytes, want %d", len(state), seededStateSize)
+	}
+	sim, err := simulator.GetWithFixedSeedInsecure(int64(binary.LittleEndian.Uint64(state)))
+	if err != nil {
+		return err
+	}
+	f.socketPath = filepath.Join(shortSocketDir(f.t), "swtpm.sock")
+	listener, err := net.Listen("unix", f.socketPath)
+	if err != nil {
+		_ = sim.Close()
+		return err
+	}
+	f.sim = sim
+	f.listener = listener
+
+	tpm := transport.FromReadWriter(sim)
+	var mu sync.Mutex
+	f.connections.Add(1)
+	go func() {
+		defer f.connections.Done()
+		for {
+			conn, err := listener.Accept()
+			if err != nil {
+				return
+			}
+			f.connections.Add(1)
+			go func() {
+				defer f.connections.Done()
+				defer conn.Close()
+				for {
+					command, err := readTPMCommand(conn)
+					if err != nil {
+						return
+					}
+					mu.Lock()
+					response, err := tpm.Send(command)
+					mu.Unlock()
+					if err != nil {
+						f.t.Errorf("simulator: %v", err)
+						return
+					}
+					if _, err := conn.Write(response); err != nil {
+						return
+					}
+				}
+			}()
+		}
+	}()
+	return nil
+}
+
+func (f *seededSWTPM) Stop() error {
+	f.stopOnce.Do(func() {
+		if f.listener == nil {
+			return
+		}
+		_ = f.listener.Close()
+		f.connections.Wait()
+		f.stopErr = f.sim.Close()
+	})
+	return f.stopErr
+}
+
+func (f *seededSWTPM) WaitForSocket(time.Duration) error { return nil }
+
+func (f *seededSWTPM) SendStartup() error { return nil }
+
+func (f *seededSWTPM) SocketPath() string { return f.socketPath }
+
+// useSeededSWTPM makes the service's clone path use seededSWTPM.
+func useSeededSWTPM(t *testing.T, s *Service) {
+	t.Helper()
+	s.newCloneSWTPM = func(config *swtpm.Config, _ *logging.Logger) (cloneSWTPM, error) {
+		return &seededSWTPM{t: t, stateDir: config.StateDir}, nil
+	}
+}
+
+// caCall is one IssueEKCertificate call seen by recordingCA.
+type caCall struct {
+	hostname  string
+	publicKey crypto.PublicKey
+}
+
+// recordingCA records every EK it is asked to certify. With err set it
+// fails every call with err.
+type recordingCA struct {
+	err error
+
+	mu    sync.Mutex
+	calls []caCall
+}
+
+func (c *recordingCA) IssueEKCertificate(_ context.Context, publicKey crypto.PublicKey, hostname string) (*x509.Certificate, error) {
+	c.mu.Lock()
+	c.calls = append(c.calls, caCall{hostname: hostname, publicKey: publicKey})
+	c.mu.Unlock()
+	if c.err != nil {
+		return nil, c.err
+	}
+
+	template := &x509.Certificate{
+		SerialNumber: big.NewInt(1),
+		Subject:      pkix.Name{CommonName: hostname},
+		NotBefore:    time.Now(),
+		NotAfter:     time.Now().Add(365 * 24 * time.Hour),
+	}
+	key, err := rsa.GenerateKey(rand.Reader, 2048)
+	if err != nil {
+		return nil, err
+	}
+	der, err := x509.CreateCertificate(rand.Reader, template, template, publicKey, key)
+	if err != nil {
+		return nil, err
+	}
+	return x509.ParseCertificate(der)
+}
+
+func (c *recordingCA) recorded() []caCall {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return append([]caCall(nil), c.calls...)
+}
+
+// writeSeededTemplate writes an RSA-EK template whose TPM state is a valid
+// seededSWTPM state.
+func writeSeededTemplate(t *testing.T, config *Config, templateID string) {
+	t.Helper()
+
+	templatePath := config.TemplatePath(templateID)
+	require.NoError(t, os.MkdirAll(filepath.Join(templatePath, "tpm"), 0700))
+	require.NoError(t, os.MkdirAll(filepath.Join(templatePath, "ovmf"), 0700))
+	seed := make([]byte, seededStateSize)
+	_, err := rand.Read(seed)
+	require.NoError(t, err)
+	require.NoError(t, os.WriteFile(filepath.Join(templatePath, "tpm", "tpm2-00.permall"), seed, 0600))
+	require.NoError(t, os.WriteFile(filepath.Join(templatePath, "ovmf", "OVMF_VARS.fd"), []byte("ovmf-vars"), 0600))
+
+	manifest := &Manifest{
+		Version:     ManifestVersion,
+		ID:          templateID,
+		Mode:        BundleModeTemplate,
+		CreatedAt:   time.Now(),
+		EKAlgorithm: EKAlgorithmRSA,
+	}
+	manifestData, err := json.Marshal(manifest)
+	require.NoError(t, err)
+	require.NoError(t, os.WriteFile(filepath.Join(templatePath, "manifest.json"), manifestData, 0600))
+}
+
+// Every clone of one template gets its own endorsement seed, so the CA never
+// certifies one EK under two hostnames (docs/SPEC.md vtpm row; #2570 Codex
+// round 4).
+func TestService_CloneTemplate_ClonesHaveDistinctEKs(t *testing.T) {
+	config := createTestConfig(t)
+	ca := &recordingCA{}
+	service, err := NewService(config, nil, ca)
+	require.NoError(t, err)
+	useSeededSWTPM(t, service)
+
+	const templateID = "identity-template"
+	writeSeededTemplate(t, config, templateID)
+
+	for _, hostname := range []string{"vm-a.example.test", "vm-b.example.test"} {
+		bundle, err := service.CloneTemplate(context.Background(), &CloneOptions{
+			TemplateID: templateID,
+			Hostname:   hostname,
+		})
+		require.NoError(t, err, hostname)
+		require.NotNil(t, bundle.Manifest.EKCertificate, hostname)
+	}
+
+	calls := ca.recorded()
+	require.Len(t, calls, 2)
+	require.Equal(t, "vm-a.example.test", calls[0].hostname)
+	require.Equal(t, "vm-b.example.test", calls[1].hostname)
+	first, ok := calls[0].publicKey.(*rsa.PublicKey)
+	require.True(t, ok, "EK public key is %T, want *rsa.PublicKey", calls[0].publicKey)
+	second, ok := calls[1].publicKey.(*rsa.PublicKey)
+	require.True(t, ok, "EK public key is %T, want *rsa.PublicKey", calls[1].publicKey)
+	require.False(t, first.Equal(second), "two clones of one template share an EK")
+}

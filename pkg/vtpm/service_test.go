@@ -2610,28 +2610,19 @@ func TestService_CloneTemplate_CopyOVMFFails(t *testing.T) {
 // certificate (docs/SPEC.md vtpm row): a failed injection fails the clone
 // and leaves no half-made bundle behind.
 func TestService_CloneTemplate_EKInjectionFails(t *testing.T) {
+	// The TPM provisions (seededSWTPM), so the clone reaches the CA; the CA
+	// fails, and the clone must return its error and leave no bundle.
 	config := createTestConfig(t)
-	service, err := NewService(config, nil, &mockCA{returnErr: errors.New("ca offline")})
+	sentinel := errors.New("ca offline")
+	ca := &recordingCA{err: sentinel}
+	service, err := NewService(config, nil, ca)
 	if err != nil {
 		t.Fatalf("NewService failed: %v", err)
 	}
+	useSeededSWTPM(t, service)
 
 	templateID := "ek-fail-template"
-	templatePath := config.TemplatePath(templateID)
-	os.MkdirAll(filepath.Join(templatePath, "tpm"), 0700)
-	os.MkdirAll(filepath.Join(templatePath, "ovmf"), 0700)
-	os.WriteFile(filepath.Join(templatePath, "tpm", "tpm2-00.permall"), []byte("tpm-state"), 0600)
-	os.WriteFile(filepath.Join(templatePath, "ovmf", "OVMF_VARS.fd"), []byte("ovmf-vars"), 0600)
-
-	manifest := &Manifest{
-		Version:     ManifestVersion,
-		ID:          templateID,
-		Mode:        BundleModeTemplate,
-		CreatedAt:   time.Now(),
-		EKAlgorithm: EKAlgorithmRSA,
-	}
-	manifestData, _ := json.Marshal(manifest)
-	os.WriteFile(filepath.Join(templatePath, "manifest.json"), manifestData, 0600)
+	writeSeededTemplate(t, config, templateID)
 
 	bundle, err := service.CloneTemplate(context.Background(), &CloneOptions{
 		TemplateID: templateID,
@@ -2639,6 +2630,21 @@ func TestService_CloneTemplate_EKInjectionFails(t *testing.T) {
 	})
 	if err == nil {
 		t.Fatalf("CloneTemplate should fail when EK certificate injection fails, got bundle %+v", bundle)
+	}
+
+	calls := ca.recorded()
+	if len(calls) != 1 {
+		t.Fatalf("CA called %d times, want 1 (err: %v)", len(calls), err)
+	}
+	if calls[0].hostname != "ek-fail.example.com" {
+		t.Errorf("CA hostname = %q, want ek-fail.example.com", calls[0].hostname)
+	}
+	if !errors.Is(err, sentinel) {
+		t.Errorf("CloneTemplate error %v does not wrap the CA error", err)
+	}
+	var caErr ErrCAUnavailable
+	if !errors.As(err, &caErr) {
+		t.Errorf("CloneTemplate error %v is not ErrCAUnavailable", err)
 	}
 
 	bundlesDir := filepath.Dir(config.BundlePath("probe"))
