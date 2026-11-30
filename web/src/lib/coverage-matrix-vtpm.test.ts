@@ -2,7 +2,7 @@ import fs from 'node:fs'
 import path from 'node:path'
 import { describe, expect, it } from 'vitest'
 
-// #2071: the vTPM template list, create and delete operations name the
+// #2071: the vTPM template list, create, delete, detail and clone operations name the
 // templates page and the real-server templates spec.
 
 const matrix = fs
@@ -16,6 +16,8 @@ const templateRows: [string, string][] = [
   ['CreateTemplate', 'POST /templates'],
   ['DeleteTemplate', 'DELETE /templates/{id}'],
   ['ListTemplates', 'GET /templates'],
+  ['GetTemplate', 'GET /templates/{id}'],
+  ['CloneTemplate', 'POST /templates/{id}/clone'],
 ]
 
 function rowFor(op: string, route: string, page: string, spec: string): string {

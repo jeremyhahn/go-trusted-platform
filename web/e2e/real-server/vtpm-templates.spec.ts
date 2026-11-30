@@ -6,19 +6,22 @@ import { enabledOpsFrom } from './fixtures/vtpm-wire';
  * #2071 (UI epic #1665): the vTPM templates page against the real server.
  *
  * Covered:
- *  - ListTemplates, CreateTemplate and DeleteTemplate are listed in
- *    GET /api/v1/capabilities;
+ *  - ListTemplates, CreateTemplate, DeleteTemplate, GetTemplate and
+ *    CloneTemplate are listed in GET /api/v1/capabilities;
  *  - on /devices/vtpm/templates, a template created through the New template
- *    dialog shows as its row, and the row's Delete (after the confirm) removes
- *    it from the list.
+ *    dialog shows as its row; the row's Details (GetTemplate) shows its detail,
+ *    the row's Clone (CloneTemplate) is gated and enabled (not clicked: a clone
+ *    writes a bundle and may need swtpm), and the row's Delete (after the
+ *    confirm) removes it from the list.
  *
- * Gaps (next slices): GetTemplate (no detail view yet) and CloneTemplate
- * (clone to a bundle) have no page; ImportBundle stays partial.
+ * No template gaps are left; ImportBundle stays partial.
  */
 
 const LIST_OP = 'GET /api/v1/vtpm/templates';
 const CREATE_OP = 'POST /api/v1/vtpm/templates';
 const DELETE_OP = 'DELETE /api/v1/vtpm/templates/{id}';
+const GET_OP = 'GET /api/v1/vtpm/templates/{id}';
+const CLONE_OP = 'POST /api/v1/vtpm/templates/{id}/clone';
 
 /** The ops the server lists as enabled, from GET /api/v1/capabilities. */
 async function enabledOps(page: Page): Promise<Set<string>> {
@@ -28,14 +31,14 @@ async function enabledOps(page: Page): Promise<Set<string>> {
 }
 
 test.describe('vTPM templates (real server)', () => {
-  test('the template list, create and delete ops are listed in the server capabilities', async ({ adminPage }) => {
+  test('the template list, create, delete, detail and clone ops are listed in the server capabilities', async ({ adminPage }) => {
     const enabled = await enabledOps(adminPage);
-    for (const op of [LIST_OP, CREATE_OP, DELETE_OP]) {
+    for (const op of [LIST_OP, CREATE_OP, DELETE_OP, GET_OP, CLONE_OP]) {
       expect(enabled.has(op), `${op} is listed enabled`).toBe(true);
     }
   });
 
-  test('a template created through the dialog is listed and its Delete removes it', async ({ adminPage, sdk }) => {
+  test('a template created through the dialog is listed, its Details reads it and its Delete removes it', async ({ adminPage, sdk }) => {
     const templateId = `e2e-tpl-${Date.now()}`;
     let deletedInUI = false;
     try {
@@ -57,6 +60,19 @@ test.describe('vTPM templates (real server)', () => {
       await expect(row).toBeVisible();
       await expect(row).toContainText('e2e template');
       await expect(row).toContainText('ECC');
+
+      const details = row.getByRole('button', { name: 'Details' });
+      await expect(details).toHaveAttribute('data-capability-op', GET_OP);
+      await expect(details).toBeEnabled();
+      await details.click();
+      const detail = adminPage.getByTestId('vtpm-template-detail');
+      await expect(detail).toContainText(templateId);
+      await expect(detail).toContainText('e2e template');
+
+      // Clone writes a bundle and may need swtpm: check its gate, never click it.
+      const clone = row.getByRole('button', { name: 'Clone' });
+      await expect(clone).toHaveAttribute('data-capability-op', CLONE_OP);
+      await expect(clone).toBeEnabled();
 
       const del = row.getByRole('button', { name: 'Delete' });
       await expect(del).toHaveAttribute('data-capability-op', DELETE_OP);
