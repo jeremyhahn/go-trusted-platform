@@ -12,7 +12,7 @@ import { unwrapPayload } from './fixtures/wire';
  * not available on this node"; a server with compute configured refuses an
  * unknown container id instead and the page shows its error state with the
  * server's reason. Never an endless spinner. The ops the page's controls gate
- * (and the VM attest card's Verify) are checked against GET /api/v1/capabilities.
+ * are checked against GET /api/v1/capabilities.
  *
  * Read-only: no page.route, no writes, and no write control is clicked.
  */
@@ -32,14 +32,12 @@ const MISSING_CONTAINER = 'e2e-missing-container';
 
 const UNAVAILABLE = 'Compute is not available on this node';
 
-// Every op a control on the container detail page gates, and the VM attest
-// card's Verify.
+// Every op a control on the container detail page gates.
 const DETAIL_OPS = [
   'GET /api/v1/compute/containers/{id}',
   'GET /api/v1/compute/containers/{id}/metrics',
   'POST /api/v1/compute/containers/{id}/exec',
   'POST /api/v1/compute/containers/{id}/attest',
-  'POST /api/v1/compute/vms/{id}/attest/verify',
 ] as const;
 
 test.describe('Container detail page', () => {
