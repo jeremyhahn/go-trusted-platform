@@ -398,6 +398,8 @@ POST /api/v1/bmc/{profileID:[0-9]+}/enroll
 POST /api/v1/bmc/{profileID:[0-9]+}/power
 POST /api/v1/bmc/{profileID:[0-9]+}/provision
 POST /api/v1/bmc/{profileID:[0-9]+}/users
+POST /api/v1/bmc/{profileID:[0-9]+}/users/{slot:[0-9]+}/disable
+POST /api/v1/bmc/{profileID:[0-9]+}/users/{slot:[0-9]+}/enable
 POST /api/v1/bmc/{profileID:[0-9]+}/virtual-media
 POST /api/v1/ca/certificates
 POST /api/v1/ca/certificates/verify
