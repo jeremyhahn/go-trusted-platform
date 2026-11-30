@@ -24,9 +24,15 @@ import (
 	"github.com/gorilla/mux"
 	"github.com/stretchr/testify/require"
 	"google.golang.org/grpc"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/platformtoken"
+	computepxe "github.com/jeremyhahn/go-trusted-platform/pkg/compute/pxe"
+	"github.com/jeremyhahn/go-trusted-platform/pkg/ipxe"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/logging"
+	"github.com/jeremyhahn/go-trusted-platform/pkg/sdn/netplan"
+	"github.com/jeremyhahn/go-trusted-platform/pkg/sdn/zone"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/testutil"
 	iammw "github.com/jeremyhahn/go-trusted-platform/pkg/webservice/v1/middleware/iam"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/webservice/v1/response"
@@ -98,4 +104,57 @@ func TestSDKREST_PXEMethods(t *testing.T) {
 func TestSDKREST_PXEMethodsRefuse(t *testing.T) {
 	testSDKPXERefusesScope(t, "REST", connectPXEREST)
 	testSDKPXERefusesNotFound(t, "REST", connectPXEREST)
+}
+
+// newRESTAuthorizeService builds a real PXE service holding one device walked
+// to enrolled, as the CLI's real-service tests do.
+func newRESTAuthorizeService(t *testing.T) (computepxe.Service, string) {
+	t.Helper()
+	ctx := context.Background()
+	plan, err := netplan.New(netplan.Environment{ID: 4}, zone.Defaults())
+	require.NoError(t, err)
+	cfg, err := computepxe.NewServiceConfig(plan)
+	require.NoError(t, err)
+	cfg.BridgeName = "br-test"
+	// An unstarted iPXE server: the test drives the state table, never boots.
+	svc := computepxe.NewService(computepxe.WithIPXEServer(&ipxe.Server{}))
+	require.NoError(t, svc.Initialize(ctx, cfg))
+	dev, err := svc.RegisterDevice(ctx, "00:11:22:33:44:55", "port-1")
+	require.NoError(t, err)
+	for _, s := range []computepxe.ProvisioningState{
+		computepxe.StateBooting, computepxe.StateInstalling, computepxe.StateInstallComplete,
+		computepxe.StateEnrolling, computepxe.StateEnrolled,
+	} {
+		require.NoError(t, svc.UpdateDeviceState(ctx, dev.ID, s, string(s)), "to %s", s)
+	}
+	return svc, dev.ID
+}
+
+// TestSDKREST_PXEAuthorizeEnrolledDevice walks the CLI's authorize fallback
+// over REST with a pxe:write-only caller: Authorize of an enrolled device is
+// FailedPrecondition (as over gRPC), and UpdateState to authorizing then
+// Authorize authorizes it.
+func TestSDKREST_PXEAuthorizeEnrolledDevice(t *testing.T) {
+	svc, id := newRESTAuthorizeService(t)
+	conn := connectPXEREST(t, NewPXEGRPCService(logging.DefaultLogger(), svc), "pxe:write")
+	ctx := context.Background()
+
+	err := conn.Invoke(ctx, platformv1.PXEService_Authorize_FullMethodName,
+		&platformv1.AuthorizePXEDeviceRequest{DeviceId: id, TargetVlan: 20},
+		&platformv1.AuthorizePXEDeviceResponse{})
+	require.Equal(t, codes.FailedPrecondition, status.Code(err), "authorize of an enrolled device: %v", err)
+
+	require.NoError(t, conn.Invoke(ctx, platformv1.PXEService_UpdateState_FullMethodName,
+		&platformv1.UpdatePXEStateRequest{
+			DeviceId: id,
+			State:    platformv1.ProvisioningState_PROVISIONING_STATE_AUTHORIZING,
+			Reason:   "authorize",
+		},
+		&platformv1.UpdatePXEStateResponse{}))
+
+	resp := &platformv1.AuthorizePXEDeviceResponse{}
+	require.NoError(t, conn.Invoke(ctx, platformv1.PXEService_Authorize_FullMethodName,
+		&platformv1.AuthorizePXEDeviceRequest{DeviceId: id, TargetVlan: 20}, resp))
+	require.Equal(t, platformv1.ProvisioningState_PROVISIONING_STATE_AUTHORIZED, resp.GetDevice().GetState())
+	require.Equal(t, uint32(20), resp.GetDevice().GetTargetVlan())
 }

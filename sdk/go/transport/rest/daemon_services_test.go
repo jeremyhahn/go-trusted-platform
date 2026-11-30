@@ -352,6 +352,13 @@ func TestPXEService_ConflictIsFailedPrecondition(t *testing.T) {
 			resp:   &platformv1.StopPXEServiceResponse{},
 			body:   `{"error":"PXE service is not running"}`,
 		},
+		{
+			name:   "authorize a device not in authorizing",
+			method: platformv1.PXEService_Authorize_FullMethodName,
+			req:    &platformv1.AuthorizePXEDeviceRequest{DeviceId: "dev-1", TargetVlan: 20},
+			resp:   &platformv1.AuthorizePXEDeviceResponse{},
+			body:   `{"error":"invalid state transition from enrolled to authorized: device must be in authorizing"}`,
+		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
