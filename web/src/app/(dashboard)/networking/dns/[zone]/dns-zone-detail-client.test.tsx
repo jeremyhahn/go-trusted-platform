@@ -160,6 +160,64 @@ describe('DNSZoneDetailPage records', () => {
     );
   });
 
+  it('shows the selected filter when an older records answer arrives last', async () => {
+    stubControlPlane(routes());
+    const inner = vi.mocked(fetch);
+    const json = (answer: Answer) =>
+      new Response(JSON.stringify(answer.body), { status: answer.status, headers: { 'Content-Type': 'application/json' } });
+    let releaseA!: () => void;
+    const heldA = new Promise<void>((resolve) => {
+      releaseA = resolve;
+    });
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = String(input instanceof Request ? input.url : input);
+        if (url.includes('/dns/zones/example.com/records') && url.includes('type=RECORD_TYPE_A')) {
+          await heldA;
+          return json(
+            ok({
+              records: [
+                { type: 'RECORD_TYPE_A', a: { name: 'www', value: '192.0.2.10', ttl: 300 } },
+                { type: 'RECORD_TYPE_A', a: { name: 'www2', value: '192.0.2.11', ttl: 300 } },
+              ],
+            }),
+          );
+        }
+        if (url.includes('/dns/zones/example.com/records') && url.includes('type=RECORD_TYPE_MX')) {
+          return json(
+            ok({ records: [{ type: 'RECORD_TYPE_MX', mx: { name: '@', value: 'mx2.example.com.', priority: 5, ttl: 300 } }] }),
+          );
+        }
+        return inner(input, init);
+      }),
+    );
+    renderPage();
+    await screen.findByTestId('dns-records-card');
+    await waitFor(() => expect(screen.getAllByTestId('dns-record-row')).toHaveLength(4));
+
+    await act(async () => {
+      fireEvent.change(screen.getByLabelText('Record type'), { target: { value: 'A' } });
+    });
+    await act(async () => {
+      fireEvent.change(screen.getByLabelText('Record type'), { target: { value: 'MX' } });
+    });
+    await waitFor(() => expect(screen.getAllByTestId('dns-record-row')).toHaveLength(1));
+
+    await act(async () => {
+      releaseA();
+      await heldA;
+    });
+    // Let the held A answer reach the hook.
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    });
+    const rows = screen.getAllByTestId('dns-record-row').map((r) => r.textContent);
+    expect(rows).toHaveLength(1);
+    expect(rows[0]).toContain('MX');
+    expect(rows.some((r) => r?.includes('www'))).toBe(false);
+  });
+
   it("shows the server's reason when the records read is refused", async () => {
     stubControlPlane(routes({ [RECORDS_PATH]: refused(403, 'forbidden') }));
     renderPage();
