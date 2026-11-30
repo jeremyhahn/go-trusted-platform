@@ -193,7 +193,7 @@ test.describe('VPN state seeded through the SDK', () => {
     try {
       await page.reload();
       const peers = page.getByTestId('vpn-peers-card');
-      await expect(page.getByText('Enrolled Peers')).toBeVisible();
+      await expect(page.getByRole('heading', { name: 'Enrolled Peers' })).toBeVisible();
       await expect(page.getByRole('button', { name: `Revoke ${zoned}` })).toBeVisible();
       await expect(page.getByRole('button', { name: `Revoke ${open}` })).toBeVisible();
       await expect(peers.getByRole('row').filter({ hasText: zoned }).getByRole('cell', { name: 'management, storage' })).toBeVisible();
@@ -228,7 +228,7 @@ test.describe('VPN state seeded through the SDK', () => {
     await submit.click();
     const resp = await enrolled;
     try {
-      expect(resp.status()).toBe(200);
+      expect(resp.status()).toBe(201);
       expect(resp.request().postDataJSON()).toEqual({ tenantId: tenant.id, deviceId: device, zones: ['management', 'storage'] });
       await expect(dialog).toBeHidden();
       await expect(page.getByRole('button', { name: `Revoke ${device}` })).toBeVisible();

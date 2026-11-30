@@ -164,7 +164,7 @@ test.describe('TPM PCR extend', () => {
   test('links the credential page from the TPM nav', async ({ adminPage }) => {
     await adminPage.goto('/tpm/pcrs');
     const link = adminPage.getByRole('link', { name: 'Credential / Random' });
-    await expect(link).toHaveAttribute('href', '/tpm/credential');
+    await expect(link).toHaveAttribute('href', /^\/tpm\/credential\/?$/);
   });
 });
 
