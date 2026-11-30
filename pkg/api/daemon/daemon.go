@@ -1482,18 +1482,26 @@ func New(config *Config, opts ...DaemonOption) (*Daemon, error) {
 			if daemon.invitationGRPCService != nil {
 				daemon.invitationGRPCService.SetService(svc)
 			}
+			// A session or certificate subject is a login email that
+			// IAM resolves to the inviter's user id: the platform-local
+			// user store has no record of the unclaimed /init admin or
+			// of an IAM-only system administrator (#2362).
+			var inviters inviterResolver
+			if iamService != nil {
+				inviters = newIAMInviterResolver(restiam.NewQuicBaaSIAMAdapter(iamService.Client()), config.PlatformTenantID)
+			}
+			// The REST invitation routes record an email-subject login
+			// session's IAM user id as inviter and revoker the same way.
+			if inviters != nil && daemon.invitationGRPCService != nil {
+				daemon.invitationGRPCService.SetInviterResolver(inviters)
+			}
 			// The owner-invitation path reaches the tenant server through
 			// its own narrow capability; InvitationServicer stays unwidened.
 			if inv, ok := svc.(initialAdminInviter); ok && daemon.TenantGRPCServer() != nil {
 				tenantServer := daemon.TenantGRPCServer()
 				tenantServer.SetInitialAdminInviter(inv)
-				// A session or certificate subject is a login email that
-				// IAM resolves to the inviter's user id: the platform-local
-				// user store has no record of the unclaimed /init admin or
-				// of an IAM-only system administrator (#2362).
-				if iamService != nil {
-					tenantServer.SetInviterResolver(
-						newIAMInviterResolver(restiam.NewQuicBaaSIAMAdapter(iamService.Client()), config.PlatformTenantID))
+				if inviters != nil {
+					tenantServer.SetInviterResolver(inviters)
 				}
 			}
 		}

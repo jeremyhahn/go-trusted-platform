@@ -99,9 +99,10 @@ func resolveTenantID(r *http.Request) string {
 // merely attacker-triggered — it would attribute the invitation to a real,
 // innocent user id with nothing to distinguish it from a genuine one.
 //
-// Returns 0 when the session carries no numeric user id, which the service
-// treats as "unattributed" — the same as before, but now unattributed
-// honestly rather than attributed falsely.
+// Returns 0 when the session carries no numeric user id. A login session
+// carries an email as its subject: the invitation server it delegates to
+// resolves that subject to the caller's IAM user id, and refuses the call
+// when the caller is no stored IAM user, so no record goes unattributed.
 func resolveUserID(r *http.Request) uint64 {
 	session, ok := iammw.GetSessionFromContext(r.Context())
 	if !ok || session == nil {
@@ -267,6 +268,9 @@ func (h *Handlers) RevokeInvitation(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	req.InvitationId = id
+	// The revoker is the verified session's user, never a body value. A
+	// non-numeric subject leaves it 0 for the invitation server to resolve.
+	req.RevokerId = resolveUserID(r)
 	resp, err := h.server.RevokeInvitation(r.Context(), req)
 	if err != nil {
 		protorest.WriteError(w, r, h.respWriter, err)

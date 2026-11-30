@@ -126,14 +126,20 @@ export default function MembersPage() {
 
   const handleSendInvitation = async (data: SendInvitationInput) => {
     try {
-      await create.mutateAsync({
+      const result = await create.mutateAsync({
         email: data.email,
         role: data.role,
         expiresIn: 72, // 72 hours expiration
       });
+      // Create stores the invitation; no email is delivered. Show the
+      // token the API returned so it can be shared by hand.
+      const token = (result as { invitation?: { token?: string } } | undefined)
+        ?.invitation?.token;
       toast({
-        title: "Invitation sent",
-        description: `Invitation sent to ${data.email}`,
+        title: "Invitation created",
+        description: token
+          ? `Invitation for ${data.email} created. Share this token with them: ${token}`
+          : `Invitation for ${data.email} created.`,
         variant: "success",
       });
     } catch (err) {

@@ -16,6 +16,7 @@ package daemon
 import (
 	"context"
 	"errors"
+	"log/slog"
 	"strings"
 	"time"
 
@@ -42,6 +43,27 @@ type InvitationGRPCService struct {
 
 	logger *logging.Logger
 	svc    platformservice.InvitationServicer
+	// inviters maps a caller whose subject is not a numeric user id (a
+	// login session carries an email) to its IAM user id, recorded as the
+	// inviter on create and as the revoker on revoke.
+	inviters inviterResolver
+}
+
+// SetInviterResolver sets the IAM lookup that maps a non-numeric caller
+// subject to its IAM user id. Without it such a caller has no user id to
+// record and create and revoke are refused.
+func (s *InvitationGRPCService) SetInviterResolver(r inviterResolver) {
+	s.inviters = r
+}
+
+// callerUserID returns the caller's IAM user id, resolving an email subject
+// through the inviter resolver, as the initial-admin flow does.
+func (s *InvitationGRPCService) callerUserID(ctx context.Context) (uint64, error) {
+	var logger *slog.Logger
+	if s.logger != nil {
+		logger = s.logger.Slog()
+	}
+	return resolveCallerUserID(ctx, s.inviters, logger)
 }
 
 // NewInvitationGRPCService creates a new Invitation gRPC service instance.
@@ -173,6 +195,13 @@ func (s *InvitationGRPCService) CreateInvitation(
 	}
 	if err := authorizeIAMTenant(ctx, req.TenantId); err != nil {
 		return nil, err
+	}
+	if req.InvitedById == 0 {
+		id, err := s.callerUserID(ctx)
+		if err != nil {
+			return nil, err
+		}
+		req.InvitedById = id
 	}
 	createReq := &platformservice.CreateInvitationRequest{
 		TenantID:    req.TenantId,
@@ -309,7 +338,15 @@ func (s *InvitationGRPCService) RevokeInvitation(
 			return nil, err
 		}
 	}
-	if err := s.svc.Revoke(ctx, req.InvitationId, req.RevokerId); err != nil {
+	revokerID := req.RevokerId
+	if revokerID == 0 {
+		id, err := s.callerUserID(ctx)
+		if err != nil {
+			return nil, err
+		}
+		revokerID = id
+	}
+	if err := s.svc.Revoke(ctx, req.InvitationId, revokerID); err != nil {
 		return nil, s.toGRPCError("RevokeInvitation", err)
 	}
 	return &platformv1.RevokeInvitationResponse{

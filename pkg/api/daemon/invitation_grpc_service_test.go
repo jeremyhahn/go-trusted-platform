@@ -372,9 +372,10 @@ func TestInvitationGRPCService_CallerTenantEnforced(t *testing.T) {
 	}
 
 	if _, err = svc.CreateInvitation(tenantA, &platformv1.CreateInvitationRequest{
-		TenantId: "tenant-a",
-		Email:    "alice@example.com",
-		Role:     "admin",
+		TenantId:    "tenant-a",
+		Email:       "alice@example.com",
+		Role:        "admin",
+		InvitedById: 99, // InvitationService refuses a zero inviter
 	}); err != nil {
 		t.Fatalf("same-tenant CreateInvitation: unexpected error: %v", err)
 	}
