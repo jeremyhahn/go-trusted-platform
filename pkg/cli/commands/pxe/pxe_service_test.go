@@ -53,6 +53,10 @@ func (c *serverClient) Authorize(ctx context.Context, in *platformv1.AuthorizePX
 	return c.srv.Authorize(ctx, in)
 }
 
+func (c *serverClient) RegisterDevice(ctx context.Context, in *platformv1.RegisterPXEDeviceRequest, _ ...grpc.CallOption) (*platformv1.RegisterPXEDeviceResponse, error) {
+	return c.srv.RegisterDevice(ctx, in)
+}
+
 // newRealService returns an initialized PXE service and a device walked
 // through the provisioning states up to (and including) last.
 func newRealService(t *testing.T, last computepxe.ProvisioningState) (computepxe.Service, string) {
@@ -196,6 +200,60 @@ func TestAuthorize_AuthorizingDevice_WriteOnlyCredential(t *testing.T) {
 	}
 	if dev.TargetVLAN != 20 {
 		t.Errorf("target VLAN = %d, want 20", dev.TargetVLAN)
+	}
+}
+
+// A registration whose quarantine flows fail is an error, and the device
+// is not left registered as if it were isolated.
+func TestRegister_QuarantineFailure_RealServiceRefuses(t *testing.T) {
+	ctx := context.Background()
+	plan, err := netplan.New(netplan.Environment{ID: 4}, zone.Defaults())
+	if err != nil {
+		t.Fatalf("plan: %v", err)
+	}
+	cfg, err := computepxe.NewServiceConfig(plan)
+	if err != nil {
+		t.Fatalf("config: %v", err)
+	}
+	cfg.BridgeName = "br-test"
+	vi := computepxe.NewNoopVLANIntegration(plan)
+	if err := vi.Close(); err != nil {
+		t.Fatalf("close vlan: %v", err)
+	}
+	svc := computepxe.NewService(computepxe.WithIPXEServer(&ipxe.Server{}), computepxe.WithVLANIntegration(vi))
+	if err := svc.Initialize(ctx, cfg); err != nil {
+		t.Fatalf("initialize: %v", err)
+	}
+
+	_, err = runReal(t, svc, "register", "--mac", "00:11:22:33:44:66", "--port", "port-2")
+	var rpcErr *ErrRPCFailed
+	if !errors.As(err, &rpcErr) {
+		t.Fatalf("err = %v, want *ErrRPCFailed", err)
+	}
+	if dev, err := svc.GetDeviceByMAC(ctx, "00:11:22:33:44:66"); err == nil {
+		t.Errorf("device %s registered although quarantine failed", dev.ID)
+	}
+}
+
+// set-state cannot record authorized: only authorize applies a target VLAN.
+func TestSetState_Authorized_RealServiceRefuses(t *testing.T) {
+	svc, id := newRealService(t, computepxe.StateEnrolled)
+	ctx := context.Background()
+	if err := svc.UpdateDeviceState(ctx, id, computepxe.StateAuthorizing, "test"); err != nil {
+		t.Fatalf("to authorizing: %v", err)
+	}
+
+	_, err := runReal(t, svc, "set-state", id, "--state", "authorized", "--reason", "test")
+	var rpcErr *ErrRPCFailed
+	if !errors.As(err, &rpcErr) {
+		t.Fatalf("err = %v, want *ErrRPCFailed", err)
+	}
+	dev, err := svc.GetDevice(ctx, id)
+	if err != nil {
+		t.Fatalf("get: %v", err)
+	}
+	if dev.State != computepxe.StateAuthorizing {
+		t.Errorf("state = %s, want authorizing (unchanged)", dev.State)
 	}
 }
 

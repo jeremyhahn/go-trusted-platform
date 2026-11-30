@@ -266,6 +266,28 @@ func TestService_RegisterDevice_Duplicate(t *testing.T) {
 	assert.True(t, errors.As(err, &existsErr))
 }
 
+// A registration whose quarantine flows the network never applied is
+// refused and not stored: the device must not be reported as isolated.
+func TestService_RegisterDevice_QuarantineFailureRefusesRegistration(t *testing.T) {
+	svc, _ := initializeTestService(t)
+	ctx := context.Background()
+
+	impl, ok := svc.(*service)
+	require.True(t, ok)
+	vi := NewNoopVLANIntegration(testNetPlan)
+	require.NoError(t, vi.Close())
+	impl.vlanManager = vi
+
+	device, err := svc.RegisterDevice(ctx, "00:11:22:33:44:55", "port-1")
+	var vlanErr ErrVLANTransitionFailed
+	require.True(t, errors.As(err, &vlanErr), "err = %v, want ErrVLANTransitionFailed", err)
+	assert.Nil(t, device)
+
+	_, err = svc.GetDeviceByMAC(ctx, "00:11:22:33:44:55")
+	var notFound ErrDeviceNotFound
+	assert.True(t, errors.As(err, &notFound), "err = %v, want ErrDeviceNotFound", err)
+}
+
 func TestService_GetDevice_NotInitialized(t *testing.T) {
 	svc := NewService()
 	ctx := context.Background()
@@ -499,6 +521,36 @@ func TestService_UpdateDeviceState_InvalidTransition(t *testing.T) {
 
 	var transitionErr ErrInvalidStateTransition
 	assert.True(t, errors.As(err, &transitionErr))
+}
+
+// Authorized needs a target VLAN and the authorized flows, which only
+// AuthorizeDevice applies: UpdateDeviceState must not record it.
+func TestService_UpdateDeviceState_AuthorizedNeedsAuthorizeDevice(t *testing.T) {
+	svc, _ := initializeTestService(t)
+	ctx := context.Background()
+
+	device, err := svc.RegisterDevice(ctx, "00:11:22:33:44:55", "port-1")
+	require.NoError(t, err)
+	for _, s := range []ProvisioningState{
+		StateBooting, StateInstalling, StateInstallComplete,
+		StateEnrolling, StateEnrolled, StateAuthorizing,
+	} {
+		require.NoError(t, svc.UpdateDeviceState(ctx, device.ID, s, "test"), "to %s", s)
+	}
+
+	err = svc.UpdateDeviceState(ctx, device.ID, StateAuthorized, "test")
+	var transitionErr ErrInvalidStateTransition
+	require.True(t, errors.As(err, &transitionErr), "err = %v, want ErrInvalidStateTransition", err)
+
+	got, err := svc.GetDevice(ctx, device.ID)
+	require.NoError(t, err)
+	assert.Equal(t, StateAuthorizing, got.State)
+	assert.Equal(t, uint16(0), got.TargetVLAN)
+
+	require.NoError(t, svc.AuthorizeDevice(ctx, device.ID, testControlPlaneVLAN))
+	got, err = svc.GetDevice(ctx, device.ID)
+	require.NoError(t, err)
+	assert.Equal(t, StateAuthorized, got.State)
 }
 
 func TestService_UpdateDeviceState_NotFound(t *testing.T) {
