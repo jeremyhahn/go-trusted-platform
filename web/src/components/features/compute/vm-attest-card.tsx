@@ -54,6 +54,8 @@ export function VMAttestCard({ vmId }: { vmId: string }) {
   const [nonce, setNonce] = useState('');
   const [verifyPending, setVerifyPending] = useState(false);
   const [verdict, setVerdict] = useState<VerifyVMAttestationResponse | null>(null);
+  // Why the last verification of the held quote failed, shown in the card.
+  const [verifyError, setVerifyError] = useState<string | null>(null);
   // Bumped each time a new quote is held, so a verdict is only shown for the quote it checked.
   const quoteGen = useRef(0);
 
@@ -75,6 +77,7 @@ export function VMAttestCard({ vmId }: { vmId: string }) {
       setResult(res.data);
       setNonce(sent);
       setVerdict(null);
+      setVerifyError(null);
     } catch (err) {
       fail(errorText(err));
     } finally {
@@ -87,6 +90,9 @@ export function VMAttestCard({ vmId }: { vmId: string }) {
       return;
     }
     const gen = quoteGen.current;
+    // A retry never leaves the previous verdict on the card.
+    setVerdict(null);
+    setVerifyError(null);
     setVerifyPending(true);
     try {
       const res = await compute.verifyVMAttestation({
@@ -101,7 +107,9 @@ export function VMAttestCard({ vmId }: { vmId: string }) {
         return;
       }
       if (res.success === false || !res.data) {
-        fail(errorText(res.error ?? 'the control plane returned no verdict'), 'Verification failed');
+        const message = errorText(res.error ?? 'the control plane returned no verdict');
+        setVerifyError(message);
+        fail(message, 'Verification failed');
         return;
       }
       setVerdict(res.data);
@@ -109,7 +117,9 @@ export function VMAttestCard({ vmId }: { vmId: string }) {
       if (quoteGen.current !== gen) {
         return;
       }
-      fail(errorText(err), 'Verification failed');
+      const message = errorText(err);
+      setVerifyError(message);
+      fail(message, 'Verification failed');
     } finally {
       setVerifyPending(false);
     }
@@ -180,6 +190,10 @@ export function VMAttestCard({ vmId }: { vmId: string }) {
                   <span className="font-medium">{verdict.verified ? 'Verified' : 'Not verified'}</span>
                   {verdict.message ? <span className="ml-2 text-muted-foreground">{verdict.message}</span> : null}
                 </div>
+              ) : verifyError ? (
+                <p data-testid="vm-verify-error" className="text-sm text-destructive">
+                  Verification failed: {verifyError}
+                </p>
               ) : (
                 <p className="text-sm text-muted-foreground">Verify the quote against the VM&apos;s AK and nonce.</p>
               )}

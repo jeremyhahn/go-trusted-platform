@@ -5,7 +5,9 @@
  * escapes `"`, `\`, `$` and a backtick (and is kept before anything else),
  * outside quotes a backslash escapes any character, and an empty quoted
  * argument (`''` or `""`) is kept as an empty string. An open quote throws
- * `Error('unterminated quote')`. ExecContainer runs the argv as given, with
+ * `Error('unterminated quote')`; a backslash as the last character (where a
+ * shell would wait for more input) throws `Error('unterminated escape')`, so
+ * an incomplete command is never sent. ExecContainer runs the argv as given, with
  * no shell parsing of its own (#2045).
  */
 export function splitCommand(text: string): string[] {
@@ -42,9 +44,8 @@ export function splitCommand(text: string): string[] {
       if (!closed) throw new Error('unterminated quote');
       inArg = true;
     } else if (ch === '\\') {
-      if (i + 1 < text.length) {
-        current += text[i + 1];
-      }
+      if (i + 1 >= text.length) throw new Error('unterminated escape');
+      current += text[i + 1];
       inArg = true;
       i += 2;
     } else if (/\s/.test(ch)) {
