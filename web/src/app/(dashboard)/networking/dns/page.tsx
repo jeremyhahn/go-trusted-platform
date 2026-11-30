@@ -85,6 +85,7 @@ export default function DNSZonesPage() {
       toast({ title: 'Name registered', description: `${registerFqdn} → ${registerIP}`, variant: 'success' });
       setRegisterFqdn('');
       setRegisterIP('');
+      fetchZones();
     } catch (err) {
       toast({
         title: 'Failed to register name',
