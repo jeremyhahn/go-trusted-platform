@@ -13,10 +13,12 @@ import { unwrapPayload } from './fixtures/wire';
  * server does not offer must be disabled with the reason, and a click on it
  * must send nothing.
  *
- * The spec never provisions, clears, or creates or deletes the platform AK:
- * Provision, Create AK and Delete AK are checked visible and gated only, and
- * Clear's window.confirm is dismissed, so no POST /api/v1/tpm/clear leaves
- * the page.
+ * The spec never provisions, clears, or creates the platform AK: Provision
+ * and Create AK are checked visible and gated only, and Clear (with its own
+ * Lockout password field) has its window.confirm dismissed, so no POST
+ * /api/v1/tpm/clear leaves the page. The page offers no Delete AK: the AK is
+ * the TPM-resident IAK, and the spec checks through the SDK that the server
+ * refuses DeleteAK and the AK stays.
  */
 
 const CAPS_OP = 'GET /api/v1/tpm/capabilities';
@@ -165,6 +167,7 @@ test.describe('TPM admin writes', () => {
       return;
     }
 
+    await expect(adminPage.getByLabel('Lockout password')).toBeVisible();
     let asked = '';
     adminPage.once('dialog', (d) => {
       asked = d.message();
@@ -190,16 +193,24 @@ test.describe('TPM admin writes', () => {
     expect(sent).not.toContain(CREATE_AK_OP);
   });
 
-  test('Delete AK is shown and gated, and never sent', async ({ adminPage, sdk }) => {
-    const sent = tpmRequests(adminPage);
+  test('offers no Delete AK, and the server refuses DeleteAK', async ({ adminPage, sdk }) => {
     await adminPage.goto('/tpm/admin');
+    await expect(adminPage.getByRole('heading', { name: 'TPM Admin' })).toBeVisible();
+    await expect(button(adminPage, 'Delete AK')).toHaveCount(0);
 
-    const remove = button(adminPage, 'Delete AK');
-    if (!(await assertGate(sdk, remove, DELETE_AK_OP))) {
-      await assertWithheld(adminPage, remove, sent, DELETE_AK_OP);
-      return;
-    }
-    // Deleting the platform AK would break the other TPM specs: not clicked.
-    expect(sent).not.toContain(DELETE_AK_OP);
+    const cap = await serverCapability(sdk, DELETE_AK_OP);
+    if (cap?.enabled !== true) return;
+
+    // The AK is the device IAK: DeleteAK refuses it and evicts nothing.
+    const before = await sdk.tpm.getAK();
+    expect(before.success, `GetAK failed: ${JSON.stringify(before.error)}`).toBeTruthy();
+    const handle = before.data?.handle;
+    expect(handle).toBeDefined();
+    const res = await sdk.tpm.deleteAK({ handle: handle as number });
+    expect(res.success).toBe(false);
+    expect(res.error?.message).toContain('not evicted');
+    const after = await sdk.tpm.getAK();
+    expect(after.success, `GetAK failed: ${JSON.stringify(after.error)}`).toBeTruthy();
+    expect(after.data?.handle).toBe(handle);
   });
 });

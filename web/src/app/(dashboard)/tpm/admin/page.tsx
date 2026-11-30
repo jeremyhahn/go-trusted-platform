@@ -6,9 +6,11 @@
  * - GetCapabilities and GetPlatformAttributes, read on load and on Refresh
  * - Provision: create the EK and SRK in the owner hierarchy (the server
  *   always creates both; the page offers no key choice it would ignore)
- * - Clear: clear the TPM, only after the confirm dialog
- * - The attestation key: show it, create a new one with Create AK (persisted
- *   at its configured handle), delete it by its handle
+ * - Clear: clear the TPM with the lockout password (its own field, not the
+ *   owner password), only after the confirm dialog
+ * - The attestation key: show it and create a new one with Create AK
+ *   (persisted at its configured handle). The AK is the device IAK, which the
+ *   server refuses to delete (DeleteAK answers 409), so no Delete AK is offered
  *
  * Every control is gated on the server's capabilities listing, and a read
  * whose op is off is never sent. Certify has no SDK method yet, and EK/SRK
@@ -35,7 +37,6 @@ const PROVISION_OP = "POST /api/v1/tpm/provision";
 const CLEAR_OP = "POST /api/v1/tpm/clear";
 const GET_AK_OP = "GET /api/v1/tpm/ak";
 const CREATE_AK_OP = "POST /api/v1/tpm/ak";
-const DELETE_AK_OP = "DELETE /api/v1/tpm/ak";
 
 /**
  * failureMessage reads the server's reason from a refused mutation:
@@ -83,9 +84,10 @@ export default function TPMAdminPage() {
   const { toast } = useToast();
   const { capability } = useCapabilities();
   const ops = useTPMOps();
-  const { getCapabilities, getPlatformAttributes, provision, clear, getAK, createAK, deleteAK } = ops;
+  const { getCapabilities, getPlatformAttributes, provision, clear, getAK, createAK } = ops;
 
   const [ownerPassword, setOwnerPassword] = React.useState("");
+  const [lockoutPassword, setLockoutPassword] = React.useState("");
 
   const capsOn = capability(TPM_CAPS_OP).enabled;
   const platformOn = capability(PLATFORM_OP).enabled;
@@ -138,7 +140,9 @@ export default function TPMAdminPage() {
       return;
     }
     try {
-      await clear.mutateAsync({ ownerPassword, confirm: true });
+      // TPMClearRequest.owner_password carries the lockout auth: the server
+      // passes it to tpmclear.Clear as lockoutAuth for TPM2_Clear.
+      await clear.mutateAsync({ ownerPassword: lockoutPassword, confirm: true });
       toast({ title: "TPM cleared", variant: "success" });
       refresh();
     } catch (err) {
@@ -157,17 +161,6 @@ export default function TPMAdminPage() {
   };
 
   const currentAK = getAK.data;
-  const onDeleteAK = async () => {
-    if (!currentAK) return;
-    try {
-      await deleteAK.mutateAsync({ handle: currentAK.handle });
-      toast({ title: "AK deleted", variant: "success" });
-      readAK();
-    } catch (err) {
-      fail("Delete AK failed", err);
-    }
-  };
-
   const tpmCaps = getCapabilities.data;
   const platform = getPlatformAttributes.data;
 
@@ -246,7 +239,7 @@ export default function TPMAdminPage() {
       <Card>
         <CardHeader>
           <CardTitle>Provision and Clear</CardTitle>
-          <CardDescription>Provision creates the EK and SRK in the owner hierarchy; Clear clears the owner hierarchy</CardDescription>
+          <CardDescription>Provision creates the EK and SRK in the owner hierarchy; Clear clears the owner hierarchy with the lockout authorization</CardDescription>
         </CardHeader>
         <CardContent className="space-y-4">
           <div className="space-y-2">
@@ -257,6 +250,17 @@ export default function TPMAdminPage() {
               value={ownerPassword}
               onChange={(e) => setOwnerPassword(e.target.value)}
             />
+            <p className="text-xs text-muted-foreground">Used by Provision</p>
+          </div>
+          <div className="space-y-2">
+            <Label htmlFor="lockout-password">Lockout password</Label>
+            <Input
+              id="lockout-password"
+              type="password"
+              value={lockoutPassword}
+              onChange={(e) => setLockoutPassword(e.target.value)}
+            />
+            <p className="text-xs text-muted-foreground">Used by Clear (the lockout hierarchy&apos;s authorization)</p>
           </div>
           <div className="flex gap-2">
             <Gated op={PROVISION_OP}>
@@ -278,7 +282,7 @@ export default function TPMAdminPage() {
       <Card>
         <CardHeader>
           <CardTitle>Attestation Key</CardTitle>
-          <CardDescription>The platform AK: Create AK makes a new one, persisted at its configured handle; Delete AK removes it by its handle</CardDescription>
+          <CardDescription>The platform AK: Create AK makes a new one, persisted at its configured handle. It is the device IAK and cannot be deleted</CardDescription>
         </CardHeader>
         <CardContent className="space-y-4">
           {getAK.error && (
@@ -294,17 +298,12 @@ export default function TPMAdminPage() {
               <dd>{currentAK.algorithm}</dd>
             </dl>
           )}
+          <p data-testid="ak-not-deletable" className="text-sm text-muted-foreground">The AK is the device IAK: it is TPM-resident and the server refuses to delete it (DeleteAK answers 409; nothing is evicted).</p>
           <div className="flex gap-2">
             <Gated op={CREATE_AK_OP}>
               <Button onClick={onCreateAK} disabled={createAK.isLoading}>
                 {createAK.isLoading && <Loader2 className="mr-2 h-4 w-4 animate-spin" />}
                 Create AK
-              </Button>
-            </Gated>
-            <Gated op={DELETE_AK_OP}>
-              <Button variant="destructive" onClick={onDeleteAK} disabled={!currentAK || deleteAK.isLoading}>
-                {deleteAK.isLoading && <Loader2 className="mr-2 h-4 w-4 animate-spin" />}
-                Delete AK
               </Button>
             </Gated>
           </div>
