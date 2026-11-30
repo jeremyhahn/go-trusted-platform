@@ -183,8 +183,9 @@ describe('VTPMTemplatesPage', () => {
       fireEvent.click(screen.getByRole('button', { name: 'Create' }));
     });
 
-    const toast = await screen.findByTestId('toast');
+    // The SDK client may retry a refused call before it answers; wait for it.
+    const toast = await screen.findByTestId('toast', {}, { timeout: 10_000 });
     expect(toast.getAttribute('data-variant')).toBe('destructive');
     expect(toast.textContent).toContain('template exists');
-  });
+  }, 15_000);
 });

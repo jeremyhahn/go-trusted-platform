@@ -1,0 +1,263 @@
+'use client';
+
+// #2071: vTPM templates. The list reads ListTemplates only when the server
+// lists it on; New template (CreateTemplate) and each row's Delete
+// (DeleteTemplate) are wrapped in the capability gate. Every call goes
+// through the SDK's VTPMService.
+
+import { useMemo, useState, type FormEvent } from 'react';
+import { Plus, Trash2 } from 'lucide-react';
+import { Button } from '@/components/ui/button';
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogHeader,
+  DialogTitle,
+  DialogTrigger,
+} from '@/components/ui/dialog';
+import { Input } from '@/components/ui/input';
+import { useVTPM, useApi, useToast } from '@/hooks';
+import { Gated } from '@/components/features/capabilities/gated';
+import { useCapabilities } from '@/hooks/use-capabilities';
+
+const LIST_OP = 'GET /api/v1/vtpm/templates';
+const CREATE_OP = 'POST /api/v1/vtpm/templates';
+const DELETE_OP = 'DELETE /api/v1/vtpm/templates/{id}';
+
+// The server writes TemplateResponse in snake_case (pkg/webservice/v1/rest/vtpm/types.go);
+// the SDK's VTPMTemplate type is camelCase, so the page reads the wire fields itself.
+interface WireTemplate {
+  id: string;
+  description?: string;
+  tpm_state_dir?: string;
+  nvram_path?: string;
+  ek_algorithm?: string;
+  secure_boot_enabled?: boolean;
+  created_at?: string;
+}
+
+interface WireTemplateList {
+  templates?: WireTemplate[];
+}
+
+type EKChoice = 'RSA' | 'ECC';
+
+function refusalText(answer: unknown): string | undefined {
+  if (!answer || typeof answer !== 'object') return undefined;
+  const a = answer as { success?: boolean; error?: unknown; message?: unknown };
+  if (a.success !== false) return undefined;
+  if (typeof a.error === 'string') return a.error;
+  if (a.error && typeof a.error === 'object' && typeof (a.error as { message?: unknown }).message === 'string') {
+    return (a.error as { message: string }).message;
+  }
+  if (typeof a.message === 'string') return a.message;
+  return 'the server refused the request';
+}
+
+export default function VTPMTemplatesPage() {
+  const { toast } = useToast();
+  const vtpm = useVTPM();
+  const { loading: capsLoading, capability } = useCapabilities();
+  const listCap = capability(LIST_OP);
+
+  const [isDialogOpen, setIsDialogOpen] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [id, setId] = useState('');
+  const [description, setDescription] = useState('');
+  const [ekAlgorithm, setEkAlgorithm] = useState<EKChoice>('RSA');
+  const [secureBoot, setSecureBoot] = useState(false);
+
+  const fail = (message: string) => {
+    toast({ title: 'Error', description: message, variant: 'destructive' });
+  };
+
+  const {
+    data: listData,
+    isLoading,
+    refetch,
+  } = useApi(() => vtpm.listTemplates(), [], {
+    enabled: !capsLoading && listCap.enabled,
+    onError: (err) => fail(err.message),
+  });
+
+  const templates: WireTemplate[] = useMemo(
+    () => (listData as unknown as WireTemplateList | undefined)?.templates ?? [],
+    [listData],
+  );
+
+  const resetForm = () => {
+    setId('');
+    setDescription('');
+    setEkAlgorithm('RSA');
+    setSecureBoot(false);
+  };
+
+  const handleCreate = async (e: FormEvent) => {
+    e.preventDefault();
+    setBusy(true);
+    try {
+      const answer = await vtpm.createTemplate({
+        options: {
+          id: id.trim(),
+          description: description || undefined,
+          ekAlgorithm,
+          secureBootEnabled: secureBoot,
+        },
+      });
+      const refused = refusalText(answer);
+      if (refused) {
+        fail(refused);
+        return;
+      }
+      toast({ title: 'Template created', description: id.trim() });
+      setIsDialogOpen(false);
+      resetForm();
+      refetch();
+    } catch (err) {
+      fail(err instanceof Error ? err.message : String(err));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleDelete = async (templateId: string) => {
+    if (!window.confirm(`Delete vTPM template ${templateId}?`)) return;
+    try {
+      const answer = await vtpm.deleteTemplate(templateId);
+      const refused = refusalText(answer);
+      if (refused) {
+        fail(refused);
+        return;
+      }
+      toast({ title: 'Template deleted', description: templateId });
+      refetch();
+    } catch (err) {
+      fail(err instanceof Error ? err.message : String(err));
+    }
+  };
+
+  return (
+    <div className="space-y-6">
+      <div className="flex items-center justify-between">
+        <div>
+          <h1 className="text-3xl font-bold tracking-tight">vTPM Templates</h1>
+          <p className="text-muted-foreground">
+            Golden vTPM state that new bundles are cloned from
+          </p>
+        </div>
+        <Dialog open={isDialogOpen} onOpenChange={setIsDialogOpen}>
+          <Gated op={CREATE_OP}>
+            <DialogTrigger asChild>
+              <Button>
+                <Plus className="mr-2 h-4 w-4" />
+                New template
+              </Button>
+            </DialogTrigger>
+          </Gated>
+          <DialogContent className="max-w-lg">
+            <DialogHeader>
+              <DialogTitle>New vTPM template</DialogTitle>
+              <DialogDescription>
+                The server provisions the template&apos;s TPM state and NVRAM
+              </DialogDescription>
+            </DialogHeader>
+            <form onSubmit={handleCreate} className="space-y-4">
+              <div className="space-y-1">
+                <label htmlFor="vtpm-template-id" className="text-sm font-medium">Template ID</label>
+                <Input
+                  id="vtpm-template-id"
+                  required
+                  value={id}
+                  onChange={(e) => setId(e.target.value)}
+                />
+              </div>
+              <div className="space-y-1">
+                <label htmlFor="vtpm-template-description" className="text-sm font-medium">Description</label>
+                <Input
+                  id="vtpm-template-description"
+                  value={description}
+                  onChange={(e) => setDescription(e.target.value)}
+                />
+              </div>
+              <div className="space-y-1">
+                <label htmlFor="vtpm-template-ek" className="text-sm font-medium">EK algorithm</label>
+                <select
+                  id="vtpm-template-ek"
+                  className="block w-full rounded-md border border-input bg-background px-3 py-2 text-sm"
+                  value={ekAlgorithm}
+                  onChange={(e) => setEkAlgorithm(e.target.value as EKChoice)}
+                >
+                  <option value="RSA">RSA</option>
+                  <option value="ECC">ECC</option>
+                </select>
+              </div>
+              <div className="flex items-center gap-2">
+                <input
+                  id="vtpm-template-secure-boot"
+                  type="checkbox"
+                  checked={secureBoot}
+                  onChange={(e) => setSecureBoot(e.target.checked)}
+                />
+                <label htmlFor="vtpm-template-secure-boot" className="text-sm font-medium">Secure Boot</label>
+              </div>
+              <div className="flex justify-end gap-2">
+                <Button type="button" variant="outline" onClick={() => setIsDialogOpen(false)}>
+                  Cancel
+                </Button>
+                <Button type="submit" disabled={busy || id.trim() === ''}>
+                  Create
+                </Button>
+              </div>
+            </form>
+          </DialogContent>
+        </Dialog>
+      </div>
+
+      {capsLoading || isLoading ? (
+        <p className="text-sm text-muted-foreground">Loading vTPM templates...</p>
+      ) : !listCap.enabled ? (
+        <div data-testid="vtpm-templates-not-enabled" className="rounded-lg border border-border bg-card p-6">
+          <div className="font-medium">vTPM templates are not enabled on this server</div>
+          <p className="text-sm text-muted-foreground mt-1">{listCap.reason}</p>
+        </div>
+      ) : templates.length === 0 ? (
+        <p data-testid="vtpm-templates-empty" className="text-sm text-muted-foreground">
+          No vTPM templates yet.
+        </p>
+      ) : (
+        <table className="w-full text-sm">
+          <thead>
+            <tr className="border-b text-left text-muted-foreground">
+              <th className="py-2">ID</th>
+              <th className="py-2">Description</th>
+              <th className="py-2">EK algorithm</th>
+              <th className="py-2">Secure Boot</th>
+              <th className="py-2">Created</th>
+              <th className="py-2" />
+            </tr>
+          </thead>
+          <tbody>
+            {templates.map((t) => (
+              <tr key={t.id} data-testid={`vtpm-template-${t.id}`} className="border-b">
+                <td className="py-2 font-mono">{t.id}</td>
+                <td className="py-2">{t.description || '-'}</td>
+                <td className="py-2">{t.ek_algorithm || '-'}</td>
+                <td className="py-2">{t.secure_boot_enabled ? 'Secure Boot on' : 'Secure Boot off'}</td>
+                <td className="py-2">{t.created_at ? new Date(t.created_at).toLocaleString() : '-'}</td>
+                <td className="py-2 text-right">
+                  <Gated op={DELETE_OP}>
+                    <Button variant="ghost" size="sm" onClick={() => handleDelete(t.id)}>
+                      <Trash2 className="mr-1 h-4 w-4" />
+                      Delete
+                    </Button>
+                  </Gated>
+                </td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      )}
+    </div>
+  );
+}
