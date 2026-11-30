@@ -4,9 +4,11 @@
  * TPM Admin Page (#2068)
  *
  * - GetCapabilities and GetPlatformAttributes, read on load and on Refresh
- * - Provision: create the ticked EK, SRK and AK
+ * - Provision: create the EK and SRK in the owner hierarchy (the server
+ *   always creates both; the page offers no key choice it would ignore)
  * - Clear: clear the TPM, only after the confirm dialog
- * - The attestation key: show it, create a new one, delete it by its handle
+ * - The attestation key: show it, create a new one with Create AK (persisted
+ *   at its configured handle), delete it by its handle
  *
  * Every control is gated on the server's capabilities listing, and a read
  * whose op is off is never sent. Certify has no SDK method yet, and EK/SRK
@@ -83,11 +85,7 @@ export default function TPMAdminPage() {
   const ops = useTPMOps();
   const { getCapabilities, getPlatformAttributes, provision, clear, getAK, createAK, deleteAK } = ops;
 
-  const [createEk, setCreateEk] = React.useState(true);
-  const [createSrk, setCreateSrk] = React.useState(true);
-  const [createAk, setCreateAk] = React.useState(true);
   const [ownerPassword, setOwnerPassword] = React.useState("");
-  const [persistent, setPersistent] = React.useState(false);
 
   const capsOn = capability(TPM_CAPS_OP).enabled;
   const platformOn = capability(PLATFORM_OP).enabled;
@@ -127,12 +125,7 @@ export default function TPMAdminPage() {
 
   const onProvision = async () => {
     try {
-      await provision.mutateAsync({
-        ownerPassword: ownerPassword || undefined,
-        createEk,
-        createSrk,
-        createAk,
-      });
+      await provision.mutateAsync({ ownerPassword: ownerPassword || undefined });
       toast({ title: "TPM provisioned", variant: "success" });
       refresh();
     } catch (err) {
@@ -155,7 +148,7 @@ export default function TPMAdminPage() {
 
   const onCreateAK = async () => {
     try {
-      await createAK.mutateAsync({ persistent });
+      await createAK.mutateAsync({});
       toast({ title: "AK created", variant: "success" });
       readAK();
     } catch (err) {
@@ -253,23 +246,9 @@ export default function TPMAdminPage() {
       <Card>
         <CardHeader>
           <CardTitle>Provision and Clear</CardTitle>
-          <CardDescription>Create the platform keys, or clear the owner hierarchy</CardDescription>
+          <CardDescription>Provision creates the EK and SRK in the owner hierarchy; Clear clears the owner hierarchy</CardDescription>
         </CardHeader>
         <CardContent className="space-y-4">
-          <div className="flex flex-wrap gap-4 text-sm">
-            <label className="flex items-center gap-2">
-              <input type="checkbox" checked={createEk} onChange={(e) => setCreateEk(e.target.checked)} />
-              Create EK
-            </label>
-            <label className="flex items-center gap-2">
-              <input type="checkbox" checked={createSrk} onChange={(e) => setCreateSrk(e.target.checked)} />
-              Create SRK
-            </label>
-            <label className="flex items-center gap-2">
-              <input type="checkbox" checked={createAk} onChange={(e) => setCreateAk(e.target.checked)} />
-              Create AK
-            </label>
-          </div>
           <div className="space-y-2">
             <Label htmlFor="owner-password">Owner password</Label>
             <Input
@@ -299,7 +278,7 @@ export default function TPMAdminPage() {
       <Card>
         <CardHeader>
           <CardTitle>Attestation Key</CardTitle>
-          <CardDescription>The platform AK: create a new one or delete it by its handle</CardDescription>
+          <CardDescription>The platform AK: Create AK makes a new one, persisted at its configured handle; Delete AK removes it by its handle</CardDescription>
         </CardHeader>
         <CardContent className="space-y-4">
           {getAK.error && (
@@ -315,10 +294,6 @@ export default function TPMAdminPage() {
               <dd>{currentAK.algorithm}</dd>
             </dl>
           )}
-          <label className="flex items-center gap-2 text-sm">
-            <input type="checkbox" checked={persistent} onChange={(e) => setPersistent(e.target.checked)} />
-            Persistent
-          </label>
           <div className="flex gap-2">
             <Gated op={CREATE_AK_OP}>
               <Button onClick={onCreateAK} disabled={createAK.isLoading}>
