@@ -11,7 +11,7 @@ import { Separator } from "@/components/ui/separator";
 import { PCRValues } from "@/components/features/attestation/pcr-values";
 import { EventLogViewer } from "@/components/features/attestation/event-log-viewer";
 import { ManifestDeleteButton } from "@/components/features/attestation/manifest-delete-button";
-import { useAttestation, useApi } from "@/hooks";
+import { useAttestation, useApi, useCapabilities } from "@/hooks";
 import { ManifestVerifyButton } from "@/components/features/attestation/manifest-verify-button";
 import type { AttestationDetail } from "@/types/security";
 import { ArrowLeft, Loader2, AlertCircle, ShieldQuestion } from "lucide-react";
@@ -37,9 +37,12 @@ export default function AttestationDetailPage({ params }: { params: Promise<{ id
   // TODO: The SDK getManifest method returns a full manifest. For now, we're using it
   // to fetch attestation details. A dedicated getAttestationStatus method should be added
   // to the SDK for better separation of concerns.
+  const { loading: capsLoading, capability } = useCapabilities();
+  const getCap = capability("GET /api/v1/attestation/manifests/{id}");
   const { data: response, isLoading: loading, error } = useApi(
     () => attestation.getManifest(id),
-    [id]
+    [id],
+    { enabled: !capsLoading && getCap.enabled }
   );
 
   const attestationData = response?.manifest;
@@ -77,7 +80,26 @@ export default function AttestationDetailPage({ params }: { params: Promise<{ id
     };
   }, [attestationData, id]);
 
-  if (loading) {
+  if (!capsLoading && !getCap.enabled) {
+    return (
+      <div className="flex flex-col items-center justify-center min-h-[400px] gap-4">
+        <Card data-testid="attestation-detail-not-enabled">
+          <CardHeader>
+            <CardTitle>Manifests are not enabled on this server</CardTitle>
+          </CardHeader>
+          <CardContent>
+            <p className="text-sm text-muted-foreground">{getCap.reason}</p>
+          </CardContent>
+        </Card>
+        <Button variant="outline" onClick={() => router.push("/attestation")}>
+          <ArrowLeft className="mr-2 h-4 w-4" />
+          Back to Attestations
+        </Button>
+      </div>
+    );
+  }
+
+  if (loading || capsLoading) {
     return (
       <div className="flex items-center justify-center min-h-[400px]">
         <Loader2 className="h-8 w-8 animate-spin text-muted-foreground" />

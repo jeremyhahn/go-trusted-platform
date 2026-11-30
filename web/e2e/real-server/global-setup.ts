@@ -95,8 +95,14 @@ async function globalSetup(): Promise<void> {
   }
 
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'platformd-e2e-'));
-  for (const sub of ['trusted-data/etc', 'trusted-data/log', 'trusted-data/quicbaas/wal', 'trusted-data/www']) {
+  for (const sub of ['trusted-data/etc', 'trusted-data/log', 'trusted-data/quicbaas/wal', 'trusted-data/www', 'trusted-data/ovmf']) {
     fs.mkdirSync(path.join(dir, sub), { recursive: true });
+  }
+  // Blank firmware files platformd.test.yaml names as vtpm.ovmf-code and
+  // vtpm.ovmf-vars: the runner has no OVMF package, and createBundle only
+  // copies the vars template (Secure Boot off), so blank files are enough.
+  for (const name of ['OVMF_CODE.fd', 'OVMF_VARS.fd']) {
+    fs.writeFileSync(path.join(dir, 'trusted-data', 'ovmf', name), Buffer.alloc(4096));
   }
   // The WebAuthn attestation CA platformd.test.yaml names as
   // quicbaas.webauthn-attestation-roots-file (relative to dir).
