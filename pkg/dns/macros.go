@@ -18,6 +18,7 @@ import (
 	"fmt"
 	"os"
 	"regexp"
+	"strings"
 
 	"github.com/jeremyhahn/go-trusted-platform/pkg/dns/entities"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/util"
@@ -162,4 +163,64 @@ func dropUnresolvedAddressRecords(zone *entities.Zone) {
 		aaaaRecords = append(aaaaRecords, record)
 	}
 	zone.RecordSet.AAAARecords = aaaaRecords
+}
+
+// restorePublicAddressRecords appends to an existing zone the template's
+// public address records (A records whose value uses ${PUBLIC_IPv4}, AAAA
+// records whose value uses ${PUBLIC_IPv6}) that the stored zone lacks, for
+// example because a first boot with no public address dropped them. Records
+// already in the stored zone are never rewritten or removed, and a record
+// whose address is still not configured is skipped. It reports whether any
+// record was added.
+func restorePublicAddressRecords(existing *entities.Zone, template entities.Zone) bool {
+	if existing == nil {
+		return false
+	}
+	restored := false
+
+	hasA := make(map[string]bool, len(existing.RecordSet.ARecords))
+	for _, rec := range existing.RecordSet.ARecords {
+		if rec != nil {
+			hasA[rec.Name] = true
+		}
+	}
+	for _, rec := range template.RecordSet.ARecords {
+		if rec == nil || !strings.Contains(rec.Value, "${PUBLIC_IPv4}") {
+			continue
+		}
+		r := *rec
+		r.Name = ExpandVar(r.Name)
+		r.Value = ExpandVar(r.Value)
+		if r.Value == "" || hasA[r.Name] {
+			continue
+		}
+		existing.RecordSet.ARecords = append(existing.RecordSet.ARecords, &r)
+		hasA[r.Name] = true
+		restored = true
+		log.Infof("Zone %s: restoring A record %q, its public address is now configured", existing.Name, r.Name)
+	}
+
+	hasAAAA := make(map[string]bool, len(existing.RecordSet.AAAARecords))
+	for _, rec := range existing.RecordSet.AAAARecords {
+		if rec != nil {
+			hasAAAA[rec.Name] = true
+		}
+	}
+	for _, rec := range template.RecordSet.AAAARecords {
+		if rec == nil || !strings.Contains(rec.Value, "${PUBLIC_IPv6}") {
+			continue
+		}
+		r := *rec
+		r.Name = ExpandVar(r.Name)
+		r.Value = ExpandVar(r.Value)
+		if r.Value == "" || hasAAAA[r.Name] {
+			continue
+		}
+		existing.RecordSet.AAAARecords = append(existing.RecordSet.AAAARecords, &r)
+		hasAAAA[r.Name] = true
+		restored = true
+		log.Infof("Zone %s: restoring AAAA record %q, its public address is now configured", existing.Name, r.Name)
+	}
+
+	return restored
 }

@@ -648,8 +648,10 @@ func processZone(zone entities.Zone, zoneDAO dao.ZoneDAO, serverType string) err
 			return &ZoneError{Op: "save", Zone: zone.Name, Err: err}
 		}
 		log.Infof("Zone %s (%s server) saved to datastore", zone.Name, serverType)
-	} else if needsDNSSECSigning(existingZone) {
-		// The zone already exists, so the only outstanding work is signing it.
+	} else if restored := restorePublicAddressRecords(existingZone, zone); restored || needsDNSSECSigning(existingZone) {
+		// The zone already exists: restore the public address records a
+		// first boot with no public address dropped, then (re)sign it.
+		// SignZone clears the old DNSSEC records, so re-signing is safe.
 		log.Infof("Zone %s (%s server) needs DNSSEC signing, signing...", zone.Name, serverType)
 
 		// Sign the existing zone
