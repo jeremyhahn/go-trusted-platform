@@ -117,11 +117,13 @@ func (r *SDNRouter) registerFlowRoutes(router *mux.Router) {
 
 // registerPolicyRoutes registers policy management endpoints
 // POST   /api/v1/sdn/policies          - Apply policy
+// POST   /api/v1/sdn/policies/create   - Create policy (409 if the ID exists)
 // GET    /api/v1/sdn/policies          - List policies
 // GET    /api/v1/sdn/policies/{id}     - Get policy
 // DELETE /api/v1/sdn/policies/{id}     - Delete policy
 func (r *SDNRouter) registerPolicyRoutes(router *mux.Router) {
 	router.HandleFunc("/policies", r.handlers.ApplyPolicy).Methods("POST")
+	router.HandleFunc("/policies/create", r.handlers.CreatePolicy).Methods("POST")
 	router.HandleFunc("/policies", r.handlers.ListPolicies).Methods("GET")
 	router.HandleFunc("/policies/{id}", r.handlers.GetPolicy).Methods("GET")
 	router.HandleFunc("/policies/{id}", r.handlers.DeletePolicy).Methods("DELETE")
