@@ -17,8 +17,8 @@ import { unwrapPayload } from './fixtures/wire';
  * Sign zone and Register change the server's DNS state: when they are
  * offered they run only on a disposable zone that is deleted in a finally,
  * and their effect is checked with SDK reads. Both create their zone through
- * Register (it refuses one that already exists): CreateZone signs a zone on
- * create when DNSSEC is on, so Sign zone needs Register's unsigned zone.
+ * Register (it refuses one that already exists). Register signs the new zone
+ * when DNSSEC is on, so Sign zone re-signs an already signed zone.
  */
 
 const RECORDS_OP = 'GET /api/v1/dns/zones/{zone}/records';
@@ -169,11 +169,11 @@ test.describe('DNS zone DNSSEC', () => {
     }
   });
 
-  test('Sign zone signs a disposable zone', async ({ adminPage, sdk }) => {
+  test('Sign zone re-signs a zone Register signed', async ({ adminPage, sdk }) => {
     const signCap = await serverCapability(sdk, SIGN_OP);
     test.skip(signCap?.enabled !== true, `${SIGN_OP} is not offered: ${signCap?.reason ?? 'not listed'}`);
-    // CreateZone signs a zone on create when DNSSEC is on; Register stores a
-    // new zone unsigned, so the zone comes from Register and starts unsigned.
+    // Register signs the new zone before it saves it when DNSSEC is on, and the
+    // server has no unsign call: the zone starts signed and Sign zone re-signs it.
     for (const op of [REGISTER_OP, DELETE_ZONE_OP]) {
       const cap = await serverCapability(sdk, op);
       test.skip(cap?.enabled !== true, `${op} is not offered: ${cap?.reason ?? 'not listed'}`);
@@ -188,11 +188,11 @@ test.describe('DNS zone DNSSEC', () => {
 
       const before = await sdk.dns.getDNSSECStatus(zone);
       expect(before.success, `getDNSSECStatus failed: ${JSON.stringify(before.error)}`).toBeTruthy();
-      expect(before.data?.status?.zoneSigned, 'the zone must start unsigned').toBe(false);
+      expect(before.data?.status?.zoneSigned, 'Register signs the new zone when DNSSEC is on').toBe(true);
 
       await adminPage.goto(`/networking/dns/${encodeURIComponent(zone)}`);
       const card = adminPage.getByTestId('dns-dnssec-card');
-      await expect(card.getByText('Unsigned', { exact: true })).toBeVisible();
+      await expect(card.getByText('Signed', { exact: true })).toBeVisible();
       const sign = card.getByRole('button', { name: 'Sign zone' });
       await expect(sign).toBeEnabled();
 
