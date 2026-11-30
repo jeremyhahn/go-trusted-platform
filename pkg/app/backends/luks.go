@@ -18,7 +18,9 @@ import (
 	"encoding/json"
 	"errors"
 	"os"
+	"path/filepath"
 	"strconv"
+	"sync"
 
 	"github.com/jeremyhahn/go-luks2/pkg/luks2"
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/xkms/fido2"
@@ -130,6 +132,60 @@ type LUKSBackend struct {
 	// the host; the package's unit tests set it so a keyslot write does not
 	// spend seconds in the KDF.
 	kdfCost *luksKDFCost
+
+	// locks serializes keyslot mutations per resolved volume (see
+	// lockDevice). go-luks2 holds its header lock for one call only, so a
+	// snapshot, AddKey, detect-new-slot, token-write and rollback sequence
+	// is not atomic without it.
+	locksMu sync.Mutex
+	locks   map[string]chan struct{}
+}
+
+// luksVolumeKey names the volume device refers to, so aliases such as
+// /dev/disk/by-uuid links share one lock: symlinks are resolved and the path
+// made absolute, falling back to the cleaned path when either step fails.
+func luksVolumeKey(device string) string {
+	resolved, err := filepath.EvalSymlinks(device)
+	if err != nil {
+		return filepath.Clean(device)
+	}
+	abs, err := filepath.Abs(resolved)
+	if err != nil {
+		return filepath.Clean(resolved)
+	}
+	return abs
+}
+
+// lockDevice takes the backend's lock on the volume device refers to and
+// returns its release. A caller whose context ends while waiting gets
+// ctx.Err(), a nil release, and holds nothing, so it mutates nothing.
+func (b *LUKSBackend) lockDevice(ctx context.Context, device string) (func(), error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	key := luksVolumeKey(device)
+	b.locksMu.Lock()
+	if b.locks == nil {
+		b.locks = make(map[string]chan struct{})
+	}
+	ch, ok := b.locks[key]
+	if !ok {
+		ch = make(chan struct{}, 1)
+		b.locks[key] = ch
+	}
+	b.locksMu.Unlock()
+
+	select {
+	case ch <- struct{}{}:
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
+	release := func() { <-ch }
+	if err := ctx.Err(); err != nil {
+		release()
+		return nil, err
+	}
+	return release, nil
 }
 
 // luksKDFCost is a fixed keyslot KDF cost (see LUKSBackend.kdfCost): the
@@ -356,6 +412,12 @@ func volumeKeyBits(info *luks2.VolumeInfo, slots []daemon.LUKSKeyslot) int32 {
 
 // EnrollPassphrase adds a new passphrase keyslot.
 func (b *LUKSBackend) EnrollPassphrase(ctx context.Context, req *daemon.LUKSEnrollPassphraseRequest) (*daemon.LUKSEnrollPassphraseResult, error) {
+	unlock, err := b.lockDevice(ctx, req.Device)
+	if err != nil {
+		return nil, err
+	}
+	defer unlock()
+
 	before, err := luks2.ListKeyslots(req.Device)
 	if err != nil {
 		return nil, err
@@ -417,6 +479,13 @@ func (b *LUKSBackend) EnrollFIDO2(ctx context.Context, req *daemon.LUKSEnrollFID
 	}
 	defer clearBytes(key)
 
+	// Locked after the derivation: it can wait on a user touch.
+	unlock, err := b.lockDevice(ctx, req.Device)
+	if err != nil {
+		return nil, err
+	}
+	defer unlock()
+
 	before, err := luks2.ListKeyslots(req.Device)
 	if err != nil {
 		return nil, err
@@ -469,6 +538,13 @@ func (b *LUKSBackend) EnrollTPM(ctx context.Context, req *daemon.LUKSEnrollTPMRe
 	}
 	defer clearBytes(passphrase)
 
+	// Locked after sealing, which can wait on the TPM.
+	unlock, err := b.lockDevice(ctx, req.Device)
+	if err != nil {
+		return nil, err
+	}
+	defer unlock()
+
 	before, err := luks2.ListKeyslots(req.Device)
 	if err != nil {
 		return nil, err
@@ -509,6 +585,11 @@ func (b *LUKSBackend) EnrollRecovery(ctx context.Context, req *daemon.LUKSEnroll
 		return nil, err
 	}
 	b.kdfCost.applyRecovery(recoveryOpts)
+	unlock, err := b.lockDevice(ctx, req.Device)
+	if err != nil {
+		return nil, err
+	}
+	defer unlock()
 	recoveryKey, err := luks2.AddRecoveryKey(
 		req.Device,
 		[]byte(req.ExistingPassphrase),
@@ -536,6 +617,11 @@ func (b *LUKSBackend) EnrollRecovery(ctx context.Context, req *daemon.LUKSEnroll
 
 // RemoveKey kills a keyslot. The slot index must be an existing, active slot.
 func (b *LUKSBackend) RemoveKey(ctx context.Context, req *daemon.LUKSRemoveKeyRequest) error {
+	unlock, err := b.lockDevice(ctx, req.Device)
+	if err != nil {
+		return err
+	}
+	defer unlock()
 	return luks2.KillKeyslot(req.Device, int(req.Slot))
 }
 
@@ -560,6 +646,11 @@ func (b *LUKSBackend) TestUnlock(ctx context.Context, req *daemon.LUKSTestUnlock
 
 // ChangePassphrase rotates the secret on an existing passphrase slot.
 func (b *LUKSBackend) ChangePassphrase(ctx context.Context, req *daemon.LUKSChangePassphraseRequest) error {
+	unlock, err := b.lockDevice(ctx, req.Device)
+	if err != nil {
+		return err
+	}
+	defer unlock()
 	return luks2.ChangeKey(
 		req.Device,
 		[]byte(req.OldPassphrase),

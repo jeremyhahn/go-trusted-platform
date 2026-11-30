@@ -15,9 +15,13 @@ package backends
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"os"
+	"path/filepath"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/jeremyhahn/go-luks2/pkg/luks2"
 
@@ -78,4 +82,43 @@ func TestLUKSBackend_ConcurrentEnrollmentGetsDistinctSlots(t *testing.T) {
 			t.Fatalf("passphrase %d does not open the volume: %v", i, err)
 		}
 	}
+}
+
+func TestLUKSVolumeKey_AliasesShareOneKey(t *testing.T) {
+	device := newLUKSImage(t)
+	alias := filepath.Join(t.TempDir(), "by-uuid-alias")
+	if err := os.Symlink(device, alias); err != nil {
+		t.Fatalf("symlink: %v", err)
+	}
+	if got, want := luksVolumeKey(alias), luksVolumeKey(device); got != want {
+		t.Fatalf("luksVolumeKey(alias) = %q, luksVolumeKey(device) = %q, want equal", got, want)
+	}
+}
+
+func TestLUKSBackend_LockDeviceCancelWhileHeld(t *testing.T) {
+	device := newLUKSImage(t)
+	b := newTestLUKSBackend()
+
+	unlock, err := b.lockDevice(context.Background(), device)
+	if err != nil {
+		t.Fatalf("first lockDevice: %v", err)
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	timer := time.AfterFunc(50*time.Millisecond, cancel)
+	defer timer.Stop()
+	waiter, err := b.lockDevice(ctx, device)
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("waiting lockDevice error = %v, want context.Canceled", err)
+	}
+	if waiter != nil {
+		t.Fatal("waiting lockDevice returned a release after its context ended")
+	}
+
+	unlock()
+	again, err := b.lockDevice(context.Background(), device)
+	if err != nil {
+		t.Fatalf("lockDevice after release: %v", err)
+	}
+	again()
 }
