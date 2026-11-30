@@ -432,35 +432,23 @@ func (s *Service) injectEKCertificateForClone(ctx context.Context, bundlePath st
 
 	sw, err := swtpm.NewSWTPM(swtpmConfig, s.logger)
 	if err != nil {
-		s.logger.Warn("Failed to create swtpm for EK injection, skipping",
-			"error", err,
-			"bundlePath", bundlePath)
-		return nil, nil
+		return nil, &WrappedError{Msg: "failed to create swtpm for EK certificate injection", Err: err}
 	}
 
 	// Start swtpm
 	if err := sw.Start(ctx); err != nil {
-		s.logger.Warn("Failed to start swtpm for EK injection, skipping",
-			"error", err,
-			"bundlePath", bundlePath)
-		return nil, nil
+		return nil, &WrappedError{Msg: "failed to start swtpm for EK certificate injection", Err: err}
 	}
 	defer sw.Stop()
 
 	// Wait for socket to be ready
 	if err := sw.WaitForSocket(10 * time.Second); err != nil {
-		s.logger.Warn("swtpm socket not ready for EK injection, skipping",
-			"error", err,
-			"bundlePath", bundlePath)
-		return nil, nil
+		return nil, &WrappedError{Msg: "swtpm socket not ready for EK certificate injection", Err: err}
 	}
 
 	// Send startup command
 	if err := sw.SendStartup(); err != nil {
-		s.logger.Warn("Failed to send startup to swtpm for EK injection, skipping",
-			"error", err,
-			"bundlePath", bundlePath)
-		return nil, nil
+		return nil, &WrappedError{Msg: "failed to send startup to swtpm for EK certificate injection", Err: err}
 	}
 
 	// Inject EK certificate using the helper
@@ -470,10 +458,7 @@ func (s *Service) injectEKCertificateForClone(ctx context.Context, bundlePath st
 	}
 	ekCertInfo, err := s.injectEKCertificate(ctx, sw.SocketPath(), tpmDir, opts)
 	if err != nil {
-		s.logger.Warn("Failed to inject EK certificate, skipping",
-			"error", err,
-			"bundlePath", bundlePath)
-		return nil, nil
+		return nil, &WrappedError{Msg: "failed to inject EK certificate", Err: err}
 	}
 
 	// Stop swtpm to persist state
@@ -914,14 +899,16 @@ func (s *Service) CloneTemplate(ctx context.Context, opts *CloneOptions) (*Bundl
 		}
 	}
 
-	// Start swtpm, inject EK certificate, stop swtpm (best-effort)
-	// EK injection may fail if the template TPM state is not usable by swtpm,
-	// such as when using mock/test templates with fake state data.
+	// Start swtpm, inject a CA-issued EK certificate, stop swtpm. With a CA
+	// configured every bundle carries an EK certificate (docs/SPEC.md vtpm
+	// row), so a failed injection fails the clone and removes the bundle.
 	var ekCertInfo *EKCertInfo
 	if s.ca != nil && opts.Hostname != "" {
-		ekCertInfo, _ = s.injectEKCertificateForClone(ctx, bundlePath, opts.Hostname, template.EKAlgorithm)
-		// Note: We ignore the error here intentionally - EK injection is best-effort for cloning.
-		// The bundle will be created without an EK certificate if injection fails.
+		ekCertInfo, err = s.injectEKCertificateForClone(ctx, bundlePath, opts.Hostname, template.EKAlgorithm)
+		if err != nil {
+			os.RemoveAll(bundlePath)
+			return nil, &WrappedError{Msg: "failed to provision EK certificate for cloned bundle", Err: err}
+		}
 	}
 
 	// Generate manifest

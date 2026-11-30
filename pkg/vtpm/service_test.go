@@ -1650,7 +1650,9 @@ func TestService_ListBundles_OffsetAtOrPastTheEndIsEmpty(t *testing.T) {
 
 func TestService_CloneTemplate_Success(t *testing.T) {
 	config := createTestConfig(t)
-	service, err := NewService(config, nil, &mockCA{})
+	// No CA: the fake TPM state cannot take an EK certificate, and with a CA
+	// a failed injection fails the clone (TestService_CloneTemplate_EKInjectionFails).
+	service, err := NewService(config, nil, nil)
 	if err != nil {
 		t.Fatalf("NewService failed: %v", err)
 	}
@@ -2030,7 +2032,9 @@ func assertNothingWrittenOutside(t *testing.T, config *Config, hostname string) 
 
 func TestService_CloneTemplate_RefusesAPathHostname(t *testing.T) {
 	config := createTestConfig(t)
-	service, err := NewService(config, nil, &mockCA{})
+	// No CA: the fake TPM state cannot take an EK certificate, and with a CA
+	// a failed injection fails the clone (TestService_CloneTemplate_EKInjectionFails).
+	service, err := NewService(config, nil, nil)
 	if err != nil {
 		t.Fatalf("NewService failed: %v", err)
 	}
@@ -4287,7 +4291,9 @@ func TestService_Start_BundleWithEmptyEKAlgorithm(t *testing.T) {
 
 func TestService_CloneTemplate_WithSecureBootKeys(t *testing.T) {
 	config := createTestConfig(t)
-	service, err := NewService(config, nil, &mockCA{})
+	// No CA: the fake TPM state cannot take an EK certificate, and with a CA
+	// a failed injection fails the clone (TestService_CloneTemplate_EKInjectionFails).
+	service, err := NewService(config, nil, nil)
 	if err != nil {
 		t.Fatalf("NewService failed: %v", err)
 	}
