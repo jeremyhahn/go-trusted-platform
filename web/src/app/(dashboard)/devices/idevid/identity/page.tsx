@@ -7,9 +7,13 @@
  * - GetDeviceAttributes: the TCG device attributes (TPM and platform)
  * - InstallIDevIDCertificate: install the IDevID certificate the CA issued
  * - FlushTransientContexts: flush the TPM's transient contexts (behind a confirm dialog)
+ * - ActivateCredential: TPM2_ActivateCredential on a credential blob and
+ *   encrypted secret (behind a confirm dialog), showing the decrypted secret
  *
  * The certificate PEM is protobuf bytes on the wire, so the page sends the
- * pasted PEM text base64-encoded.
+ * pasted PEM text base64-encoded. The credential blob, the encrypted secret
+ * and the decrypted secret are protobuf bytes too: they are typed and shown
+ * as base64.
  *
  * Every control is gated on the server's capabilities listing, and the reads
  * are not fetched when the server does not offer them. A refusal (for example
@@ -36,6 +40,7 @@ const OP_EXISTS = "GET /api/v1/idevid/exists";
 const OP_ATTRIBUTES = "GET /api/v1/idevid/attributes";
 const OP_INSTALL = "POST /api/v1/idevid/certificate";
 const OP_FLUSH = "POST /api/v1/idevid/flush";
+const OP_ACTIVATE = "POST /api/v1/idevid/activate-credential";
 
 /** The TCG device attributes the page lists, in order, with their labels. */
 const ATTRIBUTE_ROWS = [
@@ -77,12 +82,16 @@ export default function IDevIDIdentityPage() {
   const [certificatePem, setCertificatePem] = React.useState("");
   const [actionError, setActionError] = React.useState("");
   const [flushedCount, setFlushedCount] = React.useState<number | null>(null);
+  const [credentialBlob, setCredentialBlob] = React.useState("");
+  const [encryptedSecret, setEncryptedSecret] = React.useState("");
+  const [decryptedSecret, setDecryptedSecret] = React.useState<string | null>(null);
 
   const exists = useApi(() => idevid.hasIDevID(), [idevid], { enabled: existsEnabled });
   const attributes = useApi(() => idevid.getDeviceAttributes(), [idevid], { enabled: attributesEnabled });
 
   const install = useMutation((pem: string) => idevid.installIDevIDCertificate({ certificatePem: pem }));
   const flush = useMutation(() => idevid.flushTransientContexts());
+  const activate = useMutation((req: { credentialBlob: string; secret: string }) => idevid.activateCredential(req));
 
   const refresh = async () => {
     if (existsEnabled) await exists.refetch();
@@ -112,6 +121,15 @@ export default function IDevIDIdentityPage() {
     void run("FlushTransientContexts", async () => {
       const resp = await flush.mutateAsync(undefined);
       setFlushedCount(resp.flushedCount ?? 0);
+    });
+  };
+
+  const onActivate = () => {
+    if (!window.confirm("Activate the credential with the TPM? The TPM decrypts the secret for the IDevID key.")) return;
+    setDecryptedSecret(null);
+    void run("ActivateCredential", async () => {
+      const resp = await activate.mutateAsync({ credentialBlob: credentialBlob.trim(), secret: encryptedSecret.trim() });
+      setDecryptedSecret(resp.decryptedSecret ?? "");
     });
   };
 
@@ -234,6 +252,53 @@ export default function IDevIDIdentityPage() {
           {flushedCount !== null && (
             <p data-testid="flushed-count" className="text-sm">
               {`Flushed ${flushedCount} transient contexts`}
+            </p>
+          )}
+        </CardContent>
+      </Card>
+
+      <Card>
+        <CardHeader>
+          <CardTitle>Activate credential</CardTitle>
+          <CardDescription>
+            Have the TPM decrypt a credential challenge (TPM2_ActivateCredential); the fields are base64
+          </CardDescription>
+        </CardHeader>
+        <CardContent className="space-y-4">
+          <div className="space-y-2">
+            <Label htmlFor="activate-credential-blob">Credential blob (base64)</Label>
+            <Textarea
+              id="activate-credential-blob"
+              rows={4}
+              className="font-mono text-xs"
+              value={credentialBlob}
+              onChange={(e) => setCredentialBlob(e.target.value)}
+            />
+          </div>
+          <div className="space-y-2">
+            <Label htmlFor="activate-encrypted-secret">Encrypted secret (base64)</Label>
+            <Textarea
+              id="activate-encrypted-secret"
+              rows={4}
+              className="font-mono text-xs"
+              value={encryptedSecret}
+              onChange={(e) => setEncryptedSecret(e.target.value)}
+            />
+          </div>
+          <div className="flex flex-wrap gap-2">
+            <Gated op={OP_ACTIVATE}>
+              <Button
+                onClick={onActivate}
+                disabled={!credentialBlob.trim() || !encryptedSecret.trim() || activate.isLoading}
+              >
+                {activate.isLoading && <Loader2 className="mr-2 h-4 w-4 animate-spin" />}
+                Activate credential
+              </Button>
+            </Gated>
+          </div>
+          {decryptedSecret !== null && (
+            <p data-testid="decrypted-secret" className="break-all font-mono text-xs">
+              {decryptedSecret}
             </p>
           )}
         </CardContent>
