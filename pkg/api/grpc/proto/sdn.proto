@@ -43,6 +43,7 @@ service SDNService {
 
   // Policy operations
   rpc ApplyPolicy(ApplyPolicyRequest) returns (ApplyPolicyResponse);
+  rpc CreatePolicy(CreatePolicyRequest) returns (CreatePolicyResponse);
   rpc GetPolicy(GetPolicyRequest) returns (GetPolicyResponse);
   rpc ListPolicies(ListPoliciesRequest) returns (ListPoliciesResponse);
   rpc DeletePolicy(DeletePolicyRequest) returns (DeletePolicyResponse);
@@ -614,6 +615,17 @@ message ApplyPolicyRequest {
 }
 
 message ApplyPolicyResponse {
+  Status status = 1;
+  Policy policy = 2;
+}
+
+// CreatePolicyRequest creates a policy only when its ID has no record.
+message CreatePolicyRequest {
+  string policy_id = 1;
+  PolicyConfig config = 2;
+}
+
+message CreatePolicyResponse {
   Status status = 1;
   Policy policy = 2;
 }
