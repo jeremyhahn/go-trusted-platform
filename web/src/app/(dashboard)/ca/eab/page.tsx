@@ -109,13 +109,19 @@ export default function EABCredentialsPage() {
   const [validateKey, setValidateKey] = React.useState("");
   const [validateHmac, setValidateHmac] = React.useState("");
   const [validation, setValidation] = React.useState<ValidateEABCredentialResponse | undefined>(undefined);
-  const [qrCode, setQRCode] = React.useState<GetEABQRCodeResponse | undefined>(undefined);
-  const [enrollmentURL, setEnrollmentURL] = React.useState<string | undefined>(undefined);
+  // Each delivery result keeps the credential it was asked for, so a late
+  // answer for one credential never shows under another (Codex round 2, #2513).
+  const [qrCode, setQRCode] = React.useState<{ id: number; code: GetEABQRCodeResponse } | undefined>(undefined);
+  const [enrollmentURL, setEnrollmentURL] = React.useState<{ id: number; url: string } | undefined>(undefined);
 
   const [createOpen, setCreateOpen] = React.useState(false);
   const [profileId, setProfileId] = React.useState("");
   const [tenantId, setTenantId] = React.useState("");
   const [expiresIn, setExpiresIn] = React.useState("");
+  // Empty means no expiry; anything else must be a whole number of seconds
+  // from 1 up. An invalid value is refused, never sent as an unlimited lifetime.
+  const expiry = expiresIn.trim();
+  const expiryValid = expiry === "" || (/^[1-9]\d*$/.test(expiry) && Number.isSafeInteger(Number(expiry)));
   const [created, setCreated] = React.useState<EABCredential | undefined>(undefined);
   const [detail, setDetail] = React.useState<EABCredentialSummary | undefined>(undefined);
   const [cleanupTenant, setCleanupTenant] = React.useState("");
@@ -139,10 +145,8 @@ export default function EABCredentialsPage() {
       profileId: profileId.trim(),
       tenantId: tenantId.trim(),
     };
-    const seconds = Number(expiresIn);
-    if (expiresIn.trim() && seconds > 0) {
-      request.expiresInSeconds = seconds;
-    }
+    if (!expiryValid) return;
+    if (expiry) request.expiresInSeconds = Number(expiry);
     try {
       const resp = await create.mutateAsync(request);
       setCreated(resp.credential);
@@ -163,11 +167,11 @@ export default function EABCredentialsPage() {
   };
 
   const onView = async (id: number) => {
+    setQRCode(undefined);
+    setEnrollmentURL(undefined);
     try {
       const resp = await getCredential.mutateAsync(id);
       setDetail(resp.credential);
-      setQRCode(undefined);
-      setEnrollmentURL(undefined);
     } catch (err) {
       fail("GetCredential failed", err);
     }
@@ -195,7 +199,7 @@ export default function EABCredentialsPage() {
 
   const onQRCode = async (id: number) => {
     try {
-      setQRCode(await getQRCode.mutateAsync(id));
+      setQRCode({ id, code: await getQRCode.mutateAsync(id) });
     } catch (err) {
       fail("GetCredentialQRCode failed", err);
     }
@@ -204,7 +208,7 @@ export default function EABCredentialsPage() {
   const onEnrollmentURL = async (id: number) => {
     try {
       const resp = await getURL.mutateAsync(id);
-      setEnrollmentURL(resp.url);
+      setEnrollmentURL({ id, url: resp.url });
     } catch (err) {
       fail("GetEnrollmentURL failed", err);
     }
@@ -490,19 +494,19 @@ export default function EABCredentialsPage() {
                 </Button>
               </Gated>
             </div>
-            {qrCode && (
+            {qrCode?.id === detail.id && (
               // eslint-disable-next-line @next/next/no-img-element -- a data: URL from the server
               <img
                 data-testid="eab-qrcode"
                 alt={`QR code for ${detail.keyId}`}
                 width={QR_SIZE}
                 height={QR_SIZE}
-                src={`data:${qrCode.contentType};base64,${qrCode.qrCode}`}
+                src={`data:${qrCode.code.contentType};base64,${qrCode.code.qrCode}`}
               />
             )}
-            {enrollmentURL && (
+            {enrollmentURL?.id === detail.id && (
               <code data-testid="eab-enrollment-url" className="block text-xs break-all">
-                {enrollmentURL}
+                {enrollmentURL.url}
               </code>
             )}
           </CardContent>
@@ -567,7 +571,7 @@ export default function EABCredentialsPage() {
             </Button>
             {!created && (
               <Gated op={CREATE_OP}>
-                <Button onClick={onCreate} disabled={!(/^\d+$/.test(profileId.trim()) && !/^0+$/.test(profileId.trim())) || create.isLoading}>
+                <Button onClick={onCreate} disabled={!(/^\d+$/.test(profileId.trim()) && !/^0+$/.test(profileId.trim())) || !expiryValid || create.isLoading}>
                   {create.isLoading && <Loader2 className="mr-2 h-4 w-4 animate-spin" />}
                   Create credential
                 </Button>
