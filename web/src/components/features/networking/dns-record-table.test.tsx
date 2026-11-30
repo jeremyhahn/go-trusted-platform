@@ -1,4 +1,5 @@
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import type { ReactNode } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { ok, stubControlPlane, withControlPlane, type Answer } from '@/test/control-plane-fetch';
@@ -7,6 +8,35 @@ import type { DNSRecord } from '@/types/infrastructure';
 import { useCapabilities } from '@/hooks/use-capabilities';
 
 import { DNSRecordTable } from './dns-record-table';
+
+// An open Radix menu stalls every later await in jsdom for tens of seconds, so
+// this file renders the menu as plain elements: the content is always shown,
+// an item keeps the gate's props (disabled becomes aria-disabled, as Radix
+// does) and runs onSelect on click only when it is enabled.
+vi.mock('@/components/ui/dropdown-menu', async () => {
+  const { createElement, Fragment } = await import('react');
+  type Props = { children?: ReactNode } & Record<string, unknown>;
+  const passthrough = ({ children }: Props) => createElement(Fragment, null, children);
+  const DropdownMenuItem = ({ children, disabled, onSelect, ...rest }: Props) =>
+    createElement(
+      'div',
+      {
+        ...rest,
+        role: 'menuitem',
+        'aria-disabled': disabled ? 'true' : undefined,
+        onClick: disabled ? undefined : (onSelect as (() => void) | undefined),
+      },
+      children,
+    );
+  return {
+    DropdownMenu: passthrough,
+    DropdownMenuTrigger: passthrough,
+    DropdownMenuContent: ({ children }: Props) => createElement('div', { role: 'menu' }, children),
+    DropdownMenuItem,
+    DropdownMenuLabel: ({ children }: Props) => createElement('div', null, children),
+    DropdownMenuSeparator: () => createElement('hr'),
+  };
+});
 
 // #2060 (DNSService UpdateRecord, DeleteRecord): the record table's Edit and
 // Delete items sit behind their ops' capability gates, and Delete asks first.
