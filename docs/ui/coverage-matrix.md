@@ -500,11 +500,11 @@ Issue #1666, slice 1 of the UI epic #1665. One row per gRPC operation (`Service.
 | `DNSService.AddRecord` | `POST /zones/{zone}/records` | `(dashboard)/networking/dns/[zone]/page.tsx` | - | - | partial |
 | `DNSService.DeleteRecord` | `DELETE /zones/{zone}/records/{type}/{name}` | `(dashboard)/networking/dns/[zone]/page.tsx` | - | - | partial |
 | `DNSService.UpdateRecord` | `PUT /zones/{zone}/records` | `(dashboard)/networking/dns/[zone]/page.tsx` | - | - | partial |
-| `DNSService.ListRecords` | `GET /zones/{zone}/records` | - | - | - | missing |
-| `DNSService.SignZone` | `POST /zones/{zone}/sign` | - | - | - | missing |
-| `DNSService.GetDNSSECStatus` | `GET /zones/{zone}/dnssec` | - | - | - | missing |
-| `DNSService.Resolve` | `GET /resolve` | - | - | - | missing |
-| `DNSService.Register` | `POST /register` | - | - | - | missing |
+| `DNSService.ListRecords` | `GET /zones/{zone}/records` | `(dashboard)/networking/dns/[zone]/page.tsx` | - | `real-server/dns.spec.ts` | covered |
+| `DNSService.SignZone` | `POST /zones/{zone}/sign` | `(dashboard)/networking/dns/[zone]/page.tsx` | - | `real-server/dns.spec.ts` | covered |
+| `DNSService.GetDNSSECStatus` | `GET /zones/{zone}/dnssec` | `(dashboard)/networking/dns/[zone]/page.tsx` | - | `real-server/dns.spec.ts` | covered |
+| `DNSService.Resolve` | `GET /resolve` | `(dashboard)/networking/dns/page.tsx` | - | `real-server/dns.spec.ts` | covered |
+| `DNSService.Register` | `POST /register` | `(dashboard)/networking/dns/page.tsx` | - | `real-server/dns.spec.ts` | covered |
 
 ## ProvisioningGateway (`provisioning.proto`)
 
