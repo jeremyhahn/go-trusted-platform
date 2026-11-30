@@ -4,8 +4,12 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"strconv"
 	"sync"
 )
+
+// maxUnixSocketPath is the longest name a Linux sun_path holds with its NUL.
+const maxUnixSocketPath = 107
 
 // chmodSocket sets the socket's mode after the bind; a package variable so
 // tests can stub it.
@@ -18,7 +22,8 @@ var chmodSocket = os.Chmod
 // umask is not touched. A chmod failure closes the listener and returns
 // *ErrUnixSocketMode; closing the returned listener unlinks path.
 func listenUnixSocket(path string, mode os.FileMode) (net.Listener, error) {
-	// A short name keeps the private path inside the sun_path limit.
+	// A short name keeps the private path short; a path that still exceeds
+	// sun_path binds through the directory's fd below.
 	dir, err := os.MkdirTemp(filepath.Dir(path), ".s")
 	if err != nil {
 		return nil, err
@@ -26,14 +31,27 @@ func listenUnixSocket(path string, mode os.FileMode) (net.Listener, error) {
 	defer func() { _ = os.RemoveAll(dir) }()
 
 	tmp := filepath.Join(dir, "s")
-	ln, err := net.Listen("unix", tmp)
+	// The private name is longer than path's parent, so a path that fits
+	// sun_path may not fit there: bind through the directory's fd instead,
+	// a short name the kernel resolves into the same 0700 directory.
+	// Rename has no such limit and still moves tmp to path.
+	bind := tmp
+	if len(tmp) > maxUnixSocketPath {
+		d, err := os.Open(dir)
+		if err != nil {
+			return nil, err
+		}
+		defer func() { _ = d.Close() }()
+		bind = "/proc/self/fd/" + strconv.Itoa(int(d.Fd())) + "/s"
+	}
+	ln, err := net.Listen("unix", bind)
 	if err != nil {
 		return nil, err
 	}
 	ul := ln.(*net.UnixListener)
 	// The bound name moves to path; Close unlinks path, not tmp.
 	ul.SetUnlinkOnClose(false)
-	if err := chmodSocket(tmp, mode); err != nil {
+	if err := chmodSocket(bind, mode); err != nil {
 		_ = ul.Close()
 		return nil, &ErrUnixSocketMode{Path: path, Cause: err}
 	}
