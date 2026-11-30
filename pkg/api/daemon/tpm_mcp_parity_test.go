@@ -137,6 +137,51 @@ func TestTPMParity_IAK(t *testing.T) {
 	})
 }
 
+// residencyErrTPM fails the live residency read with err.
+type residencyErrTPM struct {
+	xkmssdk.TrustedPlatformModule
+	err error
+}
+
+func (t *residencyErrTPM) KeyAttributes(xkmssdk.TPMHandle) (*xkmssdk.KeyAttributes, error) {
+	return nil, t.err
+}
+
+// TestTPMResidency_DeviceErrorIsNotNotFound: only TPM_RC_HANDLE (an absent
+// persistent handle) means a missing EK or IAK; a device failure on the
+// residency read keeps its own class and message (#2524).
+func TestTPMResidency_DeviceErrorIsNotNotFound(t *testing.T) {
+	ctx := context.Background()
+	transport := errors.New("tpm transport closed")
+
+	reads := map[string]func(base xkmssdk.TrustedPlatformModule, err error) error{
+		"GetAK": func(base xkmssdk.TrustedPlatformModule, err error) error {
+			_, rpcErr := newTPMGRPCServiceWith(&residencyErrTPM{TrustedPlatformModule: base, err: err}).GetAK(ctx, &platformv1.GetAKRequest{})
+			return rpcErr
+		},
+		"GetEK": func(base xkmssdk.TrustedPlatformModule, err error) error {
+			_, rpcErr := newTPMGRPCServiceWith(&residencyErrTPM{TrustedPlatformModule: base, err: err}).GetEK(ctx, &platformv1.GetEKRequest{})
+			return rpcErr
+		},
+	}
+	bases := map[string]func() xkmssdk.TrustedPlatformModule{
+		"GetAK": func() xkmssdk.TrustedPlatformModule { return newIAKTPM(t, true) },
+		"GetEK": func() xkmssdk.TrustedPlatformModule { return &attrsTPM{} },
+	}
+	for name, read := range reads {
+		t.Run(name+"/device error", func(t *testing.T) {
+			err := read(bases[name](), transport)
+			require.Error(t, err)
+			assert.NotEqual(t, codes.NotFound, status.Code(err))
+			assert.Contains(t, err.Error(), "transport closed")
+		})
+		t.Run(name+"/absent handle", func(t *testing.T) {
+			err := read(bases[name](), tpm2.TPMRCHandle)
+			assert.Equal(t, codes.NotFound, status.Code(err))
+		})
+	}
+}
+
 // TestTPMParity_Random: the same byte count on both transports, and
 // InvalidArgument on both for a request over the 1024-byte limit. MCP's
 // ErrTPMInvalidSize carried no class and surfaced as InternalError.

@@ -192,6 +192,22 @@ describe('TPMAdminPage', () => {
     expect(sent.some((r) => r.method === 'DELETE' && r.path === '/api/v1/tpm/ak')).toBe(false);
   });
 
+  it('drops the erased AK after Clear when the AK read answers 404', async () => {
+    const routes = allRoutes({ [CLEAR_PATH]: ok({ status: 'TPM_STATUS_SUCCESS' }) });
+    stubControlPlane(routes);
+    vi.spyOn(window, 'confirm').mockReturnValue(true);
+    renderPage();
+
+    await waitFor(() => expect(screen.getByTestId('ak-handle').textContent).toBe('0x81010002'));
+    // The Clear erased the IAK: the refresh's AK read now answers NotFound.
+    routes[GET_AK_PATH] = refused(404, 'IAK not found in the TPM');
+    await waitEnabled('Clear');
+    await click('Clear');
+
+    await waitFor(() => expect(screen.getByTestId('ak-error').textContent).toContain('IAK not found'));
+    expect(screen.queryByTestId('ak-handle')).toBeNull();
+  });
+
   it("shows the server's refusal of the capabilities read", async () => {
     stubControlPlane(allRoutes({ [TPM_CAPS_PATH]: refused(503, 'no TPM') }));
     renderPage();
