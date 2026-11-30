@@ -50,9 +50,10 @@ func TestPinsMatchBuilderMakefile(t *testing.T) {
 		t.Fatal(err)
 	}
 	for name, want := range map[string]string{
-		"UBOOT_VERSION":    DefaultVersion,
-		"UBOOT_SHA256":     DefaultTarballSHA256,
-		"UBOOT_OWNER_GUID": DefaultOwnerGUID,
+		"UBOOT_VERSION":         DefaultVersion,
+		"UBOOT_SHA256":          DefaultTarballSHA256,
+		"UBOOT_FALLBACK_SHA256": DefaultFallbackTarballSHA256,
+		"UBOOT_OWNER_GUID":      DefaultOwnerGUID,
 	} {
 		re := regexp.MustCompile(`(?m)^` + name + `\s*\?=\s*(\S+)`)
 		m := re.FindSubmatch(data)
@@ -326,6 +327,7 @@ func TestBuildRunsTheBuilderAndVerifies(t *testing.T) {
 		"-v my-cache:/build/src",
 		"-e UBOOT_VERSION=" + DefaultVersion,
 		"-e UBOOT_SHA256=" + DefaultTarballSHA256,
+		"-e UBOOT_FALLBACK_SHA256=" + DefaultFallbackTarballSHA256,
 		"-e UBOOT_OWNER_GUID=" + DefaultOwnerGUID,
 		"-e UBOOT_CACHE_KEY=" + key,
 		" trusted-platform-uboot-builder:" + DefaultVersion,
@@ -484,7 +486,7 @@ func verbs(calls [][]string) []string {
 func TestOptionsDefaults(t *testing.T) {
 	o := (&Options{BuilderDir: "/b"}).withDefaults()
 	if o.Runtime != "docker" || o.OutputDir != "/b/output" || o.Version != DefaultVersion ||
-		o.TarballSHA256 != DefaultTarballSHA256 || o.OwnerGUID != DefaultOwnerGUID ||
+		o.TarballSHA256 != DefaultTarballSHA256 || o.FallbackTarballSHA256 != DefaultFallbackTarballSHA256 || o.OwnerGUID != DefaultOwnerGUID ||
 		o.Image != "trusted-platform-uboot-builder:"+DefaultVersion || o.Runner == nil {
 		t.Errorf("defaults = %+v", o)
 	}
