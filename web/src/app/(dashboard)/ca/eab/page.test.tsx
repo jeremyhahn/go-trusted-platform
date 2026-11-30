@@ -464,4 +464,78 @@ describe('EABCredentialsPage', () => {
       }),
     );
   });
+
+  it.each(['-1', '0', '1.5'])('refuses the expiry %s instead of creating a credential that never expires', async (value) => {
+    const sent = stubControlPlane(
+      routes({
+        [CREATE_PATH]: ok({
+          status: { success: true, message: 'created' },
+          credential: { ...credential, id: 6, keyId: 'kid-six', hmacKey: 'aG1hYy1rZXk' },
+        }),
+      }),
+    );
+    renderPage();
+
+    await waitEnabled('Create');
+    await click('Create');
+    fireEvent.change(screen.getByLabelText('Profile ID'), { target: { value: '7' } });
+    fireEvent.change(screen.getByLabelText('Expires in (seconds)'), { target: { value } });
+    await waitEnabled('Create credential');
+    expect((screen.getByRole('button', { name: 'Create credential' }) as HTMLButtonElement).disabled).toBe(true);
+    await click('Create credential');
+
+    expect(sent.some((r) => r.method === 'POST' && r.path === '/api/v1/eab/credentials')).toBe(false);
+  });
+
+  // A delivery answer (QR code or enrollment URL) for credential 5 that lands
+  // after the operator has opened credential 6 must not show under 6.
+  async function lateDelivery(suffix: '/5/qrcode' | '/5/url', button: string, testId: string) {
+    const six = { ...credential, id: 6, keyId: 'kid-six' };
+    stubControlPlane(
+      routes({
+        [LIST_PATH]: ok({ credentials: [credential, six], pagination: { page: 1, pageSize: 50, totalItems: 2, totalPages: 1 } }),
+        'GET /api/v1/eab/credentials/5': ok({ credential }),
+        'GET /api/v1/eab/credentials/6': ok({ credential: six }),
+        'GET /api/v1/eab/credentials/5/qrcode': ok({ qrCode: 'iVBORw0KGgo', contentType: 'image/png', timestamp: '' }),
+        'GET /api/v1/eab/credentials/5/url': ok({ url: 'https://ca.example.test/acme/enroll/kid-five', timestamp: '' }),
+      }),
+    );
+    let release!: () => void;
+    const held = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const answer = globalThis.fetch;
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = input instanceof Request ? input.url : String(input);
+        if (new URL(url, 'http://localhost').pathname.endsWith(suffix)) await held;
+        return answer(input, init);
+      }),
+    );
+    renderPage();
+
+    await screen.findByText('kid-six');
+    await waitEnabled('View kid-five');
+    await click('View kid-five');
+    await waitFor(() => expect(screen.getByTestId('eab-detail').textContent).toContain('kid-five'));
+    await waitEnabled(button);
+    await click(button);
+    await click('View kid-six');
+    await waitFor(() => expect(screen.getByTestId('eab-detail').textContent).toContain('kid-six'));
+
+    await act(async () => {
+      release();
+      await new Promise((resolve) => setTimeout(resolve, 50));
+    });
+    expect(screen.queryByTestId(testId)).toBeNull();
+  }
+
+  it('shows a QR code only under the credential it was asked for', async () => {
+    await lateDelivery('/5/qrcode', 'Show QR code', 'eab-qrcode');
+  });
+
+  it('shows an enrollment URL only under the credential it was asked for', async () => {
+    await lateDelivery('/5/url', 'Get enrollment URL', 'eab-enrollment-url');
+  });
 });
