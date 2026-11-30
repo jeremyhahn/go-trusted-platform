@@ -24,7 +24,9 @@ afterEach(() => {
 const LIST_OP = 'GET /api/v1/vtpm/templates';
 const CREATE_OP = 'POST /api/v1/vtpm/templates';
 const DELETE_OP = 'DELETE /api/v1/vtpm/templates/{id}';
-const TEMPLATE_OPS = [LIST_OP, CREATE_OP, DELETE_OP] as const;
+const GET_OP = 'GET /api/v1/vtpm/templates/{id}';
+const CLONE_OP = 'POST /api/v1/vtpm/templates/{id}/clone';
+const TEMPLATE_OPS = [LIST_OP, CREATE_OP, DELETE_OP, GET_OP, CLONE_OP] as const;
 
 const TEMPLATES = '/api/v1/vtpm/templates';
 
@@ -61,7 +63,13 @@ function routes(off: string[] = []): Record<string, Answer> {
       created_at: '2026-11-02T00:00:00Z',
     }),
     [`DELETE ${TEMPLATES}/golden`]: ok({ success: true }),
+    [`GET ${TEMPLATES}/golden`]: ok(GOLDEN),
+    [`POST ${TEMPLATES}/golden/clone`]: ok({ id: 'vm-7', mode: 'clone', cloned_from: 'golden' }),
   };
+}
+
+function rowButton(row: HTMLElement, op: string): HTMLButtonElement {
+  return row.querySelector(`button[data-capability-op="${op}"]`) as HTMLButtonElement;
 }
 
 function listReads(sent: { method: string; path: string }[]): number {
@@ -145,27 +153,102 @@ describe('VTPMTemplatesPage', () => {
     expect(window.confirm).toHaveBeenCalled();
   });
 
-  it('disables create and delete with the reason when their ops are off', async () => {
+  it("shows a template's detail from GetTemplate", async () => {
+    const sent = stubControlPlane(routes());
+    await renderPage();
+    const row = await screen.findByTestId('vtpm-template-golden');
+
+    const details = rowButton(row, GET_OP);
+    expect(details.textContent).toContain('Details');
+    await waitFor(() => expect(details.disabled).toBe(false));
+    await act(async () => {
+      fireEvent.click(details);
+    });
+
+    const detail = await screen.findByTestId('vtpm-template-detail');
+    expect(sent.some((r) => r.method === 'GET' && r.path === `${TEMPLATES}/golden`)).toBe(true);
+    expect(detail.textContent).toContain('/var/lib/vtpm/templates/golden/tpm');
+    expect(detail.textContent).toContain('/var/lib/vtpm/templates/golden/nvram');
+  });
+
+  it('clones a template to a bundle with the hostname from the prompt', async () => {
+    const prompt = vi.spyOn(window, 'prompt').mockReturnValue('vm-7.example.test');
+    const sent = stubControlPlane(routes());
+    await renderPage();
+    const row = await screen.findByTestId('vtpm-template-golden');
+
+    const clone = rowButton(row, CLONE_OP);
+    expect(clone.textContent).toContain('Clone');
+    await waitFor(() => expect(clone.disabled).toBe(false));
+    await act(async () => {
+      fireEvent.click(clone);
+    });
+
+    await waitFor(() =>
+      expect(
+        sent.some(
+          (r) =>
+            r.method === 'POST' &&
+            r.path === `${TEMPLATES}/golden/clone` &&
+            (r as { body?: { hostname?: string } }).body?.hostname === 'vm-7.example.test',
+        ),
+      ).toBe(true),
+    );
+    const toasts = await screen.findAllByTestId('toast');
+    await waitFor(() =>
+      expect(
+        toasts.some(
+          (t) =>
+            t.textContent?.includes('Bundle cloned') &&
+            t.textContent.includes('vm-7') &&
+            !t.textContent.includes('example.test'),
+        ),
+      ).toBe(true),
+    );
+
+    prompt.mockReturnValue(null);
+    const posts = sent.filter((r) => r.method === 'POST').length;
+    await act(async () => {
+      fireEvent.click(clone);
+    });
+    expect(sent.filter((r) => r.method === 'POST').length).toBe(posts);
+  });
+
+  it('disables create, delete, details and clone with the reason when their ops are off', async () => {
     vi.spyOn(window, 'confirm').mockReturnValue(true);
-    const sent = stubControlPlane(routes([CREATE_OP, DELETE_OP]));
+    vi.spyOn(window, 'prompt').mockReturnValue('vm-7.example.test');
+    const sent = stubControlPlane(routes([CREATE_OP, DELETE_OP, GET_OP, CLONE_OP]));
     await renderPage();
     const row = await screen.findByTestId('vtpm-template-golden');
 
     const create = screen.getByRole('button', { name: 'New template' }) as HTMLButtonElement;
     const del = row.querySelector('button[data-capability-op]') as HTMLButtonElement;
+    const details = rowButton(row, GET_OP);
+    const clone = rowButton(row, CLONE_OP);
+    expect(del.getAttribute('data-capability-op')).toBe(DELETE_OP);
     await waitFor(() => expect(create.getAttribute('data-capability-enabled')).toBe('false'));
     await waitFor(() => expect(del.getAttribute('data-capability-enabled')).toBe('false'));
+    await waitFor(() => expect(details.getAttribute('data-capability-enabled')).toBe('false'));
+    await waitFor(() => expect(clone.getAttribute('data-capability-enabled')).toBe('false'));
     expect(create.disabled).toBe(true);
     expect(del.disabled).toBe(true);
+    expect(details.disabled).toBe(true);
+    expect(clone.disabled).toBe(true);
     expect(create.getAttribute('title')).toContain(`not-configured: ${CREATE_OP}`);
     expect(del.getAttribute('title')).toContain(`not-configured: ${DELETE_OP}`);
+    expect(details.getAttribute('title')).toContain(`not-configured: ${GET_OP}`);
+    expect(clone.getAttribute('title')).toContain(`not-configured: ${CLONE_OP}`);
 
     await act(async () => {
       fireEvent.click(create);
       fireEvent.click(del);
+      fireEvent.click(details);
+      fireEvent.click(clone);
     });
     expect(sent.some((r) => r.method === 'POST' || r.method === 'DELETE')).toBe(false);
+    expect(sent.some((r) => r.method === 'GET' && r.path === `${TEMPLATES}/golden`)).toBe(false);
     expect(screen.queryByLabelText('Template ID')).toBeNull();
+    expect(screen.queryByTestId('vtpm-template-detail')).toBeNull();
   });
 
   it('shows a refused create as a destructive toast', async () => {
