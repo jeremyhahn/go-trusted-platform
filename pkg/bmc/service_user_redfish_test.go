@@ -3,7 +3,10 @@ package bmc
 import (
 	"context"
 	"errors"
+	"net"
 	"net/http"
+	"net/http/httptest"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -91,6 +94,53 @@ func TestServiceRedfishUser_SetUserEnabledPatchesAccount(t *testing.T) {
 		if p != "/redfish/v1/AccountService/Accounts/1" {
 			t.Errorf("PATCH path = %q, want Accounts/1", p)
 		}
+	}
+}
+
+// TestServiceRedfishUser_SetUserEnabledReleasesConnections checks that each
+// daemon user operation, which builds and closes its own Redfish user
+// manager, leaves no connection open on the BMC once it returns.
+func TestServiceRedfishUser_SetUserEnabledReleasesConnections(t *testing.T) {
+	bmc := &fakeBMC{
+		accounts: map[uint8]*redfishAccount{
+			1: {ODataID: "/redfish/v1/AccountService/Accounts/1", ID: "1", Username: "ADMIN", RoleID: "Administrator", Enabled: true},
+			2: {ODataID: "/redfish/v1/AccountService/Accounts/2", ID: "2", Username: "operator", RoleID: "Operator", Enabled: true},
+		},
+	}
+	mux := http.NewServeMux()
+	mux.HandleFunc("/redfish/v1/AccountService/Accounts", bmc.handleCollection)
+	mux.HandleFunc("/redfish/v1/AccountService/Accounts/", bmc.handleAccount)
+	srv := httptest.NewUnstartedServer(mux)
+	var opened, closed atomic.Int64
+	srv.Config.ConnState = func(_ net.Conn, state http.ConnState) {
+		switch state {
+		case http.StateNew:
+			opened.Add(1)
+		case http.StateClosed:
+			closed.Add(1)
+		}
+	}
+	srv.StartTLS()
+	bmc.server = srv
+	defer bmc.close()
+	svc := newRedfishUserService(t, bmc.cfg())
+	ctx := userTestCtx(t)
+
+	for i := 0; i < 3; i++ {
+		if err := svc.SetUserEnabled(ctx, redfishUserProfileID, 1, false); err != nil {
+			t.Fatalf("SetUserEnabled(false) #%d: %v", i, err)
+		}
+		if err := svc.SetUserEnabled(ctx, redfishUserProfileID, 1, true); err != nil {
+			t.Fatalf("SetUserEnabled(true) #%d: %v", i, err)
+		}
+	}
+
+	deadline := time.Now().Add(5 * time.Second)
+	for closed.Load() != opened.Load() && time.Now().Before(deadline) {
+		time.Sleep(20 * time.Millisecond)
+	}
+	if o, c := opened.Load(), closed.Load(); o == 0 || c != o {
+		t.Fatalf("server connections opened = %d, closed = %d; want every connection closed", o, c)
 	}
 }
 
