@@ -99,4 +99,35 @@ describe('scripts/web-test-read-paths.sh', () => {
       expect(r.stderr).toContain('refused.test.ts:')
     })
   }
+
+  // Segments are joined, not resolved: a listed path must be exactly the
+  // repo-relative path git reports, so a segment that is not canonical is
+  // refused (main CI run 46355026591, review round 2).
+  const nonCanonical: [string, string][] = [
+    ['a ./ segment', "'./config'"],
+    ['a . segment', "'.'"],
+    ['a second parent segment', U],
+    ['an empty segment', "''"],
+    ['a leading /', "'/config'"],
+    ['a trailing /', "'config/'"],
+    ['a // inside', "'config//x'"],
+    ['a /./ inside', "'config/./x'"],
+    ['a /../ inside', "'config/" + '.'.repeat(2) + "/x'"],
+    ['a trailing /.', "'config/.'"],
+    ['a backslash', "'config\\\\x'"],
+  ]
+  for (const [what, seg] of nonCanonical) {
+    it(`fails closed on ${what} after the parent literal`, () => {
+      const r = scan(`const p = path.resolve(${C}, ${U}, ${seg}, 'fixture.json')\n`, 'refused.test.ts')
+      expect(r.status).toBe(1)
+      expect(r.stderr).toContain('refused.test.ts:')
+      expect(r.paths).toEqual([])
+    })
+  }
+
+  it('lists a canonical multi-part segment as the joined path', () => {
+    const r = scan(`const p = path.resolve(${C}, ${U}, 'docs/ui', 'coverage-matrix.md')\n`)
+    expect(r.status).toBe(0)
+    expect(r.paths).toEqual(['docs/ui/coverage-matrix.md'])
+  })
 })
