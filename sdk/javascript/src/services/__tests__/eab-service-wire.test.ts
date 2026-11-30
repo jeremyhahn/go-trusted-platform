@@ -50,7 +50,7 @@ describe('EABService wire shapes', () => {
     expect(query).toEqual({
       profile_id: '7',
       tenant_id: 'acme',
-      status: 'ACTIVE',
+      status: 'active',
       page: '2',
       page_size: '25',
     });
@@ -63,14 +63,14 @@ describe('EABService wire shapes', () => {
   });
 
   it('creates, gets, revokes and deletes on the credential routes', async () => {
-    await service.create({ profileId: 7, tenantId: 'acme', expiresInSeconds: 3600 });
+    await service.create({ profileId: '7', tenantId: 'acme', expiresInSeconds: 3600 });
     await service.get(5);
     await service.revoke(5);
     await service.delete(5);
 
     const posts = vi.mocked(mockClient.post).mock.calls;
     expect(posts[0]?.[0]).toBe('/v1/eab/credentials');
-    expect(posts[0]?.[1]).toEqual({ profileId: 7, tenantId: 'acme', expiresInSeconds: 3600 });
+    expect(posts[0]?.[1]).toEqual({ profileId: '7', tenantId: 'acme', expiresInSeconds: 3600 });
     expect(posts[1]?.[0]).toBe('/v1/eab/credentials/5/revoke');
     expect(sentUrl(mockClient.get).pathname).toBe('/v1/eab/credentials/5');
     expect(sentUrl(mockClient.delete).pathname).toBe('/v1/eab/credentials/5');
@@ -121,5 +121,51 @@ describe('EABService wire shapes', () => {
     const posts = vi.mocked(mockClient.post).mock.calls;
     expect(posts[0]).toEqual(['/v1/eab/credentials/cleanup', { tenantId: 'acme' }]);
     expect(posts[1]).toEqual(['/v1/eab/credentials/cleanup', {}]);
+  });
+
+  // The handlers answer through protojson, which spells an enum by its full
+  // name (EAB_CREDENTIAL_STATUS_ACTIVE); callers read the short names the
+  // EABCredentialStatus type declares.
+  it('decodes the protojson status names on list, get and getByKeyId', async () => {
+    vi.mocked(mockClient.get)
+      .mockResolvedValueOnce({
+        success: true,
+        data: { credentials: [{ id: '5', keyId: 'kid-five', profileId: '7', status: 'EAB_CREDENTIAL_STATUS_ACTIVE' }] },
+      } as never)
+      .mockResolvedValueOnce({ success: true, data: { credential: { status: 'EAB_CREDENTIAL_STATUS_USED' } } } as never)
+      .mockResolvedValueOnce({ success: true, data: { credential: { status: 'EAB_CREDENTIAL_STATUS_REVOKED' } } } as never);
+
+    const listed = await service.list();
+    const got = await service.get(5);
+    const byKey = await service.getByKeyId('kid-five');
+
+    expect(listed.data?.credentials[0]?.status).toBe('ACTIVE');
+    expect(got.data?.credential.status).toBe('USED');
+    expect(byKey.data?.credential.status).toBe('REVOKED');
+  });
+
+  // eabStatusFilterFromQuery accepts the lowercase names and the full enum
+  // names only; ACTIVE is a 400 "unknown status filter".
+  it.each(['ACTIVE', 'REVOKED', 'EXPIRED', 'USED'] as const)(
+    'sends every list status filter in a spelling the handler accepts (%s)',
+    async (status) => {
+      await service.list({ status });
+
+      expect(sentUrl(mockClient.get).searchParams.get('status')).toBe(status.toLowerCase());
+    },
+  );
+
+  it('keeps a uint64 profile ID as its exact decimal string', async () => {
+    await service.create({ profileId: '18446744073709551615', tenantId: 'acme' });
+
+    const posts = vi.mocked(mockClient.post).mock.calls;
+    expect(posts[0]?.[1]).toEqual({ profileId: '18446744073709551615', tenantId: 'acme' });
+  });
+
+  it('refuses a profile ID outside the uint64 range', async () => {
+    await expect(service.create({ profileId: '18446744073709551616', tenantId: 'acme' })).rejects.toThrow();
+    await expect(service.create({ profileId: 'abc', tenantId: 'acme' })).rejects.toThrow();
+
+    expect(mockClient.post).not.toHaveBeenCalled();
   });
 });

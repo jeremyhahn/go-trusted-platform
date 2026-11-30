@@ -49,10 +49,12 @@ function caps(off: string[] = []): Answer {
 const credential = {
   id: 5,
   keyId: 'kid-five',
-  profileId: 7,
+  // The wire values: protojson sends a uint64 as a decimal string and an enum
+  // by its full name.
+  profileId: '7',
   tenantId: 'acme',
   expiresAt: '2026-12-01T00:00:00Z',
-  status: 'ACTIVE',
+  status: 'EAB_CREDENTIAL_STATUS_ACTIVE',
   createdAt: '2026-11-01T00:00:00Z',
   updatedAt: '2026-11-01T00:00:00Z',
 };
@@ -117,7 +119,7 @@ describe('EABCredentialsPage', () => {
       expect(sent).toContainEqual({
         method: 'POST',
         path: '/api/v1/eab/credentials',
-        body: { profileId: 7, tenantId: '', expiresInSeconds: 3600 },
+        body: { profileId: '7', tenantId: '', expiresInSeconds: 3600 },
       }),
     );
     expect((await screen.findByTestId('eab-hmac-key')).textContent).toBe('aG1hYy1rZXk');
@@ -419,5 +421,47 @@ describe('EABCredentialsPage', () => {
       await click(name);
     }
     expect(sent.some((r) => r.path.endsWith('/used') || r.path.endsWith('/cleanup'))).toBe(false);
+  });
+
+  it('enables Revoke and Mark used for a credential the server reports as EAB_CREDENTIAL_STATUS_ACTIVE', async () => {
+    stubControlPlane(routes({ 'GET /api/v1/eab/credentials/5': ok({ credential }) }));
+    renderPage();
+
+    await screen.findByText('kid-five');
+    expect(screen.getByText('ACTIVE', { selector: 'td' })).toBeTruthy();
+    await waitEnabled('Revoke kid-five');
+    expect((screen.getByRole('button', { name: 'Revoke kid-five' }) as HTMLButtonElement).disabled).toBe(false);
+
+    await waitEnabled('View kid-five');
+    await click('View kid-five');
+    await screen.findByTestId('eab-detail');
+    await waitEnabled('Mark used');
+    expect((screen.getByRole('button', { name: 'Mark used' }) as HTMLButtonElement).disabled).toBe(false);
+  });
+
+  it('creates a credential for a profile ID above 2^53 without rounding it', async () => {
+    const sent = stubControlPlane(
+      routes({
+        [CREATE_PATH]: ok({
+          status: { success: true, message: 'created' },
+          credential: { ...credential, id: 6, keyId: 'kid-six', profileId: '18446744073709551615', hmacKey: 'aG1hYy1rZXk' },
+        }),
+      }),
+    );
+    renderPage();
+
+    await waitEnabled('Create');
+    await click('Create');
+    fireEvent.change(screen.getByLabelText('Profile ID'), { target: { value: '18446744073709551615' } });
+    await waitEnabled('Create credential');
+    await click('Create credential');
+
+    await waitFor(() =>
+      expect(sent).toContainEqual({
+        method: 'POST',
+        path: '/api/v1/eab/credentials',
+        body: { profileId: '18446744073709551615', tenantId: '' },
+      }),
+    );
   });
 });
