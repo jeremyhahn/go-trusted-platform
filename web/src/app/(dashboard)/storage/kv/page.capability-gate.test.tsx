@@ -62,6 +62,9 @@ function offExcept(off: string[]) {
   capability.mockImplementation((op: string) => (off.includes(op) ? { enabled: false, reason: REASON } : { enabled: true }));
 }
 
+// Bounded waits: well inside the 10 s testTimeout (vitest.config.ts) on a loaded runner.
+const WAIT = { timeout: 5000 };
+
 function button(name: string): HTMLButtonElement {
   return screen.getByRole("button", { name }) as HTMLButtonElement;
 }
@@ -102,20 +105,22 @@ describe("KVStorePage capability gate", () => {
 
   it("withholds Add Entry, Save Entry and Add your first entry when POST /api/v1/quicbaas/kv is not offered", async () => {
     const { rerender } = render(<KVStorePage />);
-    await screen.findByRole("button", { name: "Add your first entry" });
+    await screen.findByRole("button", { name: "Add your first entry" }, WAIT);
+    const add = await screen.findByRole("button", { name: "Add Entry" }, WAIT);
 
     // Open the dialog while the server offers the op, then the server withdraws it.
-    fireEvent.click(button("Add Entry"));
-    await screen.findByRole("button", { name: "Save Entry" });
+    fireEvent.click(add);
+    await screen.findByRole("button", { name: "Save Entry" }, WAIT);
     offExcept([PUT_OP]);
     rerender(<KVStorePage />);
 
-    expectWithheld(button("Save Entry"), PUT_OP);
-    fireEvent.click(button("Save Entry"));
+    const save = await screen.findByRole("button", { name: "Save Entry" }, WAIT);
+    await waitFor(() => expectWithheld(save, PUT_OP), WAIT);
+    fireEvent.click(save);
     expect(kv.put).not.toHaveBeenCalled();
 
     fireEvent.keyDown(document.activeElement ?? document.body, { key: "Escape" });
-    await waitFor(() => expect(screen.queryByRole("button", { name: "Save Entry" })).toBeNull());
+    await waitFor(() => expect(screen.queryByRole("button", { name: "Save Entry" })).toBeNull(), WAIT);
 
     expectWithheld(button("Add Entry"), PUT_OP);
     const first = button("Add your first entry");
@@ -128,18 +133,18 @@ describe("KVStorePage capability gate", () => {
     kv.list.mockResolvedValue({ data: { kvs: [entry] } });
     offExcept([PUT_OP, DELETE_OP]);
     render(<KVStorePage />);
-    await screen.findByText("config/app");
+    const key = await screen.findByText("config/app", undefined, WAIT);
 
-    const row = screen.getByText("config/app").closest("tr") as HTMLElement;
-    const edit = within(row).getByRole("menuitem", { name: /Edit/ });
-    const del = within(row).getByRole("menuitem", { name: /Delete/ });
+    const row = key.closest("tr") as HTMLElement;
+    const edit = await within(row).findByRole("menuitem", { name: /Edit/ }, WAIT);
+    const del = await within(row).findByRole("menuitem", { name: /Delete/ }, WAIT);
     expectWithheld(edit);
     expectWithheld(del);
     fireEvent.click(del);
     expect(kv.delete).not.toHaveBeenCalled();
 
-    fireEvent.click(within(row).getByRole("checkbox", { name: "Select row" }));
-    const bulk = await screen.findByRole("button", { name: /Delete selected/ });
+    fireEvent.click(await within(row).findByRole("checkbox", { name: "Select row" }, WAIT));
+    const bulk = await screen.findByRole("button", { name: /Delete selected/ }, WAIT);
     expectWithheld(bulk);
     fireEvent.click(bulk);
     expect(kv.delete).not.toHaveBeenCalled();

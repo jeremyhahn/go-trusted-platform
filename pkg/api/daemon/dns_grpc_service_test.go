@@ -1311,6 +1311,45 @@ func TestDNSServiceServer_Register_Error(t *testing.T) {
 	assert.Equal(t, codes.Internal, st.Code())
 }
 
+// TestDNSServiceServer_Register_RefusalCodes checks that a refusal from the DNS
+// service answers its own gRPC code (and so its own HTTP status), not Internal.
+func TestDNSServiceServer_Register_RefusalCodes(t *testing.T) {
+	tests := []struct {
+		err  error
+		code codes.Code
+	}{
+		{dns.ErrZoneAlreadyExists, codes.AlreadyExists},
+		{dns.ErrRegistrationDisabled, codes.FailedPrecondition},
+		{dns.ErrInternalRegistrationDisabled, codes.FailedPrecondition},
+		{dns.ErrExternalRegistrationDisabled, codes.FailedPrecondition},
+		{dns.ErrInvalidIPAddress, codes.InvalidArgument},
+		{dns.ErrParsingDomainName, codes.InvalidArgument},
+		{dns.ErrInvalidPrivateIP, codes.InvalidArgument},
+		{dns.ErrInvalidPublicIP, codes.InvalidArgument},
+		{dns.ErrInvalidPrivateTLD, codes.InvalidArgument},
+		{dns.ErrInvalidPublicTLD, codes.InvalidArgument},
+	}
+	for _, tt := range tests {
+		t.Run(tt.err.Error(), func(t *testing.T) {
+			mock := newMockDNSService()
+			mock.registerErr = tt.err
+			server := NewDNSServiceServer(mock, testLogger())
+
+			req := &platformv1.RegisterRequest{
+				Fqdn: "host.example.com",
+				Ip:   "192.168.1.100",
+			}
+
+			_, err := server.Register(context.Background(), req)
+
+			require.Error(t, err)
+			st, ok := status.FromError(err)
+			require.True(t, ok)
+			assert.Equal(t, tt.code, st.Code())
+		})
+	}
+}
+
 // Resolve Tests
 
 func TestDNSServiceServer_Resolve_Success(t *testing.T) {

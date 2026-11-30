@@ -294,7 +294,7 @@ func newTenantParityHarness(t *testing.T) *tenantParityHarness {
 	h.server = NewTenantGRPCServer(WithTenantLogger(quiet))
 	h.server.SetManager(manager)
 	for label, name := range parityTenantNames {
-		resp, err := h.server.CreateTenant(context.Background(), &platformv1.CreateTenantRequest{Name: name})
+		resp, err := h.server.CreateTenant(operatorContext(), &platformv1.CreateTenantRequest{Name: name})
 		require.NoError(t, err)
 		h.ids[label] = resp.GetTenant().GetId()
 	}
@@ -1013,16 +1013,22 @@ func TestTenantBarrierInitRefusesShamir(t *testing.T) {
 	assert.Equal(t, calls, h.barriers.callsFor(a), "the barrier backend is never called")
 }
 
-// TestTenantServerAdmitsUnboundCaller: a caller with no tenant-bound identity
-// (the Unix-socket operator) reaches any tenant and the cross-tenant methods.
-func TestTenantServerAdmitsUnboundCaller(t *testing.T) {
+// TestTenantServerOperatorAndUnboundCaller pins the peer-credential rule:
+// the Unix-socket operator (peer credentials, no tenant binding) reaches any
+// tenant and the cross-tenant methods, while a caller with neither peer
+// credentials nor a tenant binding is refused with PermissionDenied.
+func TestTenantServerOperatorAndUnboundCaller(t *testing.T) {
 	h := newTenantParityHarness(t)
-	ctx := context.Background()
 
-	_, err := h.server.GetTenant(ctx, &platformv1.GetTenantRequest{TenantId: h.id(parityTenantB)})
+	_, err := h.server.GetTenant(operatorContext(), &platformv1.GetTenantRequest{TenantId: h.id(parityTenantB)})
 	require.NoError(t, err)
-	_, err = h.server.ListTenants(ctx, &platformv1.ListTenantsRequest{})
+	_, err = h.server.ListTenants(operatorContext(), &platformv1.ListTenantsRequest{})
 	require.NoError(t, err)
+
+	_, err = h.server.GetTenant(context.Background(), &platformv1.GetTenantRequest{TenantId: h.id(parityTenantB)})
+	require.Equal(t, codes.PermissionDenied, status.Code(err))
+	_, err = h.server.ListTenants(context.Background(), &platformv1.ListTenantsRequest{})
+	require.Equal(t, codes.PermissionDenied, status.Code(err))
 }
 
 // TestTenantServerWithoutSystemTenant: with no system tenant configured, no

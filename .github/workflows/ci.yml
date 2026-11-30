@@ -386,9 +386,10 @@ jobs:
       OBJSTORE_SEAMS: ''      # CUSTOMIZE: no seam here
     outputs:
       docs_only: ${{ steps.diff.outputs.docs_only }}
-      # Tenant 15:45Z 11-28: true on a pull request that changes web/, so
-      # Web Console E2E runs in that PR's own run (#2369 merged on a run
-      # that skipped it).
+      # Tenant 15:45Z 11-28: true on a pull request that changes web/,
+      # pkg/api/rest/, pkg/api/daemon/ or pkg/webservice/, so Web Console
+      # E2E runs in that PR's own run (#2369 merged on a run that skipped
+      # it; Tenant 04:56Z 11-29: #2487 was Go only and skipped it).
       web_changed: ${{ steps.diff.outputs.web_changed }}
       verdict: ${{ steps.guard.outputs.verdict }}
       proof: ${{ steps.guard.outputs.proof }}   # v1.30
@@ -710,7 +711,7 @@ jobs:
                 && ! printf '%s\n' "$files" | grep -qE "$DOCS_TESTED_PATTERN"; then
                 docs_only=true
               fi
-              if printf '%s\n' "$files" | grep -qE '^web/'; then
+              if printf '%s\n' "$files" | grep -qE '^(web/|pkg/api/rest/|pkg/api/daemon/|pkg/webservice/)'; then
                 web_changed=true
               fi
               printf '%s\n' "$files"
@@ -1593,9 +1594,11 @@ jobs:
 
       # The tpm_simulator build compiles the reference TPM with cgo against
       # OpenSSL (#149), as in the race job.
-      - name: Install cpio and the OpenSSL headers
+      # The vTPM real-server specs create bundles, which need swtpm and
+      # swtpm_setup (pkg/swtpm, #2071).
+      - name: Install cpio, the OpenSSL headers and swtpm
         if: runner.environment == 'github-hosted'
-        run: sudo apt-get update && sudo apt-get install -y cpio libssl-dev
+        run: sudo apt-get update && sudo apt-get install -y cpio libssl-dev swtpm swtpm-tools
 
       - name: Install from lockfiles and build the SDK the console consumes
         # InfoSec O-3: as in the sdkjs job. No dependency lifecycle script
@@ -1621,6 +1624,14 @@ jobs:
       # (it needs sudo), so the runner's image must carry chromium's system
       # libraries. Launch chromium once before the specs; on failure list
       # the libraries ldd cannot find and stop with one clear error.
+      # A self-hosted runner cannot apt install swtpm (it needs sudo), so its
+      # image must carry swtpm and swtpm_setup; stop with one clear error
+      # before the vTPM specs when either is missing (#2071).
+      - name: Check swtpm and swtpm_setup are on this runner
+        if: runner.environment != 'github-hosted'
+        # command -v swtpm_setup: the loop below checks both binaries
+        run: for b in swtpm swtpm_setup; do command -v "$b" >/dev/null || { echo "::error::$b is not installed on this self-hosted runner"; exit 1; }; done
+
       - name: Check the Playwright chromium launches on this runner
         if: runner.environment != 'github-hosted'
         run: |
