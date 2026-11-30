@@ -30,6 +30,7 @@ import (
 	"github.com/jeremyhahn/go-trusted-platform/pkg/api/tpmcertify"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/api/tpmclear"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/api/tpmek"
+	"github.com/jeremyhahn/go-trusted-platform/pkg/api/tpmlock"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/api/tpmnv"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/api/tpmpcr"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/api/tpmsrk"
@@ -157,7 +158,22 @@ func (h *TPM2Handler) HandleMessage(ctx context.Context, req *quicwire.Request) 
 			ErrTPM2UnknownSubOpcode{SubOpcode: subOpcode})
 	}
 
+	// One command at a time on the device: the lock is shared with the
+	// gRPC services and MCP tools that hold the same TPM.
+	release, err := tpmlock.For(h.tpm).Acquire(ctx)
+	if err != nil {
+		return h.errorResponse(tpmLockStatus[errors.Is(err, context.DeadlineExceeded)], err)
+	}
+	defer release()
+
 	return handler(ctx, payload)
+}
+
+// tpmLockStatus maps a failed TPM lock wait to its wire status: a deadline
+// is a timeout, a canceled request is unavailable.
+var tpmLockStatus = map[bool]byte{
+	true:  quicwire.StatusTimeout,
+	false: quicwire.StatusUnavailable,
 }
 
 // =============================================================================
