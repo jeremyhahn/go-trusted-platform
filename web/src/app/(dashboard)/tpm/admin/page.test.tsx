@@ -6,8 +6,9 @@ import TPMAdminPage from './page';
 
 // The TPM admin page drives the real SDK client through the stubbed fetch
 // (#2068): it reads the TPM capabilities and platform attributes on load,
-// provisions the TPM (EK and SRK) with the owner password only, clears it only after the confirm
-// dialog, and shows, creates and deletes the attestation key. Every control
+// provisions the TPM (EK and SRK) with the owner password only, clears it with
+// the lockout password only after the confirm dialog, and shows and creates the
+// attestation key (the IAK is not deletable, so no Delete AK). Every control
 // is gated on the server's capabilities listing, and a read whose op is off
 // is never sent.
 
@@ -115,12 +116,13 @@ describe('TPMAdminPage', () => {
     }
   });
 
-  it('clears the TPM only after the confirm dialog', async () => {
+  it('clears the TPM with the lockout password, not the owner password, only after the confirm dialog', async () => {
     const sent = stubControlPlane(allRoutes({ [CLEAR_PATH]: ok({ status: 'TPM_STATUS_SUCCESS' }) }));
     const confirm = vi.spyOn(window, 'confirm').mockReturnValue(false);
     renderPage();
 
-    fireEvent.change(screen.getByLabelText('Owner password'), { target: { value: 'pw' } });
+    fireEvent.change(screen.getByLabelText('Owner password'), { target: { value: 'so-pin' } });
+    fireEvent.change(screen.getByLabelText('Lockout password'), { target: { value: 'lk-pw' } });
     await waitEnabled('Clear');
     await click('Clear');
     expect(confirm).toHaveBeenCalledTimes(1);
@@ -128,11 +130,33 @@ describe('TPMAdminPage', () => {
 
     confirm.mockReturnValue(true);
     await click('Clear');
+    // TPMClearRequest.owner_password is the wire field the server reads as the lockout auth.
     await waitFor(() =>
       expect(sent).toContainEqual({
         method: 'POST',
         path: '/api/v1/tpm/clear',
-        body: { ownerPassword: 'pw', confirm: true },
+        body: { ownerPassword: 'lk-pw', confirm: true },
+      }),
+    );
+    for (const r of sent.filter((s) => s.path === '/api/v1/tpm/clear')) {
+      expect(JSON.stringify(r.body)).not.toContain('so-pin');
+    }
+  });
+
+  it('clears the TPM with an empty lockout password even when an owner password is typed', async () => {
+    const sent = stubControlPlane(allRoutes({ [CLEAR_PATH]: ok({ status: 'TPM_STATUS_SUCCESS' }) }));
+    vi.spyOn(window, 'confirm').mockReturnValue(true);
+    renderPage();
+
+    fireEvent.change(screen.getByLabelText('Owner password'), { target: { value: 'so-pin' } });
+    expect((screen.getByLabelText('Lockout password') as HTMLInputElement).value).toBe('');
+    await waitEnabled('Clear');
+    await click('Clear');
+    await waitFor(() =>
+      expect(sent).toContainEqual({
+        method: 'POST',
+        path: '/api/v1/tpm/clear',
+        body: { ownerPassword: '', confirm: true },
       }),
     );
   });
@@ -155,17 +179,14 @@ describe('TPMAdminPage', () => {
     expect(body).not.toHaveProperty('persistent');
   });
 
-  it('deletes the current AK by its handle', async () => {
-    const sent = stubControlPlane(allRoutes({ [DELETE_AK_PATH]: ok({ status: 'TPM_STATUS_SUCCESS' }) }));
+  it('offers no Delete AK and says the IAK is not deletable', async () => {
+    const sent = stubControlPlane(allRoutes());
     renderPage();
 
     expect((await screen.findByTestId('ak-handle')).textContent).toBe('0x81010002');
-    await waitEnabled('Delete AK');
-    await click('Delete AK');
-
-    await waitFor(() =>
-      expect(sent).toContainEqual({ method: 'DELETE', path: '/api/v1/tpm/ak', body: { handle: 2164326402 } }),
-    );
+    expect(screen.queryByRole('button', { name: 'Delete AK' })).toBeNull();
+    expect(screen.getByTestId('ak-not-deletable').textContent).toContain('TPM-resident');
+    expect(sent.some((r) => r.method === 'DELETE' && r.path === '/api/v1/tpm/ak')).toBe(false);
   });
 
   it("shows the server's refusal of the capabilities read", async () => {
@@ -180,7 +201,7 @@ describe('TPMAdminPage', () => {
     const confirm = vi.spyOn(window, 'confirm').mockReturnValue(true);
     renderPage();
 
-    for (const name of ['Refresh', 'Provision', 'Clear', 'Create AK', 'Delete AK']) {
+    for (const name of ['Refresh', 'Provision', 'Clear', 'Create AK']) {
       await waitFor(() => {
         const button = screen.getByRole('button', { name }) as HTMLButtonElement;
         expect(button.getAttribute('data-capability-enabled')).toBe('false');
