@@ -80,6 +80,14 @@ func (c *zoneTestController) InstallFlows(bridge string, rules []zoneflows.FlowR
 	c.installBatches = append(c.installBatches, len(rules))
 	c.mu.Unlock()
 	for _, rule := range rules {
+		if rule.Cookie == zoneflows.PortHoldCookie {
+			// installErr fails the zone rules a test targets; the port
+			// hold drop installed before the swap is recorded as is.
+			c.mu.Lock()
+			c.flows[bridge] = append(c.flows[bridge], fmt.Sprintf("p=%d %s -> %s", rule.Priority, rule.Match, rule.Actions))
+			c.mu.Unlock()
+			continue
+		}
 		if err := c.InstallFlow(bridge, rule.Priority, rule.Match, rule.Actions); err != nil {
 			return err
 		}
@@ -618,10 +626,12 @@ func TestZoneFlowManager_ApplyZoneFlows_BatchesTemplateFlows(t *testing.T) {
 	installed := len(ctrl.flows["br0"])
 	ctrl.mu.Unlock()
 
-	// One batch for template flows and one (empty) batch for matrix rules.
-	require.Len(t, batches, 2)
-	assert.Equal(t, installed, batches[0], "template batch must contain every generated flow")
-	assert.Zero(t, batches[1], "matrix batch must be empty without a zone set")
+	// The port hold drop, then one batch for template flows and one
+	// (empty) batch for matrix rules.
+	require.Len(t, batches, 3)
+	assert.Equal(t, 1, batches[0], "the port hold drop is installed alone before the swap")
+	assert.Equal(t, installed, batches[1], "template batch must contain every generated flow")
+	assert.Zero(t, batches[2], "matrix batch must be empty without a zone set")
 	assert.Positive(t, installed)
 }
 

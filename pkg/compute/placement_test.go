@@ -40,12 +40,37 @@ func placementPlan(t *testing.T) *netplan.Plan {
 type fakeOVSPort struct {
 	vlans []int64
 	flows int
+	// portDrops counts port-wide in_port drops (hold and block rules).
+	portDrops int
 }
 
 func (f *fakeOVSPort) InstallFlow(string, int, string, string) error { f.flows++; return nil }
 func (f *fakeOVSPort) InstallFlows(_ string, rules []zoneflows.FlowRule) error {
-	f.flows += len(rules)
+	for _, r := range rules {
+		// A port-wide in_port drop (the swap hold or the failed-rollback
+		// block) is not a zone flow.
+		if r.Table == 0 && r.Actions == "drop" && r.Match == "in_port="+portMatchOf(r.Match) {
+			f.portDrops++
+			continue
+		}
+		f.flows++
+	}
 	return nil
+}
+
+// portMatchOf returns the port of a bare "in_port=P" match, or "" when the
+// match carries any other field.
+func portMatchOf(match string) string {
+	const prefix = "in_port="
+	if len(match) <= len(prefix) || match[:len(prefix)] != prefix {
+		return ""
+	}
+	for _, c := range match[len(prefix):] {
+		if c == ',' {
+			return ""
+		}
+	}
+	return match[len(prefix):]
 }
 func (f *fakeOVSPort) DeleteFlow(string, string) error { return nil }
 func (f *fakeOVSPort) DeleteFlowsByPortKeepHold(bridgeName, portID string) error {
