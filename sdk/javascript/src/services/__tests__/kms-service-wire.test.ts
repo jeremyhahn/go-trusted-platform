@@ -43,13 +43,63 @@ describe('KMSService crypto wire shapes', () => {
   });
 
   it('hash posts { data, hash } to /v1/kms/hash and maps digest', async () => {
-    answer(mockClient, 'post', { hash: 'SHA256', digest: 'ZGlnZXN0' });
+    answer(mockClient, 'post', { hash: 'SHA-256', digest: 'ZGlnZXN0' });
     const resp = await service.hash({ data: 'aGVsbG8=', algorithm: 'SHA256' as never });
     const { url, body } = posted(mockClient);
     expect(url.endsWith('/v1/kms/hash')).toBe(true);
     expect(body).toEqual({ data: 'aGVsbG8=', hash: 'SHA256' });
     expect(resp.data?.hash).toBe('ZGlnZXN0');
     expect(resp.data?.algorithm).toBe('SHA256');
+  });
+
+  it.each([
+    ['SHA-384', 'SHA384'],
+    ['SHA-512', 'SHA512'],
+  ])('hash maps the server name %s to %s', async (wire, sdk) => {
+    answer(mockClient, 'post', { hash: wire, digest: 'ZGlnZXN0' });
+    const resp = await service.hash({ data: 'aGVsbG8=', algorithm: sdk as never });
+    expect(resp.success).toBe(true);
+    expect(resp.data?.algorithm).toBe(sdk);
+  });
+
+  it('hash refuses an answer naming an unknown hash algorithm', async () => {
+    answer(mockClient, 'post', { hash: 'MD5', digest: 'ZGlnZXN0' });
+    const resp = await service.hash({ data: 'aGVsbG8=', algorithm: 'SHA256' as never });
+    expect(resp.success).toBe(false);
+    expect(resp.data).toBeUndefined();
+    expect(resp.error?.code).toBe('UNEXPECTED_HASH_ALGORITHM');
+  });
+
+  it.each(['SHA1', 'SHA3_256', 'SHA3_512'])(
+    'hmac and verifyHMAC refuse hash algorithm %s the server would replace and post nothing',
+    async (alg) => {
+      const mac = await service.hmac({ keyId: 'k', message: 'bXNn', hashAlgorithm: alg as never });
+      const ver = await service.verifyHMAC({ keyId: 'k', message: 'bXNn', hmac: 'bWFj', hashAlgorithm: alg as never });
+      expect(mac.success).toBe(false);
+      expect(mac.error?.code).toBe('UNSUPPORTED_HASH_ALGORITHM');
+      expect(ver.success).toBe(false);
+      expect(ver.error?.code).toBe('UNSUPPORTED_HASH_ALGORITHM');
+      expect(mockClient.post).not.toHaveBeenCalled();
+    },
+  );
+
+  it('hmac with no hash algorithm reports the server default SHA256', async () => {
+    answer(mockClient, 'post', { key_id: 'k', hmac: 'bWFj' });
+    const resp = await service.hmac({ keyId: 'k', message: 'bXNn' });
+    expect(resp.data?.hashAlgorithm).toBe('SHA256');
+  });
+
+  it('verifyHMAC refuses an explicit key version and posts nothing', async () => {
+    const resp = await service.verifyHMAC({ keyId: 'k1', message: 'bXNn', hmac: 'bWFj', keyVersion: 2 });
+    expect(resp.success).toBe(false);
+    expect(resp.error?.code).toBe('UNSUPPORTED_KEY_VERSION');
+    expect(mockClient.post).not.toHaveBeenCalled();
+  });
+
+  it('verifyHMAC reports key version 0', async () => {
+    answer(mockClient, 'post', { valid: true });
+    const resp = await service.verifyHMAC({ keyId: 'k1', message: 'bXNn', hmac: 'bWFj' });
+    expect(resp.data?.keyVersion).toBe(0);
   });
 
   it('hmac posts { data } to /v1/kms/hmac/<keyId> and maps key_id and hmac', async () => {
@@ -84,6 +134,21 @@ describe('KMSService crypto wire shapes', () => {
     expect(url.endsWith('/v1/kms/random')).toBe(true);
     expect(body).toEqual({ num_bytes: 3 });
     expect(resp.data?.randomBytes).toBe('AAEC');
+  });
+
+  it('generateRandom maps the daemon listener random_bytes', async () => {
+    answer(mockClient, 'post', { random_bytes: 'AAEC' });
+    const resp = await service.generateRandom({ numBytes: 3 });
+    expect(resp.success).toBe(true);
+    expect(resp.data?.randomBytes).toBe('AAEC');
+  });
+
+  it('generateRandom refuses an answer with no random bytes', async () => {
+    answer(mockClient, 'post', {});
+    const resp = await service.generateRandom({ numBytes: 3 });
+    expect(resp.success).toBe(false);
+    expect(resp.data).toBeUndefined();
+    expect(resp.error?.code).toBe('MISSING_RANDOM_BYTES');
   });
 
   it('generateDataKey posts { key_id } to /v1/kms/data-keys and maps both keys', async () => {

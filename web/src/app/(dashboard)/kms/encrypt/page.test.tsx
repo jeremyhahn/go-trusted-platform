@@ -133,6 +133,46 @@ describe('KMSCryptoToolsPage', () => {
     expect((await screen.findByTestId('hmac-verdict')).textContent).toBe('Valid');
   });
 
+  it('hides the HMAC verdict once an input changes', async () => {
+    stubControlPlane(routes());
+    renderPage();
+    change('HMAC key name', 'mac-key');
+    change('Message', 'hello');
+    change('HMAC (base64)', 'bWFj');
+    await click('Verify HMAC');
+    expect((await screen.findByTestId('hmac-verdict')).textContent).toBe('Valid');
+    change('Message', 'hello again');
+    expect(screen.queryByTestId('hmac-verdict')).toBeNull();
+  });
+
+  it('never marks new inputs with a late verdict for old ones', async () => {
+    stubControlPlane(routes());
+    const answerFetch = globalThis.fetch;
+    let release: () => void = () => undefined;
+    const held = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    vi.stubGlobal('fetch', async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = input instanceof Request ? input.url : String(input);
+      if (url.endsWith('/verify')) await held;
+      return answerFetch(input, init);
+    });
+    renderPage();
+    change('HMAC key name', 'mac-key');
+    change('Message', 'hello');
+    change('HMAC (base64)', 'bWFj');
+    await click('Verify HMAC');
+    change('HMAC (base64)', 'b3RoZXI=');
+    await act(async () => {
+      release();
+      await held;
+    });
+    await waitFor(() =>
+      expect((screen.getByRole('button', { name: 'Verify HMAC' }) as HTMLButtonElement).disabled).toBe(false),
+    );
+    expect(screen.queryByTestId('hmac-verdict')).toBeNull();
+  });
+
   it('generates a data key through POST /kms/data-keys and shows both keys', async () => {
     const sent = stubControlPlane(routes());
     renderPage();
