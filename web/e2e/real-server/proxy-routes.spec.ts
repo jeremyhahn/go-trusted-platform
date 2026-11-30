@@ -62,11 +62,16 @@ async function expectRefusal(card: Locator, r: Response): Promise<void> {
   if (text) await expect(alert).toContainText(text);
 }
 
-/** A button follows its op's capability: enabled when offered, withheld with the reason otherwise. */
+/**
+ * A button follows its op's capability: an offered button must be enabled, not only carry
+ * data-capability-enabled="true"; a withheld one is disabled with the reason otherwise.
+ */
 async function expectGate(page: Page, name: string, cap: Capability): Promise<void> {
   const button = page.getByRole('button', { name });
   await expect(button).toHaveAttribute('data-capability-enabled', String(cap.enabled));
-  if (!cap.enabled) {
+  if (cap.enabled) {
+    await expect(button).toBeEnabled();
+  } else {
     await expect(button).toBeDisabled();
     if (cap.reason && cap.reason !== NOT_OFFERED) await expect(button).toHaveAttribute('title', cap.reason);
   }

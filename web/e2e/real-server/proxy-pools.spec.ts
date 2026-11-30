@@ -146,7 +146,10 @@ test.describe('Proxy pools page (real server)', () => {
     const button = adminPage.getByRole('button', { name: 'New pool' });
     const cap = caps[CREATE_OP];
     await expect(button).toHaveAttribute('data-capability-enabled', String(cap.enabled));
-    if (!cap.enabled) {
+    // An offered button must be enabled, not only carry data-capability-enabled="true".
+    if (cap.enabled) {
+      await expect(button).toBeEnabled();
+    } else {
       await expect(button).toBeDisabled();
       if (cap.reason && cap.reason !== NOT_OFFERED) await expect(button).toHaveAttribute('title', cap.reason);
     }
