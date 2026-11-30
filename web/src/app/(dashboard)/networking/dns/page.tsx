@@ -27,9 +27,15 @@ import { Label } from '@/components/ui/label';
 import { DNSZoneTable } from '@/components/features/networking/dns-zone-table';
 import { useDNS, useApi, useToast } from '@/hooks';
 import type { DNSZone } from '@/types/infrastructure';
-import { readZone } from '@/lib/dns-wire';
+import { readWireRecord, readZone, type WireRecordRow } from '@/lib/dns-wire';
 import { Gated } from '@/components/features/capabilities/gated';
 import { useCapabilities } from '@/hooks/use-capabilities';
+import type { ResolveRequest } from 'trusted-platform-sdk';
+
+const RESOLVE_OP = 'GET /api/v1/dns/resolve';
+const REGISTER_OP = 'POST /api/v1/dns/register';
+// Only types the SDK's RECORD_TYPE_PROTO_NAMES encodes (the proto RecordType enum).
+const QUERY_TYPES = ['A', 'AAAA', 'CNAME', 'MX', 'NS', 'TXT', 'SRV', 'CAA', 'TLSA'];
 
 export default function DNSZonesPage() {
   const { toast } = useToast();
@@ -41,6 +47,55 @@ export default function DNSZonesPage() {
   const [createTTL, setCreateTTL] = useState('3600');
   const [createInternal, setCreateInternal] = useState(true);
   const [createSubmitting, setCreateSubmitting] = useState(false);
+  // #2060: resolve a name and register an FQDN, each behind its op.
+  const [resolveName, setResolveName] = useState('');
+  const [resolveType, setResolveType] = useState('A');
+  const [resolving, setResolving] = useState(false);
+  const [resolveError, setResolveError] = useState<string | undefined>();
+  const [answers, setAnswers] = useState<WireRecordRow[] | undefined>();
+  const [registerFqdn, setRegisterFqdn] = useState('');
+  const [registerIP, setRegisterIP] = useState('');
+  const [registering, setRegistering] = useState(false);
+
+  const handleResolve = async () => {
+    setResolving(true);
+    setResolveError(undefined);
+    setAnswers(undefined);
+    try {
+      const res = await dns.resolve({ fqdn: resolveName, type: resolveType as ResolveRequest['type'] });
+      if (res.error) {
+        setResolveError(res.error.message);
+        return;
+      }
+      setAnswers((res.data?.records ?? []).map(readWireRecord));
+    } catch (err) {
+      setResolveError(err instanceof Error ? err.message : 'Unknown error');
+    } finally {
+      setResolving(false);
+    }
+  };
+
+  const handleRegister = async () => {
+    setRegistering(true);
+    try {
+      const res = await dns.register({ fqdn: registerFqdn, ip: registerIP });
+      if (res.error) {
+        throw new Error(res.error.message);
+      }
+      toast({ title: 'Name registered', description: `${registerFqdn} → ${registerIP}`, variant: 'success' });
+      setRegisterFqdn('');
+      setRegisterIP('');
+      fetchZones();
+    } catch (err) {
+      toast({
+        title: 'Failed to register name',
+        description: err instanceof Error ? err.message : 'Unknown error',
+        variant: 'destructive',
+      });
+    } finally {
+      setRegistering(false);
+    }
+  };
 
   // Fetch DNS zones using SDK
   const {
@@ -197,6 +252,96 @@ export default function DNSZonesPage() {
         <div className="rounded-lg border border-border bg-card p-6">
           <div className="text-sm font-medium text-muted-foreground">Total Records</div>
           <div className="text-3xl font-bold mt-2">{stats.records}</div>
+        </div>
+      </div>
+
+      <div className="grid gap-4 md:grid-cols-2">
+        <div data-testid="dns-resolve-card" className="rounded-lg border border-border bg-card p-6 space-y-4">
+          <div className="font-medium">Resolve</div>
+          <div className="grid gap-2 md:grid-cols-3">
+            <div className="space-y-2 md:col-span-2">
+              <Label htmlFor="dns-resolve-name">Name to resolve</Label>
+              <Input
+                id="dns-resolve-name"
+                value={resolveName}
+                onChange={(e) => setResolveName(e.target.value)}
+                placeholder="www.example.com"
+              />
+            </div>
+            <div className="space-y-2">
+              <Label htmlFor="dns-resolve-type">Query type</Label>
+              <Gated op={RESOLVE_OP}>
+                <select
+                  id="dns-resolve-type"
+                  className="h-10 w-full rounded-md border border-border bg-background px-2 text-sm"
+                  value={resolveType}
+                  onChange={(e) => setResolveType(e.target.value)}
+                >
+                  {QUERY_TYPES.map((t) => (
+                    <option key={t} value={t}>
+                      {t}
+                    </option>
+                  ))}
+                </select>
+              </Gated>
+            </div>
+          </div>
+          <Gated op={RESOLVE_OP}>
+            <Button onClick={handleResolve} disabled={!resolveName || resolving}>
+              {resolving && <Loader2 className="mr-2 h-4 w-4 animate-spin" />}
+              Resolve
+            </Button>
+          </Gated>
+          {resolveError ? <p className="text-sm text-destructive">{resolveError}</p> : null}
+          {answers ? (
+            answers.length === 0 ? (
+              <p className="text-sm text-muted-foreground">No answers</p>
+            ) : (
+              <div className="space-y-1">
+                {answers.map((a, i) => (
+                  <div
+                    key={`${a.type}-${a.name}-${a.value}-${i}`}
+                    data-testid="dns-resolve-answer"
+                    className="grid grid-cols-3 gap-2 font-mono text-sm"
+                  >
+                    <span>{a.type}</span>
+                    <span>{a.name}</span>
+                    <span className="break-all">{a.value}</span>
+                  </div>
+                ))}
+              </div>
+            )
+          ) : null}
+        </div>
+
+        <div data-testid="dns-register-card" className="rounded-lg border border-border bg-card p-6 space-y-4">
+          <div className="font-medium">Register</div>
+          <div className="grid gap-2 md:grid-cols-2">
+            <div className="space-y-2">
+              <Label htmlFor="dns-register-fqdn">FQDN</Label>
+              <Input
+                id="dns-register-fqdn"
+                value={registerFqdn}
+                onChange={(e) => setRegisterFqdn(e.target.value)}
+                placeholder="host1.example.com"
+              />
+            </div>
+            <div className="space-y-2">
+              <Label htmlFor="dns-register-ip">IP address</Label>
+              <Input
+                id="dns-register-ip"
+                value={registerIP}
+                onChange={(e) => setRegisterIP(e.target.value)}
+                placeholder="192.0.2.20"
+              />
+            </div>
+          </div>
+          <Gated op={REGISTER_OP}>
+            <Button onClick={handleRegister} disabled={!registerFqdn || !registerIP || registering}>
+              {registering && <Loader2 className="mr-2 h-4 w-4 animate-spin" />}
+              Register
+            </Button>
+          </Gated>
         </div>
       </div>
 

@@ -294,6 +294,21 @@ func (h *SDNHandlers) ApplyPolicy(w http.ResponseWriter, r *http.Request) {
 	protorest.WriteSuccessStatus(w, r, h.respWriter, http.StatusCreated, resp)
 }
 
+// CreatePolicy creates a policy only when its ID has no record: 201 with the
+// policy, 409 when the ID is taken (#2533).
+func (h *SDNHandlers) CreatePolicy(w http.ResponseWriter, r *http.Request) {
+	req := &platformv1.CreatePolicyRequest{}
+	if !h.decode(w, r, req) {
+		return
+	}
+	resp, err := h.sdnService.CreatePolicy(r.Context(), req)
+	if err != nil {
+		protorest.WriteError(w, r, h.respWriter, err)
+		return
+	}
+	protorest.WriteSuccessStatus(w, r, h.respWriter, http.StatusCreated, resp)
+}
+
 // ListPolicies handles GET /api/v1/sdn/policies; an optional body carries the
 // ListPoliciesRequest filters.
 func (h *SDNHandlers) ListPolicies(w http.ResponseWriter, r *http.Request) {
