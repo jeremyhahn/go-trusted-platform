@@ -75,7 +75,10 @@ describe('scripts/web-test-read-paths.sh', () => {
   })
 
   it('accepts a read inside web/ without listing it', () => {
-    const r = scan(`const a = path.resolve(${C}, 'src/a.ts')\nconst b = path.resolve(${C}, f)\n`)
+    const r = scan(
+      `const a = path.resolve(${C}, 'src/a.ts')\nconst b = path.resolve(${C}, f)\n` +
+        `const c = path.resolve(${C}, 'src/lib/a.test.ts')\n`,
+    )
     expect(r.status).toBe(0)
     expect(r.paths).toEqual([])
   })
@@ -119,6 +122,29 @@ describe('scripts/web-test-read-paths.sh', () => {
   for (const [what, seg] of nonCanonical) {
     it(`fails closed on ${what} after the parent literal`, () => {
       const r = scan(`const p = path.resolve(${C}, ${U}, ${seg}, 'fixture.json')\n`, 'refused.test.ts')
+      expect(r.status).toBe(1)
+      expect(r.stderr).toContain('refused.test.ts:')
+      expect(r.paths).toEqual([])
+    })
+  }
+
+  // A read inside web/ is exempted, not listed: its literal must be canonical
+  // too, or a .. part could resolve outside web/ and go unlisted (review
+  // round 3).
+  const D = '.'.repeat(2)
+  const escapesWeb: [string, string][] = [
+    ['a parent part that leaves web/', `'src/${D}/${D}/docs/fixture.md'`],
+    ['a . part then a parent part', `'src/./${D}/x'`],
+    ['a parent part after web', `'web/${D}/pkg/x'`],
+    ['a trailing parent part', `'a/${D}'`],
+    ['a // inside', "'src//a.ts'"],
+    ['a trailing /', "'src/a.ts/'"],
+    ['a backslash', "'src\\\\a.ts'"],
+    ['an absolute path', "'/etc/x'"],
+  ]
+  for (const [what, lit] of escapesWeb) {
+    it(`fails closed on an inside-web literal with ${what}`, () => {
+      const r = scan(`const p = path.resolve(${C}, ${lit})\n`, 'refused.test.ts')
       expect(r.status).toBe(1)
       expect(r.stderr).toContain('refused.test.ts:')
       expect(r.paths).toEqual([])
