@@ -29,6 +29,21 @@ import { enabledOpsFrom, runStateFrom } from './fixtures/vtpm-wire';
  */
 
 const STATE_OP = 'GET /api/v1/vtpm/bundles/{id}/state';
+const READ_OP = 'GET /api/v1/vtpm/bundles/{id}/pcrs';
+const EXTEND_OP = 'POST /api/v1/vtpm/bundles/{id}/pcrs/extend';
+
+/** The page's text for a PCR index that is not exactly one of 0-23. */
+const INDEX_ERROR = 'Enter exactly one PCR index (0-23)';
+
+/** Records every vTPM bundle request the page sends, as "METHOD /path". */
+function recordVTPMRequests(page: Page): string[] {
+  const sent: string[] = [];
+  page.on('request', (r) => {
+    const url = new URL(r.url());
+    if (url.pathname.startsWith('/api/v1/vtpm/bundles/')) sent.push(`${r.method()} ${url.pathname}`);
+  });
+  return sent;
+}
 
 const controls: Array<[string, string]> = [
   ['Check state', STATE_OP],
@@ -260,39 +275,52 @@ test.describe('vTPM runtime page against the real server', () => {
     }
   });
 
-  test('a bad PCR index shows an error and sends nothing', async ({ adminPage: page }) => {
-    const READ_OP = 'GET /api/v1/vtpm/bundles/{id}/pcrs';
-    const EXTEND_OP = 'POST /api/v1/vtpm/bundles/{id}/pcrs/extend';
-    const enabled = await enabledOps(page);
-    const sent: string[] = [];
-    page.on('request', (r) => {
-      const url = new URL(r.url());
-      if (url.pathname.startsWith('/api/v1/vtpm/bundles/')) sent.push(`${r.method()} ${url.pathname}`);
+  // Each bad-index check runs on its own fresh page, so no earlier toast with
+  // the same index text exists, and each finds the alert of its own action.
+  for (const index of ['', '1,2']) {
+    test(`Extend PCR refuses the index "${index}" with its own error and sends nothing`, async ({ adminPage: page }) => {
+      const enabled = await enabledOps(page);
+      if (!enabled.has(EXTEND_OP)) {
+        gap(`${EXTEND_OP} is not offered by the harness server: no extend index check`);
+        return;
+      }
+      const sent = recordVTPMRequests(page);
+      await page.goto('/tpm/vtpm/e2e-probe');
+      await expect(page.getByRole('heading', { name: 'vTPM Runtime' })).toBeVisible();
+      await expect(page.getByRole('alert').filter({ hasText: INDEX_ERROR })).toHaveCount(0);
+
+      await page.getByLabel('Extend PCR index', { exact: true }).fill(index);
+      await page.getByLabel('Data to extend (hex)', { exact: true }).fill('00ff');
+      await page.getByRole('button', { name: 'Extend PCR', exact: true }).click();
+
+      const err = page.getByRole('alert').filter({ hasText: 'Error extending PCR' });
+      await expect(err).toHaveCount(1);
+      await expect(err).toContainText(INDEX_ERROR);
+      await expect(page.getByRole('dialog')).toBeHidden();
+
+      await page.waitForLoadState('networkidle');
+      expect(sent.filter((s) => s.includes('/pcrs'))).toHaveLength(0);
     });
+  }
+
+  test('Read PCR refuses an empty index with its own error and sends nothing', async ({ adminPage: page }) => {
+    const enabled = await enabledOps(page);
+    if (!enabled.has(READ_OP)) {
+      gap(`${READ_OP} is not offered by the harness server: no read index check`);
+      return;
+    }
+    const sent = recordVTPMRequests(page);
     await page.goto('/tpm/vtpm/e2e-probe');
     await expect(page.getByRole('heading', { name: 'vTPM Runtime' })).toBeVisible();
-    const indexError = page.getByText('Enter exactly one PCR index (0-23)').first();
+    await expect(page.getByRole('alert').filter({ hasText: INDEX_ERROR })).toHaveCount(0);
 
-    if (enabled.has(EXTEND_OP)) {
-      for (const index of ['', '1,2']) {
-        await page.getByLabel('Extend PCR index', { exact: true }).fill(index);
-        await page.getByLabel('Data to extend (hex)', { exact: true }).fill('00ff');
-        await page.getByRole('button', { name: 'Extend PCR', exact: true }).click();
-        await expect(indexError).toBeVisible();
-        await expect(page.getByRole('dialog')).toBeHidden();
-      }
-    } else {
-      gap(`${EXTEND_OP} is not offered by the harness server: no extend index check`);
-    }
+    await page.getByLabel('Read PCR index', { exact: true }).fill('');
+    await page.getByRole('button', { name: 'Read PCR', exact: true }).click();
 
-    if (enabled.has(READ_OP)) {
-      await page.getByLabel('Read PCR index', { exact: true }).fill('');
-      await page.getByRole('button', { name: 'Read PCR', exact: true }).click();
-      await expect(indexError).toBeVisible();
-      await expect(page.getByTestId('vtpm-pcr-value')).toHaveCount(0);
-    } else {
-      gap(`${READ_OP} is not offered by the harness server: no read index check`);
-    }
+    const err = page.getByRole('alert').filter({ hasText: 'Error reading PCR' });
+    await expect(err).toHaveCount(1);
+    await expect(err).toContainText(INDEX_ERROR);
+    await expect(page.getByTestId('vtpm-pcr-value')).toHaveCount(0);
 
     await page.waitForLoadState('networkidle');
     expect(sent.filter((s) => s.includes('/pcrs'))).toHaveLength(0);
