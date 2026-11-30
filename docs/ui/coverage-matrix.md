@@ -135,9 +135,9 @@ Issue #1666, slice 1 of the UI epic #1665. One row per gRPC operation (`Service.
 | `ComputeService.RebootVM` | `POST /vms/{id}/reboot` | `(dashboard)/compute/vms/[id]/page.tsx`<br>`(dashboard)/compute/vms/page.tsx` | - | `compute.spec.ts` | covered |
 | `ComputeService.SuspendVM` | `POST /vms/{id}/suspend` | `(dashboard)/compute/vms/[id]/page.tsx` | - | `real-server/compute.spec.ts` | covered |
 | `ComputeService.ResumeVM` | `POST /vms/{id}/resume` | `(dashboard)/compute/vms/[id]/page.tsx` | - | `real-server/compute.spec.ts` | covered |
-| `ComputeService.DeleteVM` | `DELETE /vms/{id}` | `(dashboard)/compute/vms/[id]/page.tsx`<br>`(dashboard)/compute/vms/page.tsx` | - | `compute.spec.ts` | covered |
+| `ComputeService.DeleteVM` | `DELETE /vms/{id}` | `(dashboard)/compute/vms/[id]/page.tsx`<br>`(dashboard)/compute/vms/page.tsx` | - | `compute.spec.ts`<br>`real-server/compute.spec.ts` | covered |
 | `ComputeService.GetVM` | `GET /vms/{id}` | `(dashboard)/compute/vms/[id]/page.tsx` | - | `real-server/compute.spec.ts` | covered |
-| `ComputeService.ListVMs` | `GET /vms` | `(dashboard)/compute/snapshots/page.tsx`<br>`(dashboard)/compute/vms/page.tsx` | - | `compute.spec.ts` | covered |
+| `ComputeService.ListVMs` | `GET /vms` | `(dashboard)/compute/snapshots/page.tsx`<br>`(dashboard)/compute/vms/page.tsx` | - | `compute.spec.ts`<br>`real-server/compute.spec.ts` | covered |
 | `ComputeService.AttachVMConsole` | - | - | - | - | not-UI: streaming plumbing |
 | `ComputeService.SendVMConsoleInput` | - | - | - | - | not-UI: streaming plumbing |
 | `ComputeService.GetVMLogs` | - | - | - | - | not-UI: streaming plumbing |
@@ -148,7 +148,7 @@ Issue #1666, slice 1 of the UI epic #1665. One row per gRPC operation (`Service.
 | `ComputeService.CreateSnapshot` | `POST /vms/{id}/snapshots` | `(dashboard)/compute/snapshots/page.tsx` | - | `real-server/compute.spec.ts` | covered |
 | `ComputeService.RestoreSnapshot` | `POST /vms/{id}/snapshots/{snapshotId}/restore` | `(dashboard)/compute/snapshots/page.tsx` | - | `compute.spec.ts` | covered |
 | `ComputeService.DeleteSnapshot` | `DELETE /vms/{id}/snapshots/{snapshotId}` | `(dashboard)/compute/snapshots/page.tsx` | - | `compute.spec.ts` | covered |
-| `ComputeService.ListSnapshots` | `GET /vms/{id}/snapshots` | `(dashboard)/compute/snapshots/page.tsx` | - | `compute.spec.ts` | covered |
+| `ComputeService.ListSnapshots` | `GET /vms/{id}/snapshots` | `(dashboard)/compute/snapshots/page.tsx`<br>`(dashboard)/compute/vms/[id]/page.tsx` | - | `compute.spec.ts`<br>`real-server/compute.spec.ts` | covered |
 | `ComputeService.GetSnapshot` | `GET /vms/{id}/snapshots/{snapshotId}` | `(dashboard)/compute/snapshots/[snapshotId]/page.tsx` | - | `real-server/compute.spec.ts` | covered |
 | `ComputeService.MigrateVM` | `POST /vms/{id}/migrate` | `(dashboard)/compute/vms/[id]/page.tsx` | - | `real-server/compute-vm-detail.spec.ts` | covered |
 | `ComputeService.PrepareMigration` | `POST /migrations/prepare` | `(dashboard)/compute/migrations/page.tsx` | - | `real-server/compute-migrations.spec.ts` | covered |
