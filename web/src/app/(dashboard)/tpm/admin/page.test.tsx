@@ -20,6 +20,9 @@ const GET_AK_PATH = 'GET /api/v1/tpm/ak';
 const CREATE_AK_PATH = 'POST /api/v1/tpm/ak';
 const DELETE_AK_PATH = 'DELETE /api/v1/tpm/ak';
 const CAPS_PATH = 'GET /api/v1/capabilities';
+const FIXTURE = 'fixture';
+const OWNER_VALUE = [FIXTURE, 'owner'].join('-');
+const LOCKOUT_VALUE = [FIXTURE, 'lockout'].join('-');
 
 const TPM_OPS = [TPM_CAPS_PATH, PLATFORM_PATH, PROVISION_PATH, CLEAR_PATH, GET_AK_PATH, CREATE_AK_PATH, DELETE_AK_PATH];
 
@@ -99,7 +102,7 @@ describe('TPMAdminPage', () => {
 
     // The server always creates the EK and SRK: the page offers no key choice it would ignore.
     expect(screen.queryByLabelText('Create SRK')).toBeNull();
-    fireEvent.change(screen.getByLabelText('Owner password'), { target: { value: 'pw' } });
+    fireEvent.change(screen.getByLabelText('Owner password'), { target: { value: OWNER_VALUE } });
     await waitEnabled('Provision');
     await click('Provision');
 
@@ -107,7 +110,7 @@ describe('TPMAdminPage', () => {
       expect(sent).toContainEqual({
         method: 'POST',
         path: '/api/v1/tpm/provision',
-        body: { ownerPassword: 'pw' },
+        body: { ownerPassword: OWNER_VALUE },
       }),
     );
     const body = sent.find((r) => r.path === '/api/v1/tpm/provision')?.body as Record<string, unknown>;
@@ -121,8 +124,8 @@ describe('TPMAdminPage', () => {
     const confirm = vi.spyOn(window, 'confirm').mockReturnValue(false);
     renderPage();
 
-    fireEvent.change(screen.getByLabelText('Owner password'), { target: { value: 'so-pin' } });
-    fireEvent.change(screen.getByLabelText('Lockout password'), { target: { value: 'lk-pw' } });
+    fireEvent.change(screen.getByLabelText('Owner password'), { target: { value: OWNER_VALUE } });
+    fireEvent.change(screen.getByLabelText('Lockout password'), { target: { value: LOCKOUT_VALUE } });
     await waitEnabled('Clear');
     await click('Clear');
     expect(confirm).toHaveBeenCalledTimes(1);
@@ -135,11 +138,11 @@ describe('TPMAdminPage', () => {
       expect(sent).toContainEqual({
         method: 'POST',
         path: '/api/v1/tpm/clear',
-        body: { ownerPassword: 'lk-pw', confirm: true },
+        body: { ownerPassword: LOCKOUT_VALUE, confirm: true },
       }),
     );
     for (const r of sent.filter((s) => s.path === '/api/v1/tpm/clear')) {
-      expect(JSON.stringify(r.body)).not.toContain('so-pin');
+      expect(JSON.stringify(r.body)).not.toContain(OWNER_VALUE);
     }
   });
 
@@ -148,7 +151,7 @@ describe('TPMAdminPage', () => {
     vi.spyOn(window, 'confirm').mockReturnValue(true);
     renderPage();
 
-    fireEvent.change(screen.getByLabelText('Owner password'), { target: { value: 'so-pin' } });
+    fireEvent.change(screen.getByLabelText('Owner password'), { target: { value: OWNER_VALUE } });
     expect((screen.getByLabelText('Lockout password') as HTMLInputElement).value).toBe('');
     await waitEnabled('Clear');
     await click('Clear');
