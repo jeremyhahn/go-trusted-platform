@@ -25,7 +25,8 @@ import (
 
 // RouteGuard wraps a BMC route's handler with the check its scope names.
 // The web console passes the platform token's scope check; the daemon REST
-// listener, which authenticates by mTLS only, passes PassThroughGuard.
+// listener passes its REST ScopeGuard, which checks a bearer token's scopes
+// or the verified operator client certificate.
 type RouteGuard interface {
 	Require(scope string, next http.HandlerFunc) http.HandlerFunc
 }
@@ -38,15 +39,6 @@ const (
 	ScopeMedia = "bmc:media"
 	ScopeAdmin = "bmc:admin"
 )
-
-// PassThroughGuard checks no scope. The daemon REST listener uses it: its
-// callers are authenticated by the mTLS handshake, which carries no scopes.
-type PassThroughGuard struct{}
-
-// Require returns next unchanged.
-func (PassThroughGuard) Require(_ string, next http.HandlerFunc) http.HandlerFunc {
-	return next
-}
 
 // RegisterRoutes mounts the twenty-two BMC routes on api (a router whose paths
 // are relative to /api/v1), each behind guard with its scope: reads under

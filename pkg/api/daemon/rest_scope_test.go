@@ -1,6 +1,7 @@
 package daemon
 
 import (
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"regexp"
@@ -152,8 +153,14 @@ func serveWithoutCredential(router http.Handler, method, path string) (answer st
 			answer = "from the handler (no guard ran)"
 		}
 	}()
+	var body io.Reader
+	if method == http.MethodPost && strings.HasPrefix(path, "/api/v1/bmc/") && strings.HasSuffix(path, "/power") {
+		// The BMC power action route reads the action to pick its scope
+		// before the guard runs, so it needs a well-formed body.
+		body = strings.NewReader(`{"action":"off"}`)
+	}
 	recorder := httptest.NewRecorder()
-	router.ServeHTTP(recorder, httptest.NewRequest(method, path, nil))
+	router.ServeHTTP(recorder, httptest.NewRequest(method, path, body))
 	return strconv.Itoa(recorder.Code)
 }
 

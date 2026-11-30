@@ -96,7 +96,7 @@ func serveBMCREST(router http.Handler, route bmcRESTRoute, prepare func(*http.Re
 	return strconv.Itoa(recorder.Code)
 }
 
-func withBearer(req *http.Request) { req.Header.Set("Authorization", "Bearer tok") }
+func withBMCBearer(req *http.Request) { req.Header.Set("Authorization", "Bearer tok") }
 
 func TestDaemonBMCREST_GuardsEveryRoute(t *testing.T) {
 	_, routes := bmcRESTRouter(t, nil)
@@ -121,7 +121,7 @@ func TestDaemonBMCREST_GuardsEveryRoute(t *testing.T) {
 	t.Run("a token without any bmc scope is refused on every route", func(t *testing.T) {
 		router, _ := bmcRESTRouter(t, restapi.NewScopeGuard(scopedTokenValidator{scopes: []string{"dns:read"}}, nil, nil))
 		for _, route := range routes {
-			assert.Equal(t, forbidden, serveBMCREST(router, route, withBearer), route.String())
+			assert.Equal(t, forbidden, serveBMCREST(router, route, withBMCBearer), route.String())
 		}
 	})
 
@@ -132,7 +132,7 @@ func TestDaemonBMCREST_GuardsEveryRoute(t *testing.T) {
 			if route.admin() {
 				want = forbidden
 			}
-			assert.Equal(t, want, serveBMCREST(router, route, withBearer), route.String())
+			assert.Equal(t, want, serveBMCREST(router, route, withBMCBearer), route.String())
 		}
 	})
 
@@ -140,7 +140,7 @@ func TestDaemonBMCREST_GuardsEveryRoute(t *testing.T) {
 		scopes := append([]string{"bmc:admin"}, nonAdminScopes...)
 		router, _ := bmcRESTRouter(t, restapi.NewScopeGuard(scopedTokenValidator{scopes: scopes}, nil, nil))
 		for _, route := range routes {
-			assert.Equal(t, bmcRESTReachedHandler, serveBMCREST(router, route, withBearer), route.String())
+			assert.Equal(t, bmcRESTReachedHandler, serveBMCREST(router, route, withBMCBearer), route.String())
 		}
 	})
 
@@ -160,7 +160,7 @@ func TestDaemonBMCREST_GuardsEveryRoute(t *testing.T) {
 	t.Run("a nil guard refuses every route", func(t *testing.T) {
 		router, _ := bmcRESTRouter(t, nil)
 		for _, route := range routes {
-			assert.Equal(t, forbidden, serveBMCREST(router, route, withBearer), route.String())
+			assert.Equal(t, forbidden, serveBMCREST(router, route, withBMCBearer), route.String())
 		}
 	})
 }

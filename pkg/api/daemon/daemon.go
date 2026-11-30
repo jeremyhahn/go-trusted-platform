@@ -1954,7 +1954,7 @@ func New(config *Config, opts ...DaemonOption) (*Daemon, error) {
 				}
 				daemon.bmcRestHandler = bmcHandler
 				if daemon.concreteRestServer != nil {
-					daemon.concreteRestServer.SetBMCHandler(bmcHandler)
+					daemon.concreteRestServer.SetBMCHandler(bmcHandler, daemon.restGuard)
 					logger.Info("BMC management handler wired into REST server")
 				}
 			} else {
