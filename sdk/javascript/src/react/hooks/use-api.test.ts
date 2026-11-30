@@ -674,5 +674,58 @@ describe('useApi', () => {
       await vi.advanceTimersByTimeAsync(1000);
       expect(fetcher).toHaveBeenCalledTimes(1);
     });
+
+    it('keeps a poll answer that takes longer than the interval', async () => {
+      const calls: ReturnType<typeof deferred<ApiResponse<string>>>[] = [];
+      const fetcher = vi.fn(() => {
+        const d = deferred<ApiResponse<string>>();
+        calls.push(d);
+        return d.promise;
+      });
+      const { result } = renderHook(
+        () => useApi(fetcher, [], { refetchInterval: 100 }),
+        undefined
+      );
+      calls[0].resolve(ok('first'));
+      await flush();
+      expect(result.current.data).toBe('first');
+
+      // Start a poll, then let several intervals pass while it is pending.
+      await vi.advanceTimersByTimeAsync(100);
+      await vi.advanceTimersByTimeAsync(350);
+      expect(fetcher).toHaveBeenCalledTimes(2);
+
+      calls[1].resolve(ok('slow'));
+      await flush();
+      expect(result.current.data).toBe('slow');
+      expect(result.current.isFetching).toBe(false);
+    });
+
+    it('keeps a poll error that takes longer than the interval', async () => {
+      const calls: ReturnType<typeof deferred<ApiResponse<string>>>[] = [];
+      const fetcher = vi.fn(() => {
+        const d = deferred<ApiResponse<string>>();
+        calls.push(d);
+        return d.promise;
+      });
+      const { result } = renderHook(
+        () => useApi(fetcher, [], { refetchInterval: 100 }),
+        undefined
+      );
+      calls[0].resolve(ok('first'));
+      await flush();
+
+      await vi.advanceTimersByTimeAsync(100);
+      await vi.advanceTimersByTimeAsync(350);
+      expect(fetcher).toHaveBeenCalledTimes(2);
+
+      calls[1].resolve({
+        error: { code: 'E', message: 'slow boom' },
+        success: false,
+      } as unknown as ApiResponse<string>);
+      await flush();
+      expect(result.current.error).toBeDefined();
+      expect(result.current.isFetching).toBe(false);
+    });
   });
 });
