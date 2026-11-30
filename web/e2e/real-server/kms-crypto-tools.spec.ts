@@ -8,7 +8,8 @@ import { unwrapPayload } from './fixtures/wire';
  * UI epic #1665). Each card's result is compared with what the server
  * answered to its KMS route, or, when the server does not offer the route,
  * the button is checked to be withheld with the server's reason and a click
- * sends nothing. No page.route mocks.
+ * sends nothing. The Key Versions card lists the versions of a named key
+ * as the server answers them. No page.route mocks.
  */
 
 const STATUS_OP = 'GET /api/v1/kms/backend/status';
@@ -18,7 +19,8 @@ const HMAC_OP = 'POST /api/v1/kms/hmac/{name}';
 const VERIFY_OP = 'POST /api/v1/kms/hmac/{name}/verify';
 const DATA_KEY_OP = 'POST /api/v1/kms/data-keys';
 const WRAPPED_OP = 'POST /api/v1/kms/data-keys/wrapped';
-const KMS_OPS = [STATUS_OP, HASH_OP, RANDOM_OP, HMAC_OP, VERIFY_OP, DATA_KEY_OP, WRAPPED_OP];
+const VERSIONS_OP = 'GET /api/v1/kms/keys/{name}/versions';
+const KMS_OPS = [STATUS_OP, HASH_OP, RANDOM_OP, HMAC_OP, VERIFY_OP, DATA_KEY_OP, WRAPPED_OP, VERSIONS_OP];
 
 const STATUS_PATH = '/api/v1/kms/backend/status';
 const HASH_PATH = '/api/v1/kms/hash';
@@ -35,6 +37,8 @@ const KEK = 'e2e-crypto-tools-kek';
 const WRAPPING_KEY = 'e2e-crypto-tools-wrap';
 const HMAC_PATH = `/api/v1/kms/hmac/${HMAC_KEY}`;
 const VERIFY_PATH = `/api/v1/kms/hmac/${HMAC_KEY}/verify`;
+const VERSIONS_KEY = 'e2e-crypto-tools-versions';
+const VERSIONS_PATH = `/api/v1/kms/keys/${VERSIONS_KEY}/versions`;
 
 interface Capability {
   enabled: boolean;
@@ -238,5 +242,31 @@ test.describe('KMS Crypto tools (real server)', () => {
     }
     const answer = unwrapPayload<{ wrapped_key?: string }>(await r.json());
     await expect(adminPage.getByTestId('wrapped-key')).toHaveText(answer.wrapped_key ?? '');
+  });
+
+  test('Key versions shows the versions the server answers, or is withheld', async ({ adminPage, sdk }) => {
+    const caps = await kmsCapabilities(sdk);
+    if (!caps[VERSIONS_OP].enabled) {
+      await expectWithheld(adminPage, 'List Versions', caps[VERSIONS_OP], 'GET', VERSIONS_PATH);
+      return;
+    }
+    await openTools(adminPage);
+    await adminPage.getByLabel('Key name', { exact: true }).fill(VERSIONS_KEY);
+    const r = await press(adminPage, 'List Versions', 'GET', VERSIONS_PATH);
+    if (!r.ok()) {
+      await expectRefusal(adminPage, r, 'Key versions failed', 'key-versions');
+      return;
+    }
+    const answer = unwrapPayload<{ versions?: { version?: number }[] }>(await r.json());
+    const versions = answer.versions ?? [];
+    if (versions.length === 0) {
+      await expect(adminPage.getByTestId('key-versions-empty')).toHaveText('No versions');
+      return;
+    }
+    const rows = adminPage.getByTestId('key-version-row');
+    await expect(rows).toHaveCount(versions.length);
+    for (const [i, v] of versions.entries()) {
+      await expect(rows.nth(i).getByRole('cell').first()).toHaveText(String(v.version ?? ''));
+    }
   });
 });
