@@ -419,12 +419,21 @@ func (s *service) RegisterDevice(ctx context.Context, macAddress, portID string)
 	}
 
 	if s.vlanManager != nil {
+		// A device the switch never quarantined must not be reported as
+		// registered in quarantine: remove it and fail the registration.
 		if vlanErr := s.vlanManager.ApplyQuarantineFlows(ctx, portID, mac); vlanErr != nil {
-			s.logger.Warn("Failed to apply quarantine VLAN",
-				"device_id", deviceID,
-				"port_id", portID,
-				"error", vlanErr.Error(),
-			)
+			if unregErr := s.stateManager.Unregister(deviceID); unregErr != nil {
+				s.logger.Warn("Failed to remove device after quarantine failure",
+					"device_id", deviceID,
+					"error", unregErr.Error(),
+				)
+			}
+			return nil, ErrVLANTransitionFailed{
+				DeviceID: deviceID,
+				ToVLAN:   s.config.QuarantineVLAN,
+				Reason:   "failed to apply quarantine VLAN on registration",
+				Cause:    vlanErr,
+			}
 		}
 	}
 
@@ -511,6 +520,7 @@ func (s *service) RemoveDevice(ctx context.Context, deviceID string) error {
 }
 
 // UpdateDeviceState transitions a device to a new state.
+// It refuses StateAuthorized: only AuthorizeDevice applies the target VLAN.
 func (s *service) UpdateDeviceState(ctx context.Context, deviceID string, state ProvisioningState, reason string) error {
 	if !s.initialized.Load() {
 		return ErrServiceNotInitialized{}
@@ -535,6 +545,15 @@ func (s *service) UpdateDeviceState(ctx context.Context, deviceID string, state 
 			FromState: string(device.State),
 			ToState:   string(state),
 			Reason:    "transition not allowed",
+		}
+	}
+
+	if state == StateAuthorized {
+		return ErrInvalidStateTransition{
+			DeviceID:  deviceID,
+			FromState: string(device.State),
+			ToState:   string(state),
+			Reason:    "authorized needs a target VLAN: use AuthorizeDevice",
 		}
 	}
 
