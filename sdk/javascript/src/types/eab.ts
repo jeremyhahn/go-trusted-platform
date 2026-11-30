@@ -28,8 +28,8 @@ export interface EABCredential {
   keyId: string;
   /** HMAC key for signing */
   hmacKey: string;
-  /** Associated profile ID */
-  profileId: number;
+  /** Associated profile ID: a uint64 as a decimal string (protojson's encoding) */
+  profileId: string;
   /** Tenant identifier */
   tenantId: string;
   /** Expiration timestamp */
@@ -50,8 +50,8 @@ export interface EABCredentialSummary {
   id: number;
   /** Key identifier for ACME binding */
   keyId: string;
-  /** Associated profile ID */
-  profileId: number;
+  /** Associated profile ID: a uint64 as a decimal string (protojson's encoding) */
+  profileId: string;
   /** Tenant identifier */
   tenantId: string;
   /** Expiration timestamp */
@@ -72,8 +72,11 @@ export interface EABCredentialSummary {
  * Create EAB credential request
  */
 export interface CreateEABCredentialRequest {
-  /** Profile ID to associate with */
-  profileId: number;
+  /**
+   * Profile ID to associate with: a uint64 as a decimal string, so an ID
+   * above 2^53 - 1 is never rounded (docs/eab/engineering.md)
+   */
+  profileId: string;
   /** Tenant identifier */
   tenantId: string;
   /** Expiration time in seconds (optional) */

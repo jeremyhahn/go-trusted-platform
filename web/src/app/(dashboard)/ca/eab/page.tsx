@@ -135,7 +135,8 @@ export default function EABCredentialsPage() {
 
   const onCreate = async () => {
     const request: CreateEABCredentialRequest = {
-      profileId: Number(profileId),
+      // A uint64 kept as its decimal string: Number() rounds past 2^53 - 1.
+      profileId: profileId.trim(),
       tenantId: tenantId.trim(),
     };
     const seconds = Number(expiresIn);
@@ -538,8 +539,8 @@ export default function EABCredentialsPage() {
                 <Label htmlFor="eab-profile-id">Profile ID</Label>
                 <Input
                   id="eab-profile-id"
-                  type="number"
-                  min={1}
+                  type="text"
+                  inputMode="numeric"
                   value={profileId}
                   onChange={(e) => setProfileId(e.target.value)}
                 />
@@ -566,7 +567,7 @@ export default function EABCredentialsPage() {
             </Button>
             {!created && (
               <Gated op={CREATE_OP}>
-                <Button onClick={onCreate} disabled={!(Number(profileId) > 0) || create.isLoading}>
+                <Button onClick={onCreate} disabled={!(/^\d+$/.test(profileId.trim()) && !/^0+$/.test(profileId.trim())) || create.isLoading}>
                   {create.isLoading && <Loader2 className="mr-2 h-4 w-4 animate-spin" />}
                   Create credential
                 </Button>
