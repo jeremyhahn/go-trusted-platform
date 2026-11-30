@@ -105,4 +105,21 @@ describe('EABService wire shapes', () => {
     expect(url.pathname).toBe('/v1/eab/credentials/5/qrcode');
     expect(Object.fromEntries(url.searchParams.entries())).toEqual({ size: '256' });
   });
+
+  it('marks a credential used on the /used route', async () => {
+    await service.markUsed(5);
+
+    const posts = vi.mocked(mockClient.post).mock.calls;
+    expect(posts[0]?.[0]).toBe('/v1/eab/credentials/5/used');
+    expect(posts[0]?.[1]).toEqual({});
+  });
+
+  it('posts the cleanup tenant to the cleanup route, and an empty body without one', async () => {
+    await service.cleanupExpired({ tenantId: 'acme' });
+    await service.cleanupExpired();
+
+    const posts = vi.mocked(mockClient.post).mock.calls;
+    expect(posts[0]).toEqual(['/v1/eab/credentials/cleanup', { tenantId: 'acme' }]);
+    expect(posts[1]).toEqual(['/v1/eab/credentials/cleanup', {}]);
+  });
 });

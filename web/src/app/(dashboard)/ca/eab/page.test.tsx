@@ -19,9 +19,23 @@ const KEY_OP = 'GET /api/v1/eab/credentials/key/{key}';
 const VALIDATE_OP = 'POST /api/v1/eab/credentials/validate';
 const QRCODE_OP = 'GET /api/v1/eab/credentials/{id:[0-9]+}/qrcode';
 const URL_OP = 'GET /api/v1/eab/credentials/{id:[0-9]+}/url';
+const USED_OP = 'POST /api/v1/eab/credentials/{id:[0-9]+}/used';
+const CLEANUP_OP = 'POST /api/v1/eab/credentials/cleanup';
 const CAPS_PATH = 'GET /api/v1/capabilities';
 
-const EAB_OPS = [LIST_PATH, CREATE_PATH, GET_OP, REVOKE_OP, DELETE_OP, KEY_OP, VALIDATE_OP, QRCODE_OP, URL_OP];
+const EAB_OPS = [
+  LIST_PATH,
+  CREATE_PATH,
+  GET_OP,
+  REVOKE_OP,
+  DELETE_OP,
+  KEY_OP,
+  VALIDATE_OP,
+  QRCODE_OP,
+  URL_OP,
+  USED_OP,
+  CLEANUP_OP,
+];
 
 function caps(off: string[] = []): Answer {
   const capabilities = EAB_OPS.map((op) =>
@@ -319,5 +333,90 @@ describe('EABCredentialsPage', () => {
           r.path.endsWith('/url'),
       ),
     ).toBe(false);
+  });
+
+  it('marks the open credential used through POST /eab/credentials/{id}/used after the confirm', async () => {
+    vi.spyOn(window, 'confirm').mockReturnValue(true);
+    const sent = stubControlPlane(
+      routes({
+        'GET /api/v1/eab/credentials/5': ok({ credential }),
+        'POST /api/v1/eab/credentials/5/used': ok({ status: { success: true, message: 'used' } }),
+      }),
+    );
+    renderPage();
+
+    await screen.findByText('kid-five');
+    await waitEnabled('View kid-five');
+    await click('View kid-five');
+    await screen.findByTestId('eab-detail');
+
+    await waitEnabled('Mark used');
+    await click('Mark used');
+    await waitFor(() =>
+      expect(sent.some((r) => r.method === 'POST' && r.path === '/api/v1/eab/credentials/5/used')).toBe(true),
+    );
+    expect(window.confirm).toHaveBeenCalled();
+    expect(await screen.findByText('Credential marked used')).toBeTruthy();
+  });
+
+  it('cleans up expired credentials through POST /eab/credentials/cleanup after the confirm and shows the count', async () => {
+    const confirm = vi.spyOn(window, 'confirm').mockReturnValue(false);
+    const sent = stubControlPlane(
+      routes({
+        [CLEANUP_OP]: ok({ deletedCount: 3, status: { success: true, message: '' } }),
+      }),
+    );
+    renderPage();
+
+    await waitEnabled('Clean up expired');
+    await click('Clean up expired');
+    expect(sent.some((r) => r.path === '/api/v1/eab/credentials/cleanup')).toBe(false);
+
+    confirm.mockReturnValue(true);
+    fireEvent.change(screen.getByLabelText('Cleanup tenant ID (optional)'), { target: { value: 'acme' } });
+    await click('Clean up expired');
+    await waitFor(() =>
+      expect(sent).toContainEqual({
+        method: 'POST',
+        path: '/api/v1/eab/credentials/cleanup',
+        body: { tenantId: 'acme' },
+      }),
+    );
+    expect((await screen.findByTestId('eab-cleanup-result')).textContent).toBe('Removed 3 expired credentials');
+  });
+
+  it("shows the server's reason when cleanup is refused", async () => {
+    vi.spyOn(window, 'confirm').mockReturnValue(true);
+    stubControlPlane(routes({ [CLEANUP_OP]: refused(403, 'forbidden') }));
+    renderPage();
+
+    await waitEnabled('Clean up expired');
+    await click('Clean up expired');
+
+    const toast = await screen.findByText('CleanupExpiredCredentials failed: forbidden');
+    expect(toast.getAttribute('data-variant')).toBe('destructive');
+    expect(screen.queryByTestId('eab-cleanup-result')).toBeNull();
+  });
+
+  it('disables Mark used and Clean up expired when their ops are off', async () => {
+    const sent = stubControlPlane(
+      routes({ 'GET /api/v1/eab/credentials/5': ok({ credential }) }, [USED_OP, CLEANUP_OP]),
+    );
+    renderPage();
+
+    await screen.findByText('kid-five');
+    await waitEnabled('View kid-five');
+    await click('View kid-five');
+    await screen.findByTestId('eab-detail');
+    for (const name of ['Mark used', 'Clean up expired']) {
+      await waitFor(() => {
+        const button = screen.getByRole('button', { name }) as HTMLButtonElement;
+        expect(button.getAttribute('data-capability-enabled')).toBe('false');
+        expect(button.getAttribute('title')).toBe('not-configured: eab');
+        expect(button.disabled).toBe(true);
+      });
+      await click(name);
+    }
+    expect(sent.some((r) => r.path.endsWith('/used') || r.path.endsWith('/cleanup'))).toBe(false);
   });
 });
