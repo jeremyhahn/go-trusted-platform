@@ -271,4 +271,48 @@ describe('VTPMTemplatesPage', () => {
     expect(toast.getAttribute('data-variant')).toBe('destructive');
     expect(toast.textContent).toContain('template exists');
   }, 15_000);
+
+  it('refuses a clone hostname that is not a DNS name without a POST', async () => {
+    const prompt = vi.spyOn(window, 'prompt').mockReturnValue('../../outside/guest');
+    const sent = stubControlPlane(routes());
+    await renderPage();
+    const row = await screen.findByTestId('vtpm-template-golden');
+    const clone = rowButton(row, CLONE_OP);
+    await waitFor(() => expect(clone.disabled).toBe(false));
+
+    for (const hostname of ['../../outside/guest', 'a/b']) {
+      prompt.mockReturnValue(hostname);
+      await act(async () => {
+        fireEvent.click(clone);
+      });
+      await waitFor(async () => {
+        const toasts = await screen.findAllByTestId('toast');
+        expect(
+          toasts.some(
+            (t) =>
+              t.getAttribute('data-variant') === 'destructive' &&
+              t.textContent?.includes(hostname) &&
+              t.textContent.includes('DNS hostname'),
+          ),
+        ).toBe(true);
+      });
+    }
+    expect(sent.some((r) => r.method === 'POST' && r.path === `${TEMPLATES}/golden/clone`)).toBe(false);
+  });
+
+  it('shows a refused list as an error with Retry, not the empty text', async () => {
+    const sent = stubControlPlane({ ...routes(), [`GET ${TEMPLATES}`]: refused(500, 'templates store unreadable') });
+    await renderPage();
+
+    // The SDK client may retry a refused call before it answers; wait for it.
+    const error = await screen.findByTestId('vtpm-templates-error', {}, { timeout: 10_000 });
+    expect(error.textContent).toContain('templates store unreadable');
+    expect(screen.queryByTestId('vtpm-templates-empty')).toBeNull();
+
+    const reads = listReads(sent);
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
+    });
+    await waitFor(() => expect(listReads(sent)).toBeGreaterThan(reads));
+  }, 15_000);
 });
