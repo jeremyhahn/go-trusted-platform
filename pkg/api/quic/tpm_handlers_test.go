@@ -115,6 +115,9 @@ type mockTPM struct {
 	sealOpts     *xkmssdk.SealOptions
 	unsealSealed *xkmssdk.SealedData
 	unsealOpts   *xkmssdk.UnsealOptions
+	// clearedHandles are keys a TPM2_Clear erased: the live residency
+	// read fails for them although the cached attributes remain.
+	clearedHandles map[xkmssdk.TPMHandle]bool
 }
 
 func newMockTPM() *mockTPM {
@@ -240,6 +243,21 @@ func (m *mockTPM) PlatformSRKAttributes() (*xkmssdk.KeyAttributes, error) {
 }
 func (m *mockTPM) CreateSRK(keyAttrs *xkmssdk.KeyAttributes) error { return m.createSRKErr }
 func (m *mockTPM) IAKAttributes() (*xkmssdk.KeyAttributes, error)  { return m.iakAttrs, m.iakAttrsErr }
+
+// KeyAttributes answers the live residency read: a cached EK, SRK or IAK
+// at handle is resident unless the test cleared it; any other handle is a
+// key the TPM does not hold.
+func (m *mockTPM) KeyAttributes(handle xkmssdk.TPMHandle) (*xkmssdk.KeyAttributes, error) {
+	if m.clearedHandles[handle] {
+		return nil, errors.New("key not resident")
+	}
+	for _, attrs := range []*xkmssdk.KeyAttributes{m.ekAttrs, m.ssrkAttrs, m.iakAttrs} {
+		if attrs != nil && attrs.TPMAttributes != nil && attrs.TPMAttributes.Handle == handle {
+			return attrs, nil
+		}
+	}
+	return nil, errors.New("key not resident")
+}
 func (m *mockTPM) IAK() (crypto.PublicKey, error) {
 	if m.iakPubKeyErr != nil {
 		return nil, m.iakPubKeyErr
@@ -1459,6 +1477,18 @@ func TestTPM2Handler_HandlePlatformAttributes_Success(t *testing.T) {
 	assert.Equal(t, &TPM2KeyRef{Handle: 0x81010001, Algorithm: "RSA"}, out.EK)
 	assert.Equal(t, &TPM2KeyRef{Handle: 0x81000001, Algorithm: "RSA"}, out.SRK)
 	assert.Nil(t, out.IAK, "an unprovisioned IAK is absent, not a zero handle")
+
+	t.Run("EK no longer resident", func(t *testing.T) {
+		mock.clearedHandles = map[xkmssdk.TPMHandle]bool{0x81010001: true}
+
+		resp := h.HandleMessage(context.Background(), &quicwire.Request{Payload: []byte{quicwire.SubOpTPM2PlatformAttrs}})
+
+		require.Equal(t, quicwire.StatusOK, resp.Status)
+		var out TPM2PlatformAttributesResponse
+		require.NoError(t, quicwire.DecodePayload(resp.Payload, &out))
+		assert.Nil(t, out.EK, "a cached EK the TPM no longer holds is absent")
+		assert.Equal(t, &TPM2KeyRef{Handle: 0x81000001, Algorithm: "RSA"}, out.SRK)
+	})
 }
 
 func TestTPM2Handler_HandlePlatformAttributes_ErrorPaths(t *testing.T) {
