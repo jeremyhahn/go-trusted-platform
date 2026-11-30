@@ -201,6 +201,40 @@ describe('VMAttestCard', () => {
     expect(verdict.textContent).toContain('pcr 0 mismatch');
   });
 
+  it('clears the verdict when a retried verification is refused', async () => {
+    const routes: Record<string, Answer> = {
+      'GET /api/v1/capabilities': caps(),
+      [ATTEST_PATH]: attested(),
+      [VERIFY_PATH]: ok({ status: { success: true }, verified: true, message: 'pcrs match' }),
+    };
+    stubControlPlane(routes);
+    render(withControlPlane(<VMAttestCard vmId="vm-1" />));
+
+    await clickAttest();
+    await screen.findByTestId('vm-attest-result');
+    await waitFor(() => {
+      expect((screen.getByRole('button', { name: 'Verify' }) as HTMLButtonElement).disabled).toBe(false);
+    });
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: 'Verify' }));
+    });
+    const verdict = await screen.findByTestId('vm-verify-result');
+    await waitFor(() => expect(verdict.textContent).toContain('Verified'));
+
+    // The stub reads the routes object per request, so the retry is refused.
+    routes[VERIFY_PATH] = refused(409, 'vm stopped');
+    await waitFor(() => {
+      expect((screen.getByRole('button', { name: 'Verify' }) as HTMLButtonElement).disabled).toBe(false);
+    });
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: 'Verify' }));
+    });
+
+    const error = await screen.findByTestId('vm-verify-error');
+    await waitFor(() => expect(error.textContent).toContain('vm stopped'));
+    expect(screen.queryByTestId('vm-verify-result')).toBeNull();
+  });
+
   it('withholds Verify when the server does not offer it', async () => {
     const sent = stubControlPlane({
       'GET /api/v1/capabilities': caps([VERIFY_OP]),

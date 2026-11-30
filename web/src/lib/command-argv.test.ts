@@ -46,4 +46,10 @@ describe('splitCommand', () => {
   it('throws on an unterminated double quote', () => {
     expect(() => splitCommand('echo "oops')).toThrow('unterminated quote');
   });
+
+  it('throws on a trailing backslash', () => {
+    expect(() => splitCommand('rm target\\')).toThrow('unterminated escape');
+    expect(() => splitCommand('\\')).toThrow('unterminated escape');
+    expect(splitCommand('a\\ b')).toEqual(['a b']);
+  });
 });
