@@ -89,7 +89,10 @@ test.describe('provisioning sessions against the real server', () => {
   // marks expired renders as expired"): each row carries the snake_case
   // fields the server answered, never an invalid date, and a past expiry
   // reads as expired. Sessions are opened by booting devices, which the SDK
-  // cannot do, so this checks whatever sessions the server holds.
+  // cannot do, so this checks whatever sessions the server holds. A fresh
+  // harness holds none, so the deleted mocked cases (snake_case fields,
+  // Pending vs Expired) are carried by the "ProvisioningSessionsPage rows"
+  // tests in src/app/(dashboard)/provisioning/sessions/page.test.tsx.
   test('each row shows the serial, MAC and expiry state the server answered', async ({
     adminPage,
     sdk,
@@ -124,6 +127,9 @@ test.describe('provisioning sessions against the real server', () => {
       if (s.mac_address) await expect(row).toContainText(s.mac_address);
       if (!s.fulfilled && s.expires_at && new Date(s.expires_at).getTime() < Date.now()) {
         await expect(row).toContainText(/expired/i);
+      } else if (!s.fulfilled && s.expires_at) {
+        // An unexpired, unfulfilled session must not read as expired.
+        await expect(row).toContainText('Pending');
       }
     }
   });
