@@ -448,6 +448,30 @@ func TestService_UpdateDeviceState_Valid(t *testing.T) {
 	assert.Equal(t, StateBooting, retrieved.State)
 }
 
+// A state whose VLAN policy cannot be applied must not be recorded: the
+// device keeps its old state and the caller gets ErrVLANTransitionFailed.
+func TestService_UpdateDeviceState_VLANFailureRefusesTransition(t *testing.T) {
+	iface, _ := initializeTestService(t)
+	svc, ok := iface.(*service)
+	require.True(t, ok)
+	ctx := context.Background()
+
+	device, err := svc.RegisterDevice(ctx, "00:11:22:33:44:55", "port-1")
+	require.NoError(t, err)
+
+	vlans := NewNoopVLANIntegration(testNetPlan)
+	require.NoError(t, vlans.Close())
+	svc.vlanManager = vlans
+
+	err = svc.UpdateDeviceState(ctx, device.ID, StateQuarantined, "test")
+	var vlanErr ErrVLANTransitionFailed
+	assert.True(t, errors.As(err, &vlanErr), "err = %v, want ErrVLANTransitionFailed", err)
+
+	retrieved, err := svc.GetDevice(ctx, device.ID)
+	require.NoError(t, err)
+	assert.Equal(t, StateDiscovered, retrieved.State)
+}
+
 func TestService_UpdateDeviceState_InvalidState(t *testing.T) {
 	svc, _ := initializeTestService(t)
 	ctx := context.Background()

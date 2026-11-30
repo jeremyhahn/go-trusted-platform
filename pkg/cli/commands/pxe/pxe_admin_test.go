@@ -60,6 +60,24 @@ func TestRegister_RequiresValidMAC(t *testing.T) {
 	}
 }
 
+// The RPC refuses an empty port ID, so the CLI requires --port before any call.
+func TestRegister_RequiresPort(t *testing.T) {
+	for _, args := range [][]string{
+		{"register", "--mac", testMAC},
+		{"register", "--mac", testMAC, "--port", "  "},
+	} {
+		fake := &fakePXEClient{}
+		_, err := run(t, fake, args...)
+		var target *ErrPortRequired
+		if !errors.As(err, &target) {
+			t.Errorf("%v: err = %v, want *ErrPortRequired", args, err)
+		}
+		if fake.calls != 0 {
+			t.Errorf("%v: %d RPCs made, want none", args, fake.calls)
+		}
+	}
+}
+
 func TestRemove_SendsDeviceID(t *testing.T) {
 	fake := &fakePXEClient{}
 	out, err := run(t, fake, "remove", "dev-1")
