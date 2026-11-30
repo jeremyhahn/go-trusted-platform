@@ -1,7 +1,8 @@
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
-import { ok, stubControlPlane, withControlPlane, type Answer } from '@/test/control-plane-fetch';
+import { textToBase64 } from '@/hooks/use-vtpm-runtime';
+import { ok, refused, stubControlPlane, withControlPlane, type Answer } from '@/test/control-plane-fetch';
 import ContainerDetailPage from './container-detail-client';
 
 // #2045: the container detail page reads GetContainer and GetContainerMetrics,
@@ -111,6 +112,80 @@ describe('ContainerDetailPage', () => {
     expect(output.textContent).toContain('Exit code 0');
     const post = sent.find((r) => r.method === 'POST' && r.path === '/api/v1/compute/containers/ct-1/exec');
     expect(post?.body).toMatchObject({ id: 'ct-1', command: ['echo', 'hello'], workingDir: '/srv' });
+  });
+
+  it('keeps quoted and escaped arguments whole', async () => {
+    const sent = stubControlPlane(routes());
+    render(withControlPlane(<ContainerDetailPage />));
+    const execPosts = () =>
+      sent.filter((r) => r.method === 'POST' && r.path === '/api/v1/compute/containers/ct-1/exec');
+
+    const run = await enabledButton('Run');
+    fireEvent.change(screen.getByLabelText('Command'), { target: { value: "sh -c 'echo hello world'" } });
+    await act(async () => {
+      fireEvent.click(run);
+    });
+    await waitFor(() => {
+      expect(execPosts()).toHaveLength(1);
+    });
+    expect(execPosts()[0].body).toMatchObject({ command: ['sh', '-c', 'echo hello world'] });
+
+    fireEvent.change(screen.getByLabelText('Command'), { target: { value: 'printf "%s\\n" a\\ b' } });
+    await act(async () => {
+      fireEvent.click(await enabledButton('Run'));
+    });
+    await waitFor(() => {
+      expect(execPosts()).toHaveLength(2);
+    });
+    expect(execPosts()[1].body).toMatchObject({ command: ['printf', '%s\\n', 'a b'] });
+
+    fireEvent.change(screen.getByLabelText('Command'), { target: { value: "echo 'oops" } });
+    await act(async () => {
+      fireEvent.click(await enabledButton('Run'));
+    });
+    expect(await screen.findByText('Exec failed')).toBeDefined();
+    expect(execPosts()).toHaveLength(2);
+  });
+
+  it('decodes UTF-8 exec output', async () => {
+    const answers = routes();
+    answers['POST /api/v1/compute/containers/ct-1/exec'] = ok({
+      status: { success: true, message: 'ok' },
+      exitCode: 0,
+      stdout: textToBase64('café ✓'),
+      stderr: textToBase64('naïve'),
+    });
+    stubControlPlane(answers);
+    render(withControlPlane(<ContainerDetailPage />));
+
+    fireEvent.change(screen.getByLabelText('Command'), { target: { value: 'cat menu' } });
+    const run = await enabledButton('Run');
+    await act(async () => {
+      fireEvent.click(run);
+    });
+
+    const output = await screen.findByTestId('container-exec-output');
+    expect(output.textContent).toContain('café ✓');
+    expect(output.textContent).toContain('naïve');
+  });
+
+  it('marks the metrics unavailable when a refresh fails', async () => {
+    const answers = routes();
+    stubControlPlane(answers);
+    render(withControlPlane(<ContainerDetailPage />));
+
+    await waitFor(() => {
+      expect(screen.getByTestId('container-metrics').textContent).toContain('12.5%');
+    });
+    answers['GET /api/v1/compute/containers/ct-1/metrics'] = refused(400, 'metrics read failed');
+    const refresh = await enabledButton('Refresh');
+    await act(async () => {
+      fireEvent.click(refresh);
+    });
+
+    const error = await screen.findByTestId('container-metrics-error');
+    expect(error.textContent).toContain('metrics read failed');
+    expect(screen.getByTestId('container-metrics').textContent).not.toContain('12.5%');
   });
 
   it('attests the container without promising a nonce-bound quote', async () => {
