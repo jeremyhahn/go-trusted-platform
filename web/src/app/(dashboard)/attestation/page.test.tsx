@@ -27,7 +27,11 @@ vi.mock("@/hooks", async (importOriginal) => ({
     loading: false,
     error: undefined,
     capability: (op: string) =>
-      capsOff.includes(op) ? { enabled: false, reason: OFF_REASON } : { enabled: true },
+      capsOff.includes(op)
+        ? offReason === undefined
+          ? { enabled: false }
+          : { enabled: false, reason: offReason }
+        : { enabled: true },
     reload: () => {},
   }),
 }));
@@ -63,6 +67,8 @@ vi.mock("@/components/ui/data-table-row-actions", () => ({
 const BUILD_OP = "POST /api/v1/attestation/manifests/build";
 const OFF_REASON = "not-configured: attestation";
 let capsOff: string[] = [];
+// The reason an off op carries; undefined leaves Capability.reason out.
+let offReason: string | undefined = OFF_REASON;
 
 // The two manifests the issue measured: no host section, no signature.
 const unsignedManifests = {
@@ -202,6 +208,7 @@ describe("AttestationPage Request New Attestation gate", () => {
     vi.clearAllMocks();
     vi.unstubAllGlobals();
     capsOff = [];
+    offReason = OFF_REASON;
   });
 
   async function openRequestItem() {
@@ -218,6 +225,27 @@ describe("AttestationPage Request New Attestation gate", () => {
     const item = await openRequestItem();
     expect(item.disabled).toBe(true);
     expect(item.getAttribute("title")).toBe(OFF_REASON);
+
+    fireEvent.click(item);
+    expect(confirm).not.toHaveBeenCalled();
+    expect(service.buildManifest).not.toHaveBeenCalled();
+  });
+
+  // Capability.reason is optional: an op that is off with no reason, or an
+  // empty one, must still hold the action and send no build POST.
+  it.each([
+    ["omitted", undefined],
+    ["empty", ""],
+  ])("disables the action when BuildManifest is off with the reason %s", async (_name, reason) => {
+    capsOff = [BUILD_OP];
+    offReason = reason;
+    const confirm = vi.fn(() => true);
+    vi.stubGlobal("confirm", confirm);
+    render(<AttestationPage />);
+
+    const item = await openRequestItem();
+    expect(item.disabled).toBe(true);
+    expect(item.getAttribute("title")).toBe("Building manifests is not available on this server");
 
     fireEvent.click(item);
     expect(confirm).not.toHaveBeenCalled();
