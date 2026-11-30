@@ -21,6 +21,16 @@ import { useVTPM, useApi, useToast } from '@/hooks';
 import { Gated } from '@/components/features/capabilities/gated';
 import { useCapabilities } from '@/hooks/use-capabilities';
 
+// One DNS name, the rule pkg/vtpm checkBundleHostname applies: labels of
+// letters, digits and hyphens (1-63 each, no leading or trailing hyphen)
+// joined by dots, at most 253 in all.
+const BUNDLE_HOSTNAME =
+  /^(?=.{1,253}$)[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?(\.[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?)*$/;
+
+function isBundleHostname(s: string): boolean {
+  return BUNDLE_HOSTNAME.test(s);
+}
+
 const LIST_OP = 'GET /api/v1/vtpm/templates';
 const CREATE_OP = 'POST /api/v1/vtpm/templates';
 const DELETE_OP = 'DELETE /api/v1/vtpm/templates/{id}';
@@ -77,6 +87,7 @@ export default function VTPMTemplatesPage() {
 
   const {
     data: listData,
+    error: listError,
     isLoading,
     refetch,
   } = useApi(() => vtpm.listTemplates(), [], {
@@ -162,8 +173,13 @@ export default function VTPMTemplatesPage() {
   const handleClone = async (templateId: string) => {
     const hostname = window.prompt('Hostname for the new vTPM bundle');
     if (hostname === null || hostname.trim() === '') return;
+    const name = hostname.trim();
+    if (!isBundleHostname(name)) {
+      fail(`${name} is not a DNS hostname: labels of letters, digits and hyphens joined by dots`);
+      return;
+    }
     try {
-      const answer = await vtpm.cloneTemplate({ options: { templateId, hostname: hostname.trim() } });
+      const answer = await vtpm.cloneTemplate({ options: { templateId, hostname: name } });
       const refused = refusalText(answer);
       if (refused) {
         fail(refused);
@@ -260,6 +276,14 @@ export default function VTPMTemplatesPage() {
         <div data-testid="vtpm-templates-not-enabled" className="rounded-lg border border-border bg-card p-6">
           <div className="font-medium">vTPM templates are not enabled on this server</div>
           <p className="text-sm text-muted-foreground mt-1">{listCap.reason}</p>
+        </div>
+      ) : listError ? (
+        <div data-testid="vtpm-templates-error" className="rounded-lg border border-destructive bg-card p-6">
+          <div className="font-medium">vTPM templates could not be listed</div>
+          <p className="text-sm text-muted-foreground mt-1">{listError.message}</p>
+          <Button variant="outline" size="sm" className="mt-3" onClick={() => refetch()}>
+            Retry
+          </Button>
         </div>
       ) : templates.length === 0 ? (
         <p data-testid="vtpm-templates-empty" className="text-sm text-muted-foreground">
