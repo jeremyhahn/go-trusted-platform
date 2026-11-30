@@ -214,7 +214,10 @@ func (m *redfishUserManager) CreateUser(ctx context.Context, u User, password *m
 			UserName: u.Username,
 			Password: string(pw),
 			RoleID:   role,
-			Enabled:  enabled,
+			// Always created disabled: the account is enabled only after
+			// the check below has found it in the slot asked for, so a
+			// failed create never leaves an active account behind.
+			Enabled: false,
 		}
 		r, err := m.transport.doRequest(ctx, "POST", redfishAccountsCollection, body)
 		if err != nil {
@@ -238,13 +241,31 @@ func (m *redfishUserManager) CreateUser(ctx context.Context, u User, password *m
 		return fn(cctx)
 	}
 
+	// enable turns on the verified account at p when the caller asked for
+	// an enabled account; a failed PATCH removes the account.
+	enable := func(p string) error {
+		if !enabled {
+			return nil
+		}
+		on := true
+		_, perr := m.transport.doJSON(ctx, "PATCH", p, redfishAccountPatch{Enabled: &on}, nil)
+		if perr == nil {
+			return nil
+		}
+		failure := fmt.Errorf("bmc: enabling the created Redfish account %q: %w", u.Username, perr)
+		if derr := cleanup(func(c context.Context) error { return m.deleteAccount(c, p) }); derr != nil {
+			return fmt.Errorf("%w; removing %s: %v", failure, p, derr)
+		}
+		return failure
+	}
+
 	if created != "" {
 		assigned := slotFromAccountID(path.Base(created))
 		var acc redfishAccount
 		_, gerr := m.transport.doJSON(ctx, "GET", created, nil, &acc)
 		switch {
 		case gerr == nil && acc.Username == u.Username && assigned == u.Slot:
-			return nil
+			return enable(created)
 		case gerr == nil && assigned == u.Slot:
 			gerr = fmt.Errorf("bmc: created Redfish account %s holds user %q, want %q", created, acc.Username, u.Username)
 		}
@@ -271,14 +292,32 @@ func (m *redfishUserManager) CreateUser(ctx context.Context, u User, password *m
 		users, e = m.ListUsers(c)
 		return e
 	}); lerr != nil {
-		return fmt.Errorf("bmc: locating the created Redfish account %q: %w", u.Username, lerr)
+		failure := fmt.Errorf("bmc: locating the created Redfish account %q: %w", u.Username, lerr)
+		// One bounded reconciliation: list again and remove the account if
+		// it shows up. The account was created disabled, so a failed
+		// cleanup leaves only a disabled account behind.
+		if cerr := cleanup(func(c context.Context) error {
+			again, e := m.ListUsers(c)
+			if e != nil {
+				return e
+			}
+			for _, found := range again {
+				if found.Username == u.Username {
+					return m.DeleteUser(c, found.Slot)
+				}
+			}
+			return nil
+		}); cerr != nil {
+			return fmt.Errorf("%w; removing the disabled account: %v", failure, cerr)
+		}
+		return failure
 	}
 	for _, found := range users {
 		if found.Username != u.Username {
 			continue
 		}
 		if found.Slot == u.Slot {
-			return nil
+			return enable(accountPath(found.Slot))
 		}
 		notHonored := ErrRedfishSlotNotHonored{Requested: u.Slot, Assigned: found.Slot}
 		if derr := cleanup(func(c context.Context) error { return m.DeleteUser(c, found.Slot) }); derr != nil {
