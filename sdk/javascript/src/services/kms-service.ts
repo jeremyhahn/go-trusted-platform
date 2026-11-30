@@ -52,7 +52,6 @@ import type {
   KeyStatus,
   KMSKeyAlgorithm,
   KMSStatus,
-  WrappingAlgorithm,
 } from '../types/kms.js';
 
 // The KMS REST handlers (pkg/webservice/v1/rest/kms/types.go) speak
@@ -71,7 +70,10 @@ interface WireVerifyHMACResponse {
   valid?: boolean;
 }
 interface WireGenerateRandomResponse {
+  /** The REST listener's field (pkg/webservice/v1/rest/kms). */
   bytes?: string;
+  /** The daemon listener's field (pkg/api/rest). */
+  random_bytes?: string;
 }
 interface WireGenerateDataKeyResponse {
   key_id?: string;
@@ -129,6 +131,41 @@ function mapAnswer<W, T>(resp: ApiResponse<W>, map: (wire: W) => T): ApiResponse
     return resp.error === undefined ? { success: resp.success } : { success: resp.success, error: resp.error };
   }
   return { success: true, data: map(resp.data) };
+}
+
+/**
+ * The HMAC hashes the server applies: its parseHashAlgorithm honours SHA384
+ * and SHA512 and replaces every other name with SHA256.
+ */
+const HMAC_HASHES: ReadonlySet<HashAlgorithm> = new Set<HashAlgorithm>(['SHA256', 'SHA384', 'SHA512']);
+
+/**
+ * The server answers a hash with the upstream HashAlgorithm.String spelling
+ * (SHA-256); the SDK's own spelling is also accepted.
+ */
+const WIRE_HASH_NAMES: Readonly<Record<string, HashAlgorithm>> = {
+  'SHA-256': 'SHA256',
+  SHA256: 'SHA256',
+  'SHA-384': 'SHA384',
+  SHA384: 'SHA384',
+  'SHA-512': 'SHA512',
+  SHA512: 'SHA512',
+};
+
+/** refusal is a failed answer the SDK gives without a request. */
+function refusal<T>(code: string, message: string): ApiResponse<T> {
+  return { success: false, error: { code, message } };
+}
+
+/** hmacHashRefusal refuses an HMAC hash the server would replace with SHA256. */
+function hmacHashRefusal<T>(hash?: HashAlgorithm): ApiResponse<T> | undefined {
+  if (hash === undefined || HMAC_HASHES.has(hash)) {
+    return undefined;
+  }
+  return refusal(
+    'UNSUPPORTED_HASH_ALGORITHM',
+    `the server computes HMAC only with SHA256, SHA384 or SHA512, not ${hash}`,
+  );
 }
 
 /** withHash adds the hash algorithm to an HMAC body when one is named. */
@@ -370,9 +407,17 @@ export class KMSService extends BaseService {
       data: request.data,
       hash: request.algorithm,
     });
+    let algorithm: HashAlgorithm = request.algorithm;
+    if (resp.success && resp.data?.hash !== undefined) {
+      const named = WIRE_HASH_NAMES[resp.data.hash];
+      if (named === undefined) {
+        return refusal('UNEXPECTED_HASH_ALGORITHM', `the server answered an unknown hash algorithm ${resp.data.hash}`);
+      }
+      algorithm = named;
+    }
     return mapAnswer(resp, (w) => ({
       status: OK_STATUS,
-      algorithm: (w.hash ?? request.algorithm) as HashAlgorithm,
+      algorithm,
       hash: w.digest ?? '',
       timestamp: receivedAt(),
     }));
@@ -385,6 +430,10 @@ export class KMSService extends BaseService {
    * @returns HMAC value
    */
   async hmac(request: HMACRequest): Promise<ApiResponse<HMACResponse>> {
+    const refused = hmacHashRefusal<HMACResponse>(request.hashAlgorithm);
+    if (refused !== undefined) {
+      return refused;
+    }
     const resp = await this.client.post<WireHMACResponse>(
       this.buildUrl(`/hmac/${this.encodePathSegment(request.keyId)}`),
       withHash({ data: request.message }, request.hashAlgorithm),
@@ -394,7 +443,7 @@ export class KMSService extends BaseService {
       keyId: w.key_id ?? request.keyId,
       keyVersion: 0,
       hmac: w.hmac ?? '',
-      hashAlgorithm: (request.hashAlgorithm ?? '') as HashAlgorithm,
+      hashAlgorithm: request.hashAlgorithm ?? 'SHA256',
       timestamp: receivedAt(),
     }));
   }
@@ -406,6 +455,16 @@ export class KMSService extends BaseService {
    * @returns Verification result
    */
   async verifyHMAC(request: VerifyHMACRequest): Promise<ApiResponse<VerifyHMACResponse>> {
+    const refused = hmacHashRefusal<VerifyHMACResponse>(request.hashAlgorithm);
+    if (refused !== undefined) {
+      return refused;
+    }
+    if (request.keyVersion !== undefined) {
+      return refusal(
+        'UNSUPPORTED_KEY_VERSION',
+        'the server verifies with the current key version only; leave keyVersion unset',
+      );
+    }
     const resp = await this.client.post<WireVerifyHMACResponse>(
       this.buildUrl(`/hmac/${this.encodePathSegment(request.keyId)}/verify`),
       withHash({ data: request.message, hmac: request.hmac }, request.hashAlgorithm),
@@ -413,7 +472,7 @@ export class KMSService extends BaseService {
     return mapAnswer(resp, (w) => ({
       status: OK_STATUS,
       keyId: request.keyId,
-      keyVersion: request.keyVersion ?? 0,
+      keyVersion: 0,
       valid: w.valid === true,
       timestamp: receivedAt(),
     }));
@@ -433,9 +492,12 @@ export class KMSService extends BaseService {
     const resp = await this.client.post<WireGenerateRandomResponse>(this.buildUrl('/random'), {
       num_bytes: request.numBytes,
     });
+    if (resp.success && resp.data !== undefined && (resp.data.bytes ?? resp.data.random_bytes) === undefined) {
+      return refusal('MISSING_RANDOM_BYTES', 'the server answered no random bytes');
+    }
     return mapAnswer(resp, (w) => ({
       status: OK_STATUS,
-      randomBytes: w.bytes ?? '',
+      randomBytes: w.bytes ?? w.random_bytes ?? '',
       timestamp: receivedAt(),
     }));
   }

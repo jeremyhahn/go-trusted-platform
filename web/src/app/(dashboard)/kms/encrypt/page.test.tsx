@@ -34,7 +34,7 @@ function caps(off: string[] = []): Answer {
 const routes = (): Record<string, Answer> => ({
   [CAPS_PATH]: caps(),
   [STATUS_OP]: ok({ backend_type: 'software', status: 'ready' }),
-  [HASH_OP]: ok({ hash: 'SHA256', digest: 'ZGlnZXN0' }),
+  [HASH_OP]: ok({ hash: 'SHA-256', digest: 'ZGlnZXN0' }),
   [RANDOM_OP]: ok({ bytes: 'AAEC' }),
   'POST /api/v1/kms/hmac/mac-key': ok({ key_id: 'mac-key', hmac: 'bWFj' }),
   'POST /api/v1/kms/hmac/mac-key/verify': ok({ valid: true }),

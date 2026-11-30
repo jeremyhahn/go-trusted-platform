@@ -103,7 +103,11 @@ export default function KMSCryptoToolsPage() {
   const [hmacKey, setHmacKey] = React.useState("");
   const [hmacMessage, setHmacMessage] = React.useState("");
   const [hmacValue, setHmacValue] = React.useState("");
-  const [verdict, setVerdict] = React.useState<boolean | undefined>(undefined);
+  // The verdict keeps the inputs it was computed for, so an edit hides it
+  // and a late answer for old inputs never marks new inputs valid.
+  const [verdict, setVerdict] = React.useState<{ valid: boolean; inputs: string } | undefined>(undefined);
+  const hmacInputs = [hmacKey.trim(), hmacMessage, hmacValue.trim()].join("\u0000");
+  const shownVerdict = verdict !== undefined && verdict.inputs === hmacInputs ? verdict.valid : undefined;
   const [kekName, setKekName] = React.useState("");
   const [wrappingKeyName, setWrappingKeyName] = React.useState("");
   const [versionsKey, setVersionsKey] = React.useState("");
@@ -132,6 +136,7 @@ export default function KMSCryptoToolsPage() {
   };
 
   const onVerify = async () => {
+    const inputs = hmacInputs;
     const resp = await run("Verify HMAC failed", () =>
       verify.mutateAsync({
         keyId: hmacKey.trim(),
@@ -139,7 +144,7 @@ export default function KMSCryptoToolsPage() {
         hmac: hmacValue.trim(),
       }),
     );
-    setVerdict(resp ? resp.valid : undefined);
+    setVerdict(resp ? { valid: resp.valid, inputs } : undefined);
   };
 
   const onDataKey = () =>
@@ -297,9 +302,9 @@ export default function KMSCryptoToolsPage() {
               Verify HMAC
             </Button>
           </Gated>
-          {verdict !== undefined && (
-            <p data-testid="hmac-verdict" className={verdict ? "text-sm text-green-600" : "text-sm text-destructive"}>
-              {verdict ? "Valid" : "Invalid"}
+          {shownVerdict !== undefined && (
+            <p data-testid="hmac-verdict" className={shownVerdict ? "text-sm text-green-600" : "text-sm text-destructive"}>
+              {shownVerdict ? "Valid" : "Invalid"}
             </p>
           )}
         </CardContent>
