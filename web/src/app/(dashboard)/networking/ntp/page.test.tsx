@@ -275,4 +275,131 @@ describe("NTPPage", () => {
     expect(within(screen.getByRole("dialog")).getByText("Step the clock?")).toBeTruthy();
     expect(stepPosts()).toHaveLength(1);
   });
+
+  // #2036: the mocked e2e/ntp.spec.ts cases moved here; the real-server
+  // harness runs NTP off, so its ntp.spec.ts takes the not-enabled branch.
+
+  function refreshButton() {
+    return screen.getByRole("button", { name: "Refresh" }) as HTMLButtonElement;
+  }
+
+  type StatusPhase = "ok" | "fail" | "held";
+
+  /**
+   * Answers like `routes`, but the status read follows `phase()`: ok answers
+   * the fixture, fail answers a 503, held answers once the test releases it.
+   */
+  function phasedRoutes(phase: () => StatusPhase, answers: RouteAnswers = {}) {
+    const base = routes([statusCap, sourcesCap, stepCap], answers);
+    const held: Array<() => void> = [];
+    const impl = (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = new URL(String(input));
+      if ((init?.method ?? "GET") === "GET" && url.pathname === "/api/v1/ntp/status") {
+        if (phase() === "fail") {
+          return Promise.resolve(failure(503, "ntp: chronyd unavailable"));
+        }
+        if (phase() === "held") {
+          return new Promise<Response>((resolve) => {
+            held.push(() => resolve(ok({ status })));
+          });
+        }
+      }
+      return base(input, init);
+    };
+    const release = () => {
+      for (const answer of held.splice(0)) answer();
+    };
+    return { impl, release };
+  }
+
+  function statusCalls() {
+    return callsUnder("/api/v1/ntp/status").length;
+  }
+
+  it("marks the cached status stale after a failed refresh until a status read succeeds", async () => {
+    let phase: StatusPhase = "ok";
+    const { impl, release } = phasedRoutes(() => phase);
+    fetchMock.mockImplementation(impl);
+
+    renderPage();
+
+    expect(await screen.findByText("ntp.reference.test")).toBeTruthy();
+    await waitFor(() => expect(refreshButton().disabled).toBe(false));
+    expect(screen.queryByTestId("ntp-status-stale")).toBeNull();
+
+    phase = "fail";
+    fireEvent.click(refreshButton());
+
+    expect(await screen.findByTestId("ntp-status-stale")).toBeTruthy();
+    expect(screen.getByText(/Status refresh failed/)).toBeTruthy();
+    expect(screen.getByText("ntp.reference.test")).toBeTruthy();
+    await waitFor(() => expect(refreshButton().disabled).toBe(false));
+
+    phase = "held";
+    fireEvent.click(refreshButton());
+
+    await waitFor(() => expect(refreshButton().disabled).toBe(true));
+    expect(screen.getByTestId("ntp-status-stale")).toBeTruthy();
+    expect(screen.getByText("ntp.reference.test")).toBeTruthy();
+
+    release();
+
+    await waitFor(() => expect(screen.queryByTestId("ntp-status-stale")).toBeNull());
+    expect(screen.queryByText(/Status refresh failed/)).toBeNull();
+    expect(screen.getByText("ntp.reference.test")).toBeTruthy();
+  });
+
+  it("starts no overlapping refresh while a status read is pending", async () => {
+    let phase: StatusPhase = "ok";
+    const { impl, release } = phasedRoutes(() => phase);
+    fetchMock.mockImplementation(impl);
+
+    renderPage();
+
+    expect(await screen.findByText("ntp.reference.test")).toBeTruthy();
+    await waitFor(() => expect(refreshButton().disabled).toBe(false));
+    const before = statusCalls();
+
+    phase = "held";
+    fireEvent.click(refreshButton());
+
+    await waitFor(() => expect(refreshButton().disabled).toBe(true));
+    expect(statusCalls()).toBe(before + 1);
+    fireEvent.click(refreshButton());
+    expect(statusCalls()).toBe(before + 1);
+
+    phase = "ok";
+    release();
+
+    await waitFor(() => expect(refreshButton().disabled).toBe(false));
+    expect(statusCalls()).toBe(before + 1);
+  });
+
+  it("keeps the Step answer, marked stale, when the next refresh fails", async () => {
+    let phase: StatusPhase = "ok";
+    const { impl } = phasedRoutes(() => phase, {
+      step: () => ok({ status: { ...status, referenceName: "stepped.reference.test" } }),
+    });
+    fetchMock.mockImplementation(impl);
+
+    renderPage();
+
+    expect(await screen.findByText("ntp.reference.test")).toBeTruthy();
+    await waitFor(() => expect(stepButton().disabled).toBe(false));
+    fireEvent.click(stepButton());
+    const dialog = await screen.findByRole("dialog");
+    fireEvent.click(within(dialog).getByRole("button", { name: "Confirm Step" }));
+
+    expect(await screen.findByText("stepped.reference.test")).toBeTruthy();
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    await waitFor(() => expect(refreshButton().disabled).toBe(false));
+    expect(screen.queryByTestId("ntp-status-stale")).toBeNull();
+
+    phase = "fail";
+    fireEvent.click(refreshButton());
+
+    expect(await screen.findByTestId("ntp-status-stale")).toBeTruthy();
+    expect(screen.getByText("stepped.reference.test")).toBeTruthy();
+    expect(screen.queryByText("ntp.reference.test")).toBeNull();
+  });
 });

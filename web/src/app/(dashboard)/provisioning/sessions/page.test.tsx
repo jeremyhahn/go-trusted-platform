@@ -1,6 +1,6 @@
 import type { ReactNode } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { cleanup, fireEvent, render, screen } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen, within } from '@testing-library/react';
 import ProvisioningSessionsPage from './page';
 
 const LIST_OP = 'GET /api/v1/provisioning/sessions';
@@ -157,6 +157,31 @@ describe('ProvisioningSessionsPage capability gate', () => {
     expect(assign.getAttribute('aria-disabled')).not.toBe('true');
     fireEvent.click(assign);
     expect(screen.queryByText('Assign Template to Session')).not.toBeNull();
+  });
+});
+
+// #2036: the mocked e2e/provisioning.spec.ts row cases moved here; the
+// real-server harness holds no sessions until a device boots, so its row
+// loop in provisioning-sessions.spec.ts runs only when rows exist.
+describe('ProvisioningSessionsPage rows', () => {
+  it('shows the snake_case fields of an unexpired, unfulfilled session as Pending', () => {
+    render(<ProvisioningSessionsPage />);
+
+    const row = screen.getByTestId('provisioning-session-sess-1');
+    expect(within(row).getByText('EK-1')).toBeTruthy();
+    expect(within(row).getByText('02:00:00:00:00:01')).toBeTruthy();
+    expect(within(row).getByText('Pending')).toBeTruthy();
+    expect(within(row).queryByText('Expired')).toBeNull();
+    expect(row.textContent).not.toContain('Invalid Date');
+  });
+
+  it('shows a session past its expires_at as Expired', () => {
+    setSessions({ sessions: [{ ...pending, expires_at: '2020-01-01T00:00:00Z' }] });
+    render(<ProvisioningSessionsPage />);
+
+    const row = screen.getByTestId('provisioning-session-sess-1');
+    expect(within(row).getByText('Expired')).toBeTruthy();
+    expect(within(row).queryByText('Pending')).toBeNull();
   });
 });
 

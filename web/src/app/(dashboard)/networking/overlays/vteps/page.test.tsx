@@ -2,6 +2,8 @@ import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-li
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { PlatformClient, PlatformProvider } from "trusted-platform-sdk";
 
+import { ToastProbe } from "@/test/control-plane-fetch";
+
 import OverlayVtepsPage from "./page";
 const auth: { current: { user: { roles: string[] } } | null } = { current: { user: { roles: ["admin"] } } };
 vi.mock("@/contexts/AuthContext", async (importOriginal) => ({ ...(await importOriginal<typeof import("@/contexts/AuthContext")>()), useOptionalAuth: () => auth.current }));
@@ -259,5 +261,145 @@ describe("OverlayVtepsPage", () => {
 
     await waitFor(() => expect(screen.getByTestId("overlay-status").textContent).toContain("VTEP count3"));
     expect(callsTo("GET", `${base}/status`)).toHaveLength(2);
+  });
+
+  // #2036: the mocked e2e/overlay.spec.ts cases moved here; the real-server
+  // harness has no overlay controller, so its overlay-vteps.spec.ts sees the
+  // reads refused and never reaches these controls.
+
+  /** renderPage with the live toasts rendered as data-testid="toast". */
+  function renderWithToasts() {
+    const client = new PlatformClient({
+      baseUrl: "https://platform.test/api",
+      fetch: fetchMock,
+      retry: { maxRetries: 0 },
+    });
+    return render(
+      <PlatformProvider client={client}>
+        <OverlayVtepsPage />
+        <ToastProbe />
+      </PlatformProvider>
+    );
+  }
+
+  /** Fills the Forget MAC form and presses Forget MAC. */
+  async function submitForgetForm(macAddress: string, vniText: string) {
+    fireEvent.change(screen.getByLabelText("MAC address"), { target: { value: macAddress } });
+    fireEvent.change(screen.getByLabelText("VNI"), { target: { value: vniText } });
+    fireEvent.click(await openControl("Forget MAC"));
+  }
+
+  it("Delete VNI then Cancel sends no DELETE and keeps the VNI", async () => {
+    fetchMock.mockImplementation(routes());
+    renderPage();
+
+    expect(await screen.findByText("tenant-blue")).toBeTruthy();
+    fireEvent.click(await openControl("Delete VNI 5001"));
+    const dialog = await screen.findByRole("dialog");
+    fireEvent.click(within(dialog).getByRole("button", { name: "Cancel" }));
+
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    expect(callsTo("DELETE", `${base}/vnis/5001`)).toHaveLength(0);
+    expect(screen.getByText("tenant-blue")).toBeTruthy();
+  });
+
+  it("a denied Delete VNI shows Delete VNI failed and keeps the VNI", async () => {
+    fetchMock.mockImplementation(
+      routes((method, url) =>
+        method === "DELETE" && url.pathname === `${base}/vnis/5001` ? failure(403, "forbidden") : undefined
+      )
+    );
+    renderWithToasts();
+
+    expect(await screen.findByText("tenant-blue")).toBeTruthy();
+    fireEvent.click(await openControl("Delete VNI 5001"));
+    fireEvent.click(await screen.findByRole("button", { name: "Delete" }));
+
+    await waitFor(() => expect(callsTo("DELETE", `${base}/vnis/5001`)).toHaveLength(1));
+    await waitFor(() =>
+      expect(screen.getAllByTestId("toast").some((t) => t.textContent?.includes("Delete VNI failed"))).toBe(true)
+    );
+    expect(screen.getByText("tenant-blue")).toBeTruthy();
+  });
+
+  it("after a Delete VNI its MAC rows are gone", async () => {
+    let deleted = false;
+    fetchMock.mockImplementation(
+      routes((method, url) => {
+        if (method === "DELETE" && url.pathname === `${base}/vnis/5001`) {
+          deleted = true;
+          return undefined;
+        }
+        if (method === "GET" && url.pathname === `${base}/macs`) {
+          return ok({ macs: deleted ? [] : [mac] });
+        }
+        if (method === "GET" && url.pathname === `${base}/vnis` && deleted) {
+          return ok({ vnis: [] });
+        }
+        return undefined;
+      })
+    );
+    renderPage();
+
+    expect(await screen.findByText("aa:bb:cc:dd:ee:ff")).toBeTruthy();
+    fireEvent.click(await openControl("Delete VNI 5001"));
+    fireEvent.click(await screen.findByRole("button", { name: "Delete" }));
+
+    await waitFor(() => expect(callsTo("DELETE", `${base}/vnis/5001`)).toHaveLength(1));
+    await waitFor(() => expect(screen.queryByText("aa:bb:cc:dd:ee:ff")).toBeNull());
+  });
+
+  it("a denied Forget MAC from the form shows Forget MAC failed and keeps the inputs", async () => {
+    fetchMock.mockImplementation(
+      routes((method, url) =>
+        method === "DELETE" && url.pathname === `${base}/macs` ? failure(403, "forbidden") : undefined
+      )
+    );
+    renderWithToasts();
+
+    expect(await screen.findByText("tenant-blue")).toBeTruthy();
+    await submitForgetForm("aa:bb:cc:dd:ee:ff", "5001");
+    fireEvent.click(await screen.findByRole("button", { name: "Forget" }));
+
+    await waitFor(() => expect(callsTo("DELETE", `${base}/macs`)).toHaveLength(1));
+    await waitFor(() =>
+      expect(screen.getAllByTestId("toast").some((t) => t.textContent?.includes("Forget MAC failed"))).toBe(true)
+    );
+    expect((screen.getByLabelText("MAC address") as HTMLInputElement).value).toBe("aa:bb:cc:dd:ee:ff");
+    expect((screen.getByLabelText("VNI") as HTMLInputElement).value).toBe("5001");
+  });
+
+  it("an exponential VNI 1e4 confirms and forgets on VNI 10000", async () => {
+    fetchMock.mockImplementation(routes());
+    renderPage();
+
+    expect(await screen.findByText("tenant-blue")).toBeTruthy();
+    await submitForgetForm("aa:bb:cc:dd:ee:ff", "1e4");
+    expect(await screen.findByText("Forget MAC aa:bb:cc:dd:ee:ff on VNI 10000?")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Forget" }));
+
+    await waitFor(() => expect(callsTo("DELETE", `${base}/macs`)).toHaveLength(1));
+    const [call] = callsTo("DELETE", `${base}/macs`);
+    const params = new URL(String(call?.[0])).searchParams;
+    expect(params.get("mac")).toBe("aa:bb:cc:dd:ee:ff");
+    expect(params.get("vni")).toBe("10000");
+  });
+
+  it("a fractional VNI 5001.9 is refused with a toast, no dialog and no DELETE", async () => {
+    fetchMock.mockImplementation(routes());
+    renderWithToasts();
+
+    expect(await screen.findByText("tenant-blue")).toBeTruthy();
+    await submitForgetForm("aa:bb:cc:dd:ee:ff", "5001.9");
+
+    await waitFor(() =>
+      expect(
+        screen
+          .getAllByTestId("toast")
+          .some((t) => t.textContent?.includes("Enter a MAC address and a whole VNI from 1 to 16777215"))
+      ).toBe(true)
+    );
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(callsTo("DELETE", `${base}/macs`)).toHaveLength(0);
   });
 });
