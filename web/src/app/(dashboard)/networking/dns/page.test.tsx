@@ -359,6 +359,39 @@ describe("DNSZonesPage resolve and register", () => {
     await waitFor(() => expect(toast).toHaveBeenCalledWith(expect.objectContaining({ title: "Name registered" })));
   });
 
+  it("refetches the zone list after a successful Register", async () => {
+    dns.listZones
+      .mockResolvedValueOnce({ data: { zones: [] } })
+      .mockResolvedValue({ data: { zones: [{ id: 9, name: "example.com.", internal: true, ttl: 300, records: { a: [{}] } }] } });
+    dns.register.mockResolvedValue({});
+    render(<DNSZonesPage />);
+    await waitFor(() => expect(dns.listZones).toHaveBeenCalledTimes(1));
+    expect(screen.queryAllByTestId("zone-row")).toHaveLength(0);
+
+    fireEvent.change(screen.getByLabelText("FQDN"), { target: { value: "host1.example.com" } });
+    fireEvent.change(screen.getByLabelText("IP address"), { target: { value: "192.0.2.20" } });
+    fireEvent.click(screen.getByRole("button", { name: "Register" }));
+
+    await waitFor(() => expect(dns.register).toHaveBeenCalledTimes(1));
+    await waitFor(() => expect(dns.listZones).toHaveBeenCalledTimes(2));
+    await waitFor(() => expect(screen.getAllByTestId("zone-row").map((r) => r.textContent)).toEqual(["example.com.|primary|1"]));
+    expect(statValue("Total Records")).toBe("1");
+  });
+
+  it("does not refetch when Register fails", async () => {
+    dns.listZones.mockResolvedValue({ data: { zones: [] } });
+    dns.register.mockResolvedValue({ error: { message: "x", status: 400 } });
+    render(<DNSZonesPage />);
+    await waitFor(() => expect(dns.listZones).toHaveBeenCalledTimes(1));
+
+    fireEvent.change(screen.getByLabelText("FQDN"), { target: { value: "host1.example.com" } });
+    fireEvent.change(screen.getByLabelText("IP address"), { target: { value: "192.0.2.20" } });
+    fireEvent.click(screen.getByRole("button", { name: "Register" }));
+
+    await waitFor(() => expect(toast).toHaveBeenCalledWith(expect.objectContaining({ title: "Failed to register name" })));
+    expect(dns.listZones).toHaveBeenCalledTimes(1);
+  });
+
   it("withholds Resolve and Register with the server's reason when their ops are off", async () => {
     capability.mockImplementation((op: string) =>
       op === "GET /api/v1/dns/resolve" || op === "POST /api/v1/dns/register"
