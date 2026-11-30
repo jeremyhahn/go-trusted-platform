@@ -30,7 +30,6 @@ import { Gated } from '@/components/features/capabilities/gated';
 import { useSDNPolicies, type SDNPolicy } from '@/hooks/use-sdn-policies';
 
 const LIST_POLICIES = 'GET /api/v1/sdn/policies';
-const GET_POLICY = 'GET /api/v1/sdn/policies/{id}';
 const APPLY_POLICY = 'POST /api/v1/sdn/policies';
 const DELETE_POLICY = 'DELETE /api/v1/sdn/policies/{id}';
 
@@ -216,13 +215,12 @@ export default function SDNPoliciesPage() {
           <DataTableRowActions
             row={row.original}
             actions={[
-              { label: 'Details', onClick: (p: SDNPolicy) => void openDetail(p), op: GET_POLICY },
+              { label: 'Details', onClick: (p: SDNPolicy) => void openDetail(p) },
               {
                 label: 'Delete',
                 onClick: openDelete,
                 variant: 'destructive',
                 separator: true,
-                op: DELETE_POLICY,
               },
             ]}
           />

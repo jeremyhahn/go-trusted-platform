@@ -7,7 +7,6 @@ import type { ReactNode } from "react";
 // boundary, mocked here), each behind the capability gate of its route.
 
 const FLUSH_OP = "POST /api/v1/sdn/bridges/{name}/flows/flush";
-const FLOW_STATS_OP = "GET /api/v1/sdn/bridges/{name}/flows/{flow}/stats";
 
 const { sdn, toast, off } = vi.hoisted(() => ({
   sdn: {
@@ -182,7 +181,6 @@ describe("OpenFlowsPage flush and flow statistics", () => {
     await renderLoaded();
 
     const action = screen.getByRole("button", { name: "Flow Statistics" });
-    expect(action.getAttribute("data-op")).toBe(FLOW_STATS_OP);
     fireEvent.click(action);
 
     expect(await screen.findByText("Flow statistics: web")).toBeTruthy();

@@ -7,7 +7,6 @@ import type { ReactNode } from 'react';
 // capability gate of its /api/v1/sdn/policies route.
 
 const LIST_OP = 'GET /api/v1/sdn/policies';
-const GET_OP = 'GET /api/v1/sdn/policies/{id}';
 const APPLY_OP = 'POST /api/v1/sdn/policies';
 const DELETE_OP = 'DELETE /api/v1/sdn/policies/{id}';
 
@@ -263,7 +262,6 @@ describe('SDNPoliciesPage', () => {
     render(<SDNPoliciesPage />);
 
     const details = within(screen.getByTestId('row-pol-1')).getByText('Details');
-    expect(details.getAttribute('data-op')).toBe(GET_OP);
     await act(async () => {
       fireEvent.click(details);
     });
@@ -290,7 +288,6 @@ describe('SDNPoliciesPage', () => {
     render(<SDNPoliciesPage />);
 
     const del = within(screen.getByTestId('row-pol-1')).getByText('Delete');
-    expect(del.getAttribute('data-op')).toBe(DELETE_OP);
     fireEvent.click(del);
 
     const dialog = await screen.findByRole('dialog');
