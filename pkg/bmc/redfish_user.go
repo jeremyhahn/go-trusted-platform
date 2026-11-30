@@ -15,11 +15,15 @@ package bmc
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"log/slog"
 	"net/http"
+	"net/url"
+	"path"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/jeremyhahn/go-trusted-platform/pkg/memguard"
 )
@@ -151,9 +155,13 @@ func (m *redfishUserManager) ListUsers(ctx context.Context) ([]User, error) {
 //   - u.Slot names an existing account with an empty UserName (a fixed-slot
 //     BMC's free account): PATCH that account with the new user.
 //   - u.Slot names an account in use: ErrSlotOccupied.
-//   - u.Slot answers 404: POST, then look up the account just created; if
-//     the BMC put it in another slot, delete it and return
-//     ErrRedfishSlotNotHonored, so the reported slot is always the real one.
+//   - u.Slot answers 404: POST, then check the account the POST created at
+//     the URI it reports (Location header, else the body's @odata.id; with
+//     neither, the account list is searched by user name). If that check
+//     fails, or the BMC put the account in another slot, the account is
+//     deleted on a bounded cleanup context that ignores the request's
+//     cancel, and the error (ErrRedfishSlotNotHonored for a wrong slot) is
+//     returned, so a failed create leaves no account behind.
 //
 // Some BMCs require all four fields (UserName, Password, RoleId,
 // Enabled) on creation; we always send them.
@@ -193,6 +201,7 @@ func (m *redfishUserManager) CreateUser(ctx context.Context, u User, password *m
 		return err
 	}
 
+	var resp *http.Response
 	if err := password.Open(func(pw []byte) error {
 		body := struct {
 			UserName string `json:"UserName"`
@@ -205,14 +214,53 @@ func (m *redfishUserManager) CreateUser(ctx context.Context, u User, password *m
 			RoleID:   role,
 			Enabled:  enabled,
 		}
-		_, err := m.transport.doJSON(ctx, "POST", redfishAccountsCollection, body, nil)
-		return err
+		r, err := m.transport.doRequest(ctx, "POST", redfishAccountsCollection, body)
+		if err != nil {
+			return err
+		}
+		resp = r
+		return nil
 	}); err != nil {
 		return err
 	}
+	created, err := postedAccountURI(resp)
+	if err != nil {
+		return err
+	}
 
-	// The BMC picks the account identifier on POST; make sure it is the
-	// slot that was asked for, so the caller's slot is the real account.
+	// From here on an account exists: any failed check removes it on a
+	// context the request's cancel cannot stop, bounded by a timeout.
+	cleanup := func(fn func(context.Context) error) error {
+		cctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), redfishCleanupTimeout)
+		defer cancel()
+		return fn(cctx)
+	}
+
+	if created != "" {
+		assigned := slotFromAccountID(path.Base(created))
+		var acc redfishAccount
+		_, gerr := m.transport.doJSON(ctx, "GET", created, nil, &acc)
+		switch {
+		case gerr == nil && acc.Username == u.Username && assigned == u.Slot:
+			return nil
+		case gerr == nil && assigned == u.Slot:
+			gerr = fmt.Errorf("bmc: created Redfish account %s holds user %q, want %q", created, acc.Username, u.Username)
+		}
+		derr := cleanup(func(c context.Context) error { return m.deleteAccount(c, created) })
+		var failure error
+		if assigned != u.Slot {
+			failure = ErrRedfishSlotNotHonored{Requested: u.Slot, Assigned: assigned}
+		} else {
+			failure = fmt.Errorf("bmc: checking the created Redfish account %q: %w", u.Username, gerr)
+		}
+		if derr != nil {
+			return fmt.Errorf("%w; removing %s: %v", failure, created, derr)
+		}
+		return failure
+	}
+
+	// The POST did not report the created URI: look the account up by name
+	// and make sure it is the slot that was asked for.
 	users, err := m.ListUsers(ctx)
 	if err != nil {
 		return fmt.Errorf("bmc: locating the created Redfish account %q: %w", u.Username, err)
@@ -222,12 +270,37 @@ func (m *redfishUserManager) CreateUser(ctx context.Context, u User, password *m
 			continue
 		}
 		notHonored := ErrRedfishSlotNotHonored{Requested: u.Slot, Assigned: found.Slot}
-		if derr := m.DeleteUser(ctx, found.Slot); derr != nil {
+		if derr := cleanup(func(c context.Context) error { return m.DeleteUser(c, found.Slot) }); derr != nil {
 			return fmt.Errorf("%w; removing account %d: %v", notHonored, found.Slot, derr)
 		}
 		return notHonored
 	}
 	return nil
+}
+
+// redfishCleanupTimeout bounds the DELETE that removes an account a failed
+// create left behind.
+const redfishCleanupTimeout = 30 * time.Second
+
+// postedAccountURI reads the response to the account POST and closes its
+// body. A non-2xx status is returned as the Redfish error. On success it
+// returns the created account's path: the Location header (only the path of
+// an absolute URL), else the body's @odata.id, else "".
+func postedAccountURI(resp *http.Response) (string, error) {
+	defer resp.Body.Close()
+	if resp.StatusCode/100 != 2 {
+		return "", parseRedfishError(resp, "POST", redfishAccountsCollection)
+	}
+	if loc := resp.Header.Get("Location"); loc != "" {
+		if lu, err := url.Parse(loc); err == nil && lu.Path != "" {
+			return lu.Path, nil
+		}
+	}
+	var acc redfishAccount
+	if err := json.NewDecoder(resp.Body).Decode(&acc); err == nil {
+		return acc.ODataID, nil
+	}
+	return "", nil
 }
 
 // SetUserPassword PATCHes the Password field of the given account slot.
@@ -269,7 +342,12 @@ func (m *redfishUserManager) SetUserEnabled(ctx context.Context, slot uint8, ena
 // support DELETE on ManagerAccount fall through to the Redfish
 // "MethodNotAllowed" error, which surfaces as ErrRedfishRequest.
 func (m *redfishUserManager) DeleteUser(ctx context.Context, slot uint8) error {
-	resp, err := m.transport.doRequest(ctx, "DELETE", accountPath(slot), nil)
+	return m.deleteAccount(ctx, accountPath(slot))
+}
+
+// deleteAccount sends a DELETE for the account at path p.
+func (m *redfishUserManager) deleteAccount(ctx context.Context, p string) error {
+	resp, err := m.transport.doRequest(ctx, "DELETE", p, nil)
 	if err != nil {
 		return err
 	}
@@ -277,7 +355,7 @@ func (m *redfishUserManager) DeleteUser(ctx context.Context, slot uint8) error {
 	if resp.StatusCode/100 == 2 {
 		return nil
 	}
-	return parseRedfishError(resp, "DELETE", accountPath(slot))
+	return parseRedfishError(resp, "DELETE", p)
 }
 
 // accountPath formats the canonical ManagerAccount URI for the given slot.
