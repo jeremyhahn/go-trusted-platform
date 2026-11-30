@@ -3,6 +3,7 @@ package policy
 import (
 	"context"
 	"errors"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -243,15 +244,29 @@ func TestZoneFlowManager_PortNotOnBridge_Refused(t *testing.T) {
 // real OpenFlow client allows partial batch success.
 type partialInstallController struct {
 	*ofPortController
-	vlans        map[string]int64
-	trunks       map[string]trunkState
-	live         []zoneflows.FlowRule
-	passInstalls int // let the next n non-empty batches through before failInstalls applies
-	failInstalls int // fail the next n non-empty InstallFlows batches
-	failVLANAt   int // fail the n-th SetPortVLAN call (1-based); 0 never
-	failVLANFrom int // fail every SetPortVLAN call from the n-th on (1-based); 0 never
-	vlanCalls    int
-	partial      *zoneflows.FlowRule
+	vlans          map[string]int64
+	trunks         map[string]trunkState
+	live           []zoneflows.FlowRule
+	passInstalls   int // let the next n non-empty batches through before failInstalls applies
+	failInstalls   int // fail the next n non-empty InstallFlows batches
+	failVLANAt     int // fail the n-th SetPortVLAN call (1-based); 0 never
+	failVLANFrom   int // fail every SetPortVLAN call from the n-th on (1-based); 0 never
+	vlanCalls      int
+	partial        *zoneflows.FlowRule
+	down           map[string]bool // admin state per port name; absent = up
+	deletesWhileUp int             // DeleteFlowsByPort calls made while the port was up
+}
+
+// SetPortState records the port's admin state, overriding the no-op of the
+// embedded ofPortController.
+func (c *partialInstallController) SetPortState(_ context.Context, portName string, s ovs.PortState) error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.down == nil {
+		c.down = map[string]bool{}
+	}
+	c.down[portName] = s == ovs.PortStateDown
+	return nil
 }
 
 // trunkState is a port's trunk placement as OVSDB holds it.
@@ -308,6 +323,11 @@ func (c *partialInstallController) DeleteFlow(_ string, match string) error {
 func (c *partialInstallController) DeleteFlowsByPort(_ string, ofPort string) error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	for name, n := range c.ofPorts {
+		if strconv.Itoa(int(n)) == ofPort && !c.down[name] {
+			c.deletesWhileUp++
+		}
+	}
 	kept := c.live[:0]
 	for _, r := range c.live {
 		if !matchesInPort(r.Match, ofPort) {
@@ -548,6 +568,39 @@ func TestZoneFlowManager_ApplyZoneFlows_VLANFailureRestoresRules(t *testing.T) {
 // TestZoneFlowManager_ApplyZoneFlows_MatrixFailureFailsAndRollsBack: the
 // inter-zone matrix is part of enforcement. A failed matrix batch fails
 // the apply and the port returns to its previous zone (#1896 Codex).
+// TestZoneFlowManager_ApplyZoneFlows_PortDownWhileRulesReplaced: a zone or
+// class move deletes the port's rules only while the port is admin-down, so
+// it never forwards with no enforcement rules; the port comes up after the
+// new rules are installed and stays down when the move ends in a block
+// (#1694 Codex P1).
+func TestZoneFlowManager_ApplyZoneFlows_PortDownWhileRulesReplaced(t *testing.T) {
+	t.Run("zone move", func(t *testing.T) {
+		ctx := context.Background()
+		ctrl, m := newPartialInstallZFM(t)
+		require.NoError(t, m.ApplyZoneFlows(ctx, "tap0", zone.ZoneQuarantine))
+		require.NoError(t, m.ApplyZoneFlows(ctx, "tap0", zone.ZoneControlPlane))
+		require.Zero(t, ctrl.deletesWhileUp, "rules are deleted only while the port is down")
+		require.False(t, ctrl.down["tap0"], "the port is up after a successful move")
+	})
+	t.Run("class move", func(t *testing.T) {
+		ctx := context.Background()
+		ctrl, m := newPartialInstallZFM(t)
+		require.NoError(t, m.ApplyPortClassFlows(ctx, "tap0", zone.PortClassHypervisor))
+		require.Zero(t, ctrl.deletesWhileUp, "rules are deleted only while the port is down")
+		require.False(t, ctrl.down["tap0"], "the port is up after a successful class change")
+	})
+	t.Run("failed rollback blocks", func(t *testing.T) {
+		ctx := context.Background()
+		ctrl, m := newPartialInstallZFM(t)
+		require.NoError(t, m.ApplyZoneFlows(ctx, "tap0", zone.ZoneProvisioning))
+		ctrl.failVLANFrom = ctrl.vlanCalls + 1
+		err := m.ApplyZoneFlows(ctx, "tap0", zone.ZoneQuarantine)
+		require.ErrorIs(t, err, ErrPortStateUnknown)
+		require.Zero(t, ctrl.deletesWhileUp, "rules are deleted only while the port is down")
+		require.True(t, ctrl.down["tap0"], "a blocked port stays down")
+	})
+}
+
 func TestZoneFlowManager_ApplyZoneFlows_MatrixFailureFailsAndRollsBack(t *testing.T) {
 	ctx := context.Background()
 	defaults := zone.Defaults()
