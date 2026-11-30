@@ -113,8 +113,11 @@ func newRedfishTransport(ctx context.Context, cfg *Config, logger *slog.Logger, 
 	}
 	return &redfishTransport{
 		httpClient: &http.Client{
-			Timeout:   30 * time.Second,
-			Transport: &http.Transport{TLSClientConfig: tlsConfig},
+			Timeout: 30 * time.Second,
+			Transport: &http.Transport{
+				TLSClientConfig: tlsConfig,
+				IdleConnTimeout: 90 * time.Second,
+			},
 		},
 		baseURL:  fmt.Sprintf("https://%s:%d", cfg.Address, cfg.Port),
 		username: cfg.Username,
@@ -135,8 +138,13 @@ func (t *redfishTransport) BaseURL() string {
 	return t.baseURL
 }
 
-// Close releases the transport's password material.
+// Close releases the transport's password material and closes the HTTP
+// client's idle keep-alive connections, so a short-lived transport leaves
+// no socket or connection goroutine behind.
 func (t *redfishTransport) Close() error {
+	if t.httpClient != nil {
+		t.httpClient.CloseIdleConnections()
+	}
 	if t.password != nil {
 		t.password.Destroy()
 	}
