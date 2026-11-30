@@ -544,6 +544,22 @@ switches:
         native_vlan: 1
 
 # =============================================================================
+# OVERLAY, a loopback VTEP (no OVS, no VXLAN device; #2059)
+# =============================================================================
+# sdn.enabled stays false: no plan, OVS or zones are validated or applied.
+# The overlay controller keeps its state in memory and registers this node
+# as its one VTEP on the loopback address, so the /api/v1/overlay routes are
+# registered and answer 200. No tunnel or remote VTEP exists, so the tunnel
+# and MAC lists are empty and tunnel stats answer "tunnel not found".
+
+sdn:
+  enabled: false
+  overlay:
+    enabled: true
+    vtep-address: 127.0.0.1
+    underlay-interface: lo
+
+# =============================================================================
 # VTPM (bundles in the run directory)
 # =============================================================================
 # Without this block the service defaults to /var/lib/trusted-platform/vtpm,
