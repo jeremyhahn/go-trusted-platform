@@ -5,6 +5,9 @@
 # Inputs (environment):
 #   UBOOT_VERSION     upstream release, e.g. 2026.07
 #   UBOOT_SHA256      sha256 of u-boot-$UBOOT_VERSION.tar.bz2 (fail-closed)
+#   UBOOT_FALLBACK_SHA256
+#                     sha256 of the GitHub tag archive v$UBOOT_VERSION.tar.gz,
+#                     fetched only when the release tarball cannot be (fail-closed)
 #   UBOOT_CACHE_KEY   the key the caller derived from every build input; it is
 #                     recorded in the manifest so a later run can prove the
 #                     output matches its inputs without rebuilding
@@ -21,6 +24,7 @@ set -euo pipefail
 
 : "${UBOOT_VERSION:?UBOOT_VERSION is required}"
 : "${UBOOT_SHA256:?UBOOT_SHA256 is required}"
+: "${UBOOT_FALLBACK_SHA256:?UBOOT_FALLBACK_SHA256 is required}"
 : "${UBOOT_CACHE_KEY:?UBOOT_CACHE_KEY is required}"
 : "${UBOOT_OWNER_GUID:?UBOOT_OWNER_GUID is required}"
 BOARDS="${UBOOT_BOARDS:-rpi_arm64 qemu_arm64}"
@@ -40,18 +44,42 @@ for f in common-efi.config rpi_arm64-tpm.config qemu_arm64-tpm.config tpm-soft-s
 done
 
 mkdir -p "$SRC" "$OUT"
+# fetch URL DEST: bounded so a hanging mirror cannot eat the job.
+fetch() {
+    rm -f "$2.part"
+    if wget -q --timeout=60 --tries=3 -O "$2.part" "$1"; then
+        mv "$2.part" "$2"
+    else
+        rm -f "$2.part"
+        return 1
+    fi
+}
+
+# Source: the release tarball first; if it cannot be downloaded, the GitHub
+# tag archive for the same release. Each is verified fail-closed against
+# its own pin; both unpack to u-boot-$UBOOT_VERSION/.
 tarball="u-boot-${UBOOT_VERSION}.tar.bz2"
+fallback="u-boot-${UBOOT_VERSION}-github.tar.gz"
+src_sha="$UBOOT_SHA256"
+tar_flags=-xjf
 if [ ! -f "$SRC/$tarball" ]; then
     echo "downloading $tarball"
-    wget -q -O "$SRC/$tarball.part" "https://ftp.denx.de/pub/u-boot/$tarball"
-    mv "$SRC/$tarball.part" "$SRC/$tarball"
+    if ! fetch "https://ftp.denx.de/pub/u-boot/$tarball" "$SRC/$tarball"; then
+        echo "release tarball unavailable; falling back to the GitHub tag archive v${UBOOT_VERSION}"
+        if [ ! -f "$SRC/$fallback" ]; then
+            fetch "https://github.com/u-boot/u-boot/archive/refs/tags/v${UBOOT_VERSION}.tar.gz" "$SRC/$fallback"
+        fi
+        tarball="$fallback"
+        src_sha="$UBOOT_FALLBACK_SHA256"
+        tar_flags=-xzf
+    fi
 fi
-echo "$UBOOT_SHA256  $SRC/$tarball" | sha256sum -c - >/dev/null
+echo "$src_sha  $SRC/$tarball" | sha256sum -c - >/dev/null
 echo "verified $tarball"
 
 work=/build/work
 rm -rf "$work"; mkdir -p "$work"
-tar -C "$work" -xjf "$SRC/$tarball"
+tar -C "$work" "$tar_flags" "$SRC/$tarball"
 srctree="$work/u-boot-${UBOOT_VERSION}"
 cd "$srctree"
 
@@ -140,7 +168,7 @@ done
 cat > "$OUT/manifest.json" <<JSON
 {
   "uboot_version": "$UBOOT_VERSION",
-  "tarball_sha256": "$UBOOT_SHA256",
+  "tarball_sha256": "$src_sha",
   "cache_key": "$UBOOT_CACHE_KEY",
   "owner_guid": "$UBOOT_OWNER_GUID",
   "boards": [$boards_json],

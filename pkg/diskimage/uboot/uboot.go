@@ -42,6 +42,10 @@ var Boards = []Board{BoardRPiArm64, BoardQEMUArm64}
 const (
 	DefaultVersion       = "2026.07"
 	DefaultTarballSHA256 = "78e8bfc382fe388f9b55aa1daf8c563522a037779b5d4c349d1415e381f1243e"
+	// DefaultFallbackTarballSHA256 pins the GitHub tag archive
+	// (u-boot/u-boot v<version>.tar.gz) the builder fetches when the
+	// release tarball cannot be downloaded.
+	DefaultFallbackTarballSHA256 = "21463d6d4498768d01fa192f6027468c04480d0daa99cd546f9a75a4d9ec353c"
 	// DefaultOwnerGUID is the SignatureOwner written into the preseeded
 	// PK/KEK/db lists.
 	DefaultOwnerGUID = "7e5a1c6e-0b3f-4a5e-9c2d-3f1a2b4c5d6e"
@@ -117,6 +121,10 @@ type Options struct {
 	// defaults.
 	Version       string
 	TarballSHA256 string
+	// FallbackTarballSHA256 pins the GitHub tag archive used when the
+	// release tarball cannot be downloaded; empty means
+	// DefaultFallbackTarballSHA256.
+	FallbackTarballSHA256 string
 	// OwnerGUID is the SignatureOwner of the preseeded lists; empty means
 	// DefaultOwnerGUID.
 	OwnerGUID string
@@ -144,6 +152,9 @@ func (o *Options) withDefaults() Options {
 	}
 	if out.TarballSHA256 == "" {
 		out.TarballSHA256 = DefaultTarballSHA256
+	}
+	if out.FallbackTarballSHA256 == "" {
+		out.FallbackTarballSHA256 = DefaultFallbackTarballSHA256
 	}
 	if out.OwnerGUID == "" {
 		out.OwnerGUID = DefaultOwnerGUID
@@ -221,6 +232,7 @@ func Build(ctx context.Context, opts Options) (map[Board]Artifacts, error) {
 			"-v", o.CacheVolume + ":/build/src",
 			"-e", "UBOOT_VERSION=" + o.Version,
 			"-e", "UBOOT_SHA256=" + o.TarballSHA256,
+			"-e", "UBOOT_FALLBACK_SHA256=" + o.FallbackTarballSHA256,
 			"-e", "UBOOT_OWNER_GUID=" + o.OwnerGUID,
 			"-e", "UBOOT_CACHE_KEY=" + key,
 		},

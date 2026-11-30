@@ -31,6 +31,8 @@ output/manifest.json    # version, tarball sha256, cache key, owner GUID, measur
 the same inputs (`make cache-key`), skips the build when `manifest.json`
 already carries it, and verifies `SHA256SUMS` before anything is staged.
 
+Source: the release tarball (`UBOOT_SHA256`) first; if it cannot be downloaded, the GitHub tag archive `v$(UBOOT_VERSION).tar.gz`, pinned by `UBOOT_FALLBACK_SHA256` and verified fail-closed the same way.
+
 ## Network boot
 
 Both boards also carry U-Boot's standard network boot
