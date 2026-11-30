@@ -62,14 +62,12 @@ const DATA_KEY_OP = "POST /api/v1/kms/data-keys";
 const WRAPPED_OP = "POST /api/v1/kms/data-keys/wrapped";
 const VERSIONS_OP = "GET /api/v1/kms/keys/{name}/versions";
 
+// The REST hash handler honours SHA384 and SHA512 and treats every other
+// name as SHA256, so the page offers only the three it applies.
 const HASH_ALGORITHMS: HashAlgorithm[] = [
   "SHA256",
   "SHA384",
   "SHA512",
-  "SHA3_256",
-  "SHA3_384",
-  "SHA3_512",
-  "SHA1",
 ];
 
 /**
