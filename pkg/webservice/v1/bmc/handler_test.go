@@ -879,6 +879,48 @@ func TestEnableUser_BadSlot(t *testing.T) {
 	}
 }
 
+// Slots no account can have are a client error: slot 0 is refused by the
+// handler, and the profile's ErrInvalidConfig on the slot field (what the
+// IPMI manager answers for slot 64) is a 400, not a 500.
+func TestEnableUser_InvalidSlotIs400(t *testing.T) {
+	cases := []struct {
+		path      string
+		wantCalls int
+	}{
+		{"/bmc/42/users/0/enable", 0},
+		{"/bmc/42/users/64/enable", 1},
+	}
+	for _, tc := range cases {
+		t.Run(tc.path, func(t *testing.T) {
+			rw := &mockResponseWriter{}
+			calls := 0
+			svc := &mockBMCService{
+				setUserEnabledFn: func(_ context.Context, _ uint64, _ uint8, _ bool) error {
+					calls++
+					return bmcpkg.ErrInvalidConfig{Field: "slot", Reason: "slot must be in 1..63"}
+				},
+			}
+			h, err := NewHandler(HandlerParams{
+				Logger:         newTestLogger(),
+				BMCService:     svc,
+				ResponseWriter: rw,
+			})
+			if err != nil {
+				t.Fatalf("unexpected error: %v", err)
+			}
+			req := httptest.NewRequest("POST", tc.path, nil)
+			rec := httptest.NewRecorder()
+			newTestRouter("POST", "/bmc/{profileID}/users/{slot}/enable", h.EnableUser).ServeHTTP(rec, req)
+			if rw.lastStatus != http.StatusBadRequest {
+				t.Errorf("status = %d, want 400", rw.lastStatus)
+			}
+			if calls != tc.wantCalls {
+				t.Errorf("service called %d times, want %d", calls, tc.wantCalls)
+			}
+		})
+	}
+}
+
 func TestVirtualMediaStatus(t *testing.T) {
 	t.Run("success", func(t *testing.T) {
 		rw := &mockResponseWriter{}

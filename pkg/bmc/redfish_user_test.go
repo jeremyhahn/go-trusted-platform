@@ -312,6 +312,7 @@ func TestRedfishUM_CreateUser(t *testing.T) {
 	defer pwd.Destroy()
 
 	err := um.CreateUser(context.Background(), User{
+		Slot:      3,
 		Username:  "newbie",
 		Enabled:   true,
 		Privilege: PrivilegeOperator,
@@ -394,6 +395,39 @@ func TestRedfishUM_CreateUser_FillsEmptyFixedSlot(t *testing.T) {
 		if req.method == http.MethodPost {
 			t.Errorf("unexpected POST %s; an empty fixed slot is filled by PATCH", req.path)
 		}
+	}
+}
+
+// A create without a slot is refused before any request: the account the
+// Redfish service would pick is not reported back, so the caller could not
+// learn the real slot (the IPMI manager refuses slot 0 the same way).
+func TestRedfishUM_CreateUser_SlotZeroRefused(t *testing.T) {
+	bmc := newFakeBMC(t)
+	defer bmc.close()
+	um, _ := NewRedfishUserManager(bmc.cfg(), nil)
+	defer um.Close()
+	pwd := memguard.NewMemoryEnclave([]byte("welcome1"))
+	defer pwd.Destroy()
+
+	err := um.CreateUser(context.Background(), User{
+		Username:  "newbie",
+		Enabled:   true,
+		Privilege: PrivilegeOperator,
+	}, pwd)
+	var badCfg ErrInvalidConfig
+	if !errors.As(err, &badCfg) {
+		t.Fatalf("CreateUser without a slot: error = %v, want ErrInvalidConfig", err)
+	}
+	if badCfg.Field != "slot" {
+		t.Errorf("ErrInvalidConfig.Field = %q, want slot", badCfg.Field)
+	}
+	for _, req := range bmc.requests {
+		if req.method == http.MethodPost {
+			t.Errorf("unexpected POST %s; a create without a slot must send nothing", req.path)
+		}
+	}
+	if _, ok := bmc.accounts[3]; ok {
+		t.Errorf("account 3 created; have slots: %v", slotKeys(bmc.accounts))
 	}
 }
 
