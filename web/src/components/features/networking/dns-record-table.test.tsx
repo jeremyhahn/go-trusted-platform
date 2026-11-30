@@ -1,4 +1,4 @@
-import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { ok, stubControlPlane, withControlPlane, type Answer } from '@/test/control-plane-fetch';
@@ -36,10 +36,24 @@ function renderTable(onRefresh: () => void, onEdit: (r: DNSRecord) => void) {
   );
 }
 
-async function openMenu() {
-  await act(async () => {
-    fireEvent.keyDown(screen.getByRole('button', { name: 'Actions for www' }), { key: 'Enter' });
-  });
+// Radix keeps the open menu's focus and pointer listeners alive, so an async
+// act() around these events does not settle in jsdom: fire them plainly and
+// wait on what they cause.
+function openMenu() {
+  fireEvent.keyDown(screen.getByRole('button', { name: 'Actions for www' }), { key: 'Enter' });
+}
+
+// Role queries walk the whole accessibility tree on every poll and are very
+// slow against an open Radix menu in jsdom; find the item by its text.
+async function menuItem(name: string): Promise<HTMLElement> {
+  const label = await screen.findByText(name);
+  const item = label.closest<HTMLElement>('[role="menuitem"]');
+  expect(item).not.toBeNull();
+  return item as HTMLElement;
+}
+
+function settle() {
+  return new Promise((resolve) => setTimeout(resolve, 50));
 }
 
 const key = (r: { method: string; path: string }) => `${r.method} ${r.path}`;
@@ -60,12 +74,10 @@ describe('DNSRecordTable', () => {
     const onRefresh = vi.fn();
     renderTable(onRefresh, vi.fn());
 
-    await openMenu();
-    const del = await screen.findByRole('menuitem', { name: 'Delete' });
+    openMenu();
+    const del = await menuItem('Delete');
     await waitFor(() => expect(del.getAttribute('data-capability-enabled')).toBe('true'));
-    await act(async () => {
-      fireEvent.click(del);
-    });
+    fireEvent.click(del);
 
     await waitFor(() => expect(sent.some((r) => key(r) === DELETE_PATH)).toBe(true));
     expect(window.confirm).toHaveBeenCalled();
@@ -78,14 +90,13 @@ describe('DNSRecordTable', () => {
     const onRefresh = vi.fn();
     renderTable(onRefresh, vi.fn());
 
-    await openMenu();
-    const del = await screen.findByRole('menuitem', { name: 'Delete' });
+    openMenu();
+    const del = await menuItem('Delete');
     await waitFor(() => expect(del.getAttribute('data-capability-enabled')).toBe('true'));
-    await act(async () => {
-      fireEvent.click(del);
-    });
+    fireEvent.click(del);
 
     expect(window.confirm).toHaveBeenCalled();
+    await settle();
     expect(sent.some((r) => r.method === 'DELETE')).toBe(false);
     expect(onRefresh).not.toHaveBeenCalled();
   });
@@ -95,12 +106,10 @@ describe('DNSRecordTable', () => {
     const onEdit = vi.fn();
     renderTable(vi.fn(), onEdit);
 
-    await openMenu();
-    const edit = await screen.findByRole('menuitem', { name: 'Edit' });
+    openMenu();
+    const edit = await menuItem('Edit');
     await waitFor(() => expect(edit.getAttribute('data-capability-enabled')).toBe('true'));
-    await act(async () => {
-      fireEvent.click(edit);
-    });
+    fireEvent.click(edit);
 
     expect(onEdit).toHaveBeenCalledWith(record);
   });
@@ -110,25 +119,20 @@ describe('DNSRecordTable', () => {
     const onEdit = vi.fn();
     renderTable(vi.fn(), onEdit);
 
-    await openMenu();
-    const edit = await screen.findByRole('menuitem', { name: 'Edit' });
-    const del = screen.getByRole('menuitem', { name: 'Delete' });
+    openMenu();
+    const edit = await menuItem('Edit');
+    const del = await menuItem('Delete');
     for (const item of [edit, del]) {
       await waitFor(() => expect(item.getAttribute('data-capability-enabled')).toBe('false'));
       expect(item.getAttribute('aria-disabled')).toBe('true');
       expect(item.getAttribute('title')).toBe('not-configured: dns');
     }
 
-    await act(async () => {
-      fireEvent.click(del);
-    });
+    fireEvent.click(del);
+    fireEvent.click(edit);
+    await settle();
+    expect(window.confirm).not.toHaveBeenCalled();
     expect(sent.some((r) => r.method === 'DELETE')).toBe(false);
-
-    await openMenu();
-    const editAgain = await screen.findByRole('menuitem', { name: 'Edit' });
-    await act(async () => {
-      fireEvent.click(editAgain);
-    });
     expect(onEdit).not.toHaveBeenCalled();
   });
 });
