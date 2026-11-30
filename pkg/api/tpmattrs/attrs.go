@@ -45,6 +45,9 @@ type PlatformReader interface {
 	EKAttributes() (*xkmssdk.KeyAttributes, error)
 	SSRKAttributes() (*xkmssdk.KeyAttributes, error)
 	IAKAttributes() (*xkmssdk.KeyAttributes, error)
+	// KeyAttributes reads a key's public area live from the TPM
+	// (TPM2_ReadPublic); it fails when the key is not resident.
+	KeyAttributes(handle xkmssdk.TPMHandle) (*xkmssdk.KeyAttributes, error)
 }
 
 // Capability list names, used in ErrCapabilityRead.
@@ -130,10 +133,13 @@ func ReadPlatform(tpm PlatformReader) Platform {
 	platform := Platform{
 		Device:  tpm.Device(),
 		CanSeal: tpm.CanSeal(),
-		EK:      keyRef(tpm.EKAttributes()),
-		SRK:     keyRef(tpm.SSRKAttributes()),
-		IAK:     keyRef(tpm.IAKAttributes()),
 	}
+	ek, err := tpm.EKAttributes()
+	platform.EK = residentKeyRef(tpm, ek, err)
+	srk, err := tpm.SSRKAttributes()
+	platform.SRK = residentKeyRef(tpm, srk, err)
+	iak, err := tpm.IAKAttributes()
+	platform.IAK = residentKeyRef(tpm, iak, err)
 	if isFIPS, err := tpm.IsFIPS140_2(); err == nil {
 		platform.IsFIPS = isFIPS
 	}
@@ -159,6 +165,20 @@ func keyRef(attrs *xkmssdk.KeyAttributes, err error) *KeyRef {
 		Handle:    uint32(attrs.TPMAttributes.Handle),
 		Algorithm: attrs.KeyAlgorithm.String(),
 	}
+}
+
+// residentKeyRef describes a cached key only when the TPM still holds it:
+// the SDK caches key attributes, and a TPM2_Clear erases the keys without
+// resetting that cache, so the handle is checked with a live read.
+func residentKeyRef(tpm PlatformReader, attrs *xkmssdk.KeyAttributes, err error) *KeyRef {
+	ref := keyRef(attrs, err)
+	if ref == nil {
+		return nil
+	}
+	if _, err := tpm.KeyAttributes(attrs.TPMAttributes.Handle); err != nil {
+		return nil
+	}
+	return ref
 }
 
 // Version is the TPM specification family Info reports on the

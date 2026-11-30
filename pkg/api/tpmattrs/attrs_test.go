@@ -62,6 +62,11 @@ func (f *fakeTPM) EKAttributes() (*xkmssdk.KeyAttributes, error)   { return f.ek
 func (f *fakeTPM) SSRKAttributes() (*xkmssdk.KeyAttributes, error) { return f.srk, f.srkErr }
 func (f *fakeTPM) IAKAttributes() (*xkmssdk.KeyAttributes, error)  { return f.iak, f.iakErr }
 
+// KeyAttributes answers that every cached key is still resident.
+func (f *fakeTPM) KeyAttributes(handle xkmssdk.TPMHandle) (*xkmssdk.KeyAttributes, error) {
+	return &xkmssdk.KeyAttributes{TPMAttributes: &xkmssdk.TPMAttributes{Handle: handle}}, nil
+}
+
 func keyAttrs(handle uint32, alg x509.PublicKeyAlgorithm) *xkmssdk.KeyAttributes {
 	return &xkmssdk.KeyAttributes{
 		KeyAlgorithm:  alg,

@@ -373,6 +373,14 @@ func (s *TPMGRPCService) GetEK(
 		s.logger.Slog().Error("Failed to get EK attributes", slog.String("error", err.Error()))
 		return nil, s.mapError(err)
 	}
+	// The SDK caches the EK's attributes and a Clear erases the key without
+	// resetting the cache, so check the TPM still holds it.
+	if ekAttrs == nil || ekAttrs.TPMAttributes == nil {
+		return nil, status.Error(codes.NotFound, "EK not found")
+	}
+	if _, err := tpm.KeyAttributes(ekAttrs.TPMAttributes.Handle); err != nil {
+		return nil, status.Error(codes.NotFound, "EK not found in the TPM")
+	}
 
 	s.logger.Debug("TPM GetEK completed")
 	return &platformv1.GetEKResponse{
@@ -690,6 +698,14 @@ func tpmIAKAttributes(tpm quicbaassdk.TrustedPlatformModule) (*quicbaassdk.KeyAt
 	iakAttrs, err := tpm.IAKAttributes()
 	if err != nil {
 		return nil, mapTPMError(err)
+	}
+	// The SDK caches the IAK's attributes and a Clear erases the key without
+	// resetting the cache, so check the TPM still holds it.
+	if iakAttrs == nil || iakAttrs.TPMAttributes == nil {
+		return nil, status.Error(codes.NotFound, "IAK not found")
+	}
+	if _, err := tpm.KeyAttributes(iakAttrs.TPMAttributes.Handle); err != nil {
+		return nil, status.Error(codes.NotFound, "IAK not found in the TPM")
 	}
 	pubKey, err := tpm.IAK()
 	if err != nil {
