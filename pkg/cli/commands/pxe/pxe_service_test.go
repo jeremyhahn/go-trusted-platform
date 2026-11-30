@@ -21,6 +21,8 @@ import (
 	"testing"
 
 	"google.golang.org/grpc"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 
 	"github.com/jeremyhahn/go-trusted-platform/pkg/api/daemon"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/cli"
@@ -144,6 +146,56 @@ func TestAuthorize_NotEnrolledDevice_RealServiceRefuses(t *testing.T) {
 	}
 	if dev.State != computepxe.StateEnrolling {
 		t.Errorf("state = %s, want enrolling (unchanged)", dev.State)
+	}
+}
+
+// writeOnlyClient stands in for a credential that holds pxe:write but not
+// pxe:read: the method catalog refuses GetDevice, Authorize and UpdateState
+// go through.
+type writeOnlyClient struct{ *serverClient }
+
+func (c writeOnlyClient) GetDevice(context.Context, *platformv1.GetPXEDeviceRequest, ...grpc.CallOption) (*platformv1.GetPXEDeviceResponse, error) {
+	return nil, status.Error(codes.PermissionDenied, "pxe:read not granted")
+}
+
+func runRealWith(t *testing.T, client platformv1.PXEServiceClient, args ...string) (string, error) {
+	t.Helper()
+	flags := &cli.CommonFlags{OutputFormat: cli.OutputFormatTable, NoColor: true}
+	open := func(*cli.CommonFlags) (platformv1.PXEServiceClient, func() error, error) {
+		return client, func() error { return nil }, nil
+	}
+	cmd := newCommandWith(func() *cli.CommonFlags { return flags }, open)
+	var out bytes.Buffer
+	cmd.SetOut(&out)
+	cmd.SetErr(&out)
+	cmd.SetArgs(args)
+	err := cmd.Execute()
+	return out.String(), err
+}
+
+// A device already in authorizing needs only Authorize, which the catalog
+// grants on pxe:write; the command must not demand pxe:read for it.
+func TestAuthorize_AuthorizingDevice_WriteOnlyCredential(t *testing.T) {
+	svc, id := newRealService(t, computepxe.StateEnrolled)
+	ctx := context.Background()
+	if err := svc.UpdateDeviceState(ctx, id, computepxe.StateAuthorizing, "test"); err != nil {
+		t.Fatalf("to authorizing: %v", err)
+	}
+	client := writeOnlyClient{&serverClient{srv: daemon.NewPXEGRPCService(logging.DefaultLogger(), svc)}}
+
+	out, err := runRealWith(t, client, "authorize", id, "--target-vlan", "20")
+	if err != nil {
+		t.Fatalf("authorize: %v\n%s", err, out)
+	}
+	dev, err := svc.GetDevice(ctx, id)
+	if err != nil {
+		t.Fatalf("get: %v", err)
+	}
+	if dev.State != computepxe.StateAuthorized {
+		t.Errorf("state = %s, want authorized", dev.State)
+	}
+	if dev.TargetVLAN != 20 {
+		t.Errorf("target VLAN = %d, want 20", dev.TargetVLAN)
 	}
 }
 
