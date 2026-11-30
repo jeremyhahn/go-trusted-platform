@@ -16,6 +16,7 @@ package dns
 import (
 	"context"
 	"errors"
+	"strings"
 	"testing"
 
 	"github.com/jeremyhahn/go-trusted-platform/pkg/dns/entities"
@@ -1673,6 +1674,97 @@ func TestService_Register_WithSubdomains(t *testing.T) {
 
 	// Verify zone was created with subdomain
 	assert.Equal(t, 1, mockDAO.ZoneCount())
+}
+
+// newRegisterIntoExistingZoneService returns a Service whose public zone
+// example.com. already exists in the mock DAO, ready for Register to add a
+// host into it.
+func newRegisterIntoExistingZoneService(t *testing.T) (*Service, *mocks.MockZoneDAO, uint64) {
+	t.Helper()
+	err := LoadTLDs(nil, []byte("com\norg\nnet\nio\n"))
+	require.NoError(t, err)
+
+	mockDAO := mocks.NewMockZoneDAO()
+	zoneName := "example.com."
+	zoneID := util.NewID([]byte(zoneName))
+	mockDAO.AddZone(&entities.Zone{
+		ID:   zoneID,
+		Name: zoneName,
+		TTL:  3600,
+		RecordSet: entities.RecordSet{
+			SOARecord: entities.SOARecord{
+				Name:       zoneName,
+				MName:      "ns1." + zoneName,
+				RName:      "hostmaster." + zoneName,
+				Serial:     1,
+				Refresh:    86400,
+				Retry:      7200,
+				Expire:     86400,
+				MinimumTTL: 3600,
+				TTL:        3600,
+			},
+			ARecords: []*entities.ARecord{
+				{Name: "www", Value: "1.2.3.4", TTL: 3600},
+			},
+		},
+	})
+
+	svc := &Service{
+		params: &Params{
+			Config: &Config{
+				AllowRegistration:         true,
+				AllowExternalRegistration: true,
+				Logger:                    logging.DefaultLogger(),
+				PublicServer: &PublicServer{
+					Zone: entities.Zone{Name: zoneName},
+				},
+			},
+		},
+		zoneDAO: mockDAO,
+	}
+	return svc, mockDAO, zoneID
+}
+
+func TestService_Register_SignsZoneWhenDNSSECEnabled(t *testing.T) {
+	svc, mockDAO, zoneID := newRegisterIntoExistingZoneService(t)
+	dnssecSvc, _ := createTestDNSSECServiceWithMock(t)
+	svc.dnssecSvc = dnssecSvc
+
+	_, err := svc.Register(context.Background(), "newhost.example.com", "5.6.7.8")
+	require.NoError(t, err)
+
+	saved, err := mockDAO.Get(context.Background(), zoneID)
+	require.NoError(t, err)
+	assert.NotEmpty(t, saved.RecordSet.DNSKEYRecords, "registration into a DNSSEC zone must sign it")
+
+	coversNewHost := false
+	for _, sig := range saved.RecordSet.RRSIGRecords {
+		if sig.TypeCovered == "A" && strings.Contains(sig.Name, "newhost") {
+			coversNewHost = true
+		}
+	}
+	assert.True(t, coversNewHost, "an RRSIG must cover the registered host's A RRset")
+}
+
+func TestService_Register_IPv6CreatesAAAARecord(t *testing.T) {
+	svc, mockDAO, zoneID := newRegisterIntoExistingZoneService(t)
+
+	_, err := svc.Register(context.Background(), "newhost.example.com", "2001:db8::10")
+	require.NoError(t, err)
+
+	saved, err := mockDAO.Get(context.Background(), zoneID)
+	require.NoError(t, err)
+
+	foundAAAA := false
+	for _, rec := range saved.RecordSet.AAAARecords {
+		if rec.Name == "newhost" && rec.Value == "2001:db8::10" {
+			foundAAAA = true
+		}
+	}
+	assert.True(t, foundAAAA, "an IPv6 registration must write an AAAA record")
+	for _, rec := range saved.RecordSet.ARecords {
+		assert.NotEqual(t, "newhost", rec.Name, "an IPv6 registration must not write an A record")
+	}
 }
 
 // TestService_Resolver_Dial verifies the resolver dial function.
