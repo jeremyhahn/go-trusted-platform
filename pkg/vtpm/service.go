@@ -910,9 +910,12 @@ func (s *Service) CloneTemplate(ctx context.Context, opts *CloneOptions) (*Bundl
 
 	// Copy template files
 	templatePath := s.config.TemplatePath(opts.TemplateID)
-	if err := s.copyDir(filepath.Join(templatePath, "tpm"), filepath.Join(bundlePath, "tpm")); err != nil {
+	if info, err := os.Stat(filepath.Join(templatePath, "tpm")); err != nil || !info.IsDir() {
 		os.RemoveAll(bundlePath)
-		return nil, &WrappedError{Msg: "failed to copy TPM state", Err: err}
+		if err == nil {
+			err = fmt.Errorf("%s is not a directory", filepath.Join(templatePath, "tpm"))
+		}
+		return nil, &WrappedError{Msg: "template TPM state missing", Err: err}
 	}
 	if err := s.copyDir(filepath.Join(templatePath, "ovmf"), filepath.Join(bundlePath, "ovmf")); err != nil {
 		os.RemoveAll(bundlePath)
@@ -923,6 +926,32 @@ func (s *Service) CloneTemplate(ctx context.Context, opts *CloneOptions) (*Bundl
 			os.RemoveAll(bundlePath)
 			return nil, &WrappedError{Msg: "failed to copy Secure Boot keys", Err: err}
 		}
+	}
+
+	// Manufacture fresh TPM state for the clone instead of copying the
+	// template's: TPM2_Clear (run by provisioning) keeps the endorsement
+	// primary seed, so a copied state would give every clone the template's
+	// EK, and the CA would certify one key under many hostnames (docs/SPEC.md
+	// vtpm row: one swtpm instance per VM with its own state and EK; #2570
+	// Codex round 4). A template holds no other TPM state to keep: template
+	// mode injects no EK certificate, and Initialize reapplies the PCR banks.
+	tpmDir := filepath.Join(bundlePath, "tpm")
+	if err := os.MkdirAll(tpmDir, 0700); err != nil {
+		os.RemoveAll(bundlePath)
+		return nil, &WrappedError{Msg: "failed to create TPM state directory", Err: err}
+	}
+	cloneTPM, err := s.newCloneSWTPM(&swtpm.Config{
+		StateDir: tpmDir,
+		PCRBanks: s.config.PCRBanks,
+		Debug:    s.config.Debug,
+	}, s.logger)
+	if err != nil {
+		os.RemoveAll(bundlePath)
+		return nil, ErrSWTPMOperationFailed{Operation: "initialize", Cause: err}
+	}
+	if err := cloneTPM.Initialize(ctx); err != nil {
+		os.RemoveAll(bundlePath)
+		return nil, ErrSWTPMOperationFailed{Operation: "initialize", Cause: err}
 	}
 
 	// Start swtpm, inject a CA-issued EK certificate, stop swtpm. With a CA

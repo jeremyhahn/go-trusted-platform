@@ -1650,32 +1650,18 @@ func TestService_ListBundles_OffsetAtOrPastTheEndIsEmpty(t *testing.T) {
 
 func TestService_CloneTemplate_Success(t *testing.T) {
 	config := createTestConfig(t)
-	// No CA: the fake TPM state cannot take an EK certificate, and with a CA
-	// a failed injection fails the clone (TestService_CloneTemplate_EKInjectionFails).
+	// No CA: this test covers the copy; the CA path is covered by
+	// TestService_CloneTemplate_ClonesHaveDistinctEKs and _EKInjectionFails.
 	service, err := NewService(config, nil, nil)
 	if err != nil {
 		t.Fatalf("NewService failed: %v", err)
 	}
+	// Every clone manufactures fresh TPM state; the fake needs no swtpm.
+	useSeededSWTPM(t, service)
 
 	// Create a template to clone
 	templateID := "clone-source"
-	templatePath := config.TemplatePath(templateID)
-	os.MkdirAll(filepath.Join(templatePath, "tpm"), 0700)
-	os.MkdirAll(filepath.Join(templatePath, "ovmf"), 0700)
-
-	// Create files
-	os.WriteFile(filepath.Join(templatePath, "tpm", "tpm2-00.permall"), []byte("tpm-state"), 0600)
-	os.WriteFile(filepath.Join(templatePath, "ovmf", "OVMF_VARS.fd"), []byte("ovmf-vars"), 0600)
-
-	manifest := &Manifest{
-		Version:     ManifestVersion,
-		ID:          templateID,
-		Mode:        BundleModeTemplate,
-		CreatedAt:   time.Now(),
-		EKAlgorithm: EKAlgorithmRSA,
-	}
-	manifestData, _ := json.Marshal(manifest)
-	os.WriteFile(filepath.Join(templatePath, "manifest.json"), manifestData, 0600)
+	writeSeededTemplate(t, config, templateID)
 
 	ctx := context.Background()
 	bundle, err := service.CloneTemplate(ctx, &CloneOptions{
@@ -2032,28 +2018,17 @@ func assertNothingWrittenOutside(t *testing.T, config *Config, hostname string) 
 
 func TestService_CloneTemplate_RefusesAPathHostname(t *testing.T) {
 	config := createTestConfig(t)
-	// No CA: the fake TPM state cannot take an EK certificate, and with a CA
-	// a failed injection fails the clone (TestService_CloneTemplate_EKInjectionFails).
+	// No CA: this test covers hostname checks; the CA path is covered by
+	// TestService_CloneTemplate_ClonesHaveDistinctEKs and _EKInjectionFails.
 	service, err := NewService(config, nil, nil)
 	if err != nil {
 		t.Fatalf("NewService failed: %v", err)
 	}
+	// Every clone manufactures fresh TPM state; the fake needs no swtpm.
+	useSeededSWTPM(t, service)
 
 	templateID := "clone-source"
-	templatePath := config.TemplatePath(templateID)
-	os.MkdirAll(filepath.Join(templatePath, "tpm"), 0700)
-	os.MkdirAll(filepath.Join(templatePath, "ovmf"), 0700)
-	os.WriteFile(filepath.Join(templatePath, "tpm", "tpm2-00.permall"), []byte("tpm-state"), 0600)
-	os.WriteFile(filepath.Join(templatePath, "ovmf", "OVMF_VARS.fd"), []byte("ovmf-vars"), 0600)
-	manifest := &Manifest{
-		Version:     ManifestVersion,
-		ID:          templateID,
-		Mode:        BundleModeTemplate,
-		CreatedAt:   time.Now(),
-		EKAlgorithm: EKAlgorithmRSA,
-	}
-	manifestData, _ := json.Marshal(manifest)
-	os.WriteFile(filepath.Join(templatePath, "manifest.json"), manifestData, 0600)
+	writeSeededTemplate(t, config, templateID)
 
 	ctx := context.Background()
 	for _, hostname := range pathHostnames {
@@ -4297,12 +4272,14 @@ func TestService_Start_BundleWithEmptyEKAlgorithm(t *testing.T) {
 
 func TestService_CloneTemplate_WithSecureBootKeys(t *testing.T) {
 	config := createTestConfig(t)
-	// No CA: the fake TPM state cannot take an EK certificate, and with a CA
-	// a failed injection fails the clone (TestService_CloneTemplate_EKInjectionFails).
+	// No CA: this test covers the Secure Boot key copy; the CA path is covered
+	// by TestService_CloneTemplate_ClonesHaveDistinctEKs and _EKInjectionFails.
 	service, err := NewService(config, nil, nil)
 	if err != nil {
 		t.Fatalf("NewService failed: %v", err)
 	}
+	// Every clone manufactures fresh TPM state; the fake needs no swtpm.
+	useSeededSWTPM(t, service)
 
 	templateID := "clone-sb-template"
 	templatePath := config.TemplatePath(templateID)
