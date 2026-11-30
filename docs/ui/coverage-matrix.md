@@ -164,7 +164,7 @@ Issue #1666, slice 1 of the UI epic #1665. One row per gRPC operation (`Service.
 | `ComputeService.GetContainerLogs` | `GET /containers/{id}` | - | - | - | not-UI: streaming plumbing |
 | `ComputeService.GetContainerMetrics` | `GET /containers/{id}/metrics` | `(dashboard)/compute/containers/[id]/page.tsx` | - | `real-server/compute-containers.spec.ts` | covered |
 | `ComputeService.AttestVM` | `POST /vms/{id}/attest` | `(dashboard)/compute/vms/[id]/page.tsx` | - | `real-server/compute-vm-detail.spec.ts` | covered |
-| `ComputeService.VerifyVMAttestation` | `POST /vms/{id}/attest/verify` | `(dashboard)/compute/vms/[id]/page.tsx` | - | `real-server/compute-containers.spec.ts` | covered |
+| `ComputeService.VerifyVMAttestation` | `POST /vms/{id}/attest/verify` | `(dashboard)/compute/vms/[id]/page.tsx` | - | `real-server/compute-vm-detail.spec.ts` | covered |
 | `ComputeService.AttestContainer` | `POST /containers/{id}/attest` | `(dashboard)/compute/containers/[id]/page.tsx` | - | `real-server/compute-containers.spec.ts` | covered |
 
 ## ConfigDeliveryService (`configdelivery.proto`)
