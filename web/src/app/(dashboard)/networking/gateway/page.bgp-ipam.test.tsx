@@ -131,6 +131,38 @@ describe('APIGatewayPage BGP peers and IP allocations', () => {
     );
   });
 
+  it('says the BGP speaker is not configured and offers no announce or withdraw when the peers read answers the typed 503', async () => {
+    const notConfigured: Answer = {
+      status: 503,
+      body: {
+        code: 503,
+        success: false,
+        error: 'BGP speaker not configured on this node',
+        reason: 'SERVICE_NOT_CONFIGURED',
+        service: 'gateway',
+      },
+    };
+    const sent = stubControlPlane({
+      ...routes(),
+      [PEERS]: notConfigured,
+      'GET /api/v1/gateway/bgp/prefixes': notConfigured,
+      'GET /api/v1/gateway/bgp/status': notConfigured,
+    });
+    renderPage();
+
+    expect(await screen.findByTestId('bgp-not-configured')).toHaveTextContent(
+      'BGP speaker not configured on this platform; peers, announce and withdraw are unavailable.',
+    );
+    expect(screen.queryByTestId('bgp-peers-error')).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Announce prefix' })).toBeNull();
+    expect(screen.queryByRole('button', { name: /^Withdraw/ })).toBeNull();
+    expect(
+      sent.filter(
+        (r) => (r.method === 'POST' || r.method === 'DELETE') && r.path === '/api/v1/gateway/bgp/prefixes',
+      ),
+    ).toEqual([]);
+  });
+
   it('withdraws an announced prefix only after confirm', async () => {
     const confirm = vi.spyOn(window, 'confirm').mockReturnValue(false);
     stubControlPlane(routes());
