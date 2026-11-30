@@ -2008,6 +2008,80 @@ func TestService_CreateBundle_RefusesAStagingPrefixHostname(t *testing.T) {
 	}
 }
 
+// pathHostnames are hostnames that are not one DNS name: each would put a
+// path element into the bundle ID the service joins into the bundles dir.
+var pathHostnames = []string{"../../outside/guest", "a/b", "..", ".", `a\b`, "-bad.example.test"}
+
+// assertNothingWrittenOutside checks the bundles dir holds no entries and
+// nothing was created beside the base dir.
+func assertNothingWrittenOutside(t *testing.T, config *Config, hostname string) {
+	t.Helper()
+	entries, err := os.ReadDir(config.BundlesDir())
+	if err != nil && !os.IsNotExist(err) {
+		t.Fatalf("read bundles dir: %v", err)
+	}
+	if len(entries) != 0 {
+		t.Fatalf("hostname %q: bundles dir holds %d entries after the refusal, want none", hostname, len(entries))
+	}
+	if _, err := os.Stat(filepath.Join(config.BaseDir, "..", "outside")); !os.IsNotExist(err) {
+		t.Fatalf("hostname %q: a directory outside the base dir exists (stat err %v)", hostname, err)
+	}
+}
+
+func TestService_CloneTemplate_RefusesAPathHostname(t *testing.T) {
+	config := createTestConfig(t)
+	service, err := NewService(config, nil, &mockCA{})
+	if err != nil {
+		t.Fatalf("NewService failed: %v", err)
+	}
+
+	templateID := "clone-source"
+	templatePath := config.TemplatePath(templateID)
+	os.MkdirAll(filepath.Join(templatePath, "tpm"), 0700)
+	os.MkdirAll(filepath.Join(templatePath, "ovmf"), 0700)
+	os.WriteFile(filepath.Join(templatePath, "tpm", "tpm2-00.permall"), []byte("tpm-state"), 0600)
+	os.WriteFile(filepath.Join(templatePath, "ovmf", "OVMF_VARS.fd"), []byte("ovmf-vars"), 0600)
+	manifest := &Manifest{
+		Version:     ManifestVersion,
+		ID:          templateID,
+		Mode:        BundleModeTemplate,
+		CreatedAt:   time.Now(),
+		EKAlgorithm: EKAlgorithmRSA,
+	}
+	manifestData, _ := json.Marshal(manifest)
+	os.WriteFile(filepath.Join(templatePath, "manifest.json"), manifestData, 0600)
+
+	ctx := context.Background()
+	for _, hostname := range pathHostnames {
+		_, err := service.CloneTemplate(ctx, &CloneOptions{TemplateID: templateID, Hostname: hostname})
+		var cfgErr ErrInvalidConfig
+		if !errors.As(err, &cfgErr) || cfgErr.Field != "Hostname" {
+			t.Fatalf("CloneTemplate(%q) error = %v, want ErrInvalidConfig on Hostname", hostname, err)
+		}
+		assertNothingWrittenOutside(t, config, hostname)
+	}
+
+	if _, err := service.CloneTemplate(ctx, &CloneOptions{TemplateID: templateID, Hostname: "vm-7.example.test"}); err != nil {
+		t.Fatalf("CloneTemplate(vm-7.example.test) failed: %v", err)
+	}
+}
+
+func TestService_CreateBundle_RefusesAPathHostname(t *testing.T) {
+	config := createTestConfig(t)
+	service, err := NewService(config, nil, &mockCA{})
+	if err != nil {
+		t.Fatalf("NewService failed: %v", err)
+	}
+	for _, hostname := range pathHostnames {
+		_, err := service.CreateBundle(context.Background(), &CreateBundleOptions{Hostname: hostname})
+		var cfgErr ErrInvalidConfig
+		if !errors.As(err, &cfgErr) || cfgErr.Field != "Hostname" {
+			t.Fatalf("CreateBundle(%q) error = %v, want ErrInvalidConfig on Hostname", hostname, err)
+		}
+		assertNothingWrittenOutside(t, config, hostname)
+	}
+}
+
 func TestService_ListTemplates_SkipsInvalidTemplates(t *testing.T) {
 	config := createTestConfig(t)
 	service, err := NewService(config, nil, &mockCA{})
