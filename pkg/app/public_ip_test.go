@@ -40,8 +40,58 @@ func TestParsePublicIPsBoundedWhenUnreachable(t *testing.T) {
 	if v4 != nil || v6 != nil {
 		t.Fatalf("parsePublicIPs returned addresses on error: v4=%v v6=%v", v4, v6)
 	}
-	if elapsed > 5*time.Second {
-		t.Fatalf("parsePublicIPs took %v, want it bounded by its lookup deadline", elapsed)
+	if limit := publicIPLookupTimeout + publicIPTestTolerance; elapsed > limit {
+		t.Fatalf("parsePublicIPs took %v, want it bounded by its lookup deadline (%v)", elapsed, limit)
+	}
+}
+
+// publicIPTestTolerance is the slack allowed past publicIPLookupTimeout.
+const publicIPTestTolerance = 150 * time.Millisecond
+
+// TestParsePublicIPsSharesOneDeadline checks the IPv6 request runs under the
+// deadline the IPv4 request already used, not a fresh one: IPv4 answers after
+// 60% of the deadline and IPv6 never answers, so the whole lookup must end
+// at the deadline (a fresh per-request deadline would take about 160% of it).
+func TestParsePublicIPsSharesOneDeadline(t *testing.T) {
+	const timeout = 500 * time.Millisecond
+	release := make(chan struct{})
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/v4":
+			select {
+			case <-time.After(timeout * 6 / 10):
+			case <-r.Context().Done():
+				return
+			}
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"ip":"192.0.2.10"}`))
+		default:
+			select {
+			case <-release:
+			case <-r.Context().Done():
+			}
+		}
+	}))
+	defer srv.Close()
+	defer close(release)
+
+	oldV4, oldV6, oldTimeout := publicIPv4URL, publicIPv6URL, publicIPLookupTimeout
+	publicIPv4URL = srv.URL + "/v4"
+	publicIPv6URL = srv.URL + "/v6"
+	publicIPLookupTimeout = timeout
+	defer func() {
+		publicIPv4URL, publicIPv6URL, publicIPLookupTimeout = oldV4, oldV6, oldTimeout
+	}()
+
+	start := time.Now()
+	v4, v6, err := parsePublicIPs(Environment(""))
+	elapsed := time.Since(start)
+
+	if err == nil {
+		t.Fatalf("parsePublicIPs returned no error when IPv6 never answers (v4=%v v6=%v)", v4, v6)
+	}
+	if limit := timeout + publicIPTestTolerance; elapsed > limit {
+		t.Fatalf("parsePublicIPs took %v, want both lookups under one %v deadline (limit %v)", elapsed, timeout, limit)
 	}
 }
 
