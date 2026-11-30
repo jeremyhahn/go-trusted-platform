@@ -706,10 +706,10 @@ Issue #1666, slice 1 of the UI epic #1665. One row per gRPC operation (`Service.
 | `VTPMService.GetBundle` | `GET /bundles/{id}` | `(dashboard)/devices/vtpm/[id]/page.tsx` | - | `real-server/vtpm-bundle-detail.spec.ts` | covered |
 | `VTPMService.DeleteBundle` | `DELETE /bundles/{id}` | `(dashboard)/devices/vtpm/[id]/page.tsx`<br>`(dashboard)/devices/vtpm/page.tsx` | - | `devices.spec.ts` | covered |
 | `VTPMService.ListBundles` | `GET /bundles` | `(dashboard)/devices/vtpm/page.tsx` | - | `devices.spec.ts` | covered |
-| `VTPMService.CreateTemplate` | `POST /templates` | - | - | - | missing |
+| `VTPMService.CreateTemplate` | `POST /templates` | `(dashboard)/devices/vtpm/templates/page.tsx` | - | `real-server/vtpm-templates.spec.ts` | covered |
 | `VTPMService.GetTemplate` | `GET /templates/{id}` | - | - | - | missing |
-| `VTPMService.DeleteTemplate` | `DELETE /templates/{id}` | - | - | - | missing |
-| `VTPMService.ListTemplates` | `GET /templates` | - | - | - | missing |
+| `VTPMService.DeleteTemplate` | `DELETE /templates/{id}` | `(dashboard)/devices/vtpm/templates/page.tsx` | - | `real-server/vtpm-templates.spec.ts` | covered |
+| `VTPMService.ListTemplates` | `GET /templates` | `(dashboard)/devices/vtpm/templates/page.tsx` | - | `real-server/vtpm-templates.spec.ts` | covered |
 | `VTPMService.CloneTemplate` | `POST /templates/{id}/clone` | - | - | - | missing |
 | `VTPMService.ExportBundle` | `GET /bundles/{id}/export` | - | - | - | not-UI: streaming plumbing |
 | `VTPMService.ImportBundle` | `POST /bundles/import` | `(dashboard)/devices/vtpm/[id]/page.tsx`<br>`(dashboard)/devices/vtpm/page.tsx` (read-only) | - | - | partial |
