@@ -3,6 +3,7 @@ package policy
 import (
 	"context"
 	"errors"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -255,6 +256,71 @@ type partialInstallController struct {
 	partial        *zoneflows.FlowRule
 	down           map[string]bool // admin state per port name; absent = up
 	deletesWhileUp int             // DeleteFlowsByPort calls made while the port was up
+	calls          []string        // flow and port-state calls in order (see record)
+}
+
+// testPortHoldCookie is the cookie of the OpenFlow drop that holds a port
+// while its rules are replaced.
+const testPortHoldCookie = "0x0400000000000000"
+
+// isPortHold reports whether r is the hold drop of OpenFlow port ofPort.
+func isPortHold(r zoneflows.FlowRule, ofPort string) bool {
+	return r.Table == 0 && r.Priority == portBlockPriority && r.Match == "in_port="+ofPort &&
+		r.Actions == "drop" && r.Cookie == testPortHoldCookie
+}
+
+// install adds rules as an OpenFlow add does: a rule with the same table,
+// priority and match replaces the live one. The caller holds c.mu.
+func (c *partialInstallController) install(rules []zoneflows.FlowRule) {
+	for _, r := range rules {
+		replaced := false
+		for i, l := range c.live {
+			if l.Table == r.Table && l.Priority == r.Priority && l.Match == r.Match {
+				c.live[i] = r
+				replaced = true
+				break
+			}
+		}
+		if !replaced {
+			c.live = append(c.live, r)
+		}
+	}
+}
+
+// DeleteFlowsByPortKeepHold removes the port's live flows except its hold
+// drop.
+func (c *partialInstallController) DeleteFlowsByPortKeepHold(_ string, ofPort string) error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.calls = append(c.calls, "delete-port-keep-hold")
+	for name, n := range c.ofPorts {
+		if strconv.Itoa(int(n)) == ofPort && !c.down[name] {
+			c.deletesWhileUp++
+		}
+	}
+	kept := c.live[:0]
+	for _, r := range c.live {
+		if !matchesInPort(r.Match, ofPort) || isPortHold(r, ofPort) {
+			kept = append(kept, r)
+		}
+	}
+	c.live = kept
+	return nil
+}
+
+// DeleteHoldFlow removes the port's hold drop.
+func (c *partialInstallController) DeleteHoldFlow(_ string, ofPort string) error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.calls = append(c.calls, "release-hold")
+	kept := c.live[:0]
+	for _, r := range c.live {
+		if !isPortHold(r, ofPort) {
+			kept = append(kept, r)
+		}
+	}
+	c.live = kept
+	return nil
 }
 
 // SetPortState records the port's admin state, overriding the no-op of the
@@ -266,6 +332,7 @@ func (c *partialInstallController) SetPortState(_ context.Context, portName stri
 		c.down = map[string]bool{}
 	}
 	c.down[portName] = s == ovs.PortStateDown
+	c.calls = append(c.calls, "state:"+string(s))
 	return nil
 }
 
@@ -288,19 +355,27 @@ func (c *partialInstallController) SetPortTrunk(_ context.Context, portName stri
 func (c *partialInstallController) InstallFlows(bridge string, rules []zoneflows.FlowRule) error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	// A hold drop is recorded on its own and is never failed or counted by
+	// passInstalls/failInstalls, which count the rule batches of a move.
+	if len(rules) == 1 && rules[0].Cookie == testPortHoldCookie {
+		c.calls = append(c.calls, "hold:"+rules[0].Match)
+		c.install(rules)
+		return nil
+	}
+	c.calls = append(c.calls, "install")
 	if c.passInstalls > 0 && len(rules) > 0 {
 		c.passInstalls--
-		c.live = append(c.live, rules...)
+		c.install(rules)
 		return nil
 	}
 	if c.failInstalls > 0 && len(rules) > 0 {
 		c.failInstalls--
 		r := rules[0]
 		c.partial = &r
-		c.live = append(c.live, r)
+		c.install([]zoneflows.FlowRule{r})
 		return errors.New("batch rejected after the first flow mod")
 	}
-	c.live = append(c.live, rules...)
+	c.install(rules)
 	return nil
 }
 
@@ -323,6 +398,7 @@ func (c *partialInstallController) DeleteFlow(_ string, match string) error {
 func (c *partialInstallController) DeleteFlowsByPort(_ string, ofPort string) error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	c.calls = append(c.calls, "delete-port")
 	for name, n := range c.ofPorts {
 		if strconv.Itoa(int(n)) == ofPort && !c.down[name] {
 			c.deletesWhileUp++
@@ -687,4 +763,91 @@ func TestZoneFlowManager_RollbackPreservesTrunkPlacement(t *testing.T) {
 		_, err = m.GetPortClass("tap0")
 		require.Error(t, err)
 	})
+}
+
+// snapshotCalls answers the recorded calls and the live rules.
+func snapshotCalls(c *partialInstallController) ([]string, []zoneflows.FlowRule) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return append([]string(nil), c.calls...), append([]zoneflows.FlowRule(nil), c.live...)
+}
+
+func lastIndex(calls []string, call string) int {
+	for i := len(calls) - 1; i >= 0; i-- {
+		if calls[i] == call {
+			return i
+		}
+	}
+	return -1
+}
+
+// TestApplyZoneFlows_HoldDropBeforeDelete checks a port whose rules are
+// replaced is held by a barrier-confirmed top-priority OpenFlow drop, not
+// only admin-down (admin_state does not stop forwarding): the hold is
+// installed before the per-port delete, that delete keeps it, and it goes
+// only after the new rules are installed (#1694 Codex r3 P1).
+func TestApplyZoneFlows_HoldDropBeforeDelete(t *testing.T) {
+	check := func(t *testing.T, calls []string, live []zoneflows.FlowRule) {
+		t.Helper()
+		hold := slices.Index(calls, "hold:in_port=7")
+		require.GreaterOrEqual(t, hold, 0, "the port is held by an OpenFlow drop: %v", calls)
+		require.NotContains(t, calls, "delete-port", "the per-port delete keeps the hold: %v", calls)
+		del := slices.Index(calls, "delete-port-keep-hold")
+		require.Greater(t, del, hold, "the hold is installed before the port's rules are deleted: %v", calls)
+		lastInstall := lastIndex(calls, "install")
+		require.Greater(t, lastInstall, del, "the new rules are installed after the delete: %v", calls)
+		release := slices.Index(calls, "release-hold")
+		require.Greater(t, release, lastInstall, "the hold goes only after the new rules are installed: %v", calls)
+		require.Greater(t, lastIndex(calls, "state:"+string(ovs.PortStateUp)), release,
+			"the port comes up after the hold is removed: %v", calls)
+		for _, r := range live {
+			require.False(t, isPortHold(r, "7"), "the hold is removed after the move")
+		}
+	}
+	t.Run("zone move", func(t *testing.T) {
+		ctx := context.Background()
+		ctrl, m := newPartialInstallZFM(t)
+		require.NoError(t, m.ApplyZoneFlows(ctx, "tap0", zone.ZoneQuarantine))
+		ctrl.mu.Lock()
+		ctrl.calls = nil
+		ctrl.mu.Unlock()
+		require.NoError(t, m.ApplyZoneFlows(ctx, "tap0", zone.ZoneControlPlane))
+		calls, live := snapshotCalls(ctrl)
+		check(t, calls, live)
+	})
+	t.Run("class move", func(t *testing.T) {
+		ctx := context.Background()
+		ctrl, m := newPartialInstallZFM(t)
+		require.NoError(t, m.ApplyPortClassFlows(ctx, "tap0", zone.PortClassHypervisor))
+		calls, live := snapshotCalls(ctrl)
+		check(t, calls, live)
+	})
+}
+
+// TestRollbackFailure_KeepsHoldDrop checks a move whose install and rollback
+// both fail leaves the port dropping in OpenFlow: the hold is never removed.
+func TestRollbackFailure_KeepsHoldDrop(t *testing.T) {
+	ctx := context.Background()
+	ctrl, m := newPartialInstallZFM(t)
+	require.NoError(t, m.ApplyZoneFlows(ctx, "tap0", zone.ZoneQuarantine))
+	ctrl.mu.Lock()
+	ctrl.calls = nil
+	ctrl.failInstalls = 2 // the new template, then the restore of the old one
+	ctrl.mu.Unlock()
+
+	err := m.ApplyZoneFlows(ctx, "tap0", zone.ZoneControlPlane)
+	require.ErrorIs(t, err, ErrPortStateUnknown)
+
+	calls, live := snapshotCalls(ctrl)
+	require.Contains(t, calls, "hold:in_port=7", "the port is held by an OpenFlow drop")
+	require.NotContains(t, calls, "release-hold", "a failed rollback keeps the hold")
+	require.NotContains(t, calls, "delete-port", "a failed rollback keeps the hold")
+	dropping := false
+	for _, r := range live {
+		if r.Table == 0 && r.Priority == portBlockPriority && r.Match == "in_port=7" && r.Actions == "drop" {
+			dropping = true
+		}
+	}
+	require.True(t, dropping, "a top-priority drop for the port stays installed")
+	require.True(t, ctrl.down["tap0"], "a blocked port stays down")
 }
