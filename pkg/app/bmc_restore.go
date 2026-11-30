@@ -159,7 +159,7 @@ func (app *App) RestoreBMC(ctx context.Context, profileID uint64, bmcCfg *bmc.Co
 		pinDeleter:    pinDeleter,
 		daneUnpublish: daneUnpublish,
 		deviceLoader:  app.deviceForBMCProfile,
-		deviceSaver:   app.saveDeviceForEnroll,
+		deviceSaver:   app.saveBMCEnrollmentForRestore,
 	}
 	mgr, err := bmc.NewAutoCertManager(bmcCfg, bmc.CertBackendAuto, app.Logger.Slog())
 	if err == nil {
@@ -182,6 +182,21 @@ func (app *App) deviceForBMCProfile(ctx context.Context, profileID uint64) (*ent
 		return nil, ErrBMCEnrollDeviceLoad{DeviceID: profileID, Cause: &MessageError{Msg: "device or profile service not available"}}
 	}
 	return resolveDeviceForBMCProfile(ctx, profileID, devices.Page, profiles.FindProfileForDevice)
+}
+
+// saveBMCEnrollmentForRestore writes only the device's BMC enrollment record.
+// The restore holds its device snapshot across the BMC reset, so a
+// whole-entity save would overwrite fields changed in the meantime.
+func (app *App) saveBMCEnrollmentForRestore(ctx context.Context, d *entities.Device) error {
+	sr, err := app.ServiceRegistry()
+	if err != nil {
+		return ErrBMCEnrollDeviceSave{DeviceID: d.ID, Cause: err}
+	}
+	svc := sr.DeviceService()
+	if svc == nil {
+		return ErrBMCEnrollDeviceSave{DeviceID: d.ID, Cause: &MessageError{Msg: "device service not available"}}
+	}
+	return svc.SetBMCEnrollment(ctx, d.ID, d.BMCEnrollment)
 }
 
 // resolveDeviceForBMCProfile pages through every device and returns the one

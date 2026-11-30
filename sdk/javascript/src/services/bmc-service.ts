@@ -89,14 +89,6 @@ export interface BMCWebCertificate {
   days_remaining: number;
 }
 
-/** Body of `POST /api/v1/bmc/{profileID}/enroll`; every field is optional. */
-export interface BMCEnrollRequest {
-  replace_certificate?: boolean;
-  rotate_password?: boolean;
-  dns_register?: boolean;
-  dane_publish?: boolean;
-}
-
 /** One step of an enroll or a factory-certificate restore. */
 export interface BMCEnrollStep {
   name: string;
@@ -114,20 +106,6 @@ export interface BMCCertificateMeta {
   spki_sha256: string;
   sha256: string;
   captured_at?: string;
-}
-
-/** Answer to `POST /api/v1/bmc/{profileID}/enroll`. */
-export interface BMCEnrollResponse {
-  device_id: string;
-  endpoint?: string;
-  hostname?: string;
-  dns_name?: string;
-  pin_spki_sha256?: string;
-  factory_cert_pem?: string;
-  factory_cert_meta?: BMCCertificateMeta;
-  new_cert_pem?: string;
-  ca_cert_pem?: string;
-  steps: BMCEnrollStep[];
 }
 
 /** Answer to `POST /api/v1/bmc/{profileID}/cert/restore`. */
@@ -190,7 +168,7 @@ export interface BMCProvisionResult {
 const NO_RETRY = { retry: { enabled: false } } as const;
 
 /**
- * Request timeout of the certificate operations (enroll, factory restore).
+ * Request timeout of the certificate operations (factory restore).
  * The Redfish backend resets the BMC and waits up to 5 minutes for it to be
  * ready again, so the client's 30-second default would abort the request
  * after the certificate already changed.
@@ -332,17 +310,6 @@ export class BMCService extends BaseService {
   /** Read the BMC web certificate: `GET /api/v1/bmc/{profileID}/cert`. */
   async getWebCertificate(profileID: string | number): Promise<ApiResponse<BMCWebCertificate>> {
     return this.client.get<BMCWebCertificate>(this.profilePath(profileID, '/cert'));
-  }
-
-  /**
-   * Enroll the BMC: `POST /api/v1/bmc/{profileID}/enroll`. The handler refuses
-   * an empty body, so at least `{}` is always sent; never retried.
-   */
-  async enrollBMC(
-    profileID: string | number,
-    options: BMCEnrollRequest = {},
-  ): Promise<ApiResponse<BMCEnrollResponse>> {
-    return this.client.post<BMCEnrollResponse>(this.profilePath(profileID, '/enroll'), options, CERT_OP);
   }
 
   /**
