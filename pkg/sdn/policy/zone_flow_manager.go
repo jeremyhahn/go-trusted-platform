@@ -476,7 +476,7 @@ func (m *ZoneFlowManager) BridgeName() string {
 // installed afterwards. The boot server is bindHost when it parses as an
 // address that is neither unspecified nor loopback; otherwise the boot
 // servers answer on the provisioning zone's own addresses (its gateway and,
-// when the zone has an IPv6 subnet, that subnet's address), which no
+// when the zone has an IPv6 subnet, that subnet's gateway), which no
 // inter-zone deny covers. With no usable bind host and no provisioning zone
 // in the plan the boot ports stay closed.
 func (m *ZoneFlowManager) AllowProvisioningBootPorts(bindHost string, ports ...uint16) {
@@ -493,7 +493,11 @@ func (m *ZoneFlowManager) AllowProvisioningBootPorts(bindHost string, ports ...u
 				servers = append(servers, net.IP(z.Gateway.AsSlice()))
 			}
 			if z.Subnet6.IsValid() {
-				servers = append(servers, net.IP(z.Subnet6.Addr().AsSlice()))
+				if gw6, err := netplan.Gateway(z.Subnet6); err == nil {
+					servers = append(servers, net.IP(gw6.AsSlice()))
+				} else {
+					m.logger.Warn("zone flow manager: provisioning IPv6 gateway", slog.String("error", err.Error()))
+				}
 			}
 		}
 	}
