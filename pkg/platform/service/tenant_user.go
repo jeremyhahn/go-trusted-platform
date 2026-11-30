@@ -644,7 +644,9 @@ func (s *TenantUserService) GetUserTenant(ctx context.Context, userID uint64) (*
 // A user whose originating invitation was never accepted (an Accept that
 // failed after the user was saved, #2362) has no workspace until the
 // redemption completes: it is refused with ErrRedemptionUnfinished. Users
-// with no originating invitation are unaffected.
+// with no originating invitation are unaffected. A passkey login with the
+// credential the redemption registered completes it first through
+// ResumeRedemption (#2490).
 func (s *TenantUserService) Workspace(ctx context.Context, email string) (string, error) {
 	if email == "" {
 		return "", ErrInvalidEmail{Email: email}
@@ -670,6 +672,81 @@ func (s *TenantUserService) Workspace(ctx context.Context, email string) (string
 		return "", ErrTenantNotFound{ID: user.TenantID}
 	}
 	return workspace.ID, nil
+}
+
+// ResumeRedemption completes an invitation redemption whose Accept failed
+// after the passkey ceremony (owner ruling Q2 (b), #2490). go-xkms consumed
+// that ceremony, so the invitee cannot register again; a login whose
+// assertion verified credentialID resumes the Accept instead, but only when
+// the saved user recorded that very credential (User.InvitationCredentialID)
+// and its originating invitation is still pending, unexpired and names the
+// user's email and workspace.
+//
+// Every other case resumes nothing and returns nil, so Workspace's
+// ErrRedemptionUnfinished refusal stays in force and the login fails closed.
+// A concurrent registration or redemption of the email is refused with
+// ErrInvitationRedemptionInProgress, and an Accept error is returned.
+// InvitationCredentialID is saved before registration mirrors the user into
+// IAM, so the idempotent IAM mirror (invitedMirrorRoles) is retried before
+// Accept; a mirror error returns ErrIAMMirrorFailed, accepts nothing and
+// keeps the user, so the login fails closed and a later one retries. Once
+// accepted, the user record is not written again: a whole-record save of the
+// snapshot read before Accept could overwrite a concurrent change such as an
+// ownership transfer. The recorded credential stays but resumes nothing,
+// because every resume requires the originating invitation to be pending and
+// an accepted invitation never returns to pending.
+func (s *TenantUserService) ResumeRedemption(ctx context.Context, email, credentialID string) error {
+	if email == "" || credentialID == "" {
+		return nil
+	}
+	release, ok := s.claimRedemption(email)
+	if !ok {
+		return ErrInvitationRedemptionInProgress{Email: email}
+	}
+	defer release()
+
+	user, err := s.userService.GetByEmail(ctx, email)
+	if err != nil || user == nil || user.InvitationID == 0 || user.InvitationCredentialID == "" {
+		return nil
+	}
+	if user.InvitationCredentialID != credentialID {
+		return nil
+	}
+	inv, err := s.invitationService.GetByID(ctx, user.InvitationID)
+	if err != nil || inv == nil {
+		return nil
+	}
+	if inv.Status != entities.InvitationStatusPending ||
+		inv.IsExpired(time.Now().UTC()) ||
+		inv.Email != user.Email ||
+		inv.TenantID != user.TenantID {
+		return nil
+	}
+	// InvitationCredentialID is saved before registration mirrors the user
+	// into IAM, so its presence does not prove the mirror ran. Retry the
+	// idempotent mirror before Accept; on failure the login fails closed and
+	// keeps the user so a later login retries.
+	if s.iamMirror != nil {
+		if _, err := s.iamMirror.MirrorInvitedUser(ctx, inv.TenantID, user.Email, user.DisplayName, invitedMirrorRoles(user, inv.Role)); err != nil {
+			s.logger.Error(err, "failed to mirror invited user into IAM tenant before resuming accept",
+				"user_id", user.ID,
+				"tenant_id", inv.TenantID,
+			)
+			return ErrIAMMirrorFailed{Email: user.Email, TenantID: inv.TenantID, Cause: err}
+		}
+	}
+	if err := s.invitationService.Accept(ctx, inv.Token, user.ID); err != nil {
+		s.logger.Error(err, "failed to resume invitation accept on login",
+			"user_id", user.ID,
+			"tenant_id", user.TenantID,
+		)
+		return err
+	}
+	s.logger.Info("invitation redemption resumed on login",
+		"user_id", user.ID,
+		"tenant_id", user.TenantID,
+	)
+	return nil
 }
 
 // IsTenantOwner checks if a user owns the tenant.
