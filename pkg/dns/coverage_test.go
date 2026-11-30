@@ -1806,6 +1806,108 @@ func TestProcessZone_NoPublicAddressDropsUnresolvedRecords(t *testing.T) {
 	assert.Greater(t, len(saved.RecordSet.RRSIGRecords), 0)
 }
 
+func TestProcessZone_RestoresPublicAddressRecordsOnceConfigured(t *testing.T) {
+	origConfig := Configuration
+	origKeyStore := KeyStore
+	origAdapter := XKMSAdapter
+	origIPv4 := macros["PUBLIC_IPv4"]
+	origIPv6 := macros["PUBLIC_IPv6"]
+	defer func() {
+		Configuration = origConfig
+		KeyStore = origKeyStore
+		XKMSAdapter = origAdapter
+		macros["PUBLIC_IPv4"] = origIPv4
+		macros["PUBLIC_IPv6"] = origIPv6
+	}()
+
+	Configuration = &Config{
+		Logger: logging.DefaultLogger(),
+		DNSSEC: &DNSSECConfig{
+			Enabled: true,
+			DefaultKey: &common.KeyConfig{
+				KeyAlgorithm: "ECDSA",
+				ECCConfig:    &common.ECCConfig{Curve: "P-256"},
+			},
+			SignatureExpiry: "30d",
+			NSECMode:        "nsec",
+		},
+	}
+	KeyStore = NewMockKeyStore()
+	XKMSAdapter = nil
+
+	// Expand rewrites the records in place, so every call gets fresh ones.
+	template := func() entities.Zone {
+		return entities.Zone{
+			Name:     "newzone.com.",
+			TenantID: "test-tenant",
+			TTL:      3600,
+			RecordSet: entities.RecordSet{
+				SOARecord: entities.SOARecord{
+					Name:  "newzone.com.",
+					MName: "ns1.newzone.com.",
+					RName: "hostmaster.newzone.com.",
+				},
+				ARecords: []*entities.ARecord{
+					{Name: "ns1", Value: "${PUBLIC_IPv4}", TTL: 3600},
+					{Name: "@", Value: "${PUBLIC_IPv4}", TTL: 3600},
+					{Name: "app", Value: "192.0.2.10", TTL: 3600},
+				},
+				AAAARecords: []*entities.AAAARecord{
+					{Name: "ns1", Value: "${PUBLIC_IPv6}", TTL: 3600},
+				},
+			},
+		}
+	}
+
+	mockDAO := mocks.NewMockZoneDAO()
+
+	// First boot: no public address configured.
+	macros["PUBLIC_IPv4"] = ""
+	macros["PUBLIC_IPv6"] = ""
+	require.NoError(t, processZone(template(), mockDAO, "public"))
+
+	saved, err := mockDAO.GetByName(context.Background(), "newzone.com.")
+	require.NoError(t, err)
+	require.NotNil(t, saved)
+	require.Len(t, saved.RecordSet.ARecords, 1)
+	assert.Equal(t, "app", saved.RecordSet.ARecords[0].Name)
+	assert.Empty(t, saved.RecordSet.AAAARecords)
+
+	// Restart with public addresses configured.
+	macros["PUBLIC_IPv4"] = "192.0.2.20"
+	macros["PUBLIC_IPv6"] = "2001:db8::20"
+	require.NoError(t, processZone(template(), mockDAO, "public"))
+
+	saved, err = mockDAO.GetByName(context.Background(), "newzone.com.")
+	require.NoError(t, err)
+	require.NotNil(t, saved)
+
+	aByName := map[string]string{}
+	for _, r := range saved.RecordSet.ARecords {
+		aByName[r.Name] = r.Value
+	}
+	assert.Equal(t, "192.0.2.20", aByName["ns1"], "A ns1 not restored")
+	assert.Equal(t, "192.0.2.20", aByName["@"], "A @ not restored")
+	assert.Equal(t, "192.0.2.10", aByName["app"])
+	require.Len(t, saved.RecordSet.AAAARecords, 1, "AAAA ns1 not restored")
+	assert.Equal(t, "ns1", saved.RecordSet.AAAARecords[0].Name)
+	assert.Equal(t, "2001:db8::20", saved.RecordSet.AAAARecords[0].Value)
+	assert.Greater(t, len(saved.RecordSet.RRSIGRecords), 0)
+	assert.Equal(t, 1, mockDAO.ZoneCount())
+
+	aCount := len(saved.RecordSet.ARecords)
+	aaaaCount := len(saved.RecordSet.AAAARecords)
+
+	// A further restart with the same addresses adds no duplicates.
+	require.NoError(t, processZone(template(), mockDAO, "public"))
+	saved, err = mockDAO.GetByName(context.Background(), "newzone.com.")
+	require.NoError(t, err)
+	require.NotNil(t, saved)
+	assert.Len(t, saved.RecordSet.ARecords, aCount)
+	assert.Len(t, saved.RecordSet.AAAARecords, aaaaCount)
+	assert.Equal(t, 1, mockDAO.ZoneCount())
+}
+
 func TestProcessZone_FailureNamesTheZone(t *testing.T) {
 	origConfig := Configuration
 	defer func() { Configuration = origConfig }()
