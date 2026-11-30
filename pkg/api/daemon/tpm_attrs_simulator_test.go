@@ -23,6 +23,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"sync"
 	"testing"
 
 	"github.com/google/go-tpm-tools/simulator"
@@ -243,6 +244,59 @@ func skipIfFIPSOnlyXKMSSession(t *testing.T) {
 // reaches go-tpm, whose policy session HMAC panics under
 // GODEBUG=fips140=only (go-quicbaas#1389), and the FIPS foreign-failure
 // baseline can only list, and rerun around, a top-level test.
+
+// TestTPMSimulator_ConcurrentReads is what the browser's /tpm/admin page does
+// on load: GET /api/v1/tpm/capabilities, /tpm/platform and /tpm/ak at the same
+// moment. The TPM has one command transport, so the service must serialize
+// them; every call must answer without error (and without a data race).
+func TestTPMSimulator_ConcurrentReads(t *testing.T) {
+	svc := newTPMGRPCServiceWith(newSimulatedTPM(t))
+	ctx := context.Background()
+
+	const perRead = 8
+	var (
+		wg    sync.WaitGroup
+		mu    sync.Mutex
+		errs  []error
+		start = make(chan struct{})
+	)
+	record := func(name string, err error) {
+		if err == nil {
+			return
+		}
+		mu.Lock()
+		defer mu.Unlock()
+		errs = append(errs, fmt.Errorf("%s: %w", name, err))
+	}
+	reads := map[string]func() error{
+		"GetCapabilities": func() error {
+			_, err := svc.GetCapabilities(ctx, &platformv1.TPMCapabilitiesRequest{})
+			return err
+		},
+		"GetPlatformAttributes": func() error {
+			_, err := svc.GetPlatformAttributes(ctx, &platformv1.TPMPlatformAttributesRequest{})
+			return err
+		},
+		"GetAK": func() error {
+			_, err := svc.GetAK(ctx, &platformv1.GetAKRequest{})
+			return err
+		},
+	}
+	for name, read := range reads {
+		for i := 0; i < perRead; i++ {
+			wg.Add(1)
+			go func(name string, read func() error) {
+				defer wg.Done()
+				<-start
+				record(name, read())
+			}(name, read)
+		}
+	}
+	close(start)
+	wg.Wait()
+
+	require.Empty(t, errs, "every concurrent TPM read must answer")
+}
 
 func TestTPMSimulator_ActivateCredentialRefusesAForeignCredential(t *testing.T) {
 	skipIfFIPSOnlyXKMSSession(t)
