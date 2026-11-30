@@ -99,6 +99,14 @@ func (e *ErrCertificateSerialRequired) Error() string {
 
 // ErrInvalidMAC is a missing or unparseable MAC address (--mac or a
 // get-by-mac argument), refused before any call.
+// ErrPortRequired is returned when register is run without --port: the
+// server refuses a device with no OVS port ID, so it is refused before any call.
+type ErrPortRequired struct{}
+
+func (e *ErrPortRequired) Error() string {
+	return "pxe register: --port is required"
+}
+
 type ErrInvalidMAC struct {
 	Value string
 }

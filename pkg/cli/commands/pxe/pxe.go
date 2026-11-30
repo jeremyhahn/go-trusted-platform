@@ -365,7 +365,7 @@ func macArg(value string) (string, error) {
 func (r *runner) registerCommand() *cobra.Command {
 	var mac, port string
 	cmd := &cobra.Command{
-		Use:          "register --mac <mac> [--port <port-id>]",
+		Use:          "register --mac <mac> --port <port-id>",
 		Short:        "Register a device by MAC address",
 		Args:         cobra.NoArgs,
 		SilenceUsage: true,
@@ -373,6 +373,9 @@ func (r *runner) registerCommand() *cobra.Command {
 			hw, err := macArg(mac)
 			if err != nil {
 				return err
+			}
+			if strings.TrimSpace(port) == "" {
+				return &ErrPortRequired{}
 			}
 			return r.call(cmd, "RegisterDevice", func(ctx context.Context, c platformv1.PXEServiceClient) (any, *cli.TableData, error) {
 				resp, err := c.RegisterDevice(ctx, &platformv1.RegisterPXEDeviceRequest{
@@ -386,7 +389,7 @@ func (r *runner) registerCommand() *cobra.Command {
 		},
 	}
 	cmd.Flags().StringVar(&mac, "mac", "", "MAC address of the device (required)")
-	cmd.Flags().StringVar(&port, "port", "", "OVS port ID the device is attached to")
+	cmd.Flags().StringVar(&port, "port", "", "OVS port ID the device is attached to (required)")
 	return cmd
 }
 

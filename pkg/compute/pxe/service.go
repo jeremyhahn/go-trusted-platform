@@ -538,12 +538,14 @@ func (s *service) UpdateDeviceState(ctx context.Context, deviceID string, state 
 		}
 	}
 
+	// The network must enforce the new state before it is recorded: a
+	// quarantine the switch never applied must not be reported as done.
 	if err := s.applyVLANForState(ctx, device, state); err != nil {
-		s.logger.Warn("Failed to apply VLAN for state transition",
-			"device_id", deviceID,
-			"state", state,
-			"error", err.Error(),
-		)
+		return ErrVLANTransitionFailed{
+			DeviceID: deviceID,
+			Reason:   "failed to apply VLAN policy for state " + string(state),
+			Cause:    err,
+		}
 	}
 
 	if err := s.stateManager.Transition(deviceID, state, reason); err != nil {
