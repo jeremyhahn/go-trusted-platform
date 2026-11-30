@@ -15,6 +15,7 @@ package daemon
 
 import (
 	"context"
+	"fmt"
 	"net"
 	"testing"
 	"time"
@@ -630,6 +631,29 @@ func TestPXEGRPCService_UpdateState(t *testing.T) {
 		require.True(t, ok)
 		assert.Equal(t, codes.InvalidArgument, st.Code())
 	})
+
+	t.Run("refuses an unspecified or UNKNOWN target state", func(t *testing.T) {
+		before := mockService.devices[deviceID].State
+		for _, state := range []platformv1.ProvisioningState{
+			platformv1.ProvisioningState_PROVISIONING_STATE_UNSPECIFIED,
+			platformv1.ProvisioningState_PROVISIONING_STATE_UNKNOWN,
+		} {
+			req := &platformv1.UpdatePXEStateRequest{
+				DeviceId: deviceID,
+				State:    state,
+				Reason:   "test",
+			}
+
+			resp, err := svc.UpdateState(ctx, req)
+
+			require.Error(t, err, "state %s", state)
+			assert.Nil(t, resp)
+			st, ok := status.FromError(err)
+			require.True(t, ok)
+			assert.Equal(t, codes.InvalidArgument, st.Code(), "state %s", state)
+			assert.Equal(t, before, mockService.devices[deviceID].State, "state %s", state)
+		}
+	})
 }
 
 // TestPXEGRPCService_SetDeviceEnrolled tests setting device enrolled.
@@ -690,6 +714,29 @@ func TestPXEGRPCService_SetDeviceEnrolled(t *testing.T) {
 		require.True(t, ok)
 		assert.Equal(t, codes.InvalidArgument, st.Code())
 	})
+
+	t.Run("refuses a blank certificate serial", func(t *testing.T) {
+		blankReg, err := svc.RegisterDevice(ctx, &platformv1.RegisterPXEDeviceRequest{
+			MacAddress: "02:00:00:00:00:03",
+			PortId:     "port-1",
+		})
+		require.NoError(t, err)
+		blankID := blankReg.GetDevice().GetId()
+
+		req := &platformv1.SetPXEDeviceEnrolledRequest{
+			DeviceId:          blankID,
+			CertificateSerial: "   ",
+		}
+
+		resp, err := svc.SetDeviceEnrolled(ctx, req)
+
+		require.Error(t, err)
+		assert.Nil(t, resp)
+		st, ok := status.FromError(err)
+		require.True(t, ok)
+		assert.Equal(t, codes.InvalidArgument, st.Code())
+		assert.Empty(t, mockService.devices[blankID].CertificateSerial)
+	})
 }
 
 // TestPXEGRPCService_Authorize tests authorizing a device.
@@ -749,6 +796,34 @@ func TestPXEGRPCService_Authorize(t *testing.T) {
 		st, ok := status.FromError(err)
 		require.True(t, ok)
 		assert.Equal(t, codes.InvalidArgument, st.Code())
+	})
+
+	t.Run("refuses a target VLAN outside 1-4094", func(t *testing.T) {
+		for i, v := range []uint32{4095, 65535, 65556} {
+			t.Run(fmt.Sprintf("vlan %d", v), func(t *testing.T) {
+				vlanReg, err := svc.RegisterDevice(ctx, &platformv1.RegisterPXEDeviceRequest{
+					MacAddress: fmt.Sprintf("02:00:00:00:01:%02x", i),
+					PortId:     "port-1",
+				})
+				require.NoError(t, err)
+				vlanID := vlanReg.GetDevice().GetId()
+
+				req := &platformv1.AuthorizePXEDeviceRequest{
+					DeviceId:   vlanID,
+					TargetVlan: v,
+				}
+
+				resp, err := svc.Authorize(ctx, req)
+
+				require.Error(t, err)
+				assert.Nil(t, resp)
+				st, ok := status.FromError(err)
+				require.True(t, ok)
+				assert.Equal(t, codes.InvalidArgument, st.Code())
+				assert.NotEqual(t, pxe.StateAuthorized, mockService.devices[vlanID].State)
+				assert.Zero(t, mockService.devices[vlanID].TargetVLAN)
+			})
+		}
 	})
 }
 
