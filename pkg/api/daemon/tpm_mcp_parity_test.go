@@ -20,6 +20,7 @@ import (
 	"crypto/elliptic"
 	"crypto/rand"
 	"encoding/base64"
+	"errors"
 	"testing"
 
 	"github.com/google/go-tpm/tpm2"
@@ -44,6 +45,15 @@ type iakTPM struct {
 func (t *iakTPM) IAKAttributes() (*xkmssdk.KeyAttributes, error) { return t.attrs, nil }
 func (t *iakTPM) IAK() (crypto.PublicKey, error)                 { return t.pub, nil }
 func (t *iakTPM) RandomBytes(n int) ([]byte, error)              { return make([]byte, n), nil }
+
+// KeyAttributes answers the live residency read for the cached IAK; any
+// other handle is a key the TPM does not hold.
+func (t *iakTPM) KeyAttributes(handle xkmssdk.TPMHandle) (*xkmssdk.KeyAttributes, error) {
+	if t.attrs != nil && t.attrs.TPMAttributes != nil && t.attrs.TPMAttributes.Handle == handle {
+		return t.attrs, nil
+	}
+	return nil, errors.New("key not resident")
+}
 
 func newIAKTPM(t *testing.T, withIAK bool) *iakTPM {
 	t.Helper()
