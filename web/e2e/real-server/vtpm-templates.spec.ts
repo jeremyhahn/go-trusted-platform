@@ -53,13 +53,16 @@ test.describe('vTPM templates (real server)', () => {
       await adminPage.getByLabel('Template ID').fill(templateId);
       await adminPage.getByLabel('Description').fill('e2e template');
       await adminPage.getByLabel('EK algorithm').selectOption('ECC');
-      // Secure Boot stays off: it needs a real OVMF vars store, and the runner has only a blank one.
+      // Secure Boot is on by default, but it needs a real OVMF vars store and the
+      // runner's is blank, so this test opts out explicitly.
+      await adminPage.getByLabel('Secure Boot', { exact: true }).uncheck();
       await adminPage.getByRole('button', { name: 'Create', exact: true }).click();
 
       const row = adminPage.getByTestId(`vtpm-template-${templateId}`);
       await expect(row).toBeVisible();
       await expect(row).toContainText('e2e template');
       await expect(row).toContainText('ECC');
+      await expect(row).toContainText('Secure Boot off');
 
       const details = row.getByRole('button', { name: 'Details' });
       await expect(details).toHaveAttribute('data-capability-op', GET_OP);

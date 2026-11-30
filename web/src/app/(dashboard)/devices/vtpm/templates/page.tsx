@@ -78,7 +78,8 @@ export default function VTPMTemplatesPage() {
   const [id, setId] = useState('');
   const [description, setDescription] = useState('');
   const [ekAlgorithm, setEkAlgorithm] = useState<EKChoice>('RSA');
-  const [secureBoot, setSecureBoot] = useState(false);
+  // Secure Boot is on at generation by default (docs/vtpm/architecture.md).
+  const [secureBoot, setSecureBoot] = useState(true);
   const [detail, setDetail] = useState<WireTemplate | null>(null);
 
   const fail = (message: string) => {
@@ -104,7 +105,7 @@ export default function VTPMTemplatesPage() {
     setId('');
     setDescription('');
     setEkAlgorithm('RSA');
-    setSecureBoot(false);
+    setSecureBoot(true);
   };
 
   const handleCreate = async (e: FormEvent) => {
