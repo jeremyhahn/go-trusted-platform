@@ -123,6 +123,10 @@ func (s *scriptedSDNServer) ApplyPolicy(_ context.Context, req *platformv1.Apply
 	return answer[*platformv1.ApplyPolicyResponse](s, req)
 }
 
+func (s *scriptedSDNServer) CreatePolicy(_ context.Context, req *platformv1.CreatePolicyRequest) (*platformv1.CreatePolicyResponse, error) {
+	return answer[*platformv1.CreatePolicyResponse](s, req)
+}
+
 func (s *scriptedSDNServer) ListPolicies(_ context.Context, req *platformv1.ListPoliciesRequest) (*platformv1.ListPoliciesResponse, error) {
 	return answer[*platformv1.ListPoliciesResponse](s, req)
 }
@@ -478,6 +482,26 @@ func TestPortAuth_RefusalIsConflict(t *testing.T) {
 	}
 }
 
+// TestCreatePolicy_CreatedThenConflict: the create-only route answers 201 with
+// the created policy, and 409 when the service refuses an existing ID (#2533).
+func TestCreatePolicy_CreatedThenConflict(t *testing.T) {
+	body := `{"policy_id":"p1","config":{"name":"web"}}`
+	server := &scriptedSDNServer{resp: &platformv1.CreatePolicyResponse{
+		Status: &platformv1.Status{Success: true},
+		Policy: &platformv1.Policy{Id: "p1"},
+	}}
+	rec := serve(server, http.MethodPost, "/api/v1/sdn/policies/create", body)
+	assert.Equal(t, http.StatusCreated, rec.Code, rec.Body.String())
+	got, ok := server.got.(*platformv1.CreatePolicyRequest)
+	require.True(t, ok, "the route decodes a CreatePolicyRequest")
+	assert.Equal(t, "p1", got.GetPolicyId())
+	assert.Equal(t, "web", got.GetConfig().GetName())
+
+	rec = serve(&scriptedSDNServer{err: status.Error(codes.AlreadyExists, `policy "p1" already exists`)},
+		http.MethodPost, "/api/v1/sdn/policies/create", body)
+	assert.Equal(t, http.StatusConflict, rec.Code, rec.Body.String())
+}
+
 // everyRoute is one request to each bridge, port, flow, policy and VLAN
 // route.
 var everyRoute = []struct{ method, target string }{
@@ -499,6 +523,7 @@ var everyRoute = []struct{ method, target string }{
 	{http.MethodPost, "/api/v1/sdn/bridges/br0/flows"},
 	{http.MethodGet, "/api/v1/sdn/bridges/br0/flows"},
 	{http.MethodPost, "/api/v1/sdn/policies"},
+	{http.MethodPost, "/api/v1/sdn/policies/create"},
 	{http.MethodGet, "/api/v1/sdn/policies"},
 	{http.MethodGet, "/api/v1/sdn/policies/p1"},
 	{http.MethodPost, "/api/v1/sdn/vlans"},

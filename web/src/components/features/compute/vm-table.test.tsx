@@ -135,6 +135,42 @@ describe('VMTable capability gate', () => {
   });
 });
 
+describe('VMTable Delete confirm', () => {
+  async function clickDelete(answer: boolean) {
+    const confirm = vi.fn((message?: string) => (message === undefined ? answer : answer));
+    vi.stubGlobal('confirm', confirm);
+    const sent = stubControlPlane({
+      'GET /api/v1/capabilities': caps(),
+      'DELETE /api/v1/compute/vms/vm-1': ok({}),
+    });
+    renderTable();
+    await waitFor(() => expect(item('Delete', 0).disabled).toBe(false));
+    await act(async () => {
+      fireEvent.click(item('Delete', 0));
+    });
+    return { confirm, sent };
+  }
+
+  const deleted = (sent: { method: string; path: string }[]) =>
+    sent.some((r) => r.method === 'DELETE' && r.path === '/api/v1/compute/vms/vm-1');
+
+  it('sends no DELETE when the confirm is declined', async () => {
+    const { confirm, sent } = await clickDelete(false);
+
+    expect(confirm).toHaveBeenCalledTimes(1);
+    expect(String(confirm.mock.calls[0]?.[0] ?? '')).toContain('web-1');
+    await new Promise((r) => setTimeout(r, 50));
+    expect(deleted(sent)).toBe(false);
+  });
+
+  it('sends DELETE /compute/vms/{id} when the confirm is accepted', async () => {
+    const { confirm, sent } = await clickDelete(true);
+
+    expect(confirm).toHaveBeenCalledTimes(1);
+    await waitFor(() => expect(deleted(sent)).toBe(true));
+  });
+});
+
 describe('VMTable rows', () => {
   it('links each VM name to its detail page', () => {
     stubControlPlane({ 'GET /api/v1/capabilities': caps() });

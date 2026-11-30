@@ -1,6 +1,5 @@
 'use client';
 
-import { useCallback, useEffect, useState } from 'react';
 import Link from 'next/link';
 import { useParams, usePathname, useSearchParams } from 'next/navigation';
 import { RefreshCw } from 'lucide-react';
@@ -9,8 +8,9 @@ import { ServiceUnavailableState } from '@/components/features/platform';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Gated } from '@/components/features/capabilities/gated';
-import { useCompute } from '@/hooks';
+import { useApi, useCompute } from '@/hooks';
 import { useToast } from '@/hooks/use-toast';
+import { useCapabilities } from '@/hooks/use-capabilities';
 import { vmStateName } from '@/lib/compute-state';
 import { resolveDynamicId } from '@/utils/dynamic-route';
 
@@ -44,55 +44,34 @@ export default function SnapshotDetailClient() {
   const compute = useCompute();
   const { toast } = useToast();
 
-  const [snapshot, setSnapshot] = useState<Snapshot | null>(null);
-  const [notFound, setNotFound] = useState(false);
-  const [loading, setLoading] = useState(false);
+  const { loading: capsLoading, capability } = useCapabilities();
+  const getCap = capability(GET_SNAPSHOT_OP);
+  const canGet = !capsLoading && getCap.enabled;
+
+  // The server does not offer GetSnapshot (or has not said yet): no read.
+  const { data, error, isFetching, refetch } = useApi(
+    () => compute.getSnapshot({ vmId, snapshotId }),
+    [vmId, snapshotId, canGet],
+    {
+      enabled: canGet && !!vmId && !!snapshotId,
+      onError: (err) => {
+        const failure = (err as ErrorLike | undefined) ?? { message: 'request refused' };
+        if (isServiceNotConfigured(failure)) return;
+        toast({
+          title: 'Error loading snapshot',
+          description: failure.message ?? 'request failed',
+          variant: 'destructive',
+        });
+      },
+    },
+  );
+  const failure = error as ErrorLike | undefined;
   // Set when the server answers that compute is not configured on this node.
-  const [unavailable, setUnavailable] = useState(false);
-
-  const load = useCallback(async () => {
-    if (!vmId || !snapshotId) return;
-    setLoading(true);
-    let failure: ErrorLike | undefined;
-    let found: Snapshot | undefined;
-    try {
-      const res = await compute.getSnapshot({ vmId, snapshotId });
-      if (res.success === false) {
-        failure = (res.error as ErrorLike | undefined) ?? { message: 'request refused' };
-      } else {
-        found = res.data?.snapshot;
-      }
-    } catch (err) {
-      failure = (err as ErrorLike) ?? { message: String(err) };
-    } finally {
-      setLoading(false);
-    }
-
-    if (failure && isServiceNotConfigured(failure)) {
-      setSnapshot(null);
-      setNotFound(false);
-      setUnavailable(true);
-      return;
-    }
-    setUnavailable(false);
-    if (failure) {
-      toast({
-        title: 'Error loading snapshot',
-        description: failure.message ?? 'request failed',
-        variant: 'destructive',
-      });
-      setSnapshot(null);
-      setNotFound(isNotFound(failure));
-      return;
-    }
-    setSnapshot(found ?? null);
-    setNotFound(!found);
-  }, [compute, snapshotId, toast, vmId]);
-
-  useEffect(() => {
-    void load();
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [vmId, snapshotId]);
+  const unavailable = !!failure && isServiceNotConfigured(failure);
+  const snapshot: Snapshot | null = failure ? null : (data?.snapshot ?? null);
+  const notFound = failure ? !unavailable && isNotFound(failure) : data !== undefined && !data.snapshot;
+  const loading = isFetching;
+  const load = refetch;
 
   if (!vmId) {
     return (
@@ -118,6 +97,17 @@ export default function SnapshotDetailClient() {
           </Button>
         </Gated>
       </div>
+
+      {!capsLoading && !getCap.enabled && (
+        <Card data-testid="snapshot-detail-off">
+          <CardHeader>
+            <CardTitle>Reading snapshots is not enabled on this server</CardTitle>
+          </CardHeader>
+          <CardContent>
+            <p className="text-sm text-muted-foreground">{getCap.reason}</p>
+          </CardContent>
+        </Card>
+      )}
 
       {unavailable && (
         <ServiceUnavailableState
