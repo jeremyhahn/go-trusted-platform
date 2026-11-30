@@ -78,9 +78,14 @@ func TestNoopVLANIntegration_UnknownZoneAndVLAN(t *testing.T) {
 // recordingPort is an OVSPortController for the wrapper tests.
 type recordingPort struct{ vlans []int64 }
 
-func (r *recordingPort) InstallFlow(string, int, string, string) error             { return nil }
-func (r *recordingPort) InstallFlows(string, []zoneflows.FlowRule) error           { return nil }
-func (r *recordingPort) DeleteFlow(string, string) error                           { return nil }
+func (r *recordingPort) InstallFlow(string, int, string, string) error   { return nil }
+func (r *recordingPort) InstallFlows(string, []zoneflows.FlowRule) error { return nil }
+func (r *recordingPort) DeleteFlow(string, string) error                 { return nil }
+func (r *recordingPort) DeleteFlowsByPortKeepHold(bridgeName, portID string) error {
+	return r.DeleteFlowsByPort(bridgeName, portID)
+}
+func (r *recordingPort) DeleteHoldFlow(string, string) error { return nil }
+
 func (r *recordingPort) DeleteFlowsByPort(string, string) error                    { return nil }
 func (r *recordingPort) ListFlows(string) ([]string, error)                        { return nil, nil }
 func (r *recordingPort) GetOFPort(context.Context, string) (int32, error)          { return 1, nil }

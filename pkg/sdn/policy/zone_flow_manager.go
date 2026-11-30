@@ -161,18 +161,19 @@ func (m *ZoneFlowManager) ApplyZoneFlows(ctx context.Context, portID string, z z
 		slog.Uint64("vlan", uint64(vlanID)),
 		complianceAttr(complianceAC4))
 
-	// Hold the port admin-down while its rules are replaced: between the
-	// delete and the install it would forward with no enforcement rules
-	// (#1694 Codex P1). It comes up only once the new (or restored) rules
-	// are installed; a blocked port stays down.
-	if err := m.holdPortDown(ctx, portID); err != nil {
+	// Hold the port with a top-priority in_port drop (and admin-down)
+	// while its rules are replaced: between the delete and the install it
+	// would forward with no enforcement rules (#1694 Codex P1). The hold
+	// is lifted only once the new (or restored) rules are installed; a
+	// failed rollback keeps it and a blocked port stays down.
+	if err := m.holdPortDown(ctx, portID, ofPort); err != nil {
 		return err
 	}
 
 	// Remove existing flows for this port before installing new ones.
 	// A failed delete fails the apply: the port's earlier allow rules
 	// could outrank the new zone's default drop (fail closed, #1694).
-	if err := m.flowController.DeleteFlowsByPort(m.bridgeName, ofPort); err != nil {
+	if err := m.flowController.DeleteFlowsByPortKeepHold(m.bridgeName, ofPort); err != nil {
 		return &WrappedError{Msg: "zone flow manager: delete existing flows", Err: err}
 	}
 
@@ -235,7 +236,7 @@ func (m *ZoneFlowManager) ApplyZoneFlows(ctx context.Context, portID string, z z
 		return m.failMove(ctx, portID, ofPort, err, templateFlows, portMatrix)
 	}
 
-	if err := m.releasePort(ctx, portID); err != nil {
+	if err := m.releasePort(ctx, portID, ofPort); err != nil {
 		return err
 	}
 
@@ -286,7 +287,7 @@ func (m *ZoneFlowManager) rollbackZoneMove(ctx context.Context, portID, ofPort s
 				errs = append(errs, err)
 			} else {
 				delete(m.portZoneMap, portID)
-				return m.releasePort(ctx, portID)
+				return m.releasePort(ctx, portID, ofPort)
 			}
 		}
 		return m.blockPort(portID, ofPort, errs)
@@ -318,7 +319,7 @@ func (m *ZoneFlowManager) rollbackZoneMove(ctx context.Context, portID, ofPort s
 			m.portZoneMap[portID] = prev
 			delete(m.portClassMap, portID)
 			m.portVLANMap[portID] = restoreVLAN
-			return m.releasePort(ctx, portID)
+			return m.releasePort(ctx, portID, ofPort)
 		}
 	}
 	return m.blockPort(portID, ofPort, errs)
@@ -331,8 +332,20 @@ func (m *ZoneFlowManager) rollbackZoneMove(ctx context.Context, portID, ofPort s
 // holdPortDown sets the port admin-down before its rules are deleted, so it
 // never forwards without enforcement rules while they are replaced. A
 // failure returns before anything is deleted (#1694 Codex P1).
-func (m *ZoneFlowManager) holdPortDown(ctx context.Context, portID string) error {
+func (m *ZoneFlowManager) holdPortDown(ctx context.Context, portID, ofPort string) error {
+	// admin_state=down alone does not stop the datapath forwarding, so the
+	// hold is a top-priority in_port drop, barrier-confirmed by
+	// InstallFlows before any rule of the port is deleted (#1694 Codex P1).
+	// The per-port delete keeps it; releasePort removes it.
+	if err := m.flowController.InstallFlows(m.bridgeName, []zoneflows.FlowRule{portHoldRule(ofPort)}); err != nil {
+		return &WrappedError{Msg: "zone flow manager: install port hold drop before replacing its rules", Err: err}
+	}
 	if err := m.portController.SetPortState(ctx, portID, ovs.PortStateDown); err != nil {
+		// Nothing was deleted yet: lift the hold so the port keeps its
+		// current rules. If that fails too it stays held (fail closed).
+		if derr := m.flowController.DeleteHoldFlow(m.bridgeName, ofPort); derr != nil {
+			err = errors.Join(err, derr)
+		}
 		return &WrappedError{Msg: "zone flow manager: set port down before replacing its rules", Err: err}
 	}
 	return nil
@@ -340,7 +353,12 @@ func (m *ZoneFlowManager) holdPortDown(ctx context.Context, portID string) error
 
 // releasePort sets the port admin-up once its new or restored rules are
 // installed. A failure leaves the rules in place and the port down.
-func (m *ZoneFlowManager) releasePort(ctx context.Context, portID string) error {
+func (m *ZoneFlowManager) releasePort(ctx context.Context, portID, ofPort string) error {
+	// The new (or restored) rules are installed: lift the hold drop, then
+	// bring the port up. A failed lift leaves the port held and down.
+	if err := m.flowController.DeleteHoldFlow(m.bridgeName, ofPort); err != nil {
+		return &WrappedError{Msg: "zone flow manager: remove port hold drop after installing its rules", Err: err}
+	}
 	if err := m.portController.SetPortState(ctx, portID, ovs.PortStateUp); err != nil {
 		return &WrappedError{Msg: "zone flow manager: set port up after installing its rules", Err: err}
 	}
@@ -460,6 +478,20 @@ func portBlockRule(ofPort string) zoneflows.FlowRule {
 		Match:    "in_port=" + ofPort,
 		Actions:  "drop",
 		Cookie:   zoneflows.QuarantineCookie,
+	}
+}
+
+// portHoldRule is the drop that holds a port while its rules are swapped:
+// the same table, priority and match as portBlockRule, but with
+// zoneflows.PortHoldCookie so DeleteFlowsByPortKeepHold keeps it and
+// DeleteHoldFlow removes exactly it.
+func portHoldRule(ofPort string) zoneflows.FlowRule {
+	return zoneflows.FlowRule{
+		Table:    0,
+		Priority: portBlockPriority,
+		Match:    "in_port=" + ofPort,
+		Actions:  "drop",
+		Cookie:   zoneflows.PortHoldCookie,
 	}
 }
 
@@ -643,13 +675,13 @@ func (m *ZoneFlowManager) ApplyPortClassFlows(ctx context.Context, portID string
 
 	// The port is held admin-down while its rules are replaced, as in
 	// ApplyZoneFlows (#1694 Codex P1).
-	if err := m.holdPortDown(ctx, portID); err != nil {
+	if err := m.holdPortDown(ctx, portID, ofPort); err != nil {
 		return err
 	}
 
 	// A failed delete fails the apply: the port's earlier allow rules
 	// could outrank the new zone's default drop (fail closed, #1694).
-	if err := m.flowController.DeleteFlowsByPort(m.bridgeName, ofPort); err != nil {
+	if err := m.flowController.DeleteFlowsByPortKeepHold(m.bridgeName, ofPort); err != nil {
 		return &WrappedError{Msg: "zone flow manager: delete existing flows", Err: err}
 	}
 
@@ -682,7 +714,7 @@ func (m *ZoneFlowManager) ApplyPortClassFlows(ctx context.Context, portID string
 		return m.failMove(ctx, portID, ofPort, err, templateFlows, portMatrix)
 	}
 
-	if err := m.releasePort(ctx, portID); err != nil {
+	if err := m.releasePort(ctx, portID, ofPort); err != nil {
 		return err
 	}
 

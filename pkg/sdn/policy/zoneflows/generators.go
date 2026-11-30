@@ -433,6 +433,15 @@ const DefaultPolicyAllow = "allow"
 // generation tests (0x0007, 0x0008) and perf (0x00FF) owners.
 const QuarantineCookie = "0xF1BE000900000000"
 
+// PortHoldCookie marks the table-0 in_port drop that holds a port while its
+// per-port rules are swapped (zone move, class move). The hold is installed
+// at the top priority before the per-port delete, survives that delete
+// (which skips flows with this bit set) and is removed only after the new
+// rules are installed; a failed rollback leaves it in place. Bit 58 is clear
+// in every 0xF1BE-family cookie, including QuarantineCookie (bit 63 set), so
+// a delete masked on this bit never keeps a quarantine or pipeline flow.
+const PortHoldCookie = "0x0400000000000000"
+
 // CompileStatefulMatrixRules derives the conntrack-based stateful firewall
 // rule set from the compiled zone.Matrix. It emits rules for the ct
 // pipeline installed by the gateway firewall service:

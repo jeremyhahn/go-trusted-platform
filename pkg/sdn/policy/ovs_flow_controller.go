@@ -28,6 +28,7 @@ type ovsClient interface {
 	AddFlow(ctx context.Context, bridgeName string, flow *ovs.FlowMod) error
 	AddFlows(ctx context.Context, bridgeName string, flows []*ovs.FlowMod) error
 	DeleteFlow(ctx context.Context, bridgeName string, match string) error
+	DeleteFlowStrict(ctx context.Context, bridgeName string, flow *ovs.FlowMod) error
 	ListFlows(ctx context.Context, bridgeName string) ([]*ovs.Flow, error)
 	UpdatePort(ctx context.Context, name string, updates map[string]interface{}) error
 	SetPortState(ctx context.Context, portName string, state ovs.PortState) error
@@ -151,6 +152,52 @@ func (c *OVSFlowController) DeleteFlowsByPort(bridgeName string, portID string) 
 		return &WrappedError{Msg: fmt.Sprintf("failed to delete flows for port %s", portID), Err: err}
 	}
 
+	return nil
+}
+
+// DeleteFlowsByPortKeepHold deletes every flow matching in_port=portID whose
+// cookie has the zoneflows.PortHoldCookie bit clear, so the port hold drop
+// survives the per-port delete of a rule swap.
+func (c *OVSFlowController) DeleteFlowsByPortKeepHold(bridgeName string, portID string) error {
+	if bridgeName == "" {
+		return ErrInvalidBridgeName
+	}
+	if portID == "" {
+		return ErrInvalidPortID
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), c.timeout)
+	defer cancel()
+
+	match := fmt.Sprintf("in_port=%s,cookie=0/%s", portID, zoneflows.PortHoldCookie)
+	if err := c.client.DeleteFlow(ctx, bridgeName, match); err != nil {
+		return &WrappedError{Msg: fmt.Sprintf("failed to delete flows for port %s", portID), Err: err}
+	}
+	return nil
+}
+
+// DeleteHoldFlow strictly deletes the port hold drop for portID: table 0,
+// the top priority, in_port=portID, cookie zoneflows.PortHoldCookie.
+func (c *OVSFlowController) DeleteHoldFlow(bridgeName string, portID string) error {
+	if bridgeName == "" {
+		return ErrInvalidBridgeName
+	}
+	if portID == "" {
+		return ErrInvalidPortID
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), c.timeout)
+	defer cancel()
+
+	hold := &ovs.FlowMod{
+		Table:    0,
+		Priority: portBlockPriority,
+		Match:    fmt.Sprintf("in_port=%s", portID),
+		Cookie:   zoneflows.PortHoldCookie,
+	}
+	if err := c.client.DeleteFlowStrict(ctx, bridgeName, hold); err != nil {
+		return &WrappedError{Msg: fmt.Sprintf("failed to delete hold flow for port %s", portID), Err: err}
+	}
 	return nil
 }
 

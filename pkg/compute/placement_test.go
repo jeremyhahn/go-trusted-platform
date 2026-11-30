@@ -47,7 +47,12 @@ func (f *fakeOVSPort) InstallFlows(_ string, rules []zoneflows.FlowRule) error {
 	f.flows += len(rules)
 	return nil
 }
-func (f *fakeOVSPort) DeleteFlow(string, string) error                  { return nil }
+func (f *fakeOVSPort) DeleteFlow(string, string) error { return nil }
+func (f *fakeOVSPort) DeleteFlowsByPortKeepHold(bridgeName, portID string) error {
+	return f.DeleteFlowsByPort(bridgeName, portID)
+}
+func (f *fakeOVSPort) DeleteHoldFlow(string, string) error { return nil }
+
 func (f *fakeOVSPort) DeleteFlowsByPort(string, string) error           { return nil }
 func (f *fakeOVSPort) ListFlows(string) ([]string, error)               { return nil, nil }
 func (f *fakeOVSPort) GetOFPort(context.Context, string) (int32, error) { return 1, nil }

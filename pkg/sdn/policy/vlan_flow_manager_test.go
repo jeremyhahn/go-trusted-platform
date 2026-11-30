@@ -96,6 +96,11 @@ func (c *zoneTestController) DeleteFlow(bridge, _ string) error {
 	return nil
 }
 
+func (c *zoneTestController) DeleteFlowsByPortKeepHold(bridgeName, portID string) error {
+	return c.DeleteFlowsByPort(bridgeName, portID)
+}
+func (c *zoneTestController) DeleteHoldFlow(string, string) error { return nil }
+
 func (c *zoneTestController) DeleteFlowsByPort(bridge, _ string) error {
 	c.mu.Lock()
 	defer c.mu.Unlock()

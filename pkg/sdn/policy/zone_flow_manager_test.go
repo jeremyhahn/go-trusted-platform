@@ -38,6 +38,11 @@ func (c *ofPortController) InstallFlows(_ string, rules []zoneflows.FlowRule) er
 
 func (c *ofPortController) DeleteFlow(string, string) error { return nil }
 
+func (c *ofPortController) DeleteFlowsByPortKeepHold(bridgeName, portID string) error {
+	return c.DeleteFlowsByPort(bridgeName, portID)
+}
+func (c *ofPortController) DeleteHoldFlow(string, string) error { return nil }
+
 func (c *ofPortController) DeleteFlowsByPort(_ string, portID string) error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -261,7 +266,7 @@ type partialInstallController struct {
 
 // testPortHoldCookie is the cookie of the OpenFlow drop that holds a port
 // while its rules are replaced.
-const testPortHoldCookie = "0x0400000000000000"
+const testPortHoldCookie = zoneflows.PortHoldCookie
 
 // isPortHold reports whether r is the hold drop of OpenFlow port ofPort.
 func isPortHold(r zoneflows.FlowRule, ofPort string) bool {
