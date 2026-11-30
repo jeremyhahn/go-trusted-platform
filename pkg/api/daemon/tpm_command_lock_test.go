@@ -15,14 +15,18 @@ package daemon
 
 import (
 	"context"
+	"crypto/x509"
 	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/stretchr/testify/require"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 
 	xkmssdk "github.com/jeremyhahn/go-quicbaas/sdk/go/xkms"
+	quicbaasca "github.com/jeremyhahn/go-quicbaas/sdk/go/xkms/ca"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/api/quic"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/logging"
 	platformv1 "github.com/jeremyhahn/go-trusted-platform/sdk/go/gen"
@@ -221,5 +225,102 @@ func TestTPMCommandLock_IdentityCallersNeverOverlap(t *testing.T) {
 	for st := range quicStatus {
 		require.Equal(t, quicwire.StatusOK, st)
 	}
+	require.Equal(t, int32(1), tpm.maxInflight.Load(), "TPM commands overlapped")
+}
+
+// errLDevIDTestNoIDevID is the error the overlap TPM returns for the IDevID
+// certificate, so CreateLDevID stops at its first TPM command.
+type errLDevIDTestNoIDevID struct{}
+
+func (errLDevIDTestNoIDevID) Error() string { return "test TPM holds no IDevID certificate" }
+
+// IDevIDCertificate is the first TPM command CreateLDevID sends: it holds the
+// transport like every other overlapTPM command.
+func (t *overlapTPM) IDevIDCertificate() (*x509.Certificate, error) {
+	t.hold()
+	return nil, errLDevIDTestNoIDevID{}
+}
+
+// stubLDevIDCA is a configured CA for CreateLDevID; the test never reaches it.
+type stubLDevIDCA struct {
+	quicbaasca.CACertificateAuthority
+}
+
+// TestTPMCommandLock_LDevIDNeverOverlaps drives LDevID creation through the
+// IDevID gRPC service, the MCP tool and the QUIC LDevID sub-opcode while a TPM
+// gRPC command holds the device: none may reach the TPM until it ends.
+func TestTPMCommandLock_LDevIDNeverOverlaps(t *testing.T) {
+	tpm := newOverlapTPM()
+	logger := logging.NewLogger(0, nil)
+
+	grpcTPM := newTPMGRPCServiceWith(tpm)
+	idevid := NewIDevIDGRPCService(logger)
+	idevid.SetTPM2Service(tpm)
+	idevid.SetCAService(stubLDevIDCA{})
+	mcp := newMCPProviderWithTPM(tpm)
+	mcp.SetIDevIDService(idevid)
+	quicHandler := newTestQUICServiceHandler(logger, WithQUICTPM2Service(tpm))
+	quicHandler.SetIDevIDService(idevid)
+
+	ctx := context.Background()
+	errs := make(chan error, 4)
+	var wg sync.WaitGroup
+	run := func(fn func() error) {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			errs <- fn()
+		}()
+	}
+
+	run(func() error {
+		_, err := grpcTPM.GetRandom(ctx, &platformv1.GetRandomRequest{NumBytes: 8})
+		return err
+	})
+	select {
+	case <-tpm.entered:
+	case <-time.After(5 * time.Second):
+		close(tpm.release)
+		t.Fatal("first gRPC command never reached the TPM")
+	}
+
+	ldevidErrs := make(chan error, 2)
+	run(func() error {
+		_, err := idevid.CreateLDevID(ctx, &platformv1.CreateLDevIDRequest{})
+		ldevidErrs <- err
+		return nil
+	})
+	run(func() error {
+		_, err := mcp.CreateLDevID(ctx, nil)
+		ldevidErrs <- err
+		return nil
+	})
+	quicStatus := make(chan byte, 1)
+	run(func() error {
+		resp := quicHandler.handleLDevIDCreate(ctx, []byte{})
+		quicStatus <- resp.Status
+		return nil
+	})
+
+	overlapped := false
+	select {
+	case <-tpm.entered:
+		overlapped = true
+	case <-time.After(200 * time.Millisecond):
+	}
+	close(tpm.release)
+	wg.Wait()
+	close(errs)
+	close(ldevidErrs)
+	close(quicStatus)
+
+	require.False(t, overlapped, "an LDevID caller reached the TPM while another command held the transport")
+	for err := range errs {
+		require.NoError(t, err)
+	}
+	for err := range ldevidErrs {
+		require.Equal(t, codes.FailedPrecondition, status.Code(err), "LDevID creation stops at the missing IDevID: %v", err)
+	}
+	require.NotEqual(t, quicwire.StatusOK, <-quicStatus)
 	require.Equal(t, int32(1), tpm.maxInflight.Load(), "TPM commands overlapped")
 }
