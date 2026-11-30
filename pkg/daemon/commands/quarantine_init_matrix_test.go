@@ -16,6 +16,7 @@ package commands
 import (
 	"context"
 	"net"
+	"net/netip"
 	"slices"
 	"strings"
 	"testing"
@@ -178,6 +179,47 @@ func TestSharedZoneFlowManagerProvisioningReachesBootServices(t *testing.T) {
 	for svc := range want {
 		require.True(t, found[svc], "provisioning port has no IPv4 permit for %s", svc)
 	}
+}
+
+// TestSharedZoneFlowManagerProvisioningIPv6BootServerIsGateway pins the IPv6
+// boot server of a dual-stack provisioning zone to the zone's IPv6 gateway
+// (the first host, netplan.Gateway), not the subnet's network address.
+func TestSharedZoneFlowManagerProvisioningIPv6BootServerIsGateway(t *testing.T) {
+	zones := zone.Defaults()
+	plan, err := netplan.New(netplan.Environment{ID: 4, ULA: netip.MustParsePrefix("fd12:3456:789a::/48")}, zones)
+	require.NoError(t, err)
+	prov, ok := plan.Zone(zone.ZoneProvisioning)
+	require.True(t, ok)
+	require.True(t, prov.Subnet6.IsValid())
+	gw6, err := netplan.Gateway(prov.Subnet6)
+	require.NoError(t, err)
+
+	rec := &recordingOVSPort{}
+	zfm, err := newSharedZoneFlowManager(policy.ZoneFlowManagerConfig{
+		BridgeName:     "br-fabric",
+		FlowController: rec,
+		PortController: rec,
+		Plan:           plan,
+		Zones:          zones,
+	})
+	require.NoError(t, err)
+	require.NoError(t, zfm.ApplyZoneFlows(context.Background(), "tap0", zone.ZoneProvisioning))
+
+	gateway := "ipv6_dst=" + gw6.String()
+	network := "ipv6_dst=" + prov.Subnet6.Addr().String()
+	found := false
+	for _, r := range rec.rules {
+		fields := strings.Split(r.Match, ",")
+		if r.Actions == "drop" || !slices.Contains(fields, "dl_type=0x86dd") {
+			continue
+		}
+		require.False(t, slices.Contains(fields, network),
+			"provisioning IPv6 permit targets the subnet network address: %s", r.Match)
+		if slices.Contains(fields, "tp_dst=8080") && slices.Contains(fields, gateway) {
+			found = true
+		}
+	}
+	require.True(t, found, "provisioning port has no IPv6 boot permit to the zone gateway %s", gw6)
 }
 
 // TestSharedZoneFlowManagerServiceScopedPairDeniesOtherTraffic: through
