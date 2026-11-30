@@ -317,7 +317,11 @@ env:
   # every PR-tier step. They are the doc-contract tests in pkg/config
   # (docs/daemon/*.md), cmd/platformd (docs/daemon/cli.md) and pkg/webservice
   # (docs/web/user.md). No go:embed reads docs/ or markdown.
-  DOCS_TESTED_PATTERN: '^docs/(daemon|web)/'
+  # CUSTOMIZE (main CI run 46355026591): this pattern is now a static floor;
+  # the main source is the list scripts/web-test-read-paths.sh derives from
+  # the Web Console unit tests (preflight's diff step), so a PR that changes
+  # a file those tests read (docs/ui/coverage-matrix.md) is not docs-only.
+  DOCS_TESTED_PATTERN: '^docs/(daemon|web|ui)/'
   # v1.26.1: the `go test` arguments of the test that proves a release still
   # builds, run alone on a docs-only PR. CUSTOMIZE: empty, this repo has no
   # releasability test yet, so the step skips.
@@ -695,6 +699,10 @@ jobs:
       # CUSTOMIZE: a PR that changes a doc a unit test reads
       # (DOCS_TESTED_PATTERN) is not docs-only. lint_gates is always true:
       # LINT_GATES_PATTERN is not adopted (the header).
+      # CUSTOMIZE (main CI run 46355026591): a changed file that
+      # scripts/web-test-read-paths.sh lists (a file a Web Console unit test
+      # reads) sets web_changed and makes the PR not docs-only; a failure of
+      # the script fails this step.
       - name: Is every changed file docs or markdown?
         id: diff
         env:
@@ -705,13 +713,20 @@ jobs:
           docs_only=false
           web_changed=false
           if [ "$EVENT" = pull_request ]; then
+            tested=$(bash scripts/web-test-read-paths.sh)
             if files=$(git diff --name-only --no-renames "$BASE...$HEAD") && [ -n "$files" ]; then
+              web_read=false
+              if [ -n "$tested" ] && printf '%s\n' "$files" | grep -qxFf <(printf '%s\n' "$tested"); then
+                web_read=true
+              fi
               if [ "$CI_FULL_TIER" != true ] \
+                && [ "$web_read" != true ] \
                 && ! printf '%s\n' "$files" | grep -qvE "$DOCS_ONLY_PATTERN" \
                 && ! printf '%s\n' "$files" | grep -qE "$DOCS_TESTED_PATTERN"; then
                 docs_only=true
               fi
-              if printf '%s\n' "$files" | grep -qE '^(web/|pkg/api/rest/|pkg/api/daemon/|pkg/webservice/)'; then
+              if [ "$web_read" = true ] \
+                || printf '%s\n' "$files" | grep -qE '^(web/|pkg/api/rest/|pkg/api/daemon/|pkg/webservice/)'; then
                 web_changed=true
               fi
               printf '%s\n' "$files"
@@ -1487,10 +1502,14 @@ jobs:
   #
   # Runner (ruling 999): ubuntu-latest. It still needs preflight and its if:
   # carries the guard, as it did on the bigdisk pool.
+  #
+  # CUSTOMIZE (main CI run 46355026591): on a pull request it also runs when
+  # preflight's web_changed is true (web/, the REST/daemon/webservice paths,
+  # or a file a Web Console unit test reads), as web-e2e does.
   web:
     name: Web Console
     runs-on: ${{ github.server_url == 'https://github.com' && fromJSON(needs.preflight.outputs.runner) || 'ubuntu-latest' }}   # v1.48
-    if: ${{ (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'ci:full')) && !github.event.pull_request.draft && (needs.preflight.outputs.verdict == 'run') }}
+    if: ${{ (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'ci:full') || needs.preflight.outputs.web_changed == 'true') && !github.event.pull_request.draft && (needs.preflight.outputs.verdict == 'run') }}
     needs: preflight
     timeout-minutes: 15
     env:
