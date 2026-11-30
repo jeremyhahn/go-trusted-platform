@@ -753,8 +753,8 @@ export interface GenerateWrappedDataKeyResponse {
   wrappedKey: string;
   /** Wrapping key ID */
   wrappingKeyId: string;
-  /** Wrapping algorithm */
-  wrappingAlgorithm: WrappingAlgorithm;
+  /** Wrapping algorithm, when the server reports one (the REST route reports none) */
+  wrappingAlgorithm?: WrappingAlgorithm;
   /** Timestamp (unix epoch) */
   timestamp: number;
 }

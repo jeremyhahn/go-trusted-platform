@@ -470,12 +470,22 @@ export class KMSService extends BaseService {
   /**
    * Generate a wrapped data key (encrypted only), POST /data-keys/wrapped
    *
-   * The server takes no wrapping algorithm; wrappingAlgorithm is not sent.
+   * The server takes no wrapping algorithm: a request naming one is refused
+   * without a call, and the response reports none.
    *
    * @param request - Wrapped data key generation request
    * @returns Wrapped data key
    */
   async generateWrappedDataKey(request: GenerateWrappedDataKeyRequest): Promise<ApiResponse<GenerateWrappedDataKeyResponse>> {
+    if (request.wrappingAlgorithm !== undefined) {
+      return {
+        success: false,
+        error: {
+          code: 'UNSUPPORTED_WRAPPING_ALGORITHM',
+          message: 'the server takes no wrapping algorithm; leave wrappingAlgorithm unset',
+        },
+      };
+    }
     const body: Record<string, unknown> = { wrapping_key_id: request.wrappingKeyId };
     if (request.keyAlgorithm !== undefined) {
       body.key_algorithm = request.keyAlgorithm;
@@ -494,7 +504,6 @@ export class KMSService extends BaseService {
       status: OK_STATUS,
       wrappedKey: w.wrapped_key ?? '',
       wrappingKeyId: w.wrapping_key_id ?? request.wrappingKeyId,
-      wrappingAlgorithm: request.wrappingAlgorithm as WrappingAlgorithm,
       timestamp: receivedAt(),
     }));
   }
