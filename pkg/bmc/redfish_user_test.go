@@ -472,6 +472,93 @@ func TestRedfishUM_CreateUser_NoURIAbsentAccountRefused(t *testing.T) {
 	}
 }
 
+// TestRedfishUM_CreateUser_NoURILookupFailsLeavesNoEnabledAccount: the POST
+// reports no URI and every read after it fails, so the account cannot be
+// located. CreateUser must fail and must not leave an enabled account behind.
+func TestRedfishUM_CreateUser_NoURILookupFailsLeavesNoEnabledAccount(t *testing.T) {
+	bmc := newFakeBMC(t)
+	defer bmc.close()
+	bmc.postNoURI = true
+	bmc.readsFailAfterPost = true
+	um, _ := NewRedfishUserManager(bmc.cfg(), nil)
+	defer um.Close()
+	pwd := memguard.NewMemoryEnclave([]byte("welcome1"))
+	defer pwd.Destroy()
+
+	err := um.CreateUser(context.Background(), User{
+		Slot:      3,
+		Username:  "newbie",
+		Enabled:   true,
+		Privilege: PrivilegeAdministrator,
+	}, pwd)
+	if err == nil {
+		t.Fatal("CreateUser with no URI and a failing lookup: want an error, got nil")
+	}
+	bmc.mu.Lock()
+	defer bmc.mu.Unlock()
+	for slot, acc := range bmc.accounts {
+		if acc.Username == "newbie" && acc.Enabled {
+			t.Errorf("failed create left an enabled account %q in slot %d", acc.Username, slot)
+		}
+	}
+}
+
+// TestRedfishUM_CreateUser_PostsDisabledThenEnables: the POST creates the
+// account disabled; only after the check passes does a PATCH enable it.
+func TestRedfishUM_CreateUser_PostsDisabledThenEnables(t *testing.T) {
+	bmc := newFakeBMC(t)
+	defer bmc.close()
+	um, _ := NewRedfishUserManager(bmc.cfg(), nil)
+	defer um.Close()
+	pwd := memguard.NewMemoryEnclave([]byte("welcome1"))
+	defer pwd.Destroy()
+
+	if err := um.CreateUser(context.Background(), User{
+		Slot:      3,
+		Username:  "newbie",
+		Enabled:   true,
+		Privilege: PrivilegeAdministrator,
+	}, pwd); err != nil {
+		t.Fatalf("CreateUser: %v", err)
+	}
+	bmc.mu.Lock()
+	defer bmc.mu.Unlock()
+	postIdx, patchIdx := -1, -1
+	for i, r := range bmc.requests {
+		switch {
+		case r.method == http.MethodPost && r.path == "/redfish/v1/AccountService/Accounts":
+			var body struct {
+				Enabled *bool `json:"Enabled"`
+			}
+			if err := json.Unmarshal([]byte(r.body), &body); err != nil {
+				t.Fatalf("decoding the POST body: %v", err)
+			}
+			if body.Enabled == nil || *body.Enabled {
+				t.Errorf("POST body Enabled = %v, want false", body.Enabled)
+			}
+			postIdx = i
+		case r.method == http.MethodPatch && r.path == "/redfish/v1/AccountService/Accounts/3":
+			var patch redfishAccountPatch
+			if err := json.Unmarshal([]byte(r.body), &patch); err != nil {
+				t.Fatalf("decoding the PATCH body: %v", err)
+			}
+			if patch.Enabled != nil && *patch.Enabled {
+				patchIdx = i
+			}
+		}
+	}
+	if postIdx < 0 {
+		t.Fatal("no POST to the accounts collection recorded")
+	}
+	if patchIdx < postIdx {
+		t.Errorf("no PATCH enabling account 3 after the POST (post %d, patch %d)", postIdx, patchIdx)
+	}
+	acc, ok := bmc.accounts[3]
+	if !ok || !acc.Enabled {
+		t.Errorf("account 3 after create: present %v, enabled %v; want enabled", ok, ok && acc.Enabled)
+	}
+}
+
 // A URI-less create whose request is canceled after the POST must still look
 // the account up and remove it when it landed in another slot. The cancel
 // fires when the lookup's first request reaches the BMC.
