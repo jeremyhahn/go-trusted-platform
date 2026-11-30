@@ -634,6 +634,10 @@ func processZone(zone entities.Zone, zoneDAO dao.ZoneDAO, serverType string) err
 			return &ZoneError{Op: "expand", Zone: zone.Name, Err: err}
 		}
 
+		// Drop address records left with no address (an unset public
+		// address macro), so nothing unresolved is signed or saved
+		dropUnresolvedAddressRecords(&zone)
+
 		// Sign the zone with DNSSEC if enabled
 		if err := signZoneIfEnabled(&zone); err != nil {
 			return &ZoneError{Op: "sign", Zone: zone.Name, Err: err}

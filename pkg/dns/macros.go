@@ -128,3 +128,38 @@ func Expand(zone *entities.Zone) error {
 
 	return nil
 }
+
+// dropUnresolvedAddressRecords removes A and AAAA records whose address is
+// empty after macro expansion. A template address such as ${PUBLIC_IPv4}
+// expands to "" when no public address is configured (the outside lookup is
+// opt-in); signing such a record would make the DNSSEC type bitmap claim an
+// address record that resolves to nothing.
+func dropUnresolvedAddressRecords(zone *entities.Zone) {
+	// Fresh slices: the zone may share its backing arrays with the configured
+	// template, which must not be rewritten in place.
+	aRecords := make([]*entities.ARecord, 0, len(zone.RecordSet.ARecords))
+	for _, record := range zone.RecordSet.ARecords {
+		if record == nil {
+			continue
+		}
+		if record.Value == "" {
+			log.Warningf("Zone %s: dropping A record %q, its address is not configured", zone.Name, record.Name)
+			continue
+		}
+		aRecords = append(aRecords, record)
+	}
+	zone.RecordSet.ARecords = aRecords
+
+	aaaaRecords := make([]*entities.AAAARecord, 0, len(zone.RecordSet.AAAARecords))
+	for _, record := range zone.RecordSet.AAAARecords {
+		if record == nil {
+			continue
+		}
+		if record.Value == "" {
+			log.Warningf("Zone %s: dropping AAAA record %q, its address is not configured", zone.Name, record.Name)
+			continue
+		}
+		aaaaRecords = append(aaaaRecords, record)
+	}
+	zone.RecordSet.AAAARecords = aaaaRecords
+}
