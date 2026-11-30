@@ -3,39 +3,63 @@ package daemon
 import (
 	"net"
 	"os"
+	"path/filepath"
 	"sync"
-	"syscall"
 )
-
-// umaskMu serialises the process-wide umask change in listenUnixSocket.
-var umaskMu sync.Mutex
 
 // chmodSocket sets the socket's mode after the bind; a package variable so
 // tests can stub it.
 var chmodSocket = os.Chmod
 
-// listenUnixSocket binds a Unix socket at path with mode. The socket is
-// created under a umask that leaves no more than mode's permission bits, so
-// it never exists with a wider mode, and then set to mode exactly. A chmod
-// failure closes the listener and returns *ErrUnixSocketMode.
+// listenUnixSocket binds a Unix socket and publishes it at path with mode.
+// The socket is bound inside a private 0700 directory next to path, where
+// no other user can reach it, set to mode there, and only then renamed to
+// path, so it is never reachable at path with a wider mode. The process
+// umask is not touched. A chmod failure closes the listener and returns
+// *ErrUnixSocketMode; closing the returned listener unlinks path.
 func listenUnixSocket(path string, mode os.FileMode) (net.Listener, error) {
-	ln, err := listenUnderUmask(path, mode)
+	// A short name keeps the private path inside the sun_path limit.
+	dir, err := os.MkdirTemp(filepath.Dir(path), ".s")
 	if err != nil {
 		return nil, err
 	}
-	if err := chmodSocket(path, mode); err != nil {
-		_ = ln.Close()
+	defer func() { _ = os.RemoveAll(dir) }()
+
+	tmp := filepath.Join(dir, "s")
+	ln, err := net.Listen("unix", tmp)
+	if err != nil {
+		return nil, err
+	}
+	ul := ln.(*net.UnixListener)
+	// The bound name moves to path; Close unlinks path, not tmp.
+	ul.SetUnlinkOnClose(false)
+	if err := chmodSocket(tmp, mode); err != nil {
+		_ = ul.Close()
 		return nil, &ErrUnixSocketMode{Path: path, Cause: err}
 	}
-	return ln, nil
+	if err := os.Rename(tmp, path); err != nil {
+		_ = ul.Close()
+		return nil, err
+	}
+	return &publishedUnixListener{UnixListener: ul, path: path}, nil
 }
 
-// listenUnderUmask holds umaskMu and restores the previous umask as soon as
-// the bind returns.
-func listenUnderUmask(path string, mode os.FileMode) (net.Listener, error) {
-	umaskMu.Lock()
-	defer umaskMu.Unlock()
-	old := syscall.Umask(0o777 &^ int(mode.Perm()))
-	defer syscall.Umask(old)
-	return net.Listen("unix", path)
+// publishedUnixListener is a Unix listener renamed to path after the bind;
+// Close closes it and unlinks path once.
+type publishedUnixListener struct {
+	*net.UnixListener
+	path   string
+	unlink sync.Once
+}
+
+// Close closes the listener, then removes the socket at path; a second Close
+// does not remove a socket published at path since.
+func (l *publishedUnixListener) Close() error {
+	err := l.UnixListener.Close()
+	l.unlink.Do(func() {
+		if rmErr := os.Remove(l.path); rmErr != nil && !os.IsNotExist(rmErr) && err == nil {
+			err = rmErr
+		}
+	})
+	return err
 }
