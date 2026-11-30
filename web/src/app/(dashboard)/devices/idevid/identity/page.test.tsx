@@ -14,9 +14,10 @@ const EXISTS_PATH = 'GET /api/v1/idevid/exists';
 const ATTRIBUTES_PATH = 'GET /api/v1/idevid/attributes';
 const INSTALL_PATH = 'POST /api/v1/idevid/certificate';
 const FLUSH_PATH = 'POST /api/v1/idevid/flush';
+const ACTIVATE_PATH = 'POST /api/v1/idevid/activate-credential';
 const CAPS_PATH = 'GET /api/v1/capabilities';
 
-const IDENTITY_OPS = [EXISTS_PATH, ATTRIBUTES_PATH, INSTALL_PATH, FLUSH_PATH];
+const IDENTITY_OPS = [EXISTS_PATH, ATTRIBUTES_PATH, INSTALL_PATH, FLUSH_PATH, ACTIVATE_PATH];
 
 const CERT_PEM = '-----BEGIN CERTIFICATE-----\nMIIC\n-----END CERTIFICATE-----';
 
@@ -166,6 +167,72 @@ describe('IDevIDIdentityPage', () => {
     expect(screen.queryByTestId('flushed-count')).toBeNull();
   });
 
+  // fillActivation fills the two base64 inputs of the Activate credential card.
+  function fillActivation() {
+    fireEvent.change(screen.getByLabelText('Credential blob (base64)'), { target: { value: 'Y3JlZA==' } });
+    fireEvent.change(screen.getByLabelText('Encrypted secret (base64)'), { target: { value: 'c2Vj' } });
+  }
+
+  it('activates the credential through POST /idevid/activate-credential after the confirm dialog and shows the decrypted secret', async () => {
+    const confirm = vi.spyOn(window, 'confirm').mockReturnValue(true);
+    const sent = stubControlPlane({
+      [CAPS_PATH]: caps(),
+      ...present,
+      [ACTIVATE_PATH]: ok({ status: 'IDEVID_STATUS_SUCCESS', decryptedSecret: 'czM=' }),
+    });
+    renderPage();
+
+    fillActivation();
+    await waitEnabled('Activate credential');
+    await click('Activate credential');
+
+    expect(confirm).toHaveBeenCalled();
+    await waitFor(() =>
+      expect(sent).toContainEqual({
+        method: 'POST',
+        path: '/api/v1/idevid/activate-credential',
+        body: { credentialBlob: 'Y3JlZA==', secret: 'c2Vj' },
+      }),
+    );
+    expect((await screen.findByTestId('decrypted-secret')).textContent).toContain('czM=');
+  });
+
+  it('sends no activation when the confirm dialog is cancelled', async () => {
+    vi.spyOn(window, 'confirm').mockReturnValue(false);
+    const sent = stubControlPlane({
+      [CAPS_PATH]: caps(),
+      ...present,
+      [ACTIVATE_PATH]: ok({ decryptedSecret: 'czM=' }),
+    });
+    renderPage();
+
+    fillActivation();
+    await waitEnabled('Activate credential');
+    await click('Activate credential');
+
+    expect(sent.some((r) => r.method === 'POST')).toBe(false);
+    expect(screen.queryByTestId('decrypted-secret')).toBeNull();
+  });
+
+  it('shows an activation refusal as an error line', async () => {
+    vi.spyOn(window, 'confirm').mockReturnValue(true);
+    stubControlPlane({
+      [CAPS_PATH]: caps(),
+      ...present,
+      [ACTIVATE_PATH]: refused(400, 'bad credential blob'),
+    });
+    renderPage();
+
+    fillActivation();
+    await waitEnabled('Activate credential');
+    await click('Activate credential');
+
+    const line = (await screen.findByTestId('identity-action-error')).textContent ?? '';
+    expect(line).toContain('ActivateCredential failed');
+    expect(line).toContain('bad credential blob');
+    expect(screen.queryByTestId('decrypted-secret')).toBeNull();
+  });
+
   it('withholds the controls and reads the server does not offer', async () => {
     const confirm = vi.spyOn(window, 'confirm').mockReturnValue(true);
     const sent = stubControlPlane({
@@ -173,12 +240,14 @@ describe('IDevIDIdentityPage', () => {
       ...present,
       [INSTALL_PATH]: ok({}),
       [FLUSH_PATH]: ok({ flushedCount: 1 }),
+      [ACTIVATE_PATH]: ok({ decryptedSecret: 'czM=' }),
     });
     renderPage();
 
     fireEvent.change(screen.getByLabelText('IDevID certificate (PEM)'), { target: { value: CERT_PEM } });
+    fillActivation();
 
-    for (const name of ['Refresh', 'Install certificate', 'Flush transient contexts']) {
+    for (const name of ['Refresh', 'Install certificate', 'Flush transient contexts', 'Activate credential']) {
       await waitFor(() => {
         const button = screen.getByRole('button', { name }) as HTMLButtonElement;
         expect(button.getAttribute('data-capability-enabled')).toBe('false');
