@@ -26,7 +26,9 @@ func eabCallerTenant(ctx context.Context) (string, bool) {
 }
 
 // eabTenantScope is the EAB tenant rule. An unbound caller and the system
-// tenant keep the requested tenant (an empty request means every tenant).
+// tenant keep the requested tenant (an empty request means every tenant);
+// scopeTenant first admits an unbound caller only with kernel peer
+// credentials (admitUnboundCaller), so this pure rule never sees one without.
 // A bound caller with no tenant is refused. Any other bound caller is scoped
 // to its own tenant: an empty request becomes the caller's tenant, and a
 // request for another tenant is refused. An empty systemTenantID makes no
@@ -51,9 +53,15 @@ func eabTenantScope(systemTenantID, caller string, bound bool, requested string)
 }
 
 // scopeTenant applies eabTenantScope to the authenticated caller of ctx and
-// returns the tenant the RPC may act on. A refusal is codes.PermissionDenied.
+// returns the tenant the RPC may act on. An unbound caller needs kernel peer
+// credentials. A refusal is codes.PermissionDenied.
 func (s *EABGRPCService) scopeTenant(ctx context.Context, requested string) (string, error) {
 	caller, bound := eabCallerTenant(ctx)
+	if !bound {
+		if err := admitUnboundCaller(ctx); err != nil {
+			return "", err
+		}
+	}
 	scoped, err := eabTenantScope(s.systemTenantID, caller, bound, requested)
 	if err != nil {
 		return "", status.Error(codes.PermissionDenied, err.Error())
@@ -72,12 +80,16 @@ func (s *EABGRPCService) authorizeCredential(ctx context.Context, cred *eab.Cred
 }
 
 // ownedCredential refuses, before any mutation, credential id when another
-// tenant owns it. An unbound caller and the system tenant may act on any
-// credential, so for them the credential is not fetched and the mutation
-// reports the store's own error, as before the tenant check.
+// tenant owns it. An unbound caller with kernel peer credentials and the
+// system tenant may act on any credential, so for them the credential is not
+// fetched and the mutation reports the store's own error, as before the
+// tenant check. An unbound caller without peer credentials is refused.
 func (s *EABGRPCService) ownedCredential(ctx context.Context, id uint64) error {
 	caller, bound := eabCallerTenant(ctx)
-	if !bound || (caller != "" && tenant.IsSystemTenant(s.systemTenantID, caller)) {
+	if !bound {
+		return admitUnboundCaller(ctx)
+	}
+	if caller != "" && tenant.IsSystemTenant(s.systemTenantID, caller) {
 		return nil
 	}
 	cred, err := s.service.Get(ctx, id)
