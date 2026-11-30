@@ -25,6 +25,8 @@ import (
 	"time"
 
 	"github.com/spf13/cobra"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 	"google.golang.org/protobuf/types/known/timestamppb"
 
 	"github.com/jeremyhahn/go-trusted-platform/pkg/cli"
@@ -246,16 +248,25 @@ func (r *runner) authorizeCommand() *cobra.Command {
 				return &ErrInvalidTargetVLAN{Value: targetVLAN}
 			}
 			return r.call(cmd, "Authorize", func(ctx context.Context, c platformv1.PXEServiceClient) (any, *cli.TableData, error) {
-				// The service authorizes only a device in authorizing; an
-				// enrolled device is first moved there through UpdateState,
-				// which applies the service's own transition checks. Any
-				// other state goes to Authorize unchanged for the service
-				// to refuse.
-				cur, err := c.GetDevice(ctx, &platformv1.GetPXEDeviceRequest{DeviceId: id})
+				// The service authorizes only a device in authorizing.
+				// Authorize is tried first, so a credential with pxe:write
+				// alone authorizes a device already there. Only when the
+				// service answers FailedPrecondition (wrong state) does the
+				// command read the device (pxe:read) and move an enrolled
+				// one to authorizing through UpdateState, which applies the
+				// service's own transition checks, then retry once. If the
+				// read fails or the device is not enrolled, the first
+				// Authorize error is returned.
+				req := &platformv1.AuthorizePXEDeviceRequest{DeviceId: id, TargetVlan: targetVLAN}
+				resp, err := c.Authorize(ctx, req)
 				if err != nil {
-					return nil, nil, err
-				}
-				if cur.GetDevice().GetState() == platformv1.ProvisioningState_PROVISIONING_STATE_ENROLLED {
+					if status.Code(err) != codes.FailedPrecondition {
+						return nil, nil, err
+					}
+					cur, getErr := c.GetDevice(ctx, &platformv1.GetPXEDeviceRequest{DeviceId: id})
+					if getErr != nil || cur.GetDevice().GetState() != platformv1.ProvisioningState_PROVISIONING_STATE_ENROLLED {
+						return nil, nil, err
+					}
 					if _, err := c.UpdateState(ctx, &platformv1.UpdatePXEStateRequest{
 						DeviceId: id,
 						State:    platformv1.ProvisioningState_PROVISIONING_STATE_AUTHORIZING,
@@ -263,10 +274,10 @@ func (r *runner) authorizeCommand() *cobra.Command {
 					}); err != nil {
 						return nil, nil, err
 					}
-				}
-				resp, err := c.Authorize(ctx, &platformv1.AuthorizePXEDeviceRequest{DeviceId: id, TargetVlan: targetVLAN})
-				if err != nil {
-					return nil, nil, err
+					resp, err = c.Authorize(ctx, req)
+					if err != nil {
+						return nil, nil, err
+					}
 				}
 				return resp, deviceTable(resp.GetDevice()), nil
 			})
