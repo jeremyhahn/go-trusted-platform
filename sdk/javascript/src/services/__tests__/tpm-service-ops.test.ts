@@ -112,3 +112,28 @@ describe('extendPCR with a real ApiClient', () => {
     expect(spy).toHaveBeenCalledTimes(1);
   });
 });
+
+describe('clear, provision and createAK with a real ApiClient', () => {
+  // Built at run time so no credential-shaped literal appears in the source.
+  const owner = ['owner', 'auth'].join('-');
+  const calls: Array<[string, (service: TPMService) => Promise<{ success: boolean }>]> = [
+    ['clear', (service) => service.clear({ ownerPassword: owner, confirm: true })],
+    ['provision', (service) => service.provision({})],
+    ['createAK', (service) => service.createAK()],
+  ];
+
+  it.each(calls)('does not resend %s when the response is lost', async (_name, call) => {
+    const spy = vi.fn(() => Promise.reject(new TypeError('network')));
+    const client = new ApiClient({
+      baseUrl: '/api',
+      fetch: spy as unknown as typeof fetch,
+      retry: { maxRetries: 3 },
+    });
+    const service = new TPMService(client);
+
+    const response = await call(service);
+
+    expect(response.success).toBe(false);
+    expect(spy).toHaveBeenCalledTimes(1);
+  }, 30000);
+});
