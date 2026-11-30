@@ -191,12 +191,17 @@ export function useApi<T>(
   // Track if this is the first fetch
   const isFirstFetchRef = useRef(true);
 
+  // Generation of the newest request: an answer to an older request that
+  // a newer one superseded (deps changed, a refetch, a poll) is dropped.
+  const requestIdRef = useRef(0);
+
   // Core fetch function
   const fetchData = useCallback(async () => {
     if (!enabled) {
       return;
     }
 
+    const requestId = ++requestIdRef.current;
     setIsFetching(true);
     if (isFirstFetchRef.current) {
       setIsLoading(true);
@@ -206,8 +211,9 @@ export function useApi<T>(
     try {
       const response = await fetcherRef.current();
 
-      // Only update state if component is still mounted
-      if (!isMountedRef.current) {
+      // Only update state if the component is still mounted and no newer
+      // request has started since this one.
+      if (!isMountedRef.current || requestId !== requestIdRef.current) {
         return;
       }
 
@@ -232,7 +238,7 @@ export function useApi<T>(
         setIsFetching(false);
       }
     } catch (err) {
-      if (!isMountedRef.current) {
+      if (!isMountedRef.current || requestId !== requestIdRef.current) {
         return;
       }
 

@@ -78,11 +78,20 @@ async function assertWithheld(page: Page, control: Locator, sent: string[], rout
   expect(sent).not.toContain(route);
 }
 
-/** The first zone the server lists, read through the SDK, or undefined. */
-async function firstZone(sdk: PlatformClient): Promise<string | undefined> {
+/**
+ * The first zone the server lists, read through the SDK. A failed listing
+ * fails the test; skip says why there is no zone to test (the server does
+ * not offer GET /dns/zones, or offers it and lists no zone).
+ */
+async function zoneUnderTest(sdk: PlatformClient): Promise<{ zone?: string; skip?: string }> {
+  const cap = await serverCapability(sdk, 'GET /api/v1/dns/zones');
+  if (cap?.enabled !== true) {
+    return { skip: `GET /api/v1/dns/zones is not offered: ${cap?.reason ?? 'not listed'}` };
+  }
   const resp = await sdk.dns.listZones();
-  if (!resp.success) return undefined;
-  return resp.data?.zones?.[0]?.name;
+  expect(resp.success, `listZones failed: ${JSON.stringify(resp.error)}`).toBeTruthy();
+  const zone = resp.data?.zones?.[0]?.name;
+  return zone ? { zone } : { skip: 'the server lists no DNS zone' };
 }
 
 test.describe('DNS access', () => {
@@ -94,8 +103,8 @@ test.describe('DNS access', () => {
 
 test.describe('DNS zone records', () => {
   test("lists what the server's GET /dns/zones/{zone}/records answered, or is withheld", async ({ adminPage, sdk }) => {
-    const zone = await firstZone(sdk);
-    test.skip(!zone, 'the server lists no DNS zone');
+    const { zone, skip } = await zoneUnderTest(sdk);
+    test.skip(!!skip, skip);
     const sent = dnsRequests(adminPage);
     const recordsPath = new RegExp(`^/api/v1/dns/zones/[^/]+/records$`);
     const cap = await serverCapability(sdk, RECORDS_OP);
@@ -122,8 +131,8 @@ test.describe('DNS zone records', () => {
 
 test.describe('DNS zone DNSSEC', () => {
   test("shows what the server's GET /dns/zones/{zone}/dnssec answered and gates Sign zone", async ({ adminPage, sdk }) => {
-    const zone = await firstZone(sdk);
-    test.skip(!zone, 'the server lists no DNS zone');
+    const { zone, skip } = await zoneUnderTest(sdk);
+    test.skip(!!skip, skip);
     const sent = dnsRequests(adminPage);
     const cap = await serverCapability(sdk, DNSSEC_OP);
     const answered = cap?.enabled ? apiResponse(adminPage, 'GET', /^\/api\/v1\/dns\/zones\/[^/]+\/dnssec$/) : null;
@@ -155,7 +164,7 @@ test.describe('DNS resolve and register', () => {
     const sent = dnsRequests(adminPage);
     await adminPage.goto('/networking/dns');
     const card = adminPage.getByTestId('dns-resolve-card');
-    const name = (await firstZone(sdk)) ?? 'example.com.';
+    const name = (await zoneUnderTest(sdk)).zone ?? 'example.com.';
     await adminPage.getByLabel('Name to resolve').fill(name);
 
     const resolve = card.getByRole('button', { name: 'Resolve', exact: true });

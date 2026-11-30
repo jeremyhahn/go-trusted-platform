@@ -506,7 +506,9 @@ describe('useApi', () => {
       let call = 0;
       const fetcher = (): Promise<ApiResponse<string>> => {
         call += 1;
-        if (call === 1) return Promise.resolve(ok('initial'));
+        if (call === 1) {
+          return Promise.resolve(ok('initial'));
+        }
         return call === 2 ? d1.promise : d2.promise;
       };
       const { result } = renderHook(() => useApi(fetcher, []), undefined);
