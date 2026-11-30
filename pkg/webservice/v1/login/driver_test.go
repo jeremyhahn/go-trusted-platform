@@ -174,7 +174,7 @@ func newTestDriverWithIssuer(
 // assertionBody is a minimal browser PublicKeyCredential: the driver only
 // needs the credential id, and the backbone verifies the rest.
 func assertionBody(credentialID string) string {
-	return `{"id":"` + credentialID + `","type":"public-key","response":{}}`
+	return `{"id":"` + credentialID + `","rawId":"` + credentialID + `","type":"public-key","response":{}}`
 }
 
 func fido2BeginResponse(t *testing.T, sessionID string) *quicbaas.BeginLoginResponse {
@@ -490,6 +490,42 @@ func TestDriverSurfacesBackboneRefusalsAsUnauthorized(t *testing.T) {
 	if recorder.Code != http.StatusUnauthorized {
 		t.Fatalf("expected 401 when finish is refused, got %d", recorder.Code)
 	}
+}
+
+// A backbone refusal is logged server-side but answered with a fixed,
+// generic message: its text, which can name a factor or a credential id,
+// never reaches the caller.
+func TestDriverAnswersBackboneRefusalsWithAGenericMessage(t *testing.T) {
+	const detail = "fido2 factor credential-0123 not registered"
+	leaks := func(t *testing.T, body string) {
+		t.Helper()
+		for _, fragment := range []string{"fido2", "factor", "credential-0123", "not registered"} {
+			if strings.Contains(body, fragment) {
+				t.Fatalf("401 body carries backbone error text %q: %s", fragment, body)
+			}
+		}
+	}
+
+	beginFailure := &fakeClient{beginErr: errors.New(detail)}
+	driver := newTestDriver(t, beginFailure, &singleShotBinder{})
+	recorder := httptest.NewRecorder()
+	driver.Begin(recorder, httptest.NewRequest(http.MethodPost, "/login", nil), quicbaas.FactorTypePIV)
+	if recorder.Code != http.StatusUnauthorized {
+		t.Fatalf("expected 401 when begin is refused, got %d", recorder.Code)
+	}
+	leaks(t, recorder.Body.String())
+
+	finishFailure := &fakeClient{
+		begin:     &quicbaas.BeginLoginResponse{SessionID: "sess"},
+		finishErr: errors.New(detail),
+	}
+	driver = newTestDriver(t, finishFailure, &singleShotBinder{})
+	recorder = httptest.NewRecorder()
+	driver.Begin(recorder, httptest.NewRequest(http.MethodPost, "/login", nil), quicbaas.FactorTypePIV)
+	if recorder.Code != http.StatusUnauthorized {
+		t.Fatalf("expected 401 when finish is refused, got %d", recorder.Code)
+	}
+	leaks(t, recorder.Body.String())
 }
 
 func TestDriverRejectsABeginResponseThatIsNil(t *testing.T) {
@@ -831,6 +867,248 @@ func TestDriverRefusesABrowserLoginWithNoWorkspace(t *testing.T) {
 			}
 			if strings.Contains(recorder.Body.String(), "platform.session.token") {
 				t.Fatalf("no credential may reach the client, got %s", recorder.Body.String())
+			}
+		})
+	}
+}
+
+// fakeResumingWorkspaces is a workspace resolver that also resumes an
+// unfinished invitation redemption (#2490). It records the credential ID
+// the login verified and can be told to fail.
+type fakeResumingWorkspaces struct {
+	fakeWorkspaces
+	resumeCalls   int
+	resumeSubject string
+	resumeCred    string
+	resumeErr     error
+}
+
+func (f *fakeResumingWorkspaces) ResumeRedemption(_ context.Context, subject, credentialID string) error {
+	f.resumeCalls++
+	f.resumeSubject = subject
+	f.resumeCred = credentialID
+	return f.resumeErr
+}
+
+// finishFIDO2WithClient runs a FIDO2 login finish against the given
+// backbone client.
+func finishFIDO2WithClient(t *testing.T, issuer *fakeIssuer, workspaces WorkspaceResolver, client *fakeClient) *httptest.ResponseRecorder {
+	t.Helper()
+	fido2, err := NewFIDO2Binder("tenant-a", workspaces)
+	if err != nil {
+		t.Fatalf("NewFIDO2Binder: %v", err)
+	}
+	logger, writer := testDeps()
+	driver, err := NewDriver(DriverParams{
+		Client:         client,
+		Binders:        []Binder{fido2},
+		SessionIssuer:  issuer,
+		Logger:         logger,
+		ResponseWriter: writer,
+	})
+	if err != nil {
+		t.Fatalf("NewDriver: %v", err)
+	}
+	request := httptest.NewRequest(http.MethodPost, "/login/finish", strings.NewReader(assertionBody("Q1JFRC1JRA")))
+	request.Header.Set(SessionIDHeader, "sess-1")
+	recorder := httptest.NewRecorder()
+	driver.Finish(recorder, request, quicbaas.FactorTypeFIDO2)
+	return recorder
+}
+
+// TestDriverResumesARedemptionWithTheVerifiedCredential: after a verified
+// ceremony the resumer receives the credential the assertion named, before
+// the workspace is resolved (#2490).
+func TestDriverResumesARedemptionWithTheVerifiedCredential(t *testing.T) {
+	issuer := newTestIssuer()
+	workspaces := &fakeResumingWorkspaces{fakeWorkspaces: fakeWorkspaces{workspace: "workspace-a"}}
+
+	recorder, _ := finishFIDO2(t, issuer, workspaces)
+
+	if recorder.Code != http.StatusOK {
+		t.Fatalf("expected 200, got %d: %s", recorder.Code, recorder.Body.String())
+	}
+	if workspaces.resumeCalls != 1 || workspaces.resumeCred != "Q1JFRC1JRA" {
+		t.Fatalf("resumer must get the verified credential once, got %d calls with %q", workspaces.resumeCalls, workspaces.resumeCred)
+	}
+	if workspaces.resumeSubject != workspaces.subject {
+		t.Fatalf("resumer and workspace must see the same subject, got %q and %q", workspaces.resumeSubject, workspaces.subject)
+	}
+}
+
+// TestDriverRefusesALoginWhoseRedemptionResumeFails: a resume error is a
+// 403 with no session minted.
+func TestDriverRefusesALoginWhoseRedemptionResumeFails(t *testing.T) {
+	issuer := newTestIssuer()
+	workspaces := &fakeResumingWorkspaces{
+		fakeWorkspaces: fakeWorkspaces{workspace: "workspace-a"},
+		resumeErr:      errors.New("accept failed"),
+	}
+
+	recorder, _ := finishFIDO2(t, issuer, workspaces)
+
+	if recorder.Code != http.StatusForbidden {
+		t.Fatalf("expected 403, got %d: %s", recorder.Code, recorder.Body.String())
+	}
+	if issuer.calls != 0 {
+		t.Fatalf("no session may be minted when the resume fails, got %+v", issuer.identity)
+	}
+	if strings.Contains(recorder.Body.String(), "platform.session.token") {
+		t.Fatalf("no credential may reach the client, got %s", recorder.Body.String())
+	}
+}
+
+// TestDriverNeverResumesOnABackboneRefusal: a ceremony the backbone
+// refused verified no credential, so nothing is resumed.
+func TestDriverNeverResumesOnABackboneRefusal(t *testing.T) {
+	issuer := newTestIssuer()
+	workspaces := &fakeResumingWorkspaces{fakeWorkspaces: fakeWorkspaces{workspace: "workspace-a"}}
+	client := &fakeClient{finishErr: errors.New("assertion refused")}
+
+	recorder := finishFIDO2WithClient(t, issuer, workspaces, client)
+
+	if recorder.Code == http.StatusOK {
+		t.Fatalf("a refused ceremony must not succeed: %s", recorder.Body.String())
+	}
+	if workspaces.resumeCalls != 0 {
+		t.Fatalf("a refused ceremony must resume nothing, got %d calls", workspaces.resumeCalls)
+	}
+	if issuer.calls != 0 {
+		t.Fatalf("no session may be minted, got %+v", issuer.identity)
+	}
+}
+
+// credentialCheckingClient answers success only when the request's
+// MethodMetadata["credential_id"] is the credential it verified; the
+// id/rawId agreement that binds that id to the signed credential is checked
+// by credentialIDFromAssertion before the backbone is called.
+type credentialCheckingClient struct {
+	*fakeClient
+	verified string
+}
+
+func (c *credentialCheckingClient) FinishLogin(ctx context.Context, req quicbaas.FinishLoginRequest) (*quicbaas.FinishLoginResponse, error) {
+	if id, ok := req.MethodMetadata["credential_id"]; ok && id != c.verified {
+		c.finishCalls++
+		c.finishReq = req
+		return nil, errors.New("credential id does not match the verified factor")
+	}
+	return c.fakeClient.FinishLogin(ctx, req)
+}
+
+// TestDriverBindsTheInviteContinuationToTheVerifiedCredential: the
+// continuation resumes only for the credential the factor verifier
+// checked. An assertion naming one credential while the backbone verified
+// another must not resume anything (Codex P1 on #2491).
+func TestDriverBindsTheInviteContinuationToTheVerifiedCredential(t *testing.T) {
+	const asserted = "Q1JFRC1JRA"
+	cases := []struct {
+		name       string
+		verified   string
+		wantCode   int
+		wantResume int
+	}{
+		{name: "mismatched credential", verified: "T1RIRVItQ1JFRA", wantCode: http.StatusUnauthorized, wantResume: 0},
+		{name: "matching credential", verified: asserted, wantCode: http.StatusOK, wantResume: 1},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			issuer := newTestIssuer()
+			workspaces := &fakeResumingWorkspaces{fakeWorkspaces: fakeWorkspaces{workspace: "workspace-a"}}
+			client := &credentialCheckingClient{
+				fakeClient: &fakeClient{finish: finishResponse(t, "bearer-xyz", "refresh-xyz")},
+				verified:   tc.verified,
+			}
+			fido2, err := NewFIDO2Binder("tenant-a", workspaces)
+			if err != nil {
+				t.Fatalf("NewFIDO2Binder: %v", err)
+			}
+			logger, writer := testDeps()
+			driver, err := NewDriver(DriverParams{
+				Client: client, Binders: []Binder{fido2}, SessionIssuer: issuer,
+				Logger: logger, ResponseWriter: writer,
+			})
+			if err != nil {
+				t.Fatalf("NewDriver: %v", err)
+			}
+			request := httptest.NewRequest(http.MethodPost, "/login/finish", strings.NewReader(assertionBody(asserted)))
+			request.Header.Set(SessionIDHeader, "sess-1")
+			recorder := httptest.NewRecorder()
+			driver.Finish(recorder, request, quicbaas.FactorTypeFIDO2)
+
+			if recorder.Code != tc.wantCode {
+				t.Fatalf("expected %d, got %d: %s", tc.wantCode, recorder.Code, recorder.Body.String())
+			}
+			if got := client.finishReq.MethodMetadata["credential_id"]; got != asserted {
+				t.Fatalf("the verifier must be handed the asserted credential id, got %q", got)
+			}
+			if workspaces.resumeCalls != tc.wantResume {
+				t.Fatalf("expected %d resumes, got %d", tc.wantResume, workspaces.resumeCalls)
+			}
+			if tc.wantResume == 1 && workspaces.resumeCred != asserted {
+				t.Fatalf("expected the verified credential resumed, got %q", workspaces.resumeCred)
+			}
+			if tc.wantResume == 0 && issuer.calls != 0 {
+				t.Fatalf("no session may be minted for a mismatched credential, got %+v", issuer.identity)
+			}
+		})
+	}
+}
+
+// TestDriverNeverResumesAnInviteForAnAssertionWhoseIdIsNotItsRawId posts an
+// assertion whose id names the invitation credential while rawId (and so the
+// signature) belongs to another credential, and one with no rawId at all:
+// both are refused before the backbone, with no Accept and no session.
+func TestDriverNeverResumesAnInviteForAnAssertionWhoseIdIsNotItsRawId(t *testing.T) {
+	cases := []struct {
+		name string
+		body string
+	}{
+		{
+			name: "id names the invitation credential, rawId another",
+			body: `{"id":"Q1JFRC1JRA","rawId":"T1RIRVItQ1JFRA","type":"public-key","response":{}}`,
+		},
+		{
+			name: "no rawId",
+			body: `{"id":"Q1JFRC1JRA","type":"public-key","response":{}}`,
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			issuer := newTestIssuer()
+			workspaces := &fakeResumingWorkspaces{fakeWorkspaces: fakeWorkspaces{workspace: "workspace-a"}}
+			client := &fakeClient{finish: finishResponse(t, "bearer-xyz", "refresh-xyz")}
+			fido2, err := NewFIDO2Binder("tenant-a", workspaces)
+			if err != nil {
+				t.Fatalf("NewFIDO2Binder: %v", err)
+			}
+			logger, writer := testDeps()
+			driver, err := NewDriver(DriverParams{
+				Client: client, Binders: []Binder{fido2}, SessionIssuer: issuer,
+				Logger: logger, ResponseWriter: writer,
+			})
+			if err != nil {
+				t.Fatalf("NewDriver: %v", err)
+			}
+			request := httptest.NewRequest(http.MethodPost, "/login/finish", strings.NewReader(tc.body))
+			request.Header.Set(SessionIDHeader, "sess-1")
+			recorder := httptest.NewRecorder()
+			driver.Finish(recorder, request, quicbaas.FactorTypeFIDO2)
+
+			if recorder.Code == http.StatusOK {
+				t.Fatalf("an assertion whose id is not its rawId must be refused, got 200: %s", recorder.Body.String())
+			}
+			if workspaces.resumeCalls != 0 {
+				t.Fatalf("no invitation may be resumed, got %d resumes (credential %q)", workspaces.resumeCalls, workspaces.resumeCred)
+			}
+			if issuer.calls != 0 {
+				t.Fatalf("no session may be minted, got %+v", issuer.identity)
+			}
+			if client.finishCalls != 0 {
+				t.Fatalf("the assertion must be refused before the backbone, got %d finish calls", client.finishCalls)
+			}
+			if strings.Contains(recorder.Body.String(), "platform.session.token") {
+				t.Fatalf("the response must carry no session token: %s", recorder.Body.String())
 			}
 		})
 	}

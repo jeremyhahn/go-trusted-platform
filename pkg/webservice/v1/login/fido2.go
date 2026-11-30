@@ -15,6 +15,7 @@ package login
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"io"
 	"net/http"
@@ -81,6 +82,15 @@ func NewFIDO2Binder(tenantID string, workspaces WorkspaceResolver) (*FIDO2Binder
 // operating tenant itself — is refused, never landed in the operating
 // tenant.
 func (b *FIDO2Binder) Tenant(ctx context.Context, identity *quicbaas.Identity) (string, error) {
+	// A login with the credential an unfinished invitation redemption
+	// registered completes that redemption first (#2490).
+	if resumer, ok := b.workspaces.(RedemptionResumer); ok {
+		if credentialID := verifiedCredential(ctx); credentialID != "" {
+			if err := resumer.ResumeRedemption(ctx, identity.Subject, credentialID); err != nil {
+				return "", &NoWorkspaceError{Subject: identity.Subject, Cause: err}
+			}
+		}
+	}
 	workspace, err := b.workspaces.Workspace(ctx, identity.Subject)
 	if err != nil {
 		return "", &NoWorkspaceError{Subject: identity.Subject, Cause: err}
@@ -184,12 +194,17 @@ func readProof(body io.Reader) ([]byte, error) {
 }
 
 // credentialIDFromAssertion extracts the base64url credential id the
-// authenticator returned. WebAuthn puts it in the credential's "id"
-// member, and the registration write-through enrolled the factor under
-// exactly that encoding, so the two sides cannot drift.
+// authenticator returned. WebAuthn carries it twice: as the "id" member and
+// as the base64url-encoded "rawId" member. The id is accepted only when it
+// equals the unpadded base64url encoding of the decoded rawId, and the
+// returned id is derived from rawId; any disagreement, or a missing or
+// undecodable rawId, is refused. The lookup key keeps the form the "id"
+// member carries, under which the registration write-through enrolled the
+// factor.
 func credentialIDFromAssertion(assertion []byte) (string, error) {
 	var credential struct {
-		ID string `json:"id"`
+		ID    string `json:"id"`
+		RawID string `json:"rawId"`
 	}
 	if err := json.Unmarshal(assertion, &credential); err != nil {
 		return "", &InvalidProofError{Reason: "assertion is not a WebAuthn credential"}
@@ -197,5 +212,19 @@ func credentialIDFromAssertion(assertion []byte) (string, error) {
 	if credential.ID == "" {
 		return "", &InvalidProofError{Reason: "assertion carries no credential id"}
 	}
-	return credential.ID, nil
+	if credential.RawID == "" {
+		return "", &InvalidProofError{Reason: "assertion carries no raw credential id"}
+	}
+	raw, err := base64.RawURLEncoding.DecodeString(credential.RawID)
+	if err != nil || len(raw) == 0 {
+		return "", &InvalidProofError{Reason: "assertion raw credential id is not base64url"}
+	}
+	derived := base64.RawURLEncoding.EncodeToString(raw)
+	if credential.RawID != derived {
+		return "", &InvalidProofError{Reason: "assertion raw credential id is not canonical base64url"}
+	}
+	if credential.ID != derived {
+		return "", &InvalidProofError{Reason: "assertion credential id does not match its raw id"}
+	}
+	return derived, nil
 }

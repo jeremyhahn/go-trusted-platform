@@ -552,9 +552,14 @@ switches:
 # nil and every /api/v1/vtpm route is dark. Creating, starting, quoting,
 # sealing and the PCR ops also need the swtpm binary on PATH
 # (pkg/swtpm/swtpm.go); a runner without it gets createBundle's refusal.
+# The runner has swtpm but no OVMF package, so the harness (global-setup.ts)
+# writes blank OVMF_CODE.fd and OVMF_VARS.fd under trusted-data/ovmf and
+# createBundle copies that vars template (Secure Boot is off by default).
 
 vtpm:
   base-dir: trusted-data/vtpm
+  ovmf-code: trusted-data/ovmf/OVMF_CODE.fd
+  ovmf-vars: trusted-data/ovmf/OVMF_VARS.fd
   pcr-banks:
     - sha256
 

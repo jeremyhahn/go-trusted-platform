@@ -22,6 +22,7 @@ import { Label } from '@/components/ui/label';
 import { Gated } from '@/components/features/capabilities/gated';
 import { isServiceNotConfigured } from 'trusted-platform-sdk';
 import { useApi, useCompute, useMutation, useToast } from '@/hooks';
+import { useCapabilities } from '@/hooks/use-capabilities';
 import type { Snapshot, VM } from 'trusted-platform-sdk';
 import { vmStateName } from '@/lib/compute-state';
 
@@ -35,6 +36,9 @@ const sourceTypeColors = {
   vm: 'bg-purple-500/10 text-purple-500 border-purple-500/20',
 };
 
+const LIST_VMS_OP = 'GET /api/v1/compute/vms';
+const LIST_SNAPSHOTS_OP = 'GET /api/v1/compute/vms/{id}/snapshots';
+
 export default function SnapshotsPage() {
   const { toast } = useToast();
   const compute = useCompute();
@@ -43,6 +47,14 @@ export default function SnapshotsPage() {
   const [createName, setCreateName] = useState('');
   // The row action waiting for the operator's confirm.
   const [pending, setPending] = useState<{ kind: 'restore' | 'delete'; snapshot: SnapshotWithSource } | null>(null);
+
+  // The server's capabilities listing says whether each read is offered;
+  // an off read is never sent and its reason is shown instead.
+  const { loading: capsLoading, capability } = useCapabilities();
+  const vmsCap = capability(LIST_VMS_OP);
+  const snapsCap = capability(LIST_SNAPSHOTS_OP);
+  const vmsOff = !capsLoading && !vmsCap.enabled;
+  const snapsOff = !capsLoading && !snapsCap.enabled;
 
   // Fetch all VMs to get their snapshots
   const {
@@ -54,6 +66,7 @@ export default function SnapshotsPage() {
     () => compute.listVMs(),
     [],
     {
+      enabled: !capsLoading && vmsCap.enabled,
       onError: (err) => {
         // A structured 503 means compute is not wired on this node —
         // rendered as an informational state below, not an error toast.
@@ -108,7 +121,7 @@ export default function SnapshotsPage() {
     },
     [vms],
     {
-      enabled: vms.length > 0,
+      enabled: !capsLoading && vmsCap.enabled && snapsCap.enabled && vms.length > 0,
       onError: (err) => {
         toast({
           title: 'Error loading snapshots',
@@ -426,7 +439,17 @@ export default function SnapshotsPage() {
         </div>
       </div>
 
-      {isLoading ? (
+      {vmsOff ? (
+        <div className="rounded-lg border border-border bg-card p-6" data-testid="snapshots-vms-off">
+          <p className="font-medium">Listing VMs is not enabled on this server</p>
+          <p className="text-sm text-muted-foreground mt-1">{vmsCap.reason}</p>
+        </div>
+      ) : snapsOff ? (
+        <div className="rounded-lg border border-border bg-card p-6" data-testid="snapshots-list-off">
+          <p className="font-medium">Listing snapshots is not enabled on this server</p>
+          <p className="text-sm text-muted-foreground mt-1">{snapsCap.reason}</p>
+        </div>
+      ) : capsLoading || isLoading ? (
         <div className="flex items-center justify-center h-64">
           <Loader2 className="h-8 w-8 animate-spin text-muted-foreground" />
         </div>

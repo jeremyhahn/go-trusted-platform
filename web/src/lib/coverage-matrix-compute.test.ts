@@ -53,7 +53,7 @@ describe('coverage matrix: ComputeService (1/2)', () => {
     }
     const summary = lines.filter((l) => l.startsWith('| ComputeService |'))
     expect(summary).toHaveLength(1)
-    expect(summary[0]).toBe('| ComputeService | 37 | 27 | 0 | 5 | 5 | 0 |')
+    expect(summary[0]).toBe('| ComputeService | 37 | 32 | 0 | 0 | 5 | 0 |')
     expect(
       `| ComputeService | ${ops.length} | ${counts.covered} | ${counts.partial} | ${counts.missing} | ${counts.notUI} | ${counts.blocked} |`,
     ).toBe(summary[0])
@@ -68,5 +68,47 @@ describe('coverage matrix: ComputeService (1/2)', () => {
     ]) {
       expect(fs.existsSync(path.resolve(process.cwd(), page)), page).toBe(true)
     }
+  })
+})
+
+const containersSpec = '`real-server/compute-containers.spec.ts`'
+const containerPage = '`(dashboard)/compute/containers/[id]/page.tsx`'
+
+const coveredRows2 = [
+  `| \`ComputeService.GetContainer\` | \`GET /containers/{id}\` | ${containerPage} | - | ${containersSpec} | covered |`,
+  `| \`ComputeService.ExecContainer\` | \`POST /containers/{id}/exec\` | ${containerPage} | - | ${containersSpec} | covered |`,
+  `| \`ComputeService.GetContainerMetrics\` | \`GET /containers/{id}/metrics\` | ${containerPage} | - | ${containersSpec} | covered |`,
+  `| \`ComputeService.VerifyVMAttestation\` | \`POST /vms/{id}/attest/verify\` | \`(dashboard)/compute/vms/[id]/page.tsx\` | - | ${detailSpec} | covered |`,
+  `| \`ComputeService.AttestContainer\` | \`POST /containers/{id}/attest\` | ${containerPage} | - | ${containersSpec} | covered |`,
+]
+
+function readSpec(name: string): string {
+  return fs.readFileSync(path.resolve(process.cwd(), 'e2e', 'real-server', name), 'utf8')
+}
+
+describe('coverage matrix: ComputeService (2/2)', () => {
+  it('lists the container and VM attestation operations as covered by a spec that visits their page', () => {
+    for (const row of coveredRows2) {
+      expect(lines.filter((l) => l === row), row).toHaveLength(1)
+    }
+  })
+
+  it('each cited spec checks the op its row covers', () => {
+    const vmDetail = readSpec('compute-vm-detail.spec.ts')
+    expect(vmDetail).toContain("'POST /api/v1/compute/vms/{id}/attest/verify'")
+    const containers = readSpec('compute-containers.spec.ts')
+    for (const op of [
+      'GET /api/v1/compute/containers/{id}',
+      'GET /api/v1/compute/containers/{id}/metrics',
+      'POST /api/v1/compute/containers/{id}/exec',
+      'POST /api/v1/compute/containers/{id}/attest',
+    ]) {
+      expect(containers, op).toContain(`'${op}'`)
+    }
+  })
+
+  it('names the container detail page file', () => {
+    const page = 'src/app/(dashboard)/compute/containers/[id]/page.tsx'
+    expect(fs.existsSync(path.resolve(process.cwd(), page)), page).toBe(true)
   })
 })
