@@ -52,7 +52,7 @@ func (t *iakTPM) KeyAttributes(handle xkmssdk.TPMHandle) (*xkmssdk.KeyAttributes
 	if t.attrs != nil && t.attrs.TPMAttributes != nil && t.attrs.TPMAttributes.Handle == handle {
 		return t.attrs, nil
 	}
-	return nil, errors.New("key not resident")
+	return nil, tpm2.TPMRCHandle
 }
 
 func newIAKTPM(t *testing.T, withIAK bool) *iakTPM {

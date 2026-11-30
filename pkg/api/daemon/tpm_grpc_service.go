@@ -17,6 +17,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/x509"
+	"errors"
 	"fmt"
 	"log/slog"
 	"math"
@@ -378,8 +379,12 @@ func (s *TPMGRPCService) GetEK(
 	if ekAttrs == nil || ekAttrs.TPMAttributes == nil {
 		return nil, status.Error(codes.NotFound, "EK not found")
 	}
-	if _, err := tpm.KeyAttributes(ekAttrs.TPMAttributes.Handle); err != nil {
+	// Only TPM_RC_HANDLE means the key is absent; any other failure of the
+	// live read is a device error and keeps its own class.
+	if _, err := tpm.KeyAttributes(ekAttrs.TPMAttributes.Handle); errors.Is(err, tpmgo.TPMRCHandle) {
 		return nil, status.Error(codes.NotFound, "EK not found in the TPM")
+	} else if err != nil {
+		return nil, s.mapError(err)
 	}
 
 	s.logger.Debug("TPM GetEK completed")
@@ -704,8 +709,12 @@ func tpmIAKAttributes(tpm quicbaassdk.TrustedPlatformModule) (*quicbaassdk.KeyAt
 	if iakAttrs == nil || iakAttrs.TPMAttributes == nil {
 		return nil, status.Error(codes.NotFound, "IAK not found")
 	}
-	if _, err := tpm.KeyAttributes(iakAttrs.TPMAttributes.Handle); err != nil {
+	// Only TPM_RC_HANDLE means the key is absent; any other failure of the
+	// live read is a device error and keeps its own class.
+	if _, err := tpm.KeyAttributes(iakAttrs.TPMAttributes.Handle); errors.Is(err, tpmgo.TPMRCHandle) {
 		return nil, status.Error(codes.NotFound, "IAK not found in the TPM")
+	} else if err != nil {
+		return nil, mapTPMError(err)
 	}
 	pubKey, err := tpm.IAK()
 	if err != nil {

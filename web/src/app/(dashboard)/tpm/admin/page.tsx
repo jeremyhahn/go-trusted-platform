@@ -160,7 +160,9 @@ export default function TPMAdminPage() {
     }
   };
 
-  const currentAK = getAK.data;
+  // useMutation keeps its last data on a failed read: a failed AK read (the
+  // key erased by a Clear) must not keep showing the previous key.
+  const currentAK = getAK.error ? undefined : getAK.data;
   const tpmCaps = getCapabilities.data;
   const platform = getPlatformAttributes.data;
 

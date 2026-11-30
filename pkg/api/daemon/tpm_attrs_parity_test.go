@@ -19,6 +19,7 @@ import (
 	"errors"
 	"testing"
 
+	"github.com/google/go-tpm/tpm2"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"google.golang.org/grpc/codes"
@@ -77,7 +78,7 @@ func (t *attrsTPM) KeyAttributes(handle xkmssdk.TPMHandle) (*xkmssdk.KeyAttribut
 			return attrs, nil
 		}
 	}
-	return nil, errors.New("key not resident")
+	return nil, tpm2.TPMRCHandle
 }
 func (t *attrsTPM) ExtendPCR(pcrIndex int, hashAlg string, data []byte) error {
 	t.extends = append(t.extends, tpmExtend{index: pcrIndex, hashAlg: hashAlg, data: data})
