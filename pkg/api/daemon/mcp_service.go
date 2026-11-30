@@ -3577,7 +3577,10 @@ func (p *MCPServiceProvider) TPMPlatform(ctx context.Context) (interface{}, erro
 		return nil, ErrServiceNotAvailable{Service: "tpm"}
 	}
 
-	platform := tpmattrs.ReadPlatform(p.tpm2Service)
+	platform, err := tpmattrs.ReadPlatform(p.tpm2Service)
+	if err != nil {
+		return nil, err
+	}
 	result := map[string]interface{}{
 		"available":    true,
 		"device":       platform.Device,

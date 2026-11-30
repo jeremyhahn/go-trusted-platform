@@ -1685,7 +1685,10 @@ func (s *TPMGRPCService) GetPlatformAttributes(
 		return nil, status.Error(codes.Unavailable, "TPM service not available")
 	}
 
-	platform := tpmattrs.ReadPlatform(tpm)
+	platform, err := tpmattrs.ReadPlatform(tpm)
+	if err != nil {
+		return nil, status.Errorf(codes.Unavailable, "reading TPM platform attributes: %v", err)
+	}
 	return &platformv1.TPMPlatformAttributesResponse{
 		Device:       platform.Device,
 		IsFips:       platform.IsFIPS,

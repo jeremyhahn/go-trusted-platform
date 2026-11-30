@@ -1300,7 +1300,10 @@ func (h *TPM2Handler) handleCreateLDevIDCSR(ctx context.Context, payload []byte)
 
 // handlePlatformAttributes returns platform-level TPM attributes.
 func (h *TPM2Handler) handlePlatformAttributes(ctx context.Context, payload []byte) *quicwire.Response {
-	platform := tpmattrs.ReadPlatform(h.tpm)
+	platform, err := tpmattrs.ReadPlatform(h.tpm)
+	if err != nil {
+		return h.tpmErrorResponse(err)
+	}
 	return h.encodeResponse(&TPM2PlatformAttributesResponse{
 		Device:       platform.Device,
 		IsFIPS:       platform.IsFIPS,

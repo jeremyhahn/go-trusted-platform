@@ -249,14 +249,14 @@ func (m *mockTPM) IAKAttributes() (*xkmssdk.KeyAttributes, error)  { return m.ia
 // key the TPM does not hold.
 func (m *mockTPM) KeyAttributes(handle xkmssdk.TPMHandle) (*xkmssdk.KeyAttributes, error) {
 	if m.clearedHandles[handle] {
-		return nil, errors.New("key not resident")
+		return nil, tpm2.TPMRCHandle
 	}
 	for _, attrs := range []*xkmssdk.KeyAttributes{m.ekAttrs, m.ssrkAttrs, m.iakAttrs} {
 		if attrs != nil && attrs.TPMAttributes != nil && attrs.TPMAttributes.Handle == handle {
 			return attrs, nil
 		}
 	}
-	return nil, errors.New("key not resident")
+	return nil, tpm2.TPMRCHandle
 }
 func (m *mockTPM) IAK() (crypto.PublicKey, error) {
 	if m.iakPubKeyErr != nil {
