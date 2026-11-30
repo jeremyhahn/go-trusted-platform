@@ -14,6 +14,7 @@
 package daemon
 
 import (
+	"context"
 	"errors"
 	"testing"
 	"time"
@@ -232,7 +233,8 @@ func TestInvitationGRPCService_WithService_GetByID_Error(t *testing.T) {
 
 // TestInvitationGRPCService_GetInvitation_CallerTenantEnforced pins the
 // own-tenant rule on GetInvitation by id (#2056): a caller bound to another
-// tenant is refused, a same-tenant or unbound caller is served.
+// tenant is refused, a same-tenant or operator caller is served, and an
+// unbound caller without peer credentials is refused (#2536).
 func TestInvitationGRPCService_GetInvitation_CallerTenantEnforced(t *testing.T) {
 	fake := &fakeInvitationServicer{getByIDResult: newTestInvitation()}
 	svc := NewInvitationGRPCService(logging.DefaultLogger(), fake)
@@ -254,12 +256,21 @@ func TestInvitationGRPCService_GetInvitation_CallerTenantEnforced(t *testing.T) 
 		t.Fatalf("same-tenant GetInvitation: want id 42, got %d", got)
 	}
 
-	resp, err = svc.GetInvitation(context.Background(), req)
+	resp, err = svc.GetInvitation(operatorContext(), req)
 	if err != nil {
-		t.Fatalf("unbound GetInvitation: unexpected error: %v", err)
+		t.Fatalf("operator GetInvitation: unexpected error: %v", err)
 	}
 	if got := resp.GetInvitation().GetId(); got != 42 {
-		t.Fatalf("unbound GetInvitation: want id 42, got %d", got)
+		t.Fatalf("operator GetInvitation: want id 42, got %d", got)
+	}
+
+	// An unbound caller without peer credentials is refused (#2536).
+	resp, err = svc.GetInvitation(context.Background(), req)
+	if status.Code(err) != codes.PermissionDenied {
+		t.Fatalf("unbound GetInvitation: want PermissionDenied, got %v", err)
+	}
+	if resp != nil {
+		t.Fatalf("unbound GetInvitation: want nil response, got %v", resp)
 	}
 }
 
