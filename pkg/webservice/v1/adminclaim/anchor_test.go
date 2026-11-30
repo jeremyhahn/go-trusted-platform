@@ -1,11 +1,15 @@
 package adminclaim
 
 import (
+	"crypto/x509"
 	"encoding/pem"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
+	"sync"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/require"
 )
@@ -93,6 +97,62 @@ func TestWriteTrustAnchor_ExistingAnchorUntouched(t *testing.T) {
 	require.Equal(t, existing, raw)
 }
 
+func requireNoAnchorTempFiles(t *testing.T, dir string) {
+	t.Helper()
+	left, err := filepath.Glob(filepath.Join(dir, ".ca-chain-*.tmp"))
+	require.NoError(t, err)
+	require.Empty(t, left, "no temp file may be left behind")
+}
+
+// TestWriteFileAtomic_DestinationCreatedAfterCheckIsKept covers the race
+// after WriteTrustAnchor's existence check: an anchor another writer
+// created in between must be kept, never replaced.
+func TestWriteFileAtomic_DestinationCreatedAfterCheckIsKept(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "certs")
+	path := filepath.Join(dir, "ca-chain.crt")
+	require.NoError(t, os.MkdirAll(dir, 0o755))
+	require.NoError(t, os.WriteFile(path, []byte("winner"), 0o644))
+
+	require.NoError(t, writeFileAtomic(path, []byte("loser"), 0o644))
+
+	raw, err := os.ReadFile(path)
+	require.NoError(t, err)
+	require.Equal(t, "winner", string(raw))
+	requireNoAnchorTempFiles(t, dir)
+}
+
+func TestWriteFileAtomic_ConcurrentWritersKeepOneAnchor(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "certs")
+	path := filepath.Join(dir, "ca-chain.crt")
+	const writers = 8
+
+	start := make(chan struct{})
+	errs := make([]error, writers)
+	var wg sync.WaitGroup
+	for i := 0; i < writers; i++ {
+		wg.Add(1)
+		go func(i int) {
+			defer wg.Done()
+			<-start
+			errs[i] = writeFileAtomic(path, []byte(fmt.Sprintf("writer-%d", i)), 0o644)
+		}(i)
+	}
+	close(start)
+	wg.Wait()
+
+	for i, err := range errs {
+		require.NoError(t, err, "writer %d", i)
+	}
+	raw, err := os.ReadFile(path)
+	require.NoError(t, err)
+	payloads := make([]string, writers)
+	for i := range payloads {
+		payloads[i] = fmt.Sprintf("writer-%d", i)
+	}
+	require.Contains(t, payloads, string(raw))
+	requireNoAnchorTempFiles(t, dir)
+}
+
 func TestWriteTrustAnchor_UnrelatedChainRejected(t *testing.T) {
 	p := newPKI(t)
 	other := newPKI(t)
@@ -130,6 +190,40 @@ func TestWriteTrustAnchor_NonAdminCommonNameRejected(t *testing.T) {
 
 	err := WriteTrustAnchor(rootPEM(p), f.adminCertPath, f.anchorPath)
 	requireChainRejected(t, err, f.anchorPath)
+}
+
+// requireAdminLeafRejected issues a correctly signed CN=admin leaf with
+// opts' purpose or validity and requires that no anchor is written for it.
+func requireAdminLeafRejected(t *testing.T, opts leafOptions) {
+	t.Helper()
+	p := newPKI(t)
+	opts.commonName = "admin"
+	opts.spiffeURI = "spiffe://example.internal/tenant/system/user/admin"
+	_, adminPEM, _ := p.issue(t, opts)
+	f := newAnchorFixture(t, adminPEM)
+
+	err := WriteTrustAnchor(rootPEM(p), f.adminCertPath, f.anchorPath)
+	requireChainRejected(t, err, f.anchorPath)
+}
+
+func TestWriteTrustAnchor_ServerAuthOnlyAdminRejected(t *testing.T) {
+	requireAdminLeafRejected(t, leafOptions{
+		extKeyUsse: []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
+	})
+}
+
+func TestWriteTrustAnchor_ExpiredAdminRejected(t *testing.T) {
+	requireAdminLeafRejected(t, leafOptions{
+		notBefore: time.Now().Add(-2 * time.Hour),
+		notAfter:  time.Now().Add(-time.Hour),
+	})
+}
+
+func TestWriteTrustAnchor_NotYetValidAdminRejected(t *testing.T) {
+	requireAdminLeafRejected(t, leafOptions{
+		notBefore: time.Now().Add(time.Hour),
+		notAfter:  time.Now().Add(2 * time.Hour),
+	})
 }
 
 func TestWriteTrustAnchor_EmptyChainRejected(t *testing.T) {
