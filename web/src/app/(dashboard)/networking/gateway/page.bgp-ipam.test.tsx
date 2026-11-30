@@ -2,6 +2,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-libra
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { ok, stubControlPlane, withControlPlane, type Answer } from '@/test/control-plane-fetch';
+import { PlatformClient, PlatformProvider } from 'trusted-platform-sdk';
 import APIGatewayPage from './page';
 
 // The gateway page drives the real SDK client through the stubbed fetch
@@ -148,7 +149,14 @@ describe('APIGatewayPage BGP peers and IP allocations', () => {
       'GET /api/v1/gateway/bgp/prefixes': notConfigured,
       'GET /api/v1/gateway/bgp/status': notConfigured,
     });
-    renderPage();
+    // The SDK retries a GET 503 with backoff; the typed not-configured
+    // answer is final, so this client does not retry.
+    const client = new PlatformClient({ baseUrl: 'https://control-plane.test/api', retry: { maxRetries: 0 } });
+    render(
+      <PlatformProvider client={client}>
+        <APIGatewayPage />
+      </PlatformProvider>,
+    );
 
     expect((await screen.findByTestId('bgp-not-configured')).textContent).toContain(
       'BGP speaker not configured on this platform; peers, announce and withdraw are unavailable.',
