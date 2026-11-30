@@ -156,6 +156,14 @@ export interface GetEnrollmentURLRequest {
   id: number;
 }
 
+/**
+ * Cleanup expired EAB credentials request
+ */
+export interface CleanupExpiredEABCredentialsRequest {
+  /** Only clean up this tenant's credentials; every tenant when omitted */
+  tenantId?: string;
+}
+
 // =============================================================================
 // Response Types
 // =============================================================================
@@ -274,6 +282,28 @@ export interface GetEABQRCodeResponse {
 export interface GetEnrollmentURLResponse {
   /** Enrollment URL */
   url: string;
+  /** Server timestamp */
+  timestamp?: string;
+}
+
+/**
+ * Mark EAB credential used response
+ */
+export interface MarkEABCredentialUsedResponse {
+  /** Operation status */
+  status?: EABStatus;
+  /** Server timestamp */
+  timestamp?: string;
+}
+
+/**
+ * Cleanup expired EAB credentials response
+ */
+export interface CleanupExpiredEABCredentialsResponse {
+  /** Number of credentials removed (protojson omits zero) */
+  deletedCount?: number;
+  /** Operation status */
+  status?: EABStatus;
   /** Server timestamp */
   timestamp?: string;
 }

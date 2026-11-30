@@ -356,7 +356,8 @@ describe('EABCredentialsPage', () => {
       expect(sent.some((r) => r.method === 'POST' && r.path === '/api/v1/eab/credentials/5/used')).toBe(true),
     );
     expect(window.confirm).toHaveBeenCalled();
-    expect(await screen.findByText('Credential marked used')).toBeTruthy();
+    const toast = await screen.findByText(/^Credential marked used/);
+    expect(toast.getAttribute('data-variant')).toBe('success');
   });
 
   it('cleans up expired credentials through POST /eab/credentials/cleanup after the confirm and shows the count', async () => {

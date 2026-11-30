@@ -1,7 +1,7 @@
 "use client";
 
 /**
- * EAB Credentials Page (#2050, EABService slices 1 and 2)
+ * EAB Credentials Page (#2050, EABService slices 1, 2 and 3)
  *
  * - ListCredentials: the credentials table, filtered by status
  * - CreateCredential: a dialog; the returned HMAC key is shown once
@@ -10,6 +10,9 @@
  * - GetCredentialByKeyID: the Key ID lookup
  * - ValidateCredential: key ID + HMAC key check (the key is never echoed)
  * - GetCredentialQRCode / GetEnrollmentURL: buttons in the detail panel
+ * - MarkCredentialUsed: the detail panel's Mark used, behind window.confirm
+ * - CleanupExpiredCredentials: the Credentials card's Clean up expired
+ *   (optional tenant), behind window.confirm; shows the removed count
  *
  * Every control is gated on the server's capabilities listing, and the list
  * is not fetched when its op is off.
@@ -58,6 +61,8 @@ const KEY_OP = "GET /api/v1/eab/credentials/key/{key}";
 const VALIDATE_OP = "POST /api/v1/eab/credentials/validate";
 const QRCODE_OP = "GET /api/v1/eab/credentials/{id:[0-9]+}/qrcode";
 const URL_OP = "GET /api/v1/eab/credentials/{id:[0-9]+}/url";
+const USED_OP = "POST /api/v1/eab/credentials/{id:[0-9]+}/used";
+const CLEANUP_OP = "POST /api/v1/eab/credentials/cleanup";
 
 const QR_SIZE = 256;
 
@@ -93,6 +98,11 @@ export default function EABCredentialsPage() {
   );
   const getQRCode = useMutation<GetEABQRCodeResponse, number>((id: number) => service.getQRCode(id, QR_SIZE));
   const getURL = useMutation<GetEnrollmentURLResponse, number>((id: number) => service.getEnrollmentURL(id));
+  // The SDK index does not re-export these two response types; the hook infers them.
+  const markUsed = useMutation((id: number) => service.markUsed(id));
+  const cleanup = useMutation((tenant: string) =>
+    service.cleanupExpired(tenant ? { tenantId: tenant } : undefined),
+  );
 
   const [lookupKey, setLookupKey] = React.useState("");
   const [found, setFound] = React.useState<EABCredentialSummary | undefined>(undefined);
@@ -108,6 +118,8 @@ export default function EABCredentialsPage() {
   const [expiresIn, setExpiresIn] = React.useState("");
   const [created, setCreated] = React.useState<EABCredential | undefined>(undefined);
   const [detail, setDetail] = React.useState<EABCredentialSummary | undefined>(undefined);
+  const [cleanupTenant, setCleanupTenant] = React.useState("");
+  const [cleaned, setCleaned] = React.useState<number | undefined>(undefined);
 
   const fail = (title: string, err: unknown) => {
     toast({ title, description: failureMessage(err), variant: "destructive" });
@@ -208,6 +220,34 @@ export default function EABCredentialsPage() {
     }
   };
 
+  const onMarkUsed = async (c: EABCredentialSummary) => {
+    if (!window.confirm(`Mark EAB credential ${c.keyId} used? ACME clients can no longer bind with it.`)) return;
+    try {
+      await markUsed.mutateAsync(c.id);
+      toast({ title: "Credential marked used", variant: "success" });
+      setDetail({ ...c, status: "USED" });
+      list.refetch?.();
+    } catch (err) {
+      fail("MarkCredentialUsed failed", err);
+    }
+  };
+
+  const onCleanup = async () => {
+    const tenant = cleanupTenant.trim();
+    const question = tenant
+      ? `Delete the expired EAB credentials of tenant ${tenant}?`
+      : "Delete the expired EAB credentials of every tenant?";
+    if (!window.confirm(question)) return;
+    try {
+      const resp = await cleanup.mutateAsync(tenant);
+      // protojson omits a zero count.
+      setCleaned(resp.deletedCount ?? 0);
+      list.refetch?.();
+    } catch (err) {
+      fail("CleanupExpiredCredentials failed", err);
+    }
+  };
+
   const onDelete = async (c: EABCredentialSummary) => {
     if (!window.confirm(`Delete EAB credential ${c.keyId}? This cannot be undone.`)) return;
     try {
@@ -257,7 +297,24 @@ export default function EABCredentialsPage() {
                 </option>
               ))}
             </select>
+            <Label htmlFor="eab-cleanup-tenant">Cleanup tenant ID (optional)</Label>
+            <Input
+              id="eab-cleanup-tenant"
+              className="w-48"
+              value={cleanupTenant}
+              onChange={(e) => setCleanupTenant(e.target.value)}
+            />
+            <Gated op={CLEANUP_OP}>
+              <Button variant="outline" onClick={onCleanup} disabled={cleanup.isLoading}>
+                Clean up expired
+              </Button>
+            </Gated>
           </div>
+          {cleaned !== undefined && (
+            <p data-testid="eab-cleanup-result" className="text-sm">
+              Removed {cleaned} expired credentials
+            </p>
+          )}
 
           {!capsLoading && !listCap.enabled ? (
             <p data-testid="eab-list-withheld" className="text-sm text-muted-foreground">
@@ -419,6 +476,16 @@ export default function EABCredentialsPage() {
                   disabled={getURL.isLoading}
                 >
                   Get enrollment URL
+                </Button>
+              </Gated>
+              <Gated op={USED_OP}>
+                <Button
+                  variant="outline"
+                  size="sm"
+                  onClick={() => onMarkUsed(detail)}
+                  disabled={detail.status !== "ACTIVE" || markUsed.isLoading}
+                >
+                  Mark used
                 </Button>
               </Gated>
             </div>
