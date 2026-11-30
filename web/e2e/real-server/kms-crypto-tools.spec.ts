@@ -20,7 +20,6 @@ const VERIFY_OP = 'POST /api/v1/kms/hmac/{name}/verify';
 const DATA_KEY_OP = 'POST /api/v1/kms/data-keys';
 const WRAPPED_OP = 'POST /api/v1/kms/data-keys/wrapped';
 const VERSIONS_OP = 'GET /api/v1/kms/keys/{name}/versions';
-const KMS_OPS = [STATUS_OP, HASH_OP, RANDOM_OP, HMAC_OP, VERIFY_OP, DATA_KEY_OP, WRAPPED_OP, VERSIONS_OP];
 
 const STATUS_PATH = '/api/v1/kms/backend/status';
 const HASH_PATH = '/api/v1/kms/hash';
@@ -29,16 +28,26 @@ const DATA_KEY_PATH = '/api/v1/kms/data-keys';
 const WRAPPED_PATH = '/api/v1/kms/data-keys/wrapped';
 const NOT_OFFERED = 'not offered by this server';
 
-// Key names the spec makes up: the server most likely holds no such key and
-// refuses, which the page must show; when it does hold one, the page must
-// show its answer.
+const CREATE_KEY_OP = 'POST /api/v1/kms/keys';
+const KMS_OPS = [STATUS_OP, HASH_OP, RANDOM_OP, HMAC_OP, VERIFY_OP, DATA_KEY_OP, WRAPPED_OP, VERSIONS_OP, CREATE_KEY_OP];
+
+// Name prefixes of the keys a test creates. When the server offers key
+// create, each test makes its own key under a unique name, requires the
+// operation under test to succeed and deletes the key at the end. When it
+// does not, the prefix itself names a key the server does not hold, and the
+// page must show the server's refusal.
 const HMAC_KEY = 'e2e-crypto-tools-hmac';
 const KEK = 'e2e-crypto-tools-kek';
 const WRAPPING_KEY = 'e2e-crypto-tools-wrap';
-const HMAC_PATH = `/api/v1/kms/hmac/${HMAC_KEY}`;
-const VERIFY_PATH = `/api/v1/kms/hmac/${HMAC_KEY}/verify`;
 const VERSIONS_KEY = 'e2e-crypto-tools-versions';
-const VERSIONS_PATH = `/api/v1/kms/keys/${VERSIONS_KEY}/versions`;
+
+const hmacPath = (name: string): string => `/api/v1/kms/hmac/${name}`;
+const verifyPath = (name: string): string => `/api/v1/kms/hmac/${name}/verify`;
+const versionsPath = (name: string): string => `/api/v1/kms/keys/${name}/versions`;
+
+type Usage = 'ENCRYPT' | 'DECRYPT' | 'SIGN' | 'VERIFY' | 'WRAP' | 'UNWRAP';
+const HMAC_USAGE: Usage[] = ['SIGN', 'VERIFY'];
+const WRAP_USAGE: Usage[] = ['ENCRYPT', 'DECRYPT', 'WRAP', 'UNWRAP'];
 
 interface Capability {
   enabled: boolean;
@@ -75,6 +84,36 @@ async function refusalText(r: Response): Promise<string> {
     return String((body.error as { message: unknown }).message);
   }
   return typeof body.message === 'string' ? body.message : '';
+}
+
+/** A key name no test creates, so the server holds no such key. */
+function unknownKey(prefix: string): string {
+  return `${prefix}-missing-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+}
+
+/** Creates an AES-256 key under a unique name, requires success and records it in made. */
+async function createKey(sdk: PlatformClient, prefix: string, usage: Usage[], made: string[]): Promise<string> {
+  const name = `${prefix}-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+  const res = await sdk.kms.generateKey({ name, keySpec: { algorithm: 'AES_256', usage } });
+  if (!res.success) {
+    throw new Error(`create key ${name} failed: ${JSON.stringify(res.error)}`);
+  }
+  made.push(name);
+  return name;
+}
+
+/** Deletes the keys a test created. */
+async function deleteKeys(sdk: PlatformClient, made: string[]): Promise<void> {
+  for (const keyId of made) {
+    await sdk.kms.deleteKey({ keyId, force: true }).catch(() => undefined);
+  }
+}
+
+/** The same base64 MAC with its first byte flipped. */
+function tamper(b64: string): string {
+  const bytes = Buffer.from(b64, 'base64');
+  bytes[0] = (bytes[0] ?? 0) ^ 0xff;
+  return bytes.toString('base64');
 }
 
 function b64Hex(b64: string): string {
@@ -177,96 +216,169 @@ test.describe('KMS Crypto tools (real server)', () => {
     await expect(adminPage.getByTestId('kms-random-bytes')).toHaveText(b64Hex(answer.bytes ?? ''));
   });
 
-  test('HMAC compute and verify show what the server answers, or are withheld', async ({ adminPage, sdk }) => {
+  test('HMAC compute is withheld when the server does not offer it', async ({ adminPage, sdk }) => {
     const caps = await kmsCapabilities(sdk);
-    if (!caps[HMAC_OP].enabled) {
-      await expectWithheld(adminPage, 'Compute HMAC', caps[HMAC_OP], 'POST', HMAC_PATH);
-      return;
+    test.skip(caps[HMAC_OP].enabled, 'the server offers HMAC compute');
+    await expectWithheld(adminPage, 'Compute HMAC', caps[HMAC_OP], 'POST', hmacPath(HMAC_KEY));
+  });
+
+  test('HMAC verify is withheld when the server offers compute but not verify', async ({ adminPage, sdk }) => {
+    const caps = await kmsCapabilities(sdk);
+    test.skip(!caps[HMAC_OP].enabled || caps[VERIFY_OP].enabled, 'verify is offered, or compute is not');
+    await expectWithheld(adminPage, 'Verify HMAC', caps[VERIFY_OP], 'POST', verifyPath(HMAC_KEY));
+  });
+
+  test('HMAC computes with a created key, verifies it and rejects a tampered MAC', async ({ adminPage, sdk }) => {
+    const caps = await kmsCapabilities(sdk);
+    test.skip(!caps[HMAC_OP].enabled || !caps[VERIFY_OP].enabled || !caps[CREATE_KEY_OP].enabled, 'HMAC or key create not offered');
+    const made: string[] = [];
+    try {
+      const key = await createKey(sdk, HMAC_KEY, HMAC_USAGE, made);
+      await openTools(adminPage);
+      await adminPage.getByLabel('HMAC key name', { exact: true }).fill(key);
+      await adminPage.getByLabel('Message', { exact: true }).fill('real-server crypto tools');
+      const r = await press(adminPage, 'Compute HMAC', 'POST', hmacPath(key));
+      expect(r.ok(), `HMAC answered ${r.status()}: ${await refusalText(r)}`).toBe(true);
+      const answer = unwrapPayload<{ hmac?: string }>(await r.json());
+      expect(answer.hmac).toBeTruthy();
+      const mac = adminPage.getByLabel('HMAC (base64)', { exact: true });
+      await expect(mac).toHaveValue(answer.hmac ?? '');
+
+      const v = await press(adminPage, 'Verify HMAC', 'POST', verifyPath(key));
+      expect(v.ok(), `Verify answered ${v.status()}: ${await refusalText(v)}`).toBe(true);
+      expect(unwrapPayload<{ valid?: boolean }>(await v.json()).valid).toBe(true);
+      await expect(adminPage.getByTestId('hmac-verdict')).toHaveText('Valid');
+
+      await mac.fill(tamper(answer.hmac ?? ''));
+      const t = await press(adminPage, 'Verify HMAC', 'POST', verifyPath(key));
+      expect(t.ok(), `Verify answered ${t.status()}: ${await refusalText(t)}`).toBe(true);
+      expect(unwrapPayload<{ valid?: boolean }>(await t.json()).valid).toBe(false);
+      await expect(adminPage.getByTestId('hmac-verdict')).toHaveText('Invalid');
+    } finally {
+      await deleteKeys(sdk, made);
     }
+  });
+
+  test('HMAC shows the server refusal for a key it does not hold', async ({ adminPage, sdk }) => {
+    const caps = await kmsCapabilities(sdk);
+    test.skip(!caps[HMAC_OP].enabled, 'the server does not offer HMAC compute');
+    const key = unknownKey(HMAC_KEY);
     await openTools(adminPage);
-    await adminPage.getByLabel('HMAC key name', { exact: true }).fill(HMAC_KEY);
+    await adminPage.getByLabel('HMAC key name', { exact: true }).fill(key);
     await adminPage.getByLabel('Message', { exact: true }).fill('real-server crypto tools');
-    const r = await press(adminPage, 'Compute HMAC', 'POST', HMAC_PATH);
-    if (!r.ok()) {
-      await expectRefusal(adminPage, r, 'HMAC failed', 'hmac-verdict');
-      return;
-    }
-    const answer = unwrapPayload<{ hmac?: string }>(await r.json());
-    await expect(adminPage.getByLabel('HMAC (base64)', { exact: true })).toHaveValue(answer.hmac ?? '');
-
-    if (!caps[VERIFY_OP].enabled) {
-      await expectWithheld(adminPage, 'Verify HMAC', caps[VERIFY_OP], 'POST', VERIFY_PATH);
-      return;
-    }
-    const v = await press(adminPage, 'Verify HMAC', 'POST', VERIFY_PATH);
-    if (!v.ok()) {
-      await expectRefusal(adminPage, v, 'Verify HMAC failed', 'hmac-verdict');
-      return;
-    }
-    const verdict = unwrapPayload<{ valid?: boolean }>(await v.json());
-    // The server's own HMAC over the same message verifies.
-    expect(verdict.valid).toBe(true);
-    await expect(adminPage.getByTestId('hmac-verdict')).toHaveText('Valid');
+    const r = await press(adminPage, 'Compute HMAC', 'POST', hmacPath(key));
+    expect(r.ok()).toBe(false);
+    await expectRefusal(adminPage, r, 'HMAC failed', 'hmac-verdict');
   });
 
-  test('Data key shows both keys the server answers, or is withheld', async ({ adminPage, sdk }) => {
+  test('Data key is withheld when the server does not offer it', async ({ adminPage, sdk }) => {
     const caps = await kmsCapabilities(sdk);
-    if (!caps[DATA_KEY_OP].enabled) {
-      await expectWithheld(adminPage, 'Generate Data Key', caps[DATA_KEY_OP], 'POST', DATA_KEY_PATH);
-      return;
+    test.skip(caps[DATA_KEY_OP].enabled, 'the server offers data keys');
+    await expectWithheld(adminPage, 'Generate Data Key', caps[DATA_KEY_OP], 'POST', DATA_KEY_PATH);
+  });
+
+  test('Data key shows both keys the server answers under a created key', async ({ adminPage, sdk }) => {
+    const caps = await kmsCapabilities(sdk);
+    test.skip(!caps[DATA_KEY_OP].enabled || !caps[CREATE_KEY_OP].enabled, 'data keys or key create not offered');
+    const made: string[] = [];
+    try {
+      const kek = await createKey(sdk, KEK, WRAP_USAGE, made);
+      await openTools(adminPage);
+      await adminPage.getByLabel('Key encryption key name', { exact: true }).fill(kek);
+      const r = await press(adminPage, 'Generate Data Key', 'POST', DATA_KEY_PATH);
+      expect(r.ok(), `Data key answered ${r.status()}: ${await refusalText(r)}`).toBe(true);
+      const answer = unwrapPayload<{ plaintext_key?: string; encrypted_key?: string }>(await r.json());
+      expect(answer.plaintext_key).toBeTruthy();
+      expect(answer.encrypted_key).toBeTruthy();
+      await expect(adminPage.getByTestId('data-key-plaintext')).toHaveText(answer.plaintext_key ?? '');
+      await expect(adminPage.getByTestId('data-key-encrypted')).toHaveText(answer.encrypted_key ?? '');
+    } finally {
+      await deleteKeys(sdk, made);
     }
+  });
+
+  test('Data key shows the server refusal for a key it does not hold', async ({ adminPage, sdk }) => {
+    const caps = await kmsCapabilities(sdk);
+    test.skip(!caps[DATA_KEY_OP].enabled, 'the server does not offer data keys');
     await openTools(adminPage);
-    await adminPage.getByLabel('Key encryption key name', { exact: true }).fill(KEK);
+    await adminPage.getByLabel('Key encryption key name', { exact: true }).fill(unknownKey(KEK));
     const r = await press(adminPage, 'Generate Data Key', 'POST', DATA_KEY_PATH);
-    if (!r.ok()) {
-      await expectRefusal(adminPage, r, 'Data key failed', 'data-key-plaintext');
-      return;
-    }
-    const answer = unwrapPayload<{ plaintext_key?: string; encrypted_key?: string }>(await r.json());
-    await expect(adminPage.getByTestId('data-key-plaintext')).toHaveText(answer.plaintext_key ?? '');
-    await expect(adminPage.getByTestId('data-key-encrypted')).toHaveText(answer.encrypted_key ?? '');
+    expect(r.ok()).toBe(false);
+    await expectRefusal(adminPage, r, 'Data key failed', 'data-key-plaintext');
   });
 
-  test('Wrapped data key shows what the server answers, or is withheld', async ({ adminPage, sdk }) => {
+  test('Wrapped data key is withheld when the server does not offer it', async ({ adminPage, sdk }) => {
     const caps = await kmsCapabilities(sdk);
-    if (!caps[WRAPPED_OP].enabled) {
-      await expectWithheld(adminPage, 'Generate Wrapped Key', caps[WRAPPED_OP], 'POST', WRAPPED_PATH);
-      return;
+    test.skip(caps[WRAPPED_OP].enabled, 'the server offers wrapped data keys');
+    await expectWithheld(adminPage, 'Generate Wrapped Key', caps[WRAPPED_OP], 'POST', WRAPPED_PATH);
+  });
+
+  test('Wrapped data key shows what the server answers under a created key', async ({ adminPage, sdk }) => {
+    const caps = await kmsCapabilities(sdk);
+    test.skip(!caps[WRAPPED_OP].enabled || !caps[CREATE_KEY_OP].enabled, 'wrapped data keys or key create not offered');
+    const made: string[] = [];
+    try {
+      const wrapping = await createKey(sdk, WRAPPING_KEY, WRAP_USAGE, made);
+      await openTools(adminPage);
+      await adminPage.getByLabel('Wrapping key name', { exact: true }).fill(wrapping);
+      const r = await press(adminPage, 'Generate Wrapped Key', 'POST', WRAPPED_PATH);
+      expect(r.ok(), `Wrapped data key answered ${r.status()}: ${await refusalText(r)}`).toBe(true);
+      const answer = unwrapPayload<{ wrapped_key?: string }>(await r.json());
+      expect(answer.wrapped_key).toBeTruthy();
+      await expect(adminPage.getByTestId('wrapped-key')).toHaveText(answer.wrapped_key ?? '');
+    } finally {
+      await deleteKeys(sdk, made);
     }
+  });
+
+  test('Wrapped data key shows the server refusal for a key it does not hold', async ({ adminPage, sdk }) => {
+    const caps = await kmsCapabilities(sdk);
+    test.skip(!caps[WRAPPED_OP].enabled, 'the server does not offer wrapped data keys');
     await openTools(adminPage);
-    await adminPage.getByLabel('Wrapping key name', { exact: true }).fill(WRAPPING_KEY);
+    await adminPage.getByLabel('Wrapping key name', { exact: true }).fill(unknownKey(WRAPPING_KEY));
     const r = await press(adminPage, 'Generate Wrapped Key', 'POST', WRAPPED_PATH);
-    if (!r.ok()) {
-      await expectRefusal(adminPage, r, 'Wrapped data key failed', 'wrapped-key');
-      return;
-    }
-    const answer = unwrapPayload<{ wrapped_key?: string }>(await r.json());
-    await expect(adminPage.getByTestId('wrapped-key')).toHaveText(answer.wrapped_key ?? '');
+    expect(r.ok()).toBe(false);
+    await expectRefusal(adminPage, r, 'Wrapped data key failed', 'wrapped-key');
   });
 
-  test('Key versions shows the versions the server answers, or is withheld', async ({ adminPage, sdk }) => {
+  test('Key versions is withheld when the server does not offer it', async ({ adminPage, sdk }) => {
     const caps = await kmsCapabilities(sdk);
-    if (!caps[VERSIONS_OP].enabled) {
-      await expectWithheld(adminPage, 'List Versions', caps[VERSIONS_OP], 'GET', VERSIONS_PATH);
-      return;
+    test.skip(caps[VERSIONS_OP].enabled, 'the server offers key versions');
+    await expectWithheld(adminPage, 'List Versions', caps[VERSIONS_OP], 'GET', versionsPath(VERSIONS_KEY));
+  });
+
+  test('Key versions lists the versions of a created key', async ({ adminPage, sdk }) => {
+    const caps = await kmsCapabilities(sdk);
+    test.skip(!caps[VERSIONS_OP].enabled || !caps[CREATE_KEY_OP].enabled, 'key versions or key create not offered');
+    const made: string[] = [];
+    try {
+      const key = await createKey(sdk, VERSIONS_KEY, WRAP_USAGE, made);
+      await openTools(adminPage);
+      await adminPage.getByLabel('Key name', { exact: true }).fill(key);
+      const r = await press(adminPage, 'List Versions', 'GET', versionsPath(key));
+      expect(r.ok(), `Key versions answered ${r.status()}: ${await refusalText(r)}`).toBe(true);
+      const answer = unwrapPayload<{ versions?: { version?: number }[] }>(await r.json());
+      const versions = answer.versions ?? [];
+      // A freshly created key has at least its first version.
+      expect(versions.length).toBeGreaterThan(0);
+      const rows = adminPage.getByTestId('key-version-row');
+      await expect(rows).toHaveCount(versions.length);
+      for (const [i, v] of versions.entries()) {
+        await expect(rows.nth(i).getByRole('cell').first()).toHaveText(String(v.version ?? ''));
+      }
+    } finally {
+      await deleteKeys(sdk, made);
     }
+  });
+
+  test('Key versions shows the server refusal for a key it does not hold', async ({ adminPage, sdk }) => {
+    const caps = await kmsCapabilities(sdk);
+    test.skip(!caps[VERSIONS_OP].enabled, 'the server does not offer key versions');
+    const key = unknownKey(VERSIONS_KEY);
     await openTools(adminPage);
-    await adminPage.getByLabel('Key name', { exact: true }).fill(VERSIONS_KEY);
-    const r = await press(adminPage, 'List Versions', 'GET', VERSIONS_PATH);
-    if (!r.ok()) {
-      await expectRefusal(adminPage, r, 'Key versions failed', 'key-versions');
-      return;
-    }
-    const answer = unwrapPayload<{ versions?: { version?: number }[] }>(await r.json());
-    const versions = answer.versions ?? [];
-    if (versions.length === 0) {
-      await expect(adminPage.getByTestId('key-versions-empty')).toHaveText('No versions');
-      return;
-    }
-    const rows = adminPage.getByTestId('key-version-row');
-    await expect(rows).toHaveCount(versions.length);
-    for (const [i, v] of versions.entries()) {
-      await expect(rows.nth(i).getByRole('cell').first()).toHaveText(String(v.version ?? ''));
-    }
+    await adminPage.getByLabel('Key name', { exact: true }).fill(key);
+    const r = await press(adminPage, 'List Versions', 'GET', versionsPath(key));
+    expect(r.ok()).toBe(false);
+    await expectRefusal(adminPage, r, 'Key versions failed', 'key-versions');
   });
 });
