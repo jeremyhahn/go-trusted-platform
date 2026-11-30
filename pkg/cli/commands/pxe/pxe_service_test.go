@@ -203,6 +203,56 @@ func TestAuthorize_AuthorizingDevice_WriteOnlyCredential(t *testing.T) {
 	}
 }
 
+// The documented workflow: an enrolled device authorized by a credential
+// holding pxe:write only. The fallback moves it to authorizing without a
+// pxe:read lookup and authorizes it.
+func TestAuthorize_EnrolledDevice_WriteOnlyCredential(t *testing.T) {
+	svc, id := newRealService(t, computepxe.StateEnrolled)
+	client := writeOnlyClient{&serverClient{srv: daemon.NewPXEGRPCService(logging.DefaultLogger(), svc)}}
+
+	out, err := runRealWith(t, client, "authorize", id, "--target-vlan", "20")
+	if err != nil {
+		t.Fatalf("authorize: %v\n%s", err, out)
+	}
+	dev, err := svc.GetDevice(context.Background(), id)
+	if err != nil {
+		t.Fatalf("get: %v", err)
+	}
+	if dev.State != computepxe.StateAuthorized {
+		t.Errorf("state = %s, want authorized", dev.State)
+	}
+	if dev.TargetVLAN != 20 {
+		t.Errorf("target VLAN = %d, want 20", dev.TargetVLAN)
+	}
+}
+
+// A device not yet enrolled stays where it is: the server refuses the
+// authorizing transition and the command reports FailedPrecondition.
+func TestAuthorize_NotEnrolledDevice_WriteOnlyCredentialRefuses(t *testing.T) {
+	svc, _ := newRealService(t, computepxe.StateBooting)
+	fresh, err := svc.RegisterDevice(context.Background(), "00:11:22:33:44:66", "port-2")
+	if err != nil {
+		t.Fatalf("register: %v", err)
+	}
+	id := fresh.ID
+	client := writeOnlyClient{&serverClient{srv: daemon.NewPXEGRPCService(logging.DefaultLogger(), svc)}}
+
+	out, err := runRealWith(t, client, "authorize", id, "--target-vlan", "20")
+	if err == nil {
+		t.Fatalf("authorize of a discovered device succeeded:\n%s", out)
+	}
+	if status.Code(err) != codes.FailedPrecondition {
+		t.Errorf("code = %s, want FailedPrecondition (err %v)", status.Code(err), err)
+	}
+	dev, err := svc.GetDevice(context.Background(), id)
+	if err != nil {
+		t.Fatalf("get: %v", err)
+	}
+	if dev.State != computepxe.StateDiscovered {
+		t.Errorf("state = %s, want discovered", dev.State)
+	}
+}
+
 // A registration whose quarantine flows fail is an error, and the device
 // is not left registered as if it were isolated.
 func TestRegister_QuarantineFailure_RealServiceRefuses(t *testing.T) {

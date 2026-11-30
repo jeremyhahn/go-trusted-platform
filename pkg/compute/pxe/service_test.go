@@ -494,6 +494,40 @@ func TestService_UpdateDeviceState_VLANFailureRefusesTransition(t *testing.T) {
 	assert.Equal(t, StateDiscovered, retrieved.State)
 }
 
+// A state change that moves the port into the provisioning or quarantine
+// flows must record that VLAN, so get and list --vlan report where the
+// device really is.
+func TestService_UpdateDeviceState_RecordsCurrentVLAN(t *testing.T) {
+	iface, _ := initializeTestService(t)
+	svc, ok := iface.(*service)
+	require.True(t, ok)
+	svc.vlanManager = NewNoopVLANIntegration(testNetPlan)
+	ctx := context.Background()
+
+	device, err := svc.RegisterDevice(ctx, "00:11:22:33:44:55", "port-1")
+	require.NoError(t, err)
+	require.Equal(t, testQuarantineVLAN, device.CurrentVLAN)
+
+	require.NoError(t, svc.UpdateDeviceState(ctx, device.ID, StateBooting, "test"))
+	got, err := svc.GetDevice(ctx, device.ID)
+	require.NoError(t, err)
+	assert.Equal(t, testProvisioningVLAN, got.CurrentVLAN)
+
+	devices, err := svc.ListDevices(ctx, &DeviceFilter{VLAN: testProvisioningVLAN})
+	require.NoError(t, err)
+	require.Len(t, devices, 1)
+	assert.Equal(t, device.ID, devices[0].ID)
+
+	require.NoError(t, svc.UpdateDeviceState(ctx, device.ID, StateQuarantined, "test"))
+	got, err = svc.GetDevice(ctx, device.ID)
+	require.NoError(t, err)
+	assert.Equal(t, testQuarantineVLAN, got.CurrentVLAN)
+
+	devices, err = svc.ListDevices(ctx, &DeviceFilter{VLAN: testProvisioningVLAN})
+	require.NoError(t, err)
+	assert.Len(t, devices, 0)
+}
+
 func TestService_UpdateDeviceState_InvalidState(t *testing.T) {
 	svc, _ := initializeTestService(t)
 	ctx := context.Background()
