@@ -1688,9 +1688,10 @@ func newRegisterIntoExistingZoneService(t *testing.T) (*Service, *mocks.MockZone
 	zoneName := "example.com."
 	zoneID := util.NewID([]byte(zoneName))
 	mockDAO.AddZone(&entities.Zone{
-		ID:   zoneID,
-		Name: zoneName,
-		TTL:  3600,
+		ID:       zoneID,
+		Name:     zoneName,
+		TenantID: "test-tenant",
+		TTL:      3600,
 		RecordSet: entities.RecordSet{
 			SOARecord: entities.SOARecord{
 				Name:       zoneName,
