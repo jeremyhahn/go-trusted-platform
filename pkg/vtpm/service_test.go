@@ -2602,6 +2602,51 @@ func TestService_CloneTemplate_CopyOVMFFails(t *testing.T) {
 	}
 }
 
+// With a CA configured every cloned bundle must carry a CA-issued EK
+// certificate (docs/SPEC.md vtpm row): a failed injection fails the clone
+// and leaves no half-made bundle behind.
+func TestService_CloneTemplate_EKInjectionFails(t *testing.T) {
+	config := createTestConfig(t)
+	service, err := NewService(config, nil, &mockCA{returnErr: errors.New("ca offline")})
+	if err != nil {
+		t.Fatalf("NewService failed: %v", err)
+	}
+
+	templateID := "ek-fail-template"
+	templatePath := config.TemplatePath(templateID)
+	os.MkdirAll(filepath.Join(templatePath, "tpm"), 0700)
+	os.MkdirAll(filepath.Join(templatePath, "ovmf"), 0700)
+	os.WriteFile(filepath.Join(templatePath, "tpm", "tpm2-00.permall"), []byte("tpm-state"), 0600)
+	os.WriteFile(filepath.Join(templatePath, "ovmf", "OVMF_VARS.fd"), []byte("ovmf-vars"), 0600)
+
+	manifest := &Manifest{
+		Version:     ManifestVersion,
+		ID:          templateID,
+		Mode:        BundleModeTemplate,
+		CreatedAt:   time.Now(),
+		EKAlgorithm: EKAlgorithmRSA,
+	}
+	manifestData, _ := json.Marshal(manifest)
+	os.WriteFile(filepath.Join(templatePath, "manifest.json"), manifestData, 0600)
+
+	bundle, err := service.CloneTemplate(context.Background(), &CloneOptions{
+		TemplateID: templateID,
+		Hostname:   "ek-fail.example.com",
+	})
+	if err == nil {
+		t.Fatalf("CloneTemplate should fail when EK certificate injection fails, got bundle %+v", bundle)
+	}
+
+	bundlesDir := filepath.Dir(config.BundlePath("probe"))
+	entries, readErr := os.ReadDir(bundlesDir)
+	if readErr != nil && !os.IsNotExist(readErr) {
+		t.Fatalf("read bundles dir: %v", readErr)
+	}
+	if len(entries) != 0 {
+		t.Errorf("failed clone left %d entries in the bundles dir, want none", len(entries))
+	}
+}
+
 func TestService_CloneTemplate_CopySecureBootFails(t *testing.T) {
 	config := createTestConfig(t)
 	service, err := NewService(config, nil, &mockCA{})
