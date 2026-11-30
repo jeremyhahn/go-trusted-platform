@@ -6,6 +6,7 @@ import (
 	"encoding/pem"
 	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 
@@ -19,7 +20,8 @@ import (
 // self-signed root and carry CN common.AdminUsername.
 //
 // An existing anchorPath is left untouched (an anchor written by quicbaas
-// or an earlier boot wins). On any failure nothing is written and an
+// or an earlier boot wins, and so does one another writer creates while
+// this call runs). On any failure nothing is written and an
 // ErrAnchorChainRejected is returned, so the claim routes stay off.
 // Only public certificates are written: the verified issuing chain minus
 // the admin leaf, mode 0644.
@@ -110,7 +112,10 @@ func isSelfSigned(cert *x509.Certificate) bool {
 }
 
 // writeFileAtomic writes data to a temp file in path's directory and
-// renames it into place, so a reader never sees a partial anchor.
+// publishes it with a same-directory hard link, so a reader never sees a
+// partial anchor. It never replaces an existing file at path (an anchor
+// that is already there wins and nil is returned), and it leaves no temp
+// file behind.
 func writeFileAtomic(path string, data []byte, mode os.FileMode) error {
 	dir := filepath.Dir(path)
 	if err := os.MkdirAll(dir, 0o755); err != nil {
@@ -140,9 +145,11 @@ func writeFileAtomic(path string, data []byte, mode os.FileMode) error {
 		cleanup()
 		return err
 	}
-	if err := os.Rename(tmpName, path); err != nil {
-		cleanup()
-		return err
+	linkErr := os.Link(tmpName, path)
+	cleanup()
+	if errors.Is(linkErr, fs.ErrExist) {
+		// Another writer published first: its anchor wins, untouched.
+		return nil
 	}
-	return nil
+	return linkErr
 }
