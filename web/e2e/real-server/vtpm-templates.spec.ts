@@ -53,7 +53,7 @@ test.describe('vTPM templates (real server)', () => {
       await adminPage.getByLabel('Template ID').fill(templateId);
       await adminPage.getByLabel('Description').fill('e2e template');
       await adminPage.getByLabel('EK algorithm').selectOption('ECC');
-      await adminPage.getByLabel('Secure Boot').check();
+      // Secure Boot stays off: it needs a real OVMF vars store, and the runner has only a blank one.
       await adminPage.getByRole('button', { name: 'Create', exact: true }).click();
 
       const row = adminPage.getByTestId(`vtpm-template-${templateId}`);
