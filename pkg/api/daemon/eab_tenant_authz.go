@@ -25,6 +25,17 @@ func eabCallerTenant(ctx context.Context) (string, bool) {
 	return "", false
 }
 
+// admitEABCaller applies the unbound-caller rule before any store read or
+// write: a caller with no tenant binding is admitted only with kernel peer
+// credentials, so a refused caller cannot tell an unknown credential from an
+// existing one, nor cause Validate to save a status change.
+func admitEABCaller(ctx context.Context) error {
+	if _, bound := eabCallerTenant(ctx); bound {
+		return nil
+	}
+	return admitUnboundCaller(ctx)
+}
+
 // eabTenantScope is the EAB tenant rule. An unbound caller and the system
 // tenant keep the requested tenant (an empty request means every tenant);
 // scopeTenant first admits an unbound caller only with kernel peer
