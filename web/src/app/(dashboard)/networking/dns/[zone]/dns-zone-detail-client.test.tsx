@@ -250,19 +250,31 @@ describe('DNSZoneDetailPage DNSSEC', () => {
   });
 
   it('signs the zone through POST /dns/zones/{zone}/sign after the confirm', async () => {
-    const sent = stubControlPlane(routes({ [SIGN_PATH]: ok({ status: { success: true, message: 'signed' } }) }));
+    const answers = routes({ [SIGN_PATH]: ok({ status: { success: true, message: 'signed' } }) });
+    const sent = stubControlPlane(answers);
     renderPage();
     const card = await screen.findByTestId('dns-dnssec-card');
     await waitFor(() => expect(card.textContent).toContain('Unsigned'));
 
     const sign = within(card).getByRole('button', { name: 'Sign zone' });
     await waitFor(() => expect(sign.getAttribute('data-capability-enabled')).toBe('true'));
+    const key = (r: { method: string; path: string }) => `${r.method} ${r.path}`;
+    const before = sent.filter((r) => key(r) === DNSSEC_PATH).length;
+    // The server answers signed from now on: the card shows Signed only if
+    // the page reads the DNSSEC status again after the sign.
+    answers[DNSSEC_PATH] = signed;
     await act(async () => {
       fireEvent.click(sign);
     });
 
-    await waitFor(() => expect(sent.some((r) => `${r.method} ${r.path}` === SIGN_PATH)).toBe(true));
+    await waitFor(() => expect(sent.some((r) => key(r) === SIGN_PATH)).toBe(true));
     expect(window.confirm).toHaveBeenCalled();
+    await waitFor(() => expect(sent.filter((r) => key(r) === DNSSEC_PATH).length).toBeGreaterThan(before));
+    const signAt = sent.findIndex((r) => key(r) === SIGN_PATH);
+    const rereadAt = sent.findLastIndex((r) => key(r) === DNSSEC_PATH);
+    expect(rereadAt).toBeGreaterThan(signAt);
+    await waitFor(() => expect(card.textContent).toContain('Signed'));
+    expect(card.textContent).not.toContain('Unsigned');
   });
 
   it('sends nothing when the sign confirm is cancelled', async () => {
