@@ -6,21 +6,39 @@
 # files runs the Web Console unit job and is not docs-only (main CI run
 # 46355026591: a PR that changed docs/ui/coverage-matrix.md skipped that job).
 #
-# It scans web/src for *.test.ts and *.test.tsx and parses every call of the
-# form path.resolve(process.cwd(), '..', 'seg', 'seg', ...) written on one
-# line with quoted literal segments. Any other use of process.cwd(), '..' (a
-# variable, a template string, a bare repo-root resolve, another call) is
-# reported on stderr with its file and line, and the script exits 1, so a new
-# read form fails CI instead of being missed.
+# Usage: web-test-read-paths.sh [dir]   (dir to scan, default web/src)
+#
+# It scans dir for *.test.ts and *.test.tsx. Every line that mentions the
+# working directory (process.cwd, or a cwd( call) or holds a literal starting
+# with .. is a candidate, whatever the syntax around it. It accepts, each
+# complete on one line with any whitespace between tokens:
+#   path.resolve(process.cwd(), '..', 'seg', 'seg', ...)   listed: seg/seg
+#   path.resolve(process.cwd(), 'seg')  or  path.resolve(process.cwd(), name)
+#     a read inside web/ (the literal does not start with . or /), not listed
+# Any other candidate (a call split over lines, a join, a variable or
+# template segment after '..', a bare repo-root resolve, a '..' literal held
+# elsewhere, another use) is reported on stderr with its file and line, and
+# the script exits 1, so a read form it cannot parse fails CI instead of
+# being missed.
 set -euo pipefail
 
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$root"
+dir="${1:-web/src}"
 
-# Any reference to the parent of web/ through process.cwd().
-any_re="process\.cwd\(\), *['\"\`]\.\.['\"\`]"
-# The one form we can parse: literal segments, closed on the same line.
-call_re="path\.resolve\(process\.cwd\(\), *['\"]\.\.['\"](, *['\"][^'\"\`\$]+['\"])+ *\)"
+# Any mention of the working directory: candidates, independent of syntax.
+any_re='process[[:space:]]*\.[[:space:]]*cwd|cwd[[:space:]]*\('
+# Any literal that starts with the parent directory: '..' or '../...'
+# (not an ellipsis such as "... more").
+up_re="['\"\`]\\.\\.(['\"\`/\\\\\$]|\$)"
+s='[[:space:]]*'
+q="['\"]"
+lit="${q}[^'\"\`\$\\\\]+${q}"
+head="path${s}\\.${s}resolve${s}\\(${s}process\\.cwd\\(\\)${s},${s}"
+# The one form we list: literal segments after '..', closed on the same line.
+call_re="${head}${q}\\.\\.${q}(${s},${s}${lit})+${s},?${s}\\)"
+# A read inside web/: one literal not starting with . or /, or one name.
+in_re="${head}(${q}[^./'\"\`\$\\\\][^'\"\`\$\\\\]*${q}|[A-Za-z_][A-Za-z0-9_]*)${s},?${s}\\)"
 
 bad=0
 out=()
@@ -30,36 +48,36 @@ while IFS= read -r hit; do
   rest="${hit#*:}"
   lineno="${rest%%:*}"
   text="${rest#*:}"
-  total=$(printf '%s\n' "$text" | grep -oE "$any_re" | wc -l)
+  total=$(printf '%s\n' "$text" | grep -oE "$any_re" | wc -l || true)
+  ups=$(printf '%s\n' "$text" | grep -oE "$up_re" | wc -l || true)
   calls=$(printf '%s\n' "$text" | grep -oE "$call_re" || true)
+  inweb=$(printf '%s\n' "$text" | grep -oE "$in_re" | wc -l || true)
   ncalls=0
   if [ -n "$calls" ]; then
     ncalls=$(printf '%s\n' "$calls" | wc -l)
   fi
-  if [ "$total" -ne "$ncalls" ]; then
-    echo "web-test-read-paths: $file:$lineno: cannot parse a process.cwd(), '..' read into literal segments" >&2
+  if [ "$total" -ne $((ncalls + inweb)) ] || [ "$ups" -ne "$ncalls" ]; then
+    echo "web-test-read-paths: $file:$lineno: cannot parse this working-directory or '..' use into one-line path.resolve(process.cwd(), '..', 'literal', ...) segments" >&2
     bad=1
     continue
   fi
   while IFS= read -r call; do
     [ -n "$call" ] || continue
-    # Drop the prefix up to and including '..', and the closing paren.
-    segs="${call#*..}"
-    segs="${segs#[\'\"]}"
-    segs="${segs%)}"
+    # The quoted tokens after process.cwd(): '..' first, then the segments.
+    segs=$(printf '%s\n' "${call#*cwd()}" | grep -oE "$lit")
     rel=""
-    IFS=',' read -r -a parts <<<"$segs"
-    for p in "${parts[@]}"; do
-      p="${p#"${p%%[![:space:]]*}"}"
-      p="${p%"${p##*[![:space:]]}"}"
-      [ -n "$p" ] || continue
-      p="${p#[\'\"]}"
-      p="${p%[\'\"]}"
+    first=1
+    while IFS= read -r p; do
+      if [ "$first" -eq 1 ]; then
+        first=0
+        continue
+      fi
+      p="${p:1:${#p}-2}"
       rel="${rel:+$rel/}$p"
-    done
+    done <<<"$segs"
     out+=("$rel")
   done <<<"$calls"
-done < <(grep -rnE --include='*.test.ts' --include='*.test.tsx' "$any_re" web/src || true)
+done < <(grep -rnE --include='*.test.ts' --include='*.test.tsx' "$any_re|$up_re" "$dir" || true)
 
 if [ "$bad" -ne 0 ]; then
   exit 1

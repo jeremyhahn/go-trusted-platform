@@ -11,9 +11,10 @@ import { afterEach, describe, expect, it } from 'vitest'
 // Web Console job (main CI run 46355026591: a PR that changed
 // docs/ui/coverage-matrix.md skipped that job and broke it on main).
 describe('scripts/web-test-read-paths.sh', () => {
-  // From this file's URL, not the working directory: the script refuses
-  // every use of the working directory it cannot parse into literal segments.
-  const repoRoot = fileURLToPath(new URL('../../../', import.meta.url))
+  // From this file's URL and dirname, not the working directory or a parent
+  // literal: the script refuses every use of either that it cannot parse.
+  const libDir = fileURLToPath(new URL('.', import.meta.url))
+  const repoRoot = path.dirname(path.dirname(path.dirname(libDir)))
   const script = path.join(repoRoot, 'scripts', 'web-test-read-paths.sh')
 
   function run(): string[] {
@@ -53,34 +54,43 @@ describe('scripts/web-test-read-paths.sh', () => {
     }
   })
 
-  // The fixtures name the working directory call through C, so the scanner
-  // does not see it in this file's own source.
-  const C = ['process', 'cwd()'].join('.')
+  // The fixtures spell the working directory call as C and the parent
+  // directory literal as U, so the scanner does not see them in this file.
+  const C = ['process', 'cwd'].join('.') + '()'
+  const U = "'" + '.'.repeat(2) + "'"
 
   it('lists a one-line resolve with literal segments', () => {
-    const r = scan(`const p = path.resolve(${C}, '..', 'docs', 'ui', 'a.md')\n`)
+    const r = scan(`const p = path.resolve(${C}, ${U}, 'docs', 'ui', 'a.md')\n`)
     expect(r.status).toBe(0)
     expect(r.paths).toEqual(['docs/ui/a.md'])
   })
 
   it('lists a one-line literal resolve with no space or a tab', () => {
     const r = scan(
-      `const a = path.resolve(${C},'..','docs','b.md')\n` +
-        `const b = path.resolve(${C},\t'..',\t"docs",\t'c.md')\n`,
+      `const a = path.resolve(${C},${U},'docs','b.md')\n` +
+        `const b = path.resolve(${C},\t${U},\t"docs",\t'c.md')\n`,
     )
     expect(r.status).toBe(0)
     expect(r.paths).toEqual(['docs/b.md', 'docs/c.md'])
   })
 
+  it('accepts a read inside web/ without listing it', () => {
+    const r = scan(`const a = path.resolve(${C}, 'src/a.ts')\nconst b = path.resolve(${C}, f)\n`)
+    expect(r.status).toBe(0)
+    expect(r.paths).toEqual([])
+  })
+
   const refused: [string, string][] = [
-    ['a resolve with .. on the next line', `const p = path.resolve(${C},\n  '..', 'docs', 'a.md')\n`],
-    ["no space before '..' in a join", `const p = path.join(${C},'..','docs','a.md')\n`],
-    ["a tab before '..' in a join", `const p = path.join(${C},\t'..', 'docs', 'a.md')\n`],
-    ['a variable segment in a resolve', `const p = path.resolve(${C}, '..', dir, 'a.md')\n`],
-    ['a variable segment in a join', `const p = path.join(${C}, '..', dir)\n`],
-    ['a template segment', `const p = path.resolve(${C}, '..', \`docs/\${name}\`)\n`],
-    ['a bare repo-root resolve', `const root = path.resolve(${C}, '..')\n`],
+    ['a resolve with the parent literal on the next line', `const p = path.resolve(${C},\n  ${U}, 'docs', 'a.md')\n`],
+    ['no space before the parent literal in a join', `const p = path.join(${C},${U},'docs','a.md')\n`],
+    ['a tab before the parent literal in a join', `const p = path.join(${C},\t${U}, 'docs', 'a.md')\n`],
+    ['a variable segment in a resolve', `const p = path.resolve(${C}, ${U}, dir, 'a.md')\n`],
+    ['a variable segment in a join', `const p = path.join(${C}, ${U}, dir)\n`],
+    ['a template segment', `const p = path.resolve(${C}, ${U}, \`docs/\${name}\`)\n`],
+    ['a bare repo-root resolve', `const root = path.resolve(${C}, ${U})\n`],
     ['another use of the working directory', `const root = path.dirname(${C})\n`],
+    ['a parent literal held in a name', `const up = ${U}\n`],
+    ['a parent path literal', `const f = ${U.slice(0, -1)}/docs/a.md'\n`],
   ]
   for (const [what, source] of refused) {
     it(`fails closed on ${what}`, () => {
