@@ -15,8 +15,10 @@ import { unwrapPayload } from './fixtures/wire';
  * reason, and a click on it must send nothing.
  *
  * Sign zone and Register change the server's DNS state: when they are
- * offered they run only on a disposable zone the test creates through the
- * SDK and deletes in a finally, and their effect is checked with SDK reads.
+ * offered they run only on a disposable zone that is deleted in a finally,
+ * and their effect is checked with SDK reads. Sign zone's zone is created
+ * through the SDK; Register creates its own zone (it refuses one that
+ * already exists).
  */
 
 const RECORDS_OP = 'GET /api/v1/dns/zones/{zone}/records';
@@ -98,8 +100,8 @@ async function zoneUnderTest(sdk: PlatformClient): Promise<{ zone?: string; skip
 }
 
 /**
- * A disposable zone created through the SDK, for the controls that change
- * DNS state. skip says why there is none (the server does not offer zone
+ * A disposable zone created through the SDK, for Sign zone (Register creates
+ * its own zone and refuses an existing one, so it does not use this). skip says why there is none (the server does not offer zone
  * create or delete); a failed create fails the test. The caller deletes the
  * zone with sdk.dns.deleteZone in a finally.
  */
@@ -258,25 +260,31 @@ test.describe('DNS resolve and register', () => {
     await assertWithheld(adminPage, register, sent, 'POST /api/v1/dns/register');
   });
 
-  test('Register adds an A record to a disposable zone', async ({ adminPage, sdk }) => {
+  test('Register creates a disposable zone with an A record', async ({ adminPage, sdk }) => {
     const cap = await serverCapability(sdk, REGISTER_OP);
     test.skip(cap?.enabled !== true, `${REGISTER_OP} is not offered: ${cap?.reason ?? 'not listed'}`);
-    const { zone, skip } = await disposableZone(sdk);
-    test.skip(!!skip, skip);
+    // Register creates the zone of an FQDN outside the server's own zones and
+    // refuses one that already exists, so the zone is not created here; the
+    // test only needs zone delete to clean up.
+    const deleteCap = await serverCapability(sdk, DELETE_ZONE_OP);
+    test.skip(deleteCap?.enabled !== true, `${DELETE_ZONE_OP} is not offered: ${deleteCap?.reason ?? 'not listed'}`);
+    const zone = `e2e-reg-${Date.now()}.test.`;
+    let registered = false;
     try {
-      const bare = (zone as string).replace(/\.$/, '');
+      const bare = zone.replace(/\.$/, '');
       await adminPage.goto('/networking/dns');
       await adminPage.getByLabel('FQDN').fill(`host.${bare}`);
       await adminPage.getByLabel('IP address').fill('192.0.2.250');
 
       const register = adminPage.getByTestId('dns-register-card').getByRole('button', { name: 'Register', exact: true });
       expect(await assertGate(sdk, register, REGISTER_OP)).toBe(true);
-      const registered = apiResponse(adminPage, 'POST', /^\/api\/v1\/dns\/register$/);
+      const answered = apiResponse(adminPage, 'POST', /^\/api\/v1\/dns\/register$/);
       await register.click();
-      const resp = await registered;
+      const resp = await answered;
+      registered = resp.ok();
       expect(resp.ok(), `POST /api/v1/dns/register answered ${resp.status()}`).toBeTruthy();
 
-      const listed = await sdk.dns.listRecords({ zoneName: zone as string });
+      const listed = await sdk.dns.listRecords({ zoneName: zone });
       expect(listed.success, `listRecords failed: ${JSON.stringify(listed.error)}`).toBeTruthy();
       const names = new Set(['host', `host.${bare}`, `host.${bare}.`]);
       const found = (listed.data?.records ?? []).some(
@@ -284,7 +292,10 @@ test.describe('DNS resolve and register', () => {
       );
       expect(found, `no A record host -> 192.0.2.250 in ${JSON.stringify(listed.data?.records)}`).toBe(true);
     } finally {
-      await deleteDisposableZone(sdk, zone as string);
+      // A refused Register created no zone: report the refusal, not a delete failure.
+      if (registered) {
+        await deleteDisposableZone(sdk, zone);
+      }
     }
   });
 });
