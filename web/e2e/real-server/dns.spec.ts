@@ -14,8 +14,9 @@ import { unwrapPayload } from './fixtures/wire';
  * listing; a control the server does not offer must be disabled with the
  * reason, and a click on it must send nothing.
  *
- * The spec never clicks Sign zone or Register when they are offered: both
- * change the server's DNS state.
+ * Sign zone and Register change the server's DNS state: when they are
+ * offered they run only on a disposable zone the test creates through the
+ * SDK and deletes in a finally, and their effect is checked with SDK reads.
  */
 
 const RECORDS_OP = 'GET /api/v1/dns/zones/{zone}/records';
@@ -23,6 +24,8 @@ const DNSSEC_OP = 'GET /api/v1/dns/zones/{zone}/dnssec';
 const SIGN_OP = 'POST /api/v1/dns/zones/{zone}/sign';
 const RESOLVE_OP = 'GET /api/v1/dns/resolve';
 const REGISTER_OP = 'POST /api/v1/dns/register';
+const CREATE_ZONE_OP = 'POST /api/v1/dns/zones';
+const DELETE_ZONE_OP = 'DELETE /api/v1/dns/zones/{zone}';
 
 interface ServerCapability {
   enabled: boolean;
@@ -94,6 +97,31 @@ async function zoneUnderTest(sdk: PlatformClient): Promise<{ zone?: string; skip
   return zone ? { zone } : { skip: 'the server lists no DNS zone' };
 }
 
+/**
+ * A disposable zone created through the SDK, for the controls that change
+ * DNS state. skip says why there is none (the server does not offer zone
+ * create or delete); a failed create fails the test. The caller deletes the
+ * zone with sdk.dns.deleteZone in a finally.
+ */
+async function disposableZone(sdk: PlatformClient): Promise<{ zone?: string; skip?: string }> {
+  for (const op of [CREATE_ZONE_OP, DELETE_ZONE_OP]) {
+    const cap = await serverCapability(sdk, op);
+    if (cap?.enabled !== true) {
+      return { skip: `${op} is not offered: ${cap?.reason ?? 'not listed'}` };
+    }
+  }
+  const zone = `e2e-${Date.now()}.test.`;
+  const resp = await sdk.dns.createZone({ name: zone });
+  expect(resp.success, `createZone ${zone} failed: ${JSON.stringify(resp.error)}`).toBeTruthy();
+  return { zone };
+}
+
+/** Deletes a disposable zone; a failed delete fails the test. */
+async function deleteDisposableZone(sdk: PlatformClient, zone: string): Promise<void> {
+  const resp = await sdk.dns.deleteZone(zone);
+  expect(resp.success, `deleteZone ${zone} failed: ${JSON.stringify(resp.error)}`).toBeTruthy();
+}
+
 test.describe('DNS access', () => {
   test('redirects the DNS page to login when not authenticated', async ({ page }) => {
     await page.goto('/networking/dns');
@@ -151,10 +179,38 @@ test.describe('DNS zone DNSSEC', () => {
       await expect(card).toContainText(cap?.reason ?? /.+/);
     }
 
-    // Sign zone changes the zone: only its gate is checked, never a click when offered.
+    // Sign zone changes the zone: a click runs only on a disposable zone
+    // (the next test); here only the gate, and a withheld click.
     const sign = card.getByRole('button', { name: 'Sign zone' });
     if (!(await assertGate(sdk, sign, SIGN_OP))) {
       await assertWithheld(adminPage, sign, sent, `POST /api/v1/dns/zones/${zone}/sign`);
+    }
+  });
+
+  test('Sign zone signs a disposable zone', async ({ adminPage, sdk }) => {
+    const signCap = await serverCapability(sdk, SIGN_OP);
+    test.skip(signCap?.enabled !== true, `${SIGN_OP} is not offered: ${signCap?.reason ?? 'not listed'}`);
+    const { zone, skip } = await disposableZone(sdk);
+    test.skip(!!skip, skip);
+    try {
+      await adminPage.goto(`/networking/dns/${encodeURIComponent(zone as string)}`);
+      const card = adminPage.getByTestId('dns-dnssec-card');
+      const sign = card.getByRole('button', { name: 'Sign zone' });
+      await expect(sign).toBeEnabled();
+
+      // Sign zone asks window.confirm before it sends.
+      adminPage.once('dialog', (d) => void d.accept());
+      const signed = apiResponse(adminPage, 'POST', /^\/api\/v1\/dns\/zones\/[^/]+\/sign$/);
+      await sign.click();
+      const resp = await signed;
+      expect(resp.ok(), `POST .../sign answered ${resp.status()}`).toBeTruthy();
+
+      const status = await sdk.dns.getDNSSECStatus(zone as string);
+      expect(status.success, `getDNSSECStatus failed: ${JSON.stringify(status.error)}`).toBeTruthy();
+      expect(status.data?.status?.zoneSigned).toBe(true);
+      await expect(card.getByText('Signed', { exact: true })).toBeVisible();
+    } finally {
+      await deleteDisposableZone(sdk, zone as string);
     }
   });
 });
@@ -189,17 +245,46 @@ test.describe('DNS resolve and register', () => {
     }
   });
 
-  test('Register is gated on POST /dns/register and never clicked when offered', async ({ adminPage, sdk }) => {
+  test('Register is withheld when POST /dns/register is not offered', async ({ adminPage, sdk }) => {
+    const cap = await serverCapability(sdk, REGISTER_OP);
+    test.skip(cap?.enabled === true, 'POST /api/v1/dns/register is offered: the disposable-zone test clicks it');
     const sent = dnsRequests(adminPage);
     await adminPage.goto('/networking/dns');
     await adminPage.getByLabel('FQDN').fill('e2e-unused.example.com');
     await adminPage.getByLabel('IP address').fill('192.0.2.250');
 
     const register = adminPage.getByTestId('dns-register-card').getByRole('button', { name: 'Register', exact: true });
-    if (!(await assertGate(sdk, register, REGISTER_OP))) {
-      await assertWithheld(adminPage, register, sent, 'POST /api/v1/dns/register');
-      return;
+    expect(await assertGate(sdk, register, REGISTER_OP)).toBe(false);
+    await assertWithheld(adminPage, register, sent, 'POST /api/v1/dns/register');
+  });
+
+  test('Register adds an A record to a disposable zone', async ({ adminPage, sdk }) => {
+    const cap = await serverCapability(sdk, REGISTER_OP);
+    test.skip(cap?.enabled !== true, `${REGISTER_OP} is not offered: ${cap?.reason ?? 'not listed'}`);
+    const { zone, skip } = await disposableZone(sdk);
+    test.skip(!!skip, skip);
+    try {
+      const bare = (zone as string).replace(/\.$/, '');
+      await adminPage.goto('/networking/dns');
+      await adminPage.getByLabel('FQDN').fill(`host.${bare}`);
+      await adminPage.getByLabel('IP address').fill('192.0.2.250');
+
+      const register = adminPage.getByTestId('dns-register-card').getByRole('button', { name: 'Register', exact: true });
+      expect(await assertGate(sdk, register, REGISTER_OP)).toBe(true);
+      const registered = apiResponse(adminPage, 'POST', /^\/api\/v1\/dns\/register$/);
+      await register.click();
+      const resp = await registered;
+      expect(resp.ok(), `POST /api/v1/dns/register answered ${resp.status()}`).toBeTruthy();
+
+      const listed = await sdk.dns.listRecords({ zoneName: zone as string });
+      expect(listed.success, `listRecords failed: ${JSON.stringify(listed.error)}`).toBeTruthy();
+      const names = new Set(['host', `host.${bare}`, `host.${bare}.`]);
+      const found = (listed.data?.records ?? []).some(
+        (r) => r.a !== undefined && names.has(r.a.name) && r.a.value === '192.0.2.250'
+      );
+      expect(found, `no A record host -> 192.0.2.250 in ${JSON.stringify(listed.data?.records)}`).toBe(true);
+    } finally {
+      await deleteDisposableZone(sdk, zone as string);
     }
-    await expect(register).toBeEnabled();
   });
 });

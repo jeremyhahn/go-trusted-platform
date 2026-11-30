@@ -686,7 +686,7 @@ describe('useApi', () => {
         () => useApi(fetcher, [], { refetchInterval: 100 }),
         undefined
       );
-      calls[0].resolve(ok('first'));
+      calls[0]?.resolve(ok('first'));
       await flush();
       expect(result.current.data).toBe('first');
 
@@ -695,7 +695,7 @@ describe('useApi', () => {
       await vi.advanceTimersByTimeAsync(350);
       expect(fetcher).toHaveBeenCalledTimes(2);
 
-      calls[1].resolve(ok('slow'));
+      calls[1]?.resolve(ok('slow'));
       await flush();
       expect(result.current.data).toBe('slow');
       expect(result.current.isFetching).toBe(false);
@@ -712,14 +712,14 @@ describe('useApi', () => {
         () => useApi(fetcher, [], { refetchInterval: 100 }),
         undefined
       );
-      calls[0].resolve(ok('first'));
+      calls[0]?.resolve(ok('first'));
       await flush();
 
       await vi.advanceTimersByTimeAsync(100);
       await vi.advanceTimersByTimeAsync(350);
       expect(fetcher).toHaveBeenCalledTimes(2);
 
-      calls[1].resolve({
+      calls[1]?.resolve({
         error: { code: 'E', message: 'slow boom' },
         success: false,
       } as unknown as ApiResponse<string>);
