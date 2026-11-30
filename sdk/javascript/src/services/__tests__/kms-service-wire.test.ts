@@ -112,6 +112,23 @@ describe('KMSService crypto wire shapes', () => {
     expect(resp.data?.wrappedKey).toBe('d3JhcA==');
   });
 
+  it('generateWrappedDataKey reports no wrapping algorithm the server did not return', async () => {
+    answer(mockClient, 'post', { wrapping_key_id: 'wk', wrapped_key: 'd3JhcA==' });
+    const resp = await service.generateWrappedDataKey({ wrappingKeyId: 'wk' });
+    expect(resp.success).toBe(true);
+    expect(resp.data !== undefined && 'wrappingAlgorithm' in resp.data).toBe(false);
+  });
+
+  it('generateWrappedDataKey refuses an explicit wrapping algorithm and sends no request', async () => {
+    const resp = await service.generateWrappedDataKey({
+      wrappingKeyId: 'wk',
+      wrappingAlgorithm: 'RSA_OAEP_SHA256' as never,
+    });
+    expect(resp.success).toBe(false);
+    expect(resp.error?.message).toMatch(/wrapping algorithm/i);
+    expect(mockClient.post).not.toHaveBeenCalled();
+  });
+
   it('getBackendStatus maps backend_type, status, device and capabilities', async () => {
     answer(mockClient, 'get', {
       backend_type: 'software',

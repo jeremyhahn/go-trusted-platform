@@ -100,6 +100,13 @@ describe('KMSCryptoToolsPage', () => {
     expect((await screen.findByTestId('hash-digest')).textContent).toBe('646967657374');
   });
 
+  it('offers only the hash algorithms the server honours', async () => {
+    stubControlPlane(routes());
+    renderPage();
+    const select = (await screen.findByLabelText('Hash algorithm')) as HTMLSelectElement;
+    expect(Array.from(select.options).map((o) => o.value)).toEqual(['SHA256', 'SHA384', 'SHA512']);
+  });
+
   it('draws random bytes through POST /kms/random', async () => {
     const sent = stubControlPlane(routes());
     renderPage();
