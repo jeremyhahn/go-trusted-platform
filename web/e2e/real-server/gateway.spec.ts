@@ -56,6 +56,22 @@ async function openGateway(page: Page): Promise<void> {
   await expect(page.getByText('IP Allocations', { exact: true })).toBeVisible();
 }
 
+const BGP_NOT_WIRED = 'BGP speaker not wired into platformd (docs/gateway/api.md section 3)';
+
+// bgpNotConfigured waits for the BGP Peers card to settle and reports
+// whether it states the typed not-configured 503: platformd does not wire
+// a BGP speaker yet, so the BGP tests skip with that reason (#2051).
+async function bgpNotConfigured(page: Page): Promise<boolean> {
+  const notConfigured = page.getByTestId('bgp-not-configured');
+  const settled = notConfigured
+    .or(page.getByTestId('bgp-peers-table'))
+    .or(page.getByTestId('bgp-peers-empty'))
+    .or(page.getByTestId('bgp-peers-error'))
+    .or(page.getByTestId('bgp-peers-withheld'));
+  await expect(settled.first()).toBeVisible();
+  return notConfigured.isVisible();
+}
+
 /**
  * A read card settles on one of its states: withheld with the server's
  * reason when the op is off, otherwise the table, the empty state or the
@@ -93,6 +109,7 @@ test.describe('Gateway BGP peers and IP allocations (real server)', () => {
 
   test('BGP Peers card shows what the server answers, or is withheld', async ({ adminPage, sdk }) => {
     await openGateway(adminPage);
+    test.skip(await bgpNotConfigured(adminPage), BGP_NOT_WIRED);
     await assertReadCard(adminPage, sdk, OP_LIST_BGP_PEERS, 'bgp-peers');
   });
 
@@ -109,6 +126,7 @@ test.describe('Gateway BGP peers and IP allocations (real server)', () => {
 
   test('Announce prefix and Withdraw carry the server gate', async ({ adminPage, sdk }) => {
     await openGateway(adminPage);
+    test.skip(await bgpNotConfigured(adminPage), BGP_NOT_WIRED);
     await assertGate(sdk, adminPage.getByRole('button', { name: 'Announce prefix' }), OP_ANNOUNCE_PREFIX);
     const withdraw = adminPage.getByRole('button', { name: /^Withdraw / });
     if ((await withdraw.count()) > 0) {

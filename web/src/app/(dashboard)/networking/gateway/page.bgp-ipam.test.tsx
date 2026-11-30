@@ -150,7 +150,7 @@ describe('APIGatewayPage BGP peers and IP allocations', () => {
     });
     renderPage();
 
-    expect(await screen.findByTestId('bgp-not-configured')).toHaveTextContent(
+    expect((await screen.findByTestId('bgp-not-configured')).textContent).toContain(
       'BGP speaker not configured on this platform; peers, announce and withdraw are unavailable.',
     );
     expect(screen.queryByTestId('bgp-peers-error')).toBeNull();

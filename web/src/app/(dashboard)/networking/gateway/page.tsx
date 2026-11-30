@@ -194,6 +194,13 @@ export default function APIGatewayPage() {
   } = useApi(() => gateway.listBGPPeers(), [peersCap.enabled], {
     enabled: !capsLoading && peersCap.enabled,
   });
+  // platformd does not wire a BGP speaker yet (docs/gateway/api.md §3):
+  // the typed not-configured 503 is a stated state, and the page offers
+  // no announce or withdraw against it (#2051, PR #2519).
+  const bgpNotConfigured =
+    isServiceNotConfigured(peersError) ||
+    isServiceNotConfigured(bgpStatusError) ||
+    isServiceNotConfigured(prefixesError);
   const bgpPeers = peersData?.peers || [];
 
   const [pickedPoolId, setPickedPoolId] = React.useState<string>('');
@@ -544,23 +551,26 @@ export default function APIGatewayPage() {
                           {prefix.announcedAt ? new Date(prefix.announcedAt).toLocaleString() : '-'}
                         </TableCell>
                         <TableCell>
-                          <Gated op={OP_WITHDRAW_PREFIX}>
-                            <Button
-                              variant="outline"
-                              size="sm"
-                              aria-label={`Withdraw ${prefix.prefix}`}
-                              disabled={writing}
-                              onClick={() => void withdrawPrefix(prefix.prefix)}
-                            >
-                              Withdraw
-                            </Button>
-                          </Gated>
+                          {!bgpNotConfigured && (
+                            <Gated op={OP_WITHDRAW_PREFIX}>
+                              <Button
+                                variant="outline"
+                                size="sm"
+                                aria-label={`Withdraw ${prefix.prefix}`}
+                                disabled={writing}
+                                onClick={() => void withdrawPrefix(prefix.prefix)}
+                              >
+                                Withdraw
+                              </Button>
+                            </Gated>
+                          )}
                         </TableCell>
                       </TableRow>
                     ))}
                   </TableBody>
                 </Table>
               )}
+              {!bgpNotConfigured && (
               <form className="mt-4 grid gap-3 md:grid-cols-3 items-end" onSubmit={(e) => void announcePrefix(e)}>
                 <div className="space-y-1">
                   <Label htmlFor="announce-prefix">Prefix (CIDR)</Label>
@@ -586,6 +596,7 @@ export default function APIGatewayPage() {
                   </Button>
                 </Gated>
               </form>
+              )}
             </CardContent>
           </Card>
 
@@ -671,6 +682,10 @@ export default function APIGatewayPage() {
               ) : !peersCap.enabled ? (
                 <p className="text-sm text-muted-foreground" data-testid="bgp-peers-withheld">
                   BGP peers are withheld: {peersCap.reason}
+                </p>
+              ) : bgpNotConfigured ? (
+                <p className="text-sm text-muted-foreground" data-testid="bgp-not-configured">
+                  BGP speaker not configured on this platform; peers, announce and withdraw are unavailable.
                 </p>
               ) : peersError ? (
                 <p className="text-sm text-destructive" data-testid="bgp-peers-error">
