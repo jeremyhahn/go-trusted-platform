@@ -17,6 +17,7 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
+	"net/http"
 	"strconv"
 	"strings"
 
@@ -142,7 +143,15 @@ func (m *redfishUserManager) ListUsers(ctx context.Context) ([]User, error) {
 	return users, nil
 }
 
-// CreateUser POSTs a new account to the Accounts collection.
+// CreateUser creates an account, honoring u.Slot when it is set.
+//
+//   - u.Slot == 0: POST to the Accounts collection; the BMC picks the slot.
+//   - u.Slot names an existing account with an empty UserName (a fixed-slot
+//     BMC's free account): PATCH that account with the new user.
+//   - u.Slot names an account in use: ErrSlotOccupied.
+//   - u.Slot answers 404: POST, then look up the account just created; if
+//     the BMC put it in another slot, delete it and return
+//     ErrRedfishSlotNotHonored, so the reported slot is always the real one.
 //
 // Some BMCs require all four fields (UserName, Password, RoleId,
 // Enabled) on creation; we always send them.
@@ -162,7 +171,26 @@ func (m *redfishUserManager) CreateUser(ctx context.Context, u User, password *m
 	}
 	enabled := u.Enabled && u.Privilege != PrivilegeNoAccess
 
-	return password.Open(func(pw []byte) error {
+	if u.Slot != 0 {
+		var acc redfishAccount
+		status, err := m.transport.doJSON(ctx, "GET", accountPath(u.Slot), nil, &acc)
+		switch {
+		case err == nil && acc.Username == "":
+			// A fixed-slot BMC's empty account: fill it in place.
+			return password.Open(func(pw []byte) error {
+				name, pass := u.Username, string(pw)
+				body := redfishAccountPatch{UserName: &name, Password: &pass, RoleID: &role, Enabled: &enabled}
+				_, err := m.transport.doJSON(ctx, "PATCH", accountPath(u.Slot), body, nil)
+				return err
+			})
+		case err == nil:
+			return ErrSlotOccupied{Slot: u.Slot}
+		case status != http.StatusNotFound:
+			return err
+		}
+	}
+
+	if err := password.Open(func(pw []byte) error {
 		body := struct {
 			UserName string `json:"UserName"`
 			Password string `json:"Password"`
@@ -176,7 +204,30 @@ func (m *redfishUserManager) CreateUser(ctx context.Context, u User, password *m
 		}
 		_, err := m.transport.doJSON(ctx, "POST", redfishAccountsCollection, body, nil)
 		return err
-	})
+	}); err != nil {
+		return err
+	}
+	if u.Slot == 0 {
+		return nil
+	}
+
+	// The BMC picks the account identifier on POST; make sure it is the
+	// slot that was asked for, so the caller's slot is the real account.
+	users, err := m.ListUsers(ctx)
+	if err != nil {
+		return fmt.Errorf("bmc: locating the created Redfish account %q: %w", u.Username, err)
+	}
+	for _, found := range users {
+		if found.Username != u.Username || found.Slot == u.Slot {
+			continue
+		}
+		notHonored := ErrRedfishSlotNotHonored{Requested: u.Slot, Assigned: found.Slot}
+		if derr := m.DeleteUser(ctx, found.Slot); derr != nil {
+			return fmt.Errorf("%w; removing account %d: %v", notHonored, found.Slot, derr)
+		}
+		return notHonored
+	}
+	return nil
 }
 
 // SetUserPassword PATCHes the Password field of the given account slot.

@@ -348,6 +348,13 @@ func TestRedfishUM_CreateUser_RequestedSlotNotAssigned(t *testing.T) {
 	if err == nil {
 		t.Fatal("CreateUser of slot 5 assigned as 3: want an error, got nil")
 	}
+	var notHonored ErrRedfishSlotNotHonored
+	if !errors.As(err, &notHonored) {
+		t.Fatalf("CreateUser error = %v, want ErrRedfishSlotNotHonored", err)
+	}
+	if notHonored.Requested != 5 || notHonored.Assigned != 3 {
+		t.Errorf("ErrRedfishSlotNotHonored = %+v, want Requested 5 Assigned 3", notHonored)
+	}
 	if _, ok := bmc.accounts[3]; ok {
 		t.Errorf("mis-slotted account 3 left behind; have slots: %v", slotKeys(bmc.accounts))
 	}

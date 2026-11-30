@@ -236,6 +236,18 @@ func (e ErrSlotOccupied) Error() string {
 	return fmt.Sprintf("bmc: user slot %d of profile %d is already in use", e.Slot, e.ProfileID)
 }
 
+// ErrRedfishSlotNotHonored is returned when a Redfish service creates a
+// requested account in a different slot than the one asked for. The stray
+// account is removed before the error is returned.
+type ErrRedfishSlotNotHonored struct {
+	Requested uint8
+	Assigned  uint8
+}
+
+func (e ErrRedfishSlotNotHonored) Error() string {
+	return fmt.Sprintf("bmc: the Redfish service created the account as %d, not the requested slot %d; it was removed", e.Assigned, e.Requested)
+}
+
 // ErrInvalidBootDevice indicates an unrecognized boot device value.
 type ErrInvalidBootDevice struct {
 	Device string
