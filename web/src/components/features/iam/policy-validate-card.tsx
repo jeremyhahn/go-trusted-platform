@@ -62,6 +62,11 @@ export function PolicyValidateCard({ specYaml, validate }: PolicyValidateCardPro
             {pending ? 'Validating' : 'Validate'}
           </Button>
         </Gated>
+        {!specYaml && (
+          <p data-testid="policy-validate-no-spec" className="text-sm text-muted-foreground">
+            The server returned no policy spec to validate
+          </p>
+        )}
         {result && (
           <div className="space-y-2">
             <p role="status" className={result.valid ? 'text-sm' : 'text-sm text-destructive'}>

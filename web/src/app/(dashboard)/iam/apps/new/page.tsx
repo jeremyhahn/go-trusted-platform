@@ -108,25 +108,36 @@ export default function NewAppPage() {
         </CardHeader>
         {registered ? (
         <CardContent className="space-y-4">
-          <Alert variant="warning">
-            <AlertTitle>Save the client secret now</AlertTitle>
-            <AlertDescription>
-              The client secret is shown only once. Copy it before you leave this page; it cannot be
-              shown again.
-            </AlertDescription>
-          </Alert>
+          {registered.clientSecret === '' ? (
+            <Alert variant="destructive" role="alert">
+              <AlertTitle>No client secret returned</AlertTitle>
+              <AlertDescription>
+                The server registered the application but returned no client secret.
+              </AlertDescription>
+            </Alert>
+          ) : (
+            <Alert variant="warning">
+              <AlertTitle>Save the client secret now</AlertTitle>
+              <AlertDescription>
+                The client secret is shown only once. Copy it before you leave this page; it cannot be
+                shown again.
+              </AlertDescription>
+            </Alert>
+          )}
           <div className="space-y-2">
             <Label>Client ID</Label>
             <code className="block rounded bg-muted px-2 py-1 font-mono text-sm break-all">
               {registered.clientId}
             </code>
           </div>
-          <div className="space-y-2">
-            <Label>Client Secret</Label>
-            <code className="block rounded bg-muted px-2 py-1 font-mono text-sm break-all">
-              {registered.clientSecret}
-            </code>
-          </div>
+          {registered.clientSecret !== '' && (
+            <div className="space-y-2">
+              <Label>Client Secret</Label>
+              <code className="block rounded bg-muted px-2 py-1 font-mono text-sm break-all">
+                {registered.clientSecret}
+              </code>
+            </div>
+          )}
           <div className="flex gap-2 justify-end">
             <Button onClick={() => router.push('/iam/apps')}>Done</Button>
           </div>
