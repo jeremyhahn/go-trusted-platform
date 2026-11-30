@@ -166,20 +166,29 @@ func (o *Options) withDefaults() Options {
 }
 
 // CacheKey derives the key that identifies a build by its inputs: the
-// release version, the Kconfig fragments, the overlay source and the three
-// certificates. It is byte-for-byte the value `make cache-key` prints in
-// the builder directory: "uboot:<version>" then the hex sha256 of each input
-// in configInputs order followed by certificateFiles order, one per line,
-// hashed with sha256.
-func CacheKey(builderDir, keysDir, version, ownerGUID string) (string, error) {
+// release version, the owner GUID, the two source pins (the release tarball
+// and the GitHub tag-archive fallback, which decide which archive the
+// firmware is built from), the Kconfig fragments, the overlay source and the
+// three certificates. It is byte-for-byte the value `make cache-key` prints
+// in the builder directory: "uboot:<version>", "owner:<GUID>",
+// "source:<release sha256>", "fallback:<fallback sha256>", then the hex
+// sha256 of each input in configInputs order followed by certificateFiles
+// order, one per line, hashed with sha256. Empty arguments mean the defaults.
+func CacheKey(builderDir, keysDir, version, ownerGUID, tarballSHA256, fallbackSHA256 string) (string, error) {
 	if version == "" {
 		version = DefaultVersion
 	}
 	if ownerGUID == "" {
 		ownerGUID = DefaultOwnerGUID
 	}
+	if tarballSHA256 == "" {
+		tarballSHA256 = DefaultTarballSHA256
+	}
+	if fallbackSHA256 == "" {
+		fallbackSHA256 = DefaultFallbackTarballSHA256
+	}
 	h := sha256.New()
-	if _, err := io.WriteString(h, "uboot:"+version+"\nowner:"+ownerGUID+"\n"); err != nil {
+	if _, err := io.WriteString(h, "uboot:"+version+"\nowner:"+ownerGUID+"\nsource:"+tarballSHA256+"\nfallback:"+fallbackSHA256+"\n"); err != nil {
 		return "", err
 	}
 	var inputs []string
@@ -207,7 +216,7 @@ func CacheKey(builderDir, keysDir, version, ownerGUID string) (string, error) {
 // script is never masked by a stale image.
 func Build(ctx context.Context, opts Options) (map[Board]Artifacts, error) {
 	o := opts.withDefaults()
-	key, err := CacheKey(o.BuilderDir, o.KeysDir, o.Version, o.OwnerGUID)
+	key, err := CacheKey(o.BuilderDir, o.KeysDir, o.Version, o.OwnerGUID, o.TarballSHA256, o.FallbackTarballSHA256)
 	if err != nil {
 		return nil, err
 	}

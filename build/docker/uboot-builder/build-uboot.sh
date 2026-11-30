@@ -20,6 +20,11 @@
 #   /patches  U-Boot patches, copied in
 #   /output   per-board artifacts + manifest.json, copied out when the build succeeds
 #   /build/src  tarball cache, a named docker volume
+#   /build/work scratch tree the source is unpacked into
+# Test overrides (pkg/diskimage/uboot script test only; the container uses the
+# defaults above): UBOOT_OUT_DIR, UBOOT_KEYS_DIR, UBOOT_CONFIGS_DIR,
+# UBOOT_SRC_DIR and UBOOT_WORK_DIR replace those directories, and
+# UBOOT_STOP_AFTER_SOURCE=1 ends the run once the verified source is unpacked.
 set -euo pipefail
 
 : "${UBOOT_VERSION:?UBOOT_VERSION is required}"
@@ -28,10 +33,10 @@ set -euo pipefail
 : "${UBOOT_CACHE_KEY:?UBOOT_CACHE_KEY is required}"
 : "${UBOOT_OWNER_GUID:?UBOOT_OWNER_GUID is required}"
 BOARDS="${UBOOT_BOARDS:-rpi_arm64 qemu_arm64}"
-OUT=/output
-KEYS=/keys
-CFG=/configs
-SRC=/build/src
+OUT="${UBOOT_OUT_DIR:-/output}"
+KEYS="${UBOOT_KEYS_DIR:-/keys}"
+CFG="${UBOOT_CONFIGS_DIR:-/configs}"
+SRC="${UBOOT_SRC_DIR:-/build/src}"
 
 EFI_GLOBAL_VARIABLE_GUID=8be4df61-93ca-11d2-aa0d-00e098032b8c
 EFI_IMAGE_SECURITY_DATABASE_GUID=d719b2cb-3d3a-4596-a3bc-dad00e67656f
@@ -77,11 +82,12 @@ fi
 echo "$src_sha  $SRC/$tarball" | sha256sum -c - >/dev/null
 echo "verified $tarball"
 
-work=/build/work
+work="${UBOOT_WORK_DIR:-/build/work}"
 rm -rf "$work"; mkdir -p "$work"
 tar -C "$work" "$tar_flags" "$SRC/$tarball"
 srctree="$work/u-boot-${UBOOT_VERSION}"
 cd "$srctree"
+if [ "${UBOOT_STOP_AFTER_SOURCE:-0}" = 1 ]; then echo "source ready: $srctree"; exit 0; fi
 
 # --- Local patches --------------------------------------------------------
 # Applied in name order; each is a cache-key input (see the Makefile beside
