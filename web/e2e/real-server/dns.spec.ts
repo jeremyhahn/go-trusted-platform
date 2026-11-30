@@ -16,9 +16,9 @@ import { unwrapPayload } from './fixtures/wire';
  *
  * Sign zone and Register change the server's DNS state: when they are
  * offered they run only on a disposable zone that is deleted in a finally,
- * and their effect is checked with SDK reads. Sign zone's zone is created
- * through the SDK; Register creates its own zone (it refuses one that
- * already exists).
+ * and their effect is checked with SDK reads. Both create their zone through
+ * Register (it refuses one that already exists): CreateZone signs a zone on
+ * create when DNSSEC is on, so Sign zone needs Register's unsigned zone.
  */
 
 const RECORDS_OP = 'GET /api/v1/dns/zones/{zone}/records';
@@ -26,7 +26,6 @@ const DNSSEC_OP = 'GET /api/v1/dns/zones/{zone}/dnssec';
 const SIGN_OP = 'POST /api/v1/dns/zones/{zone}/sign';
 const RESOLVE_OP = 'GET /api/v1/dns/resolve';
 const REGISTER_OP = 'POST /api/v1/dns/register';
-const CREATE_ZONE_OP = 'POST /api/v1/dns/zones';
 const DELETE_ZONE_OP = 'DELETE /api/v1/dns/zones/{zone}';
 
 interface ServerCapability {
@@ -97,25 +96,6 @@ async function zoneUnderTest(sdk: PlatformClient): Promise<{ zone?: string; skip
   expect(resp.success, `listZones failed: ${JSON.stringify(resp.error)}`).toBeTruthy();
   const zone = resp.data?.zones?.[0]?.name;
   return zone ? { zone } : { skip: 'the server lists no DNS zone' };
-}
-
-/**
- * A disposable zone created through the SDK, for Sign zone (Register creates
- * its own zone and refuses an existing one, so it does not use this). skip says why there is none (the server does not offer zone
- * create or delete); a failed create fails the test. The caller deletes the
- * zone with sdk.dns.deleteZone in a finally.
- */
-async function disposableZone(sdk: PlatformClient): Promise<{ zone?: string; skip?: string }> {
-  for (const op of [CREATE_ZONE_OP, DELETE_ZONE_OP]) {
-    const cap = await serverCapability(sdk, op);
-    if (cap?.enabled !== true) {
-      return { skip: `${op} is not offered: ${cap?.reason ?? 'not listed'}` };
-    }
-  }
-  const zone = `e2e-${Date.now()}.test.`;
-  const resp = await sdk.dns.createZone({ name: zone });
-  expect(resp.success, `createZone ${zone} failed: ${JSON.stringify(resp.error)}`).toBeTruthy();
-  return { zone };
 }
 
 /** Deletes a disposable zone; a failed delete fails the test. */
@@ -192,27 +172,65 @@ test.describe('DNS zone DNSSEC', () => {
   test('Sign zone signs a disposable zone', async ({ adminPage, sdk }) => {
     const signCap = await serverCapability(sdk, SIGN_OP);
     test.skip(signCap?.enabled !== true, `${SIGN_OP} is not offered: ${signCap?.reason ?? 'not listed'}`);
-    const { zone, skip } = await disposableZone(sdk);
-    test.skip(!!skip, skip);
+    // CreateZone signs a zone on create when DNSSEC is on; Register stores a
+    // new zone unsigned, so the zone comes from Register and starts unsigned.
+    for (const op of [REGISTER_OP, DELETE_ZONE_OP]) {
+      const cap = await serverCapability(sdk, op);
+      test.skip(cap?.enabled !== true, `${op} is not offered: ${cap?.reason ?? 'not listed'}`);
+    }
+    const zone = `e2e-sign-${Date.now()}.test.`;
+    const bare = zone.replace(/\.$/, '');
+    let registered = false;
     try {
-      await adminPage.goto(`/networking/dns/${encodeURIComponent(zone as string)}`);
+      const reg = await sdk.dns.register({ fqdn: `host.${bare}`, ip: '192.0.2.251' });
+      registered = reg.success;
+      expect(reg.success, `register host.${bare} failed: ${JSON.stringify(reg.error)}`).toBeTruthy();
+
+      const before = await sdk.dns.getDNSSECStatus(zone);
+      expect(before.success, `getDNSSECStatus failed: ${JSON.stringify(before.error)}`).toBeTruthy();
+      expect(before.data?.status?.zoneSigned, 'the zone must start unsigned').toBe(false);
+
+      await adminPage.goto(`/networking/dns/${encodeURIComponent(zone)}`);
       const card = adminPage.getByTestId('dns-dnssec-card');
+      await expect(card.getByText('Unsigned', { exact: true })).toBeVisible();
       const sign = card.getByRole('button', { name: 'Sign zone' });
       await expect(sign).toBeEnabled();
 
-      // Sign zone asks window.confirm before it sends.
+      // Sign zone asks window.confirm before it sends. The page must read the
+      // DNSSEC status again once the sign answered: match only a GET dnssec
+      // answered after the POST.
       adminPage.once('dialog', (d) => void d.accept());
-      const signed = apiResponse(adminPage, 'POST', /^\/api\/v1\/dns\/zones\/[^/]+\/sign$/);
+      const signPath = /^\/api\/v1\/dns\/zones\/[^/]+\/sign$/;
+      let signAnswered = false;
+      adminPage.on('response', (r) => {
+        if (r.request().method() === 'POST' && signPath.test(new URL(r.url()).pathname)) signAnswered = true;
+      });
+      const signedResp = apiResponse(adminPage, 'POST', signPath);
+      const reread = adminPage.waitForResponse(
+        (r) =>
+          signAnswered &&
+          r.request().method() === 'GET' &&
+          /^\/api\/v1\/dns\/zones\/[^/]+\/dnssec$/.test(new URL(r.url()).pathname)
+      );
       await sign.click();
-      const resp = await signed;
+      const resp = await signedResp;
       expect(resp.ok(), `POST .../sign answered ${resp.status()}`).toBeTruthy();
 
-      const status = await sdk.dns.getDNSSECStatus(zone as string);
+      const after = await reread;
+      expect(after.ok(), `GET .../dnssec after the sign answered ${after.status()}`).toBeTruthy();
+      const body = unwrapPayload<{ status?: { zoneSigned?: boolean } }>(await after.json());
+      expect(body.status?.zoneSigned, 'the post-sign GET dnssec must answer signed').toBe(true);
+
+      const status = await sdk.dns.getDNSSECStatus(zone);
       expect(status.success, `getDNSSECStatus failed: ${JSON.stringify(status.error)}`).toBeTruthy();
       expect(status.data?.status?.zoneSigned).toBe(true);
+      expect(status.data?.status?.keys?.length ?? 0, 'a signed zone lists its keys').toBeGreaterThan(0);
       await expect(card.getByText('Signed', { exact: true })).toBeVisible();
     } finally {
-      await deleteDisposableZone(sdk, zone as string);
+      // A refused Register created no zone: report the refusal, not a delete failure.
+      if (registered) {
+        await deleteDisposableZone(sdk, zone);
+      }
     }
   });
 });
