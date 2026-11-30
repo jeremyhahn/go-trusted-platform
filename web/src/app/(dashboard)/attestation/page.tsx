@@ -313,9 +313,8 @@ export default function AttestationPage() {
             attestations={attestations}
             onView={handleView}
             onRequestAttestation={handleRequestAttestation}
-            requestAttestationDisabledReason={
-              !capsLoading && !buildCap.enabled ? buildCap.reason : undefined
-            }
+            requestAttestationDisabled={!capsLoading && !buildCap.enabled}
+            requestAttestationDisabledReason={buildCap.reason}
             loading={loading || capsLoading}
           />
         )}

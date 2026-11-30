@@ -10,11 +10,16 @@ import type { Attestation } from "@/types/security";
 import type { TypedFilterColumn, TypedRowAction } from "@/components/ui/data-table.types";
 import { Eye, RefreshCw } from "lucide-react";
 
+const REQUEST_ATTESTATION_DISABLED_FALLBACK =
+  "Building manifests is not available on this server";
+
 interface AttestationTableProps {
   attestations: Attestation[];
   onView?: (attestation: Attestation) => void;
   onRequestAttestation?: (attestation: Attestation) => void;
-  /** When set the Request New Attestation action is disabled with this reason */
+  /** When true the Request New Attestation action is disabled, whatever the reason says */
+  requestAttestationDisabled?: boolean;
+  /** Why the action is disabled; a fallback text stands in when it is missing or empty */
   requestAttestationDisabledReason?: string;
   loading?: boolean;
 }
@@ -34,9 +39,12 @@ export function AttestationTable({
   attestations,
   onView,
   onRequestAttestation,
+  requestAttestationDisabled = false,
   requestAttestationDisabledReason,
   loading = false,
 }: AttestationTableProps) {
+  const requestDisabledText =
+    requestAttestationDisabledReason || REQUEST_ATTESTATION_DISABLED_FALLBACK;
   const columns: ColumnDef<Attestation>[] = React.useMemo(
     () => [
       createSelectColumn<Attestation>(),
@@ -113,11 +121,11 @@ export function AttestationTable({
             actions.push({
               label: "Request New Attestation",
               onClick: (row) => {
-                if (requestAttestationDisabledReason) return;
+                if (requestAttestationDisabled) return;
                 onRequestAttestation(row);
               },
-              disabled: !!requestAttestationDisabledReason,
-              title: requestAttestationDisabledReason,
+              disabled: requestAttestationDisabled,
+              title: requestAttestationDisabled ? requestDisabledText : undefined,
               icon: RefreshCw,
               separator: actions.length > 0,
             });
@@ -127,7 +135,7 @@ export function AttestationTable({
         },
       },
     ],
-    [onView, onRequestAttestation, requestAttestationDisabledReason]
+    [onView, onRequestAttestation, requestAttestationDisabled, requestDisabledText]
   );
 
   const filterableColumns: TypedFilterColumn<Attestation>[] = [
@@ -141,16 +149,28 @@ export function AttestationTable({
     },
   ];
 
+  // A disabled menu item takes no pointer events and is skipped by the
+  // keyboard, so its title is never seen: the reason is shown as text.
   return (
-    <DataTable
-      columns={columns}
-      data={attestations}
-      searchKey="deviceName"
-      searchPlaceholder="Search by device name..."
-      filterableColumns={filterableColumns}
-      pagination
-      pageSize={10}
-      loading={loading}
-    />
+    <div className="space-y-2">
+      {onRequestAttestation && requestAttestationDisabled ? (
+        <p
+          className="text-sm text-muted-foreground"
+          data-testid="request-attestation-disabled-reason"
+        >
+          Request New Attestation is unavailable: <span>{requestDisabledText}</span>
+        </p>
+      ) : null}
+      <DataTable
+        columns={columns}
+        data={attestations}
+        searchKey="deviceName"
+        searchPlaceholder="Search by device name..."
+        filterableColumns={filterableColumns}
+        pagination
+        pageSize={10}
+        loading={loading}
+      />
+    </div>
   );
 }
