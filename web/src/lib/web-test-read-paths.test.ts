@@ -76,13 +76,14 @@ describe('scripts/web-test-read-paths.sh', () => {
 
   it('accepts a read inside web/ without listing it', () => {
     const r = scan(
-      `const a = path.resolve(${C}, 'src/a.ts')\nconst b = path.resolve(${C}, f)\n` +
+      `const a = path.resolve(${C}, 'src/a.ts')\n` +
         `const c = path.resolve(${C}, 'src/lib/a.test.ts')\n`,
     )
     expect(r.status).toBe(0)
     expect(r.paths).toEqual([])
   })
 
+  const D = '.'.repeat(2)
   const refused: [string, string][] = [
     ['a resolve with the parent literal on the next line', `const p = path.resolve(${C},\n  ${U}, 'docs', 'a.md')\n`],
     ['no space before the parent literal in a join', `const p = path.join(${C},${U},'docs','a.md')\n`],
@@ -94,6 +95,14 @@ describe('scripts/web-test-read-paths.sh', () => {
     ['another use of the working directory', `const root = path.dirname(${C})\n`],
     ['a parent literal held in a name', `const up = ${U}\n`],
     ['a parent path literal', `const f = ${U.slice(0, -1)}/docs/a.md'\n`],
+    // A variable path cannot be confined to web/ by the scanner (review
+    // round 4): tests read through webPath() instead.
+    ['a variable path in a resolve', `const b = path.resolve(${C}, f)\n`],
+    [
+      'a variable assigned a literal with a parent part',
+      `const f = 'src/${D}/${D}/docs/contract.md'\nconst s = fs.readFileSync(path.resolve(${C}, f), 'utf8')\n`,
+    ],
+    ['a parent part inside a literal', `const f = 'src/${D}/x'\n`],
   ]
   for (const [what, source] of refused) {
     it(`fails closed on ${what}`, () => {
@@ -131,7 +140,6 @@ describe('scripts/web-test-read-paths.sh', () => {
   // A read inside web/ is exempted, not listed: its literal must be canonical
   // too, or a .. part could resolve outside web/ and go unlisted (review
   // round 3).
-  const D = '.'.repeat(2)
   const escapesWeb: [string, string][] = [
     ['a parent part that leaves web/', `'src/${D}/${D}/docs/fixture.md'`],
     ['a . part then a parent part', `'src/./${D}/x'`],
