@@ -2,6 +2,7 @@
 import fs from 'node:fs'
 import path from 'node:path'
 import { describe, expect, it } from 'vitest'
+import { webPath } from './web-path'
 
 const matrixPath = path.resolve(process.cwd(), '..', 'docs', 'ui', 'coverage-matrix.md')
 const lines = fs.readFileSync(matrixPath, 'utf8').split('\n')
@@ -66,7 +67,7 @@ describe('coverage matrix: ComputeService (1/2)', () => {
       'src/app/(dashboard)/compute/snapshots/[snapshotId]/page.tsx',
       'src/app/(dashboard)/compute/migrations/page.tsx',
     ]) {
-      expect(fs.existsSync(path.resolve(process.cwd(), page)), page).toBe(true)
+      expect(fs.existsSync(webPath(page)), page).toBe(true)
     }
   })
 })
