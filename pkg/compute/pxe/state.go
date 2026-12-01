@@ -294,6 +294,17 @@ func (sm *StateManager) Unregister(deviceID string) error {
 		return ErrDeviceNotFound{DeviceID: deviceID}
 	}
 
+	// With a datastore, storeMu is taken before the device is looked up
+	// and stays held until the device is out of both maps: a concurrent
+	// Unregister that loaded the entry earlier would otherwise, after the
+	// first call removed it, write the stale record back when its own
+	// Delete fails (#2081 Codex round 19). A concurrent persist likewise
+	// cannot Put the device back after the delete.
+	if sm.store != nil {
+		sm.storeMu.Lock()
+		defer sm.storeMu.Unlock()
+	}
+
 	entryVal, loaded := sm.devices.Load(deviceID)
 	if !loaded {
 		return ErrDeviceNotFound{DeviceID: deviceID}
@@ -305,22 +316,19 @@ func (sm *StateManager) Unregister(deviceID string) error {
 	// Delete the stored record first: if the datastore delete fails the
 	// device stays registered, so a later Unregister retries it instead of
 	// leaving a stale record that would restore the device on restart.
-	// storeMu stays held until the device is out of both maps, so a
-	// concurrent persist cannot Put the device back after the delete.
 	// A failed delete may still have committed (the datastore reports an
 	// unknown outcome as an error), so the record is written back before
 	// the error is returned and the store matches memory again (#2081
-	// Codex round 4).
+	// Codex round 4). The device is still registered here: the store lock
+	// has been held since the lookup.
 	if sm.store != nil {
-		sm.storeMu.Lock()
-		defer sm.storeMu.Unlock()
 		if err := sm.store.Delete(context.Background(), deviceID); err != nil {
 			err = fmt.Errorf("pxe: delete stored device %s: %w", deviceID, err)
-			restore := entry.device
-			if cur, ok := sm.devices.Load(deviceID); ok {
-				restore = cur.(*deviceEntry).device
+			cur, ok := sm.devices.Load(deviceID)
+			if !ok {
+				return err
 			}
-			if cerr := sm.store.Put(context.Background(), restore); cerr != nil {
+			if cerr := sm.store.Put(context.Background(), cur.(*deviceEntry).device); cerr != nil {
 				return errors.Join(err, fmt.Errorf("pxe: restore stored device %s: %w", deviceID, cerr))
 			}
 			return err
