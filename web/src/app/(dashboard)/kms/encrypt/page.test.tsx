@@ -192,6 +192,58 @@ describe('KMSCryptoToolsPage', () => {
     expect((await screen.findByTestId('wrapped-key')).textContent).toBe('d3JhcA==');
   });
 
+  it('hides a data key once the key encryption key name changes', async () => {
+    stubControlPlane(routes());
+    renderPage();
+    change('Key encryption key name', 'kek');
+    await click('Generate Data Key');
+    expect((await screen.findByTestId('data-key-plaintext')).textContent).toBe('cGxhaW4=');
+    change('Key encryption key name', 'other-kek');
+    expect(screen.queryByTestId('data-key-plaintext')).toBeNull();
+    expect(screen.queryByTestId('data-key-encrypted')).toBeNull();
+    change('Key encryption key name', 'kek');
+    expect(screen.getByTestId('data-key-plaintext').textContent).toBe('cGxhaW4=');
+  });
+
+  it('drops the data key when a later generation is refused', async () => {
+    const r = routes();
+    stubControlPlane(r);
+    renderPage();
+    change('Key encryption key name', 'kek');
+    await click('Generate Data Key');
+    expect((await screen.findByTestId('data-key-plaintext')).textContent).toBe('cGxhaW4=');
+    r[DATA_KEY_OP] = refused(403, 'key disabled');
+    await click('Generate Data Key');
+    expect((await screen.findByTestId('toast')).textContent).toContain('Data key failed');
+    expect(screen.queryByTestId('data-key-plaintext')).toBeNull();
+    expect(screen.queryByTestId('data-key-encrypted')).toBeNull();
+  });
+
+  it('hides a wrapped data key once the wrapping key name changes', async () => {
+    stubControlPlane(routes());
+    renderPage();
+    change('Wrapping key name', 'wk');
+    await click('Generate Wrapped Key');
+    expect((await screen.findByTestId('wrapped-key')).textContent).toBe('d3JhcA==');
+    change('Wrapping key name', 'other-wk');
+    expect(screen.queryByTestId('wrapped-key')).toBeNull();
+    change('Wrapping key name', 'wk');
+    expect(screen.getByTestId('wrapped-key').textContent).toBe('d3JhcA==');
+  });
+
+  it('drops the wrapped data key when a later generation is refused', async () => {
+    const r = routes();
+    stubControlPlane(r);
+    renderPage();
+    change('Wrapping key name', 'wk');
+    await click('Generate Wrapped Key');
+    expect((await screen.findByTestId('wrapped-key')).textContent).toBe('d3JhcA==');
+    r[WRAPPED_OP] = refused(403, 'key disabled');
+    await click('Generate Wrapped Key');
+    expect((await screen.findByTestId('toast')).textContent).toContain('Wrapped data key failed');
+    expect(screen.queryByTestId('wrapped-key')).toBeNull();
+  });
+
   it('lists the key versions through GET /kms/keys/{name}/versions', async () => {
     const sent = stubControlPlane(routes());
     renderPage();
