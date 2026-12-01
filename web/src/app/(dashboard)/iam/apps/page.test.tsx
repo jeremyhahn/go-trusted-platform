@@ -182,4 +182,38 @@ describe("AppsPage Rotate Secret", () => {
     expect(iam.rotateAppSecret).toHaveBeenCalledTimes(1);
     expect(screen.queryByText(/rotated-secret/)).toBeNull();
   });
+
+  it("disables Rotate Secret while a rotation is pending so a stale secret is never shown", async () => {
+    vi.spyOn(window, "confirm").mockReturnValue(true);
+    type Answer = { success: boolean; data: { clientId: string; clientSecret: string } };
+    const deferred = () => {
+      let resolve!: (v: Answer) => void;
+      const promise = new Promise<Answer>((r) => {
+        resolve = r;
+      });
+      return { promise, resolve };
+    };
+    const d1 = deferred();
+    const d2 = deferred();
+    iam.rotateAppSecret
+      .mockImplementationOnce(() => d1.promise)
+      .mockImplementationOnce(() => d2.promise);
+    render(<AppsPage />);
+    const button = () =>
+      within(screen.getByTestId("row-app-1")).getByRole("button", {
+        name: "Rotate Secret",
+      }) as HTMLButtonElement;
+
+    clickRotate();
+    await waitFor(() => expect(button().disabled).toBe(true));
+    clickRotate();
+    expect(iam.rotateAppSecret).toHaveBeenCalledTimes(1);
+
+    d2.resolve({ success: true, data: { clientId: "app-1", clientSecret: "second" } });
+    d1.resolve({ success: true, data: { clientId: "app-1", clientSecret: "first" } });
+    await waitFor(() => expect(screen.getByText("first")).toBeTruthy());
+    expect(screen.queryByText("second")).toBeNull();
+    await waitFor(() => expect(button().disabled).toBe(false));
+    expect(iam.rotateAppSecret).toHaveBeenCalledTimes(1);
+  });
 });

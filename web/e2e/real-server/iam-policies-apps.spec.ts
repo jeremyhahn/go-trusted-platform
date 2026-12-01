@@ -7,12 +7,13 @@ import { expect, test } from './fixtures';
  * refuses a spec on update), ValidatePolicy, GetApp and UpdateApp through the
  * console against the real server: no page.route, every answer comes from the
  * API. Each gated control is checked to be enabled by the server's
- * capabilities. TestPolicy is not offered while the server answers 501.
+ * capabilities.
  *
- * The spec follows the pinned server's answer: when GetPolicy returns no
- * spec, the validate card says so and Validate stays off; when the server
- * refuses UpdatePolicy or UpdateApp, the console shows the error and the
- * SDK read still returns the old description or name.
+ * The spec keys each edit on the PUT's HTTP status: a 2xx must persist the
+ * edit (page and SDK read); only an exact 501 counts as the pinned server's
+ * refusal, where the console shows the error and the SDK read still returns
+ * the old description or name; any other status fails. When GetPolicy
+ * returns no spec, the validate card says so and Validate stays off.
  */
 
 function unique(prefix: string): string {
@@ -59,23 +60,39 @@ test.describe('IAM policies and apps (real server)', () => {
       await expect(adminPage.getByText('Policy is valid')).toBeVisible({ timeout: 15_000 });
     }
 
-    // UpdatePolicy: the pinned server may refuse Policy/Update; the edit card
-    // then shows the error and the policy keeps its description.
+    // UpdatePolicy: a 2xx must persist the edit; only an exact 501 counts as
+    // the pinned server's refusal; any other status fails.
     await adminPage.getByRole('button', { name: 'Edit' }).click();
     await adminPage.getByLabel('Description', { exact: true }).fill('edited by the real-server spec');
     const save = adminPage.getByRole('button', { name: 'Save', exact: true });
     await expect(save).toHaveAttribute('data-capability-enabled', 'true');
+    const put = adminPage.waitForResponse(
+      (r) =>
+        r.request().method() === 'PUT' &&
+        r.url().includes('/iam/tenants/') &&
+        r.url().includes(`/policies/${encodeURIComponent(name)}`),
+      { timeout: 15_000 },
+    );
     await save.click();
-    const edited = adminPage.getByText('edited by the real-server spec', { exact: true });
-    const refused = adminPage.locator('p[role="alert"]');
-    await expect(edited.or(refused).first()).toBeVisible({ timeout: 15_000 });
-    const got = await sdk.iam.getPolicy(tenant.id, name);
-    expect(got.success).toBe(true);
-    if (await refused.isVisible()) {
-      expect(unwrap(got.data, 'policy').description).toBe('created by the real-server spec');
+    const response = await put;
+    if (response.status() === 501) {
+      await test.step('refusal: the server answers UpdatePolicy 501', async () => {
+        await expect(adminPage.locator('p[role="alert"]')).toBeVisible({ timeout: 15_000 });
+        const got = await sdk.iam.getPolicy(tenant.id, name);
+        expect(got.success).toBe(true);
+        expect(unwrap(got.data, 'policy').description).toBe('created by the real-server spec');
+      });
     } else {
-      await expect(edited).toBeVisible();
-      expect(unwrap(got.data, 'policy').description).toBe('edited by the real-server spec');
+      await test.step('edit: UpdatePolicy persists the description', async () => {
+        expect(response.status()).toBe(200);
+        expect(response.ok()).toBe(true);
+        await expect(adminPage.getByText('edited by the real-server spec', { exact: true })).toBeVisible({
+          timeout: 15_000,
+        });
+        const got = await sdk.iam.getPolicy(tenant.id, name);
+        expect(got.success).toBe(true);
+        expect(unwrap(got.data, 'policy').description).toBe('edited by the real-server spec');
+      });
     }
   });
 
@@ -101,18 +118,35 @@ test.describe('IAM policies and apps (real server)', () => {
     await adminPage.getByLabel('Application name').fill(renamed);
     const save = adminPage.getByRole('button', { name: 'Save', exact: true });
     await expect(save).toHaveAttribute('data-capability-enabled', 'true');
+    // A 2xx must persist the new name; only an exact 501 counts as the
+    // pinned server's refusal; any other status fails.
+    const put = adminPage.waitForResponse(
+      (r) =>
+        r.request().method() === 'PUT' &&
+        r.url().includes('/iam/tenants/') &&
+        r.url().includes(`/apps/${encodeURIComponent(clientId)}`),
+      { timeout: 15_000 },
+    );
     await save.click();
-    // The pinned server may refuse App/Update; the page then toasts the
-    // failure and the app keeps its name.
-    const shown = adminPage.getByText(renamed, { exact: true }).first();
-    const failed = adminPage.getByText('Failed to update application').first();
-    await expect(shown.or(failed).first()).toBeVisible({ timeout: 15_000 });
-    const got = await sdk.iam.getApp(tenant.id, clientId);
-    expect(got.success).toBe(true);
-    if (await failed.isVisible()) {
-      expect(unwrap(got.data, 'app').name).toBe(name);
+    const response = await put;
+    if (response.status() === 501) {
+      await test.step('refusal: the server answers UpdateApp 501', async () => {
+        await expect(adminPage.getByText('Failed to update application').first()).toBeVisible({
+          timeout: 15_000,
+        });
+        const got = await sdk.iam.getApp(tenant.id, clientId);
+        expect(got.success).toBe(true);
+        expect(unwrap(got.data, 'app').name).toBe(name);
+      });
     } else {
-      expect(unwrap(got.data, 'app').name).toBe(renamed);
+      await test.step('edit: UpdateApp persists the name', async () => {
+        expect(response.status()).toBe(200);
+        expect(response.ok()).toBe(true);
+        await expect(adminPage.getByText(renamed, { exact: true }).first()).toBeVisible({ timeout: 15_000 });
+        const got = await sdk.iam.getApp(tenant.id, clientId);
+        expect(got.success).toBe(true);
+        expect(unwrap(got.data, 'app').name).toBe(renamed);
+      });
     }
   });
 });
