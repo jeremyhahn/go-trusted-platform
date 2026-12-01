@@ -41,6 +41,10 @@ export interface RowAction<TData> {
   variant?: "default" | "destructive"
   separator?: boolean
   icon?: React.ComponentType<{ className?: string }>
+  /** When true the item is shown but cannot be chosen */
+  disabled?: boolean
+  /** Hover text, e.g. the server's reason an action is off */
+  title?: string
 }
 
 /**

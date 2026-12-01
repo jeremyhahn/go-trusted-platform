@@ -268,6 +268,19 @@ func (e *ErrApplyPolicyFailed) Error() string {
 
 func (e *ErrApplyPolicyFailed) Unwrap() error { return e.Cause }
 
+// ErrCreatePolicyFailed indicates a failure to create a policy, including an
+// existing policy ID (AlreadyExists).
+type ErrCreatePolicyFailed struct {
+	PolicyID string
+	Cause    error
+}
+
+func (e *ErrCreatePolicyFailed) Error() string {
+	return fmt.Sprintf("failed to create policy %s: %v", e.PolicyID, e.Cause)
+}
+
+func (e *ErrCreatePolicyFailed) Unwrap() error { return e.Cause }
+
 // ErrGetPolicyFailed indicates a failure to retrieve a policy.
 type ErrGetPolicyFailed struct {
 	PolicyID string

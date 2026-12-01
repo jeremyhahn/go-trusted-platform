@@ -88,10 +88,12 @@ describe('SnapshotDetailClient', () => {
     await waitFor(() => expect(reads(sent)).toHaveLength(2));
   });
 
-  it('disables Refresh when GetSnapshot is off', async () => {
-    stubControlPlane({ 'GET /api/v1/capabilities': caps([GET_OP]), [`GET ${SNAPSHOT_PATH}`]: storedSnapshot() });
+  it('sends no GetSnapshot read, shows the reason and disables Refresh when GetSnapshot is off', async () => {
+    const sent = stubControlPlane({ 'GET /api/v1/capabilities': caps([GET_OP]), [`GET ${SNAPSHOT_PATH}`]: storedSnapshot() });
     render(withControlPlane(<SnapshotDetailClient />));
-    await screen.findByRole('heading', { level: 1, name: 'pre-upgrade' });
+    await screen.findByText('not-configured: compute', { selector: 'p' });
+    expect(document.querySelector('.animate-spin')).toBeNull();
+    expect(screen.queryByRole('heading', { level: 1, name: 'pre-upgrade' })).toBeNull();
 
     await waitFor(() => {
       const button = refresh();
@@ -100,6 +102,7 @@ describe('SnapshotDetailClient', () => {
       expect(button.disabled).toBe(true);
       expect(button.title).toBe('not-configured: compute');
     });
+    expect(reads(sent)).toHaveLength(0);
   });
 
   it('shows Snapshot not found on a 404', async () => {
