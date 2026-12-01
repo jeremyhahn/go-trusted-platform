@@ -193,6 +193,43 @@ describe("OverlayVtepsPage", () => {
     expect(await within(screen.getByTestId("vteps-table")).findByText("node-a")).toBeTruthy();
   });
 
+  /** Refuses only the GET of one overlay list with a 403; every other read answers. */
+  function refuseList(path: string): Route {
+    return (method, url) => (method === "GET" && url.pathname === path ? failure(403, "forbidden") : undefined);
+  }
+
+  // Ported from the deleted mocked overlay.spec.ts: one refused list must not
+  // clear or disable the others (the real-server harness has no overlay
+  // controller, so every list answers 503 there).
+  it("a refused tunnels list leaves the VTEPs and VNIs usable", async () => {
+    fetchMock.mockImplementation(routes(refuseList(`${base}/tunnels`)));
+    renderPage();
+
+    expect(await screen.findByTestId("tunnels-list-error")).toBeTruthy();
+    expect(await within(screen.getByTestId("vteps-table")).findByText("node-a")).toBeTruthy();
+    expect(await within(screen.getByTestId("vnis-table")).findByText("tenant-blue")).toBeTruthy();
+    await openControl("Delete VNI 5001");
+  });
+
+  it("a refused MAC list leaves the VTEPs and VNIs usable", async () => {
+    fetchMock.mockImplementation(routes(refuseList(`${base}/macs`)));
+    renderPage();
+
+    expect(await screen.findByTestId("macs-list-error")).toBeTruthy();
+    expect(await within(screen.getByTestId("vteps-table")).findByText("node-a")).toBeTruthy();
+    expect(await within(screen.getByTestId("vnis-table")).findByText("tenant-blue")).toBeTruthy();
+    await openControl("Delete VNI 5001");
+  });
+
+  it("a refused VTEP list leaves the VNIs usable", async () => {
+    fetchMock.mockImplementation(routes(refuseList(`${base}/vteps`)));
+    renderPage();
+
+    expect(await screen.findByTestId("vteps-list-error")).toBeTruthy();
+    expect(await within(screen.getByTestId("vnis-table")).findByText("tenant-blue")).toBeTruthy();
+    await openControl("Delete VNI 5001");
+  });
+
   it("Details opens the VTEP dialog", async () => {
     fetchMock.mockImplementation(routes());
     renderPage();
