@@ -250,6 +250,33 @@ func TestVPNGRPC_TenantlessCallerCannotListAllTenants(t *testing.T) {
 	require.NoError(t, err)
 }
 
+// The unbound local operator lists every tenant with an empty tenant: the
+// service routes it to the system-scope lists, never to a tenant-scoped list
+// with "". authorizeVPNTenant has refused every tenant-bound caller by then.
+func TestVPNGRPCService_OperatorEmptyTenantListsEveryTenant(t *testing.T) {
+	server, _ := newVPNTestServer(t)
+	ctx := operatorContext()
+	for _, tenant := range []string{"acme", "globex"} {
+		_, err := server.EnrolPeer(ctx, &platformv1.EnrolVPNPeerRequest{
+			Peer: &platformv1.VPNPeer{TenantId: tenant, DeviceId: "laptop-1"},
+		})
+		require.NoError(t, err)
+	}
+
+	listed, err := server.ListPeers(ctx, &platformv1.ListVPNPeersRequest{TenantId: ""})
+	require.NoError(t, err)
+	tenants := make([]string, 0, len(listed.GetPeers()))
+	for _, p := range listed.GetPeers() {
+		tenants = append(tenants, p.GetTenantId())
+	}
+	assert.ElementsMatch(t, []string{"acme", "globex"}, tenants)
+
+	// Without the opa build tag no posture policy can be stored, so this pins
+	// only that the empty tenant is listed rather than refused.
+	_, err = server.ListPosturePolicies(ctx, &platformv1.ListVPNPosturePoliciesRequest{TenantId: ""})
+	require.NoError(t, err)
+}
+
 func TestVPNGRPCService_StoreFailureIsUnavailable(t *testing.T) {
 	server, storage := newVPNTestServer(t)
 	storage.ListError = errors.New("raft leader lost")
