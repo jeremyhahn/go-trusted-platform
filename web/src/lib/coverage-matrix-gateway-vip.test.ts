@@ -141,4 +141,28 @@ describe('coverage matrix: GatewayService VIPs, status and perf', () => {
     expect(addTest).not.toContain('if (!addRes.ok())');
     expect(addTest).toContain('expect(addRes.status()).toBe(201)');
   });
+
+  it('the status summary and proposed slice 15 count the ten operations as covered', () => {
+    const area = '| GatewayService | 29 | 14 | 3 | 12 | 0 | 0 |';
+    expect(
+      matrix.filter((line) => line === area),
+      'GatewayService area row',
+    ).toHaveLength(1);
+    const total = '| **Total** | **529** | **200** | **48** | **200** | **50** | **31** |';
+    expect(
+      matrix.filter((line) => line === total),
+      'Total line',
+    ).toHaveLength(1);
+
+    const slice = matrix.filter((line) => line.startsWith('15. **GatewayService (2/2)'));
+    expect(slice, 'proposed slice 15').toHaveLength(1);
+    const text = slice[0] ?? '';
+    expect(text).toContain('0 operations left');
+    expect(text).toContain('#2052');
+    for (const [op] of rows) {
+      expect(text, op).toContain(op);
+    }
+    expect(text).not.toContain('missing,');
+    expect(text).not.toContain('partial)');
+  });
 });
