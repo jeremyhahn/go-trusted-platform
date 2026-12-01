@@ -146,6 +146,20 @@ func TestPrivateAddressFindingsFlagEachBlock(t *testing.T) {
 	require.Empty(t, privateAddressFindings("x.md", "a 198.19.4.1 b"))
 }
 
+func TestPrivateAddressFindingsFlagBlocksInSource(t *testing.T) {
+	blocks := []string{
+		netip.AddrFrom4([4]byte{10, 0, 0, 0}).String() + "/8",
+		netip.AddrFrom4([4]byte{172, 16, 0, 0}).String() + "/12",
+		netip.AddrFrom4([4]byte{192, 168, 0, 0}).String() + "/16",
+	}
+	for _, name := range []string{"x_test.go", "x.go", "x.ts", "x.tsx", "x.golden", "x.nft"} {
+		for _, block := range blocks {
+			line := `ListenNetworks: []string{"` + block + `"}`
+			require.Len(t, privateAddressFindings(name, line), 1, name+" "+block)
+		}
+	}
+}
+
 // TestDeviceTemplatesRpi4ParagraphMatchesTheTemplate keeps the device
 // templates guide's rpi4 example honest: an address its prose names must be
 // one the shipped rpi4 compute template's dnsmasq upstream-servers holds.
