@@ -185,27 +185,37 @@ export class TPMService extends BaseService {
   /**
    * Provision the TPM
    *
+   * Never retried, because a replayed provision after a lost response would
+   * create keys again when the first request already succeeded.
+   *
    * @param request - Provisioning request
    * @returns Provisioning result
    */
   async provision(request: TPMProvisionRequest): Promise<ApiResponse<TPMProvisionResponse>> {
     const { ekAttributes, srkAttributes, akAttributes, ...rest } = request;
-    return this.client.post<TPMProvisionResponse>(this.buildUrl('/provision'), {
-      ...rest,
-      ...(ekAttributes !== undefined && { ekAttributes: toWireKeyAttributes(ekAttributes) }),
-      ...(srkAttributes !== undefined && { srkAttributes: toWireKeyAttributes(srkAttributes) }),
-      ...(akAttributes !== undefined && { akAttributes: toWireKeyAttributes(akAttributes) }),
-    });
+    return this.client.post<TPMProvisionResponse>(
+      this.buildUrl('/provision'),
+      {
+        ...rest,
+        ...(ekAttributes !== undefined && { ekAttributes: toWireKeyAttributes(ekAttributes) }),
+        ...(srkAttributes !== undefined && { srkAttributes: toWireKeyAttributes(srkAttributes) }),
+        ...(akAttributes !== undefined && { akAttributes: toWireKeyAttributes(akAttributes) }),
+      },
+      { retry: { enabled: false } }
+    );
   }
 
   /**
    * Clear the TPM (WARNING: destroys all keys)
    *
+   * Never retried, because a replayed clear after a lost response would wipe
+   * the TPM again after the first request already succeeded.
+   *
    * @param request - Clear request with confirmation
    * @returns Clear result
    */
   async clear(request: TPMClearRequest): Promise<ApiResponse<TPMClearResponse>> {
-    return this.client.post<TPMClearResponse>(this.buildUrl('/clear'), request);
+    return this.client.post<TPMClearResponse>(this.buildUrl('/clear'), request, { retry: { enabled: false } });
   }
 
   // =========================================================================
@@ -309,11 +319,16 @@ export class TPMService extends BaseService {
   /**
    * Create Attestation Key
    *
+   * Never retried, because a replayed create after a lost response would
+   * create a second AK when the first request already succeeded.
+   *
    * @param request - AK creation request
    * @returns Created AK
    */
   async createAK(request?: CreateAKRequest): Promise<ApiResponse<CreateAKResponse>> {
-    return this.client.post<CreateAKResponse>(this.buildUrl('/ak'), withWireAttributes(request ?? {}));
+    return this.client.post<CreateAKResponse>(this.buildUrl('/ak'), withWireAttributes(request ?? {}), {
+      retry: { enabled: false },
+    });
   }
 
   /**
@@ -331,11 +346,18 @@ export class TPMService extends BaseService {
   /**
    * Delete AK
    *
+   * Never retried, because a replayed delete after a lost response could
+   * evict whatever key was persisted at the handle since the first delete.
+   *
    * @param request - Delete request
    * @returns Delete result
    */
   async deleteAK(request: DeleteAKRequest): Promise<ApiResponse<DeleteAKResponse>> {
-    return this.client.delete<DeleteAKResponse>(this.buildUrl('/ak'), undefined, toWireDeleteKey(request));
+    return this.client.delete<DeleteAKResponse>(
+      this.buildUrl('/ak'),
+      { retry: { enabled: false } },
+      toWireDeleteKey(request)
+    );
   }
 
   // =========================================================================
