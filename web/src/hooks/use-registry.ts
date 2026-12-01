@@ -133,9 +133,16 @@ export function useRegistry(options: UseRegistryOptions = {}): UseRegistryResult
   // so a slow older answer never replaces the list a newer request asked for.
   const imagesGeneration = React.useRef(0);
   const inspectGeneration = React.useRef(0);
+  // The last image list query (mount read or listImages) and the last inspect
+  // target: a delete reads the same list again and clears its own inspection.
+  const lastImageQuery = React.useRef<{ repository?: string; range: RegistryImageRange }>({
+    range: { limit: REGISTRY_IMAGE_PAGE, offset: 0 },
+  });
+  const lastInspectTarget = React.useRef<{ repository: string; tag: string } | null>(null);
 
   const listImages = React.useCallback(
     async (repository?: string, range: RegistryImageRange = {}) => {
+      lastImageQuery.current = { repository, range };
       const generation = ++imagesGeneration.current;
       setImagesLoading(true);
       setImagesError(null);
@@ -159,6 +166,7 @@ export function useRegistry(options: UseRegistryOptions = {}): UseRegistryResult
       // Only the newest inspect sets the panel: an earlier one answering last
       // must not replace the image the user picked after it.
       const generation = ++inspectGeneration.current;
+      lastInspectTarget.current = { repository, tag };
       setInspection({ repository, tag, detail: null, error: null, isLoading: true });
       let next: RegistryInspection;
       try {
@@ -233,9 +241,23 @@ export function useRegistry(options: UseRegistryOptions = {}): UseRegistryResult
       if (res.error) {
         throw apiFailure(res.error);
       }
+      // The deleted tag must not stay in the detail panel: drop its inspection
+      // (and any inspect of it still in flight).
+      const target = lastInspectTarget.current;
+      if (target && target.repository === name && target.tag === reference) {
+        inspectGeneration.current++;
+        lastInspectTarget.current = null;
+        setInspection(null);
+      }
       await listTags(name);
+      // Read the same image list again so the deleted row leaves the Images
+      // card; listImages takes a new generation, so an older answer still loses.
+      if (imagesEnabled) {
+        const query = lastImageQuery.current;
+        await listImages(query.repository, query.range);
+      }
     },
-    [registry, listTags]
+    [registry, listTags, listImages, imagesEnabled]
   );
 
   React.useEffect(() => {
@@ -264,7 +286,9 @@ export function useRegistry(options: UseRegistryOptions = {}): UseRegistryResult
     const generation = ++imagesGeneration.current;
     const current = () => live && generation === imagesGeneration.current;
     setImagesLoading(true);
-    readImages(undefined, { limit: REGISTRY_IMAGE_PAGE, offset: 0 })
+    const range: RegistryImageRange = { limit: REGISTRY_IMAGE_PAGE, offset: 0 };
+    lastImageQuery.current = { range };
+    readImages(undefined, range)
       .then(
         (list) => {
           if (current()) {
