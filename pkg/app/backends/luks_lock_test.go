@@ -122,3 +122,58 @@ func TestLUKSBackend_LockDeviceCancelWhileHeld(t *testing.T) {
 	}
 	again()
 }
+
+// TestLUKSBackend_LockDeviceAcrossBackends stands two backends sharing one
+// lock directory in for two processes: the second backend must wait for the
+// first one's per-volume lock file, not only for its own in-process lock.
+func TestLUKSBackend_LockDeviceAcrossBackends(t *testing.T) {
+	device := newLUKSImage(t)
+	dir := t.TempDir()
+	a := newTestLUKSBackend(WithLUKSLockDir(dir))
+	b := newTestLUKSBackend(WithLUKSLockDir(dir))
+
+	unlock, err := a.lockDevice(context.Background(), device)
+	if err != nil {
+		t.Fatalf("backend a lockDevice: %v", err)
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	timer := time.AfterFunc(50*time.Millisecond, cancel)
+	defer timer.Stop()
+	waiter, err := b.lockDevice(ctx, device)
+	if !errors.Is(err, context.Canceled) {
+		if waiter != nil {
+			waiter()
+		}
+		unlock()
+		t.Fatalf("backend b lockDevice while a holds it: error = %v, want context.Canceled", err)
+	}
+	if waiter != nil {
+		t.Fatal("backend b lockDevice returned a release after its context ended")
+	}
+
+	unlock()
+	again, err := b.lockDevice(context.Background(), device)
+	if err != nil {
+		t.Fatalf("backend b lockDevice after a released: %v", err)
+	}
+	again()
+}
+
+// TestLUKSBackend_LockFileIsNotTheDevice checks the lock file is separate
+// from the device: go-luks2 flocks the device itself (LOCK_NB) on every call,
+// so holding our lock must leave luks2 calls on the device working.
+func TestLUKSBackend_LockFileIsNotTheDevice(t *testing.T) {
+	device := newLUKSImage(t)
+	a := newTestLUKSBackend(WithLUKSLockDir(t.TempDir()))
+
+	unlock, err := a.lockDevice(context.Background(), device)
+	if err != nil {
+		t.Fatalf("lockDevice: %v", err)
+	}
+	defer unlock()
+
+	if _, err := luks2.ListKeyslots(device); err != nil {
+		t.Fatalf("luks2.ListKeyslots with the volume lock held: %v", err)
+	}
+}
