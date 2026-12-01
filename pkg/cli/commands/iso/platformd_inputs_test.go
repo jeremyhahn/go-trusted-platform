@@ -126,6 +126,26 @@ func TestBuildISOBuildConfig_ConfigFileDynamicOnlyKeepsEmptyTemplate(t *testing.
 	assert.True(t, config.IsDynamicConfigMode())
 }
 
+func TestBuildISOBuildConfig_ConfigFileWithConfigServerFlagKeepsEmptyTemplate(t *testing.T) {
+	placeSiblingPlatformd(t)
+	dir := t.TempDir()
+	tmpl := filepath.Join(dir, "templates", "single-node", "default.yaml")
+	require.NoError(t, os.MkdirAll(filepath.Dir(tmpl), 0o750))
+	require.NoError(t, os.WriteFile(tmpl, []byte("{}\n"), 0o600))
+	t.Setenv("PLATFORM_CONFIG_DIR", dir)
+	flags := &createFlags{
+		configFile:   writeConfigFile(t, "{}\n"),
+		configServer: "https://config.example",
+		platformType: "server",
+	}
+
+	config, err := buildISOBuildConfig(flags)
+	require.NoError(t, err)
+	assert.Equal(t, "https://config.example", config.ConfigServerURL, "--config-server wins over the build file")
+	assert.Equal(t, "", config.PlatformConfigFile, "an explicit --config-server keeps an empty template")
+	assert.True(t, config.IsDynamicConfigMode())
+}
+
 // A dynamic-only build bakes no template, so a PLATFORM_CONFIG_DIR without
 // the default template is no reason to refuse it.
 func TestBuildISOBuildConfig_ConfigFileDynamicOnlyNeedsNoDefault(t *testing.T) {
