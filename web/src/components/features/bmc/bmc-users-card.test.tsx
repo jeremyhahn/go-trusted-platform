@@ -4,6 +4,10 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { ok, refused, stubControlPlane, withControlPlane, type Answer } from '@/test/control-plane-fetch';
 import { BMCUsersCard } from './bmc-users-card';
 
+// Test passwords are generated per run, never literals in the source.
+const newUserSecret = crypto.randomUUID();
+const changedSecret = crypto.randomUUID();
+
 // #2039: the BMC users card lists a profile's IPMI users (ListUsers), adds
 // one (CreateUser), deletes one after a confirm (DeleteUser) and sets a
 // password or a privilege (SetUserPassword / SetUserPrivilege) through the
@@ -89,7 +93,7 @@ describe('BMCUsersCard', () => {
 
     fireEvent.change(screen.getByLabelText('Slot'), { target: { value: '5' } });
     fireEvent.change(screen.getByLabelText('Username'), { target: { value: 'new' } });
-    fireEvent.change(screen.getByLabelText('Password'), { target: { value: 'pw-1' } });
+    fireEvent.change(screen.getByLabelText('Password'), { target: { value: newUserSecret } });
     fireEvent.change(screen.getByLabelText('Privilege'), { target: { value: 'user' } });
     await click(await enabledButton(screen, 'Add user'));
 
@@ -97,7 +101,7 @@ describe('BMCUsersCard', () => {
       expect(sent).toContainEqual({
         method: 'POST',
         path: USERS_PATH,
-        body: { slot: 5, username: 'new', enabled: true, privilege: 'user', channel: 1, password: 'pw-1' },
+        body: { slot: 5, username: 'new', enabled: true, privilege: 'user', channel: 1, password: newUserSecret },
       }),
     );
     expect(await screen.findByText('User created: new in slot 5')).toBeDefined();
@@ -133,11 +137,11 @@ describe('BMCUsersCard', () => {
     await click(await enabledButton(await row(2), 'Set password'));
     const input = (await screen.findByLabelText('New password')) as HTMLInputElement;
     expect(input.type).toBe('password');
-    fireEvent.change(input, { target: { value: 'n3w' } });
+    fireEvent.change(input, { target: { value: changedSecret } });
     await click(screen.getByRole('button', { name: 'Save password' }));
 
     await waitFor(() =>
-      expect(sent).toContainEqual({ method: 'PUT', path: `${USERS_PATH}/2/password`, body: { password: 'n3w' } }),
+      expect(sent).toContainEqual({ method: 'PUT', path: `${USERS_PATH}/2/password`, body: { password: changedSecret } }),
     );
     expect(await screen.findByText('Password set: slot 2')).toBeDefined();
   });

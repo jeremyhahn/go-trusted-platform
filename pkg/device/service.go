@@ -338,29 +338,6 @@ func (s *Service) ClearAttestCert(ctx context.Context, id uint64, expected strin
 	return nil
 }
 
-// SetBMCEnrollment replaces only the device's BMC enrollment record under
-// the device write lock. It reads the current entity first, so fields other
-// writers changed since the caller's snapshot are kept.
-func (s *Service) SetBMCEnrollment(ctx context.Context, id uint64, enrollment *entities.BMCEnrollment) error {
-	if id == 0 {
-		return ErrInvalidDeviceID
-	}
-
-	lock := s.writeLock(id)
-	lock.Lock()
-	defer lock.Unlock()
-	existing, err := s.deviceDAO.Get(ctx, id)
-	if err != nil {
-		return &WrappedError{Msg: "failed to get device for BMC enrollment update", Err: err}
-	}
-	existing.BMCEnrollment = enrollment
-	existing.UpdatedAt = time.Now().UTC()
-	if err := s.deviceDAO.Save(ctx, existing); err != nil {
-		return &WrappedError{Msg: "failed to save device BMC enrollment", Err: err}
-	}
-	return nil
-}
-
 func (s *Service) Count(ctx context.Context) (int, error) {
 	count, err := s.deviceDAO.Count(ctx)
 	if err != nil {

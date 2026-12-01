@@ -5,6 +5,9 @@
 
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { BMCService } from '../bmc-service.js';
+
+// Test passwords are generated per run, never literals in the source.
+const userSecret = crypto.randomUUID();
 import { BMCService as IndexedBMCService } from '../index.js';
 import { BMCService as RootBMCService } from '../../index.js';
 import type { ApiClient } from '../../client/api-client.js';
@@ -182,13 +185,13 @@ describe('BMCService', () => {
       enabled: true,
       privilege: 'operator',
       channel: 1,
-      password: 'pw',
+      password: userSecret,
     });
 
     expect(mockClient.post).toHaveBeenCalledTimes(1);
     expect(mockClient.post).toHaveBeenCalledWith(
       '/v1/bmc/7/users',
-      { slot: 3, username: 'ops', enabled: true, privilege: 'operator', channel: 1, password: 'pw' },
+      { slot: 3, username: 'ops', enabled: true, privilege: 'operator', channel: 1, password: userSecret },
       noRetry,
     );
   });
@@ -205,10 +208,10 @@ describe('BMCService', () => {
   it('setUserPassword puts the password to /v1/bmc/{id}/users/{slot}/password with retries off', async () => {
     vi.mocked(mockClient.put).mockResolvedValue({ success: true, data: { status: 'ok' } });
 
-    await service.setUserPassword(7, 3, 'pw');
+    await service.setUserPassword(7, 3, userSecret);
 
     expect(mockClient.put).toHaveBeenCalledTimes(1);
-    expect(mockClient.put).toHaveBeenCalledWith('/v1/bmc/7/users/3/password', { password: 'pw' }, noRetry);
+    expect(mockClient.put).toHaveBeenCalledWith('/v1/bmc/7/users/3/password', { password: userSecret }, noRetry);
   });
 
   it('setUserPrivilege puts the privilege and channel to /v1/bmc/{id}/users/{slot}/privilege with retries off', async () => {

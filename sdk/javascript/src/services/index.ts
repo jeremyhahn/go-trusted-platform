@@ -29,7 +29,7 @@ export type {
   ListNTPSourcesResponse,
   StepNTPClockResponse,
 } from './ntp-service.js';
-export { BMC_CERT_OPERATION_TIMEOUT_MS, BMCService } from './bmc-service.js';
+export { BMCService } from './bmc-service.js';
 export type {
   BMCPowerAction,
   BMCPowerActionResponse,
@@ -45,9 +45,6 @@ export type {
   BMCWebCertificate,
   BMCUser,
   BMCCreateUserRequest,
-  BMCEnrollStep,
-  BMCCertificateMeta,
-  BMCRestoreFactoryCertResponse,
   BMCPrivilegeName,
   BMCProvisionRequest,
   BMCProvisionResult,

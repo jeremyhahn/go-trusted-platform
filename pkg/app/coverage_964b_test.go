@@ -129,14 +129,16 @@ func TestCoverage964b_RestoreBMC(t *testing.T) {
 		_, err := (&App{Logger: logging.DefaultLogger()}).RestoreBMC(ctx, 1, &bmc.Config{Address: "127.0.0.1"})
 		require.ErrorAs(t, err, new(ErrBMCEnrollNoTrustResolver))
 	})
-	t.Run("a profile with no associated device is refused before the BMC is touched", func(t *testing.T) {
+	t.Run("unreachable BMC fails the restore-cert step", func(t *testing.T) {
 		a := newDANEHarness(t)
 		a.trustResolver = &fakeResolver{tlsErr: errHarnessTLS}
 		cfg := harnessBMCConfig()
 		result, err := a.RestoreBMC(ctx, 9, cfg)
-		require.ErrorAs(t, err, new(ErrBMCEnrollDeviceLoad))
+		var certErr ErrBMCRestoreCert
+		require.ErrorAs(t, err, &certErr)
+		require.Equal(t, uint64(9), certErr.DeviceID)
 		require.Len(t, result.Steps, 1)
-		require.Equal(t, "device-state", result.Steps[0].Name)
+		require.Equal(t, "restore-cert", result.Steps[0].Name)
 		require.False(t, result.Steps[0].OK)
 	})
 }

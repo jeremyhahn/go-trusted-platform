@@ -958,36 +958,6 @@ func TestService_ClearAttestCert_RefusesAChangedCertificate(t *testing.T) {
 	assert.Equal(t, held, f.stored(t).AttestCert)
 }
 
-func TestService_SetBMCEnrollment_KeepsConcurrentFieldUpdates(t *testing.T) {
-	f := newRecorderFixture(t)
-	stale := f.stored(t)
-
-	// A concurrent writer changes another field after the stale snapshot.
-	current := f.stored(t)
-	current.Hostname = "node-03-renamed"
-	require.NoError(t, f.devices.Save(f.ctx, current))
-
-	enrolledAt := attestCertTestNow
-	require.NoError(t, f.devices.SetBMCEnrollment(f.ctx, stale.ID, &entities.BMCEnrollment{
-		EnrolledAt:    enrolledAt,
-		PinSPKISHA256: "abcd",
-		DNSName:       "bmc.example.test",
-		TLSAPublished: true,
-	}))
-
-	got := f.stored(t)
-	assert.Equal(t, "node-03-renamed", got.Hostname)
-	require.NotNil(t, got.BMCEnrollment)
-	assert.Equal(t, "abcd", got.BMCEnrollment.PinSPKISHA256)
-	assert.Equal(t, "bmc.example.test", got.BMCEnrollment.DNSName)
-	assert.True(t, got.BMCEnrollment.TLSAPublished)
-	assert.True(t, got.BMCEnrollment.EnrolledAt.Equal(enrolledAt))
-
-	assert.ErrorIs(t, f.devices.SetBMCEnrollment(f.ctx, 0, &entities.BMCEnrollment{}), ErrInvalidDeviceID)
-	var wrapped *WrappedError
-	assert.True(t, errors.As(f.devices.SetBMCEnrollment(f.ctx, 9999, &entities.BMCEnrollment{}), &wrapped))
-}
-
 func TestService_ClearAttestCert_InvalidAndUnknownDevice(t *testing.T) {
 	f := newRecorderFixture(t)
 	assert.ErrorIs(t, f.devices.ClearAttestCert(f.ctx, 0, ""), ErrInvalidDeviceID)

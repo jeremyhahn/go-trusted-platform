@@ -8,10 +8,11 @@
  * when fewer than 30 days remain or the certificate has expired. A refusal
  * from the control plane is shown verbatim.
  *
- * Its one certificate write is Restore factory certificate. The card offers
- * no enrollment: a profile enrollment skips certificate capture and
- * replacement, so it cannot stand in for replacing the certificate, and the
- * REST surface has no certificate issuance route the card could call.
+ * The card offers no certificate write. Restore factory certificate,
+ * Replace certificate and enrollment each change the certificate the
+ * platform pins, and none of them yet moves the pin, the TLSA records and
+ * the enrollment to the new certificate, so offering them would strand
+ * trust in the BMC (Codex P1, #2514). They come back with that transition.
  */
 
 import { useCallback, useEffect, useState } from 'react';
@@ -19,27 +20,10 @@ import { Alert, AlertDescription } from '@/components/ui/alert';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
-import { Gated } from '@/components/features/capabilities/gated';
-import { useBMCStatus, type BMCEnrollStep, type BMCWebCertificate } from '@/hooks/use-bmc-status';
+import { useBMCStatus, type BMCWebCertificate } from '@/hooks/use-bmc-status';
 
 /** Days remaining under which the card warns. */
 export const BMC_CERT_WARN_DAYS = 30;
-
-// The server's op for the certificate write (pkg/webservice/v1/router/bmc.go).
-export const BMC_RESTORE_CERT_OP = 'POST /api/v1/bmc/{profileID:[0-9]+}/cert/restore';
-
-function StepList({ testID, steps }: { testID: string; steps: BMCEnrollStep[] }) {
-  return (
-    <ul data-testid={testID} className="space-y-1 text-sm">
-      {steps.map((step, i) => (
-        <li key={`${step.name}-${i}`}>
-          {step.name}: {step.ok ? 'ok' : 'failed'}
-          {step.detail ? ` (${step.detail})` : ''}
-        </li>
-      ))}
-    </ul>
-  );
-}
 
 export interface BMCWebCertCardProps {
   profileID: string;
@@ -73,13 +57,10 @@ function expiryVariant(days: number, expired: boolean): 'destructive' | 'seconda
 }
 
 export function BMCWebCertCard({ profileID }: BMCWebCertCardProps) {
-  const { getWebCertificate, restoreFactoryCert } = useBMCStatus(profileID);
+  const { getWebCertificate } = useBMCStatus(profileID);
   const [cert, setCert] = useState<BMCWebCertificate | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
-  const [busy, setBusy] = useState(false);
-  const [opError, setOpError] = useState<string | null>(null);
-  const [restoreSteps, setRestoreSteps] = useState<BMCEnrollStep[] | null>(null);
 
   const reload = useCallback(async () => {
     setLoading(true);
@@ -111,44 +92,6 @@ export function BMCWebCertCard({ profileID }: BMCWebCertCardProps) {
       live = false;
     };
   }, [getWebCertificate]);
-
-  // run sends one certificate write after a confirm, shows a refusal
-  // verbatim and rereads the certificate after a success.
-  const run = async <T,>(
-    question: string,
-    label: string,
-    call: () => Promise<{ success: boolean; data?: T; error?: { message?: string } }>,
-    done: (data: T | undefined) => void,
-  ) => {
-    if (!window.confirm(question)) {
-      return false;
-    }
-    setBusy(true);
-    setOpError(null);
-    try {
-      const res = await call();
-      if (res.success) {
-        done(res.data);
-        await reload();
-      } else {
-        setOpError(`${label} failed: ${res.error?.message ?? 'The control plane refused the request'}`);
-      }
-    } catch (e) {
-      setOpError(`${label} failed: ${e instanceof Error ? e.message : 'The control plane did not answer'}`);
-    } finally {
-      setBusy(false);
-    }
-    return true;
-  };
-
-  const restore = async () => {
-    await run(
-      `Restore the factory web certificate of BMC profile ${profileID}?`,
-      'Restore factory certificate',
-      () => restoreFactoryCert(),
-      (data) => setRestoreSteps(data?.steps ?? []),
-    );
-  };
 
   const expired = cert !== null && certExpired(cert);
 
@@ -194,19 +137,6 @@ export function BMCWebCertCard({ profileID }: BMCWebCertCardProps) {
         <Button variant="outline" size="sm" disabled={loading} onClick={() => void reload()}>
           Refresh
         </Button>
-        {opError !== null && (
-          <p role="alert" data-testid="bmc-cert-op-error" className="text-sm text-destructive">
-            {opError}
-          </p>
-        )}
-        <div className="flex flex-wrap gap-2">
-          <Gated op={BMC_RESTORE_CERT_OP}>
-            <Button variant="destructive" size="sm" disabled={busy} onClick={() => void restore()}>
-              Restore factory certificate
-            </Button>
-          </Gated>
-        </div>
-        {restoreSteps && <StepList testID="bmc-restore-steps" steps={restoreSteps} />}
       </CardContent>
     </Card>
   );

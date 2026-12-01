@@ -51,13 +51,6 @@ export interface BMCWebCertificate {
   days_remaining: number;
 }
 
-/** One step of an EnrollBMC or RestoreFactoryCert answer. */
-export interface BMCEnrollStep {
-  name: string;
-  ok: boolean;
-  detail?: string;
-}
-
 /** Provision and ProvisionStatus answer (pkg/provisioning/baremetal ProvisionResult). */
 export interface BMCProvisionResult {
   provision_id: string;
@@ -95,8 +88,6 @@ export function useBMCStatus(profileID: string) {
       getSensors: () => bmc.getSensors(profileID),
       getSystemInfo: () => bmc.getSystemInfo(profileID),
       getWebCertificate: () => bmc.getWebCertificate(profileID),
-      // Certificate writes are never retried by the SDK.
-      restoreFactoryCert: () => bmc.restoreFactoryCert(profileID),
       // A provision reboots the host into the installer: the SDK sends it
       // with retries off, so a dropped reply does not start it twice.
       provision: (isoURL?: string) =>

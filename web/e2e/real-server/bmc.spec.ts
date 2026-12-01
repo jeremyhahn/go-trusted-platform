@@ -122,22 +122,12 @@ test.describe('BMC page', () => {
     await expect(adminPage.getByTestId('bmc-users')).toHaveCount(0);
   });
 
-  test('the certificate writes are gated as the server answers their ops', async ({ adminPage }) => {
-    const enabled = await openBMCPage(adminPage);
+  test('the card offers no certificate write', async ({ adminPage }) => {
+    await openBMCPage(adminPage);
 
-    // Gate only: Restore changes the BMC's certificate, so it is never
-    // clicked here. The card offers no Enroll and no Replace control.
-    for (const [name, op] of [
-      ['Restore factory certificate', 'POST /api/v1/bmc/{profileID:[0-9]+}/cert/restore'],
-    ] as const) {
-      expect(enabled.has(op), `GET /api/v1/capabilities answers ${op}`).toBe(true);
-      const button = adminPage.getByRole('button', { name, exact: true });
-      await expect(button, `${name} names its op`).toHaveAttribute('data-capability-op', op);
-      await expect(button, `${op} gate`).toHaveAttribute('data-capability-enabled', String(enabled.get(op) === true));
-      if (enabled.get(op) !== true) {
-        await expect(button).toBeDisabled();
-      }
-    }
+    // Restore, Replace and Enroll change the certificate the platform pins
+    // without moving the pin, TLSA records and enrollment (Codex P1, #2514).
+    await expect(adminPage.getByRole('button', { name: 'Restore factory certificate', exact: true })).toHaveCount(0);
     await expect(adminPage.getByRole('button', { name: 'Replace certificate', exact: true })).toHaveCount(0);
     await expect(adminPage.getByRole('button', { name: 'Enroll BMC', exact: true })).toHaveCount(0);
   });

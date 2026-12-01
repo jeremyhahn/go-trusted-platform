@@ -89,35 +89,6 @@ export interface BMCWebCertificate {
   days_remaining: number;
 }
 
-/** One step of an enroll or a factory-certificate restore. */
-export interface BMCEnrollStep {
-  name: string;
-  ok: boolean;
-  detail?: string;
-}
-
-/** Metadata of a certificate the enroll and restore routes report. */
-export interface BMCCertificateMeta {
-  subject: string;
-  issuer: string;
-  serial_number: string;
-  not_before: string;
-  not_after: string;
-  spki_sha256: string;
-  sha256: string;
-  captured_at?: string;
-}
-
-/** Answer to `POST /api/v1/bmc/{profileID}/cert/restore`. */
-export interface BMCRestoreFactoryCertResponse {
-  device_id: string;
-  endpoint?: string;
-  hostname?: string;
-  new_cert_meta?: BMCCertificateMeta;
-  new_cert_pem?: string;
-  steps: BMCEnrollStep[];
-}
-
 /**
  * The privilege names the user routes accept
  * (pkg/webservice/v1/bmc parsePrivilege).
@@ -166,16 +137,6 @@ export interface BMCProvisionResult {
  * reset or cycle would stop the host a second time.
  */
 const NO_RETRY = { retry: { enabled: false } } as const;
-
-/**
- * Request timeout of the certificate operations (factory restore).
- * The Redfish backend resets the BMC and waits up to 5 minutes for it to be
- * ready again, so the client's 30-second default would abort the request
- * after the certificate already changed.
- */
-export const BMC_CERT_OPERATION_TIMEOUT_MS = 6 * 60 * 1000;
-
-const CERT_OP = { ...NO_RETRY, timeout: BMC_CERT_OPERATION_TIMEOUT_MS } as const;
 
 /**
  * BMC Service class
@@ -312,17 +273,6 @@ export class BMCService extends BaseService {
     return this.client.get<BMCWebCertificate>(this.profilePath(profileID, '/cert'));
   }
 
-  /**
-   * Restore the factory web certificate: `POST /api/v1/bmc/{profileID}/cert/restore`.
-   * The request is never retried.
-   */
-  async restoreFactoryCert(profileID: string | number): Promise<ApiResponse<BMCRestoreFactoryCertResponse>> {
-    return this.client.post<BMCRestoreFactoryCertResponse>(
-      this.profilePath(profileID, '/cert/restore'),
-      undefined,
-      CERT_OP,
-    );
-  }
 
   /**
    * Start a provision: `POST /api/v1/bmc/{profileID}/provision`.

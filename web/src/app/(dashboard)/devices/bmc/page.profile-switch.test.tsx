@@ -25,6 +25,9 @@ vi.mock('@/components/features/bmc/bmc-provision-card', () => ({
 vi.mock('@/components/features/bmc/bmc-sensors-card', () => ({
   BMCSensorsCard: ({ profileID }: { profileID: string }) => <div data-testid="bmc-sensors-card">{profileID}</div>,
 }));
+vi.mock('@/components/features/bmc/bmc-users-card', () => ({
+  BMCUsersCard: ({ profileID }: { profileID: string }) => <div data-testid="bmc-users-card">{profileID}</div>,
+}));
 vi.mock('@/components/features/bmc/bmc-web-cert-card', () => ({
   BMCWebCertCard: ({ profileID }: { profileID: string }) => <div data-testid="bmc-web-cert-card">{profileID}</div>,
 }));
