@@ -91,6 +91,17 @@ func TestFinishRegistration_AfterAttestation(t *testing.T) {
 			},
 		},
 		{
+			name:            "invited user carries the verified credential ID into the redemption",
+			invitationToken: "inv-964",
+			arrange: func(h *harness, w *httptest.ResponseRecorder, req *http.Request, _ uint64, userID uint64) {
+				h.users.On("Get", mock.Anything, userID).Return(nil, datastore.ErrRecordNotFound)
+				h.tenants.On("RegisterInvitedUser", mock.Anything, mock.MatchedBy(func(u *entities.User) bool {
+					return u.InvitationCredentialID == "cred-964"
+				}), "inv-964").Return(nil, invitationErr)
+				h.writer.On("Error404", w, req, invitationErr).Return()
+			},
+		},
+		{
 			name: "pending record delete error is a 500 and no token is issued",
 			arrange: func(h *harness, w *httptest.ResponseRecorder, req *http.Request, recordID uint64, userID uint64) {
 				h.users.On("Get", mock.Anything, userID).Return(nil, datastore.ErrRecordNotFound)

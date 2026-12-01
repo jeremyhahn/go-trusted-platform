@@ -135,7 +135,7 @@ func newVPNTestServer(t *testing.T) (*VPNGRPCService, *quicbaas.MockStorage) {
 
 func TestVPNGRPCService_PeerLifecycle(t *testing.T) {
 	server, _ := newVPNTestServer(t)
-	ctx := vpnOperatorContext()
+	ctx := operatorContext()
 
 	enrolled, err := server.EnrolPeer(ctx, &platformv1.EnrolVPNPeerRequest{
 		Peer: &platformv1.VPNPeer{TenantId: "acme", DeviceId: "laptop-1", Zones: []string{"management"}},
@@ -166,7 +166,7 @@ func TestVPNGRPCService_PeerLifecycle(t *testing.T) {
 // (which would list every tenant), is PermissionDenied and reaches no store.
 func TestVPNGRPCService_RefusesCrossTenantCaller(t *testing.T) {
 	server, _ := newVPNTestServer(t)
-	_, err := server.EnrolPeer(vpnOperatorContext(), &platformv1.EnrolVPNPeerRequest{
+	_, err := server.EnrolPeer(operatorContext(), &platformv1.EnrolVPNPeerRequest{
 		Peer: &platformv1.VPNPeer{TenantId: "globex", DeviceId: "phone-1"},
 	})
 	require.NoError(t, err)
@@ -216,7 +216,7 @@ func TestVPNGRPCService_RefusesCrossTenantCaller(t *testing.T) {
 	}
 
 	// The globex peer survived the refused revocation.
-	listed, err := server.ListPeers(vpnOperatorContext(), &platformv1.ListVPNPeersRequest{TenantId: "globex"})
+	listed, err := server.ListPeers(operatorContext(), &platformv1.ListVPNPeersRequest{TenantId: "globex"})
 	require.NoError(t, err)
 	assert.Len(t, listed.GetPeers(), 1)
 
@@ -231,7 +231,7 @@ func TestVPNGRPCService_RefusesCrossTenantCaller(t *testing.T) {
 // the backend, so the refusal must come before the backend is reached.
 func TestVPNGRPC_TenantlessCallerCannotListAllTenants(t *testing.T) {
 	server, storage := newVPNTestServer(t)
-	_, err := server.EnrolPeer(vpnOperatorContext(), &platformv1.EnrolVPNPeerRequest{
+	_, err := server.EnrolPeer(operatorContext(), &platformv1.EnrolVPNPeerRequest{
 		Peer: &platformv1.VPNPeer{TenantId: "globex", DeviceId: "phone-1"},
 	})
 	require.NoError(t, err)
@@ -258,17 +258,44 @@ func TestVPNGRPC_TenantlessCallerCannotListAllTenants(t *testing.T) {
 	require.NoError(t, err)
 }
 
+// The unbound local operator lists every tenant with an empty tenant: the
+// service routes it to the system-scope lists, never to a tenant-scoped list
+// with "". authorizeVPNTenant has refused every tenant-bound caller by then.
+func TestVPNGRPCService_OperatorEmptyTenantListsEveryTenant(t *testing.T) {
+	server, _ := newVPNTestServer(t)
+	ctx := operatorContext()
+	for _, tenant := range []string{"acme", "globex"} {
+		_, err := server.EnrolPeer(ctx, &platformv1.EnrolVPNPeerRequest{
+			Peer: &platformv1.VPNPeer{TenantId: tenant, DeviceId: "laptop-1"},
+		})
+		require.NoError(t, err)
+	}
+
+	listed, err := server.ListPeers(ctx, &platformv1.ListVPNPeersRequest{TenantId: ""})
+	require.NoError(t, err)
+	tenants := make([]string, 0, len(listed.GetPeers()))
+	for _, p := range listed.GetPeers() {
+		tenants = append(tenants, p.GetTenantId())
+	}
+	assert.ElementsMatch(t, []string{"acme", "globex"}, tenants)
+
+	// Without the opa build tag no posture policy can be stored, so this pins
+	// only that the empty tenant is listed rather than refused.
+	_, err = server.ListPosturePolicies(ctx, &platformv1.ListVPNPosturePoliciesRequest{TenantId: ""})
+	require.NoError(t, err)
+}
+
 func TestVPNGRPCService_StoreFailureIsUnavailable(t *testing.T) {
 	server, storage := newVPNTestServer(t)
 	storage.ListError = errors.New("raft leader lost")
 
-	_, err := server.ListPeers(vpnOperatorContext(), &platformv1.ListVPNPeersRequest{TenantId: "acme"})
+	_, err := server.ListPeers(operatorContext(), &platformv1.ListVPNPeersRequest{})
 	assert.Equal(t, codes.Unavailable, status.Code(err))
 }
 
 func TestVPNGRPCService_GetStatusReportsGatewayTelemetry(t *testing.T) {
 	server, _ := newVPNTestServer(t)
-	ctx := context.Background()
+	ctx := operatorContext()
 
 	resp, err := server.GetStatus(ctx, &platformv1.GetVPNStatusRequest{})
 	require.NoError(t, err)
@@ -313,13 +340,13 @@ func TestVPNGRPCService_GetStatusWithoutTelemetryIsUnavailable(t *testing.T) {
 	server, _ := newVPNTestServer(t)
 	server.Backend().(*vpn.Service).SetGatewaySnapshotStore(nil)
 
-	_, err := server.GetStatus(context.Background(), &platformv1.GetVPNStatusRequest{})
+	_, err := server.GetStatus(operatorContext(), &platformv1.GetVPNStatusRequest{})
 	assert.Equal(t, codes.Unavailable, status.Code(err))
 }
 
 func TestVPNGRPCService_WithoutBackendEveryRPCIsUnavailable(t *testing.T) {
 	server := NewVPNGRPCService(nil, nil)
-	ctx := context.Background()
+	ctx := operatorContext()
 
 	calls := map[string]func() error{
 		"EnrolPeer": func() error {

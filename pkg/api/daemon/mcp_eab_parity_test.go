@@ -59,7 +59,7 @@ func seedEABCredential(t *testing.T, svc *fakeEABService, tenantID string, credS
 }
 
 func TestEABParity_ErrorClass(t *testing.T) {
-	ctx := context.Background()
+	ctx := operatorContext()
 	cases := []struct {
 		name    string
 		arrange func(f eabParityFixture)
@@ -70,7 +70,7 @@ func TestEABParity_ErrorClass(t *testing.T) {
 		{
 			name: "create negative expiry",
 			grpc: func(f eabParityFixture) error {
-				_, err := f.grpc.CreateCredential(unixOperatorContext(), &platformv1.CreateEABCredentialRequest{
+				_, err := f.grpc.CreateCredential(operatorContext(), &platformv1.CreateEABCredentialRequest{
 					ProfileId: 1, TenantId: "t", ExpiresInSeconds: -60,
 				})
 				return err
@@ -85,7 +85,7 @@ func TestEABParity_ErrorClass(t *testing.T) {
 			name:    "create invalid tenant",
 			arrange: func(f eabParityFixture) { f.svc.errGenerate = eab.ErrInvalidTenantID{} },
 			grpc: func(f eabParityFixture) error {
-				_, err := f.grpc.CreateCredential(unixOperatorContext(), &platformv1.CreateEABCredentialRequest{ProfileId: 1, TenantId: "t"})
+				_, err := f.grpc.CreateCredential(operatorContext(), &platformv1.CreateEABCredentialRequest{ProfileId: 1, TenantId: "t"})
 				return err
 			},
 			mcp: func(f eabParityFixture) error {
@@ -122,7 +122,7 @@ func TestEABParity_ErrorClass(t *testing.T) {
 			name:    "list invalid tenant",
 			arrange: func(f eabParityFixture) { f.svc.errListByTenant = eab.ErrInvalidTenantID{TenantID: "t"} },
 			grpc: func(f eabParityFixture) error {
-				_, err := f.grpc.ListCredentials(unixOperatorContext(), &platformv1.ListEABCredentialsRequest{TenantId: "t"})
+				_, err := f.grpc.ListCredentials(operatorContext(), &platformv1.ListEABCredentialsRequest{TenantId: "t"})
 				return err
 			},
 			mcp: func(f eabParityFixture) error {
@@ -186,7 +186,7 @@ func TestEABParity_ErrorClass(t *testing.T) {
 			name:    "cleanup store failure",
 			arrange: func(f eabParityFixture) { f.svc.errListByTenant = errors.New("store down") },
 			grpc: func(f eabParityFixture) error {
-				_, err := f.grpc.CleanupExpiredCredentials(unixOperatorContext(), &platformv1.CleanupExpiredEABCredentialsRequest{TenantId: "t"})
+				_, err := f.grpc.CleanupExpiredCredentials(operatorContext(), &platformv1.CleanupExpiredEABCredentialsRequest{TenantId: "t"})
 				return err
 			},
 			mcp: func(f eabParityFixture) error {
@@ -249,7 +249,7 @@ func TestEABParity_ErrorClass(t *testing.T) {
 }
 
 func TestEABParity_NotConfiguredIsUnavailable(t *testing.T) {
-	ctx := context.Background()
+	ctx := operatorContext()
 	grpcService := NewEABGRPCService(nil, nil, nil)
 	provider := newEABProvider(nil, nil)
 
@@ -316,7 +316,7 @@ func sameIDs(a, b []string) bool {
 }
 
 func TestEABParity_ListAnswer(t *testing.T) {
-	ctx := context.Background()
+	ctx := operatorContext()
 	f := newEABParityFixture()
 	for i := 0; i < 6; i++ {
 		seedEABCredential(t, f.svc, "t", eab.StatusActive)
@@ -343,12 +343,12 @@ func TestEABParity_ListAnswer(t *testing.T) {
 	}
 	// The whole store spans every tenant: no gRPC caller holds an IAM
 	// decision for the empty tenant, so the gRPC surface refuses it.
-	if _, err := f.grpc.ListCredentials(unixOperatorContext(), &platformv1.ListEABCredentialsRequest{}); status.Code(err) != codes.PermissionDenied {
+	if _, err := f.grpc.ListCredentials(operatorContext(), &platformv1.ListEABCredentialsRequest{}); status.Code(err) != codes.PermissionDenied {
 		t.Fatalf("gRPC whole store: code = %v, want PermissionDenied", status.Code(err))
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			grpcResp, err := f.grpc.ListCredentials(unixOperatorContext(), tc.grpc)
+			grpcResp, err := f.grpc.ListCredentials(operatorContext(), tc.grpc)
 			if err != nil {
 				t.Fatalf("gRPC: %v", err)
 			}
@@ -368,7 +368,7 @@ func TestEABParity_ListAnswer(t *testing.T) {
 }
 
 func TestEABParity_ReadAnswers(t *testing.T) {
-	ctx := context.Background()
+	ctx := operatorContext()
 	f := newEABParityFixture()
 	cred := seedEABCredential(t, f.svc, "t", eab.StatusActive)
 
@@ -430,7 +430,7 @@ func TestEABParity_ReadAnswers(t *testing.T) {
 }
 
 func TestEABParity_TenantScopedCleanup(t *testing.T) {
-	ctx := context.Background()
+	ctx := operatorContext()
 	seed := func(f eabParityFixture) *eab.Credential {
 		seedEABCredential(t, f.svc, "a", eab.StatusExpired)
 		seedEABCredential(t, f.svc, "a", eab.StatusActive)
@@ -439,7 +439,7 @@ func TestEABParity_TenantScopedCleanup(t *testing.T) {
 
 	viaGRPC := newEABParityFixture()
 	otherGRPC := seed(viaGRPC)
-	grpcResp, err := viaGRPC.grpc.CleanupExpiredCredentials(unixOperatorContext(), &platformv1.CleanupExpiredEABCredentialsRequest{TenantId: "a"})
+	grpcResp, err := viaGRPC.grpc.CleanupExpiredCredentials(operatorContext(), &platformv1.CleanupExpiredEABCredentialsRequest{TenantId: "a"})
 	if err != nil {
 		t.Fatalf("gRPC cleanup: %v", err)
 	}

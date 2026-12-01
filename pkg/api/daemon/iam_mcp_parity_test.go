@@ -20,6 +20,7 @@ import (
 	"errors"
 	"log/slog"
 	"net"
+	"net/http"
 	"net/http/httptest"
 	"testing"
 
@@ -38,12 +39,51 @@ import (
 	"github.com/jeremyhahn/go-trusted-platform/pkg/api/mcp"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/logging"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/testutil"
+	"github.com/jeremyhahn/go-trusted-platform/pkg/util/peercred"
 	platform "github.com/jeremyhahn/go-trusted-platform/sdk/go"
 	platformv1 "github.com/jeremyhahn/go-trusted-platform/sdk/go/gen"
 	platformiam "github.com/jeremyhahn/go-trusted-platform/sdk/go/services/iam"
 	sdkgrpc "github.com/jeremyhahn/go-trusted-platform/sdk/go/transport/grpc"
 	sdkmcp "github.com/jeremyhahn/go-trusted-platform/sdk/go/transport/mcp"
 )
+
+// operatorPeerCredentials stands in for the Unix-socket listener in the
+// parity harness: the TCP and HTTP test servers carry no SO_PEERCRED, so
+// each request is marked as the local root operator, the caller the
+// parity tests exercise.
+func operatorPeerCredentials(ctx context.Context) context.Context {
+	return peercred.ContextWithUnixCredentials(ctx, peercred.UnixCredentials{UID: 0})
+}
+
+// iamOperatorGRPCClient serves svc over TLS gRPC with every request
+// carrying the operator's peer credentials.
+func iamOperatorGRPCClient(t *testing.T, svc *IAMGRPCService) *platformiam.Client {
+	t.Helper()
+	tlsBundle := testutil.GenerateTestTLSBundle(t)
+	lis, err := net.Listen("tcp", "127.0.0.1:0")
+	require.NoError(t, err)
+	serveGRPCServices(t, lis, func(srv grpc.ServiceRegistrar) {
+		platformv1.RegisterPlatformIAMServiceServer(srv, svc)
+	},
+		grpc.Creds(credentials.NewTLS(tlsBundle.ServerTLSConfig())),
+		grpc.ChainUnaryInterceptor(func(ctx context.Context, req any, _ *grpc.UnaryServerInfo, handler grpc.UnaryHandler) (any, error) {
+			return handler(operatorPeerCredentials(ctx), req)
+		}),
+	)
+	adapter, err := sdkgrpc.Connect(context.Background(), platform.NewOptions(
+		platform.WithGRPCAddr(lis.Addr().String()),
+		platform.WithTLSConfig(tlsBundle.ClientTLSConfig()),
+	))
+	return iamClient(connection(t, adapter, err))
+}
+
+// withOperatorPeerCredentials marks each MCP bridge request as the
+// operator's.
+func withOperatorPeerCredentials(h http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		h.ServeHTTP(w, r.WithContext(operatorPeerCredentials(r.Context())))
+	})
+}
 
 // wiredIAMToolRegistry is the MCP tool registry on an in-memory IAM client,
 // built the way createMCPServer builds it.
@@ -57,10 +97,10 @@ func wiredIAMToolRegistry(iam *memIAM) *mcp.ToolRegistry {
 func iamParityTransports() map[string]func(t *testing.T, iam *memIAM) *platformiam.Client {
 	return map[string]func(t *testing.T, iam *memIAM) *platformiam.Client{
 		"gRPC": func(t *testing.T, iam *memIAM) *platformiam.Client {
-			return operatorIAMGRPCClient(t, wiredIAMGRPCService(iam))
+			return iamOperatorGRPCClient(t, wiredIAMGRPCService(iam))
 		},
 		"MCP": func(t *testing.T, iam *memIAM) *platformiam.Client {
-			srv := httptest.NewServer(operatorHTTPHandler(mcpToolBridge(t, wiredIAMToolRegistry(iam))))
+			srv := httptest.NewServer(withOperatorPeerCredentials(mcpToolBridge(t, wiredIAMToolRegistry(iam))))
 			t.Cleanup(srv.Close)
 			adapter, err := sdkmcp.Connect(context.Background(), platform.NewOptions(platform.WithMCPAddr(srv.URL)))
 			return iamClient(connection(t, adapter, err))
@@ -123,7 +163,7 @@ func iamUsersScript(ctx context.Context, t *testing.T, c *platformiam.Client) []
 func TestIAMGRPCService_CreateUserDerivesUsernameFromEmail(t *testing.T) {
 	iam := newMemIAM()
 	svc := wiredIAMGRPCService(iam)
-	ctx := unixOperatorContext()
+	ctx := operatorContext()
 
 	_, err := svc.CreateUser(ctx, &platformv1.CreateIAMUserRequest{TenantId: "acme", Email: "alice@acme.test"})
 	require.NoError(t, err)
@@ -136,7 +176,7 @@ func TestIAMGRPCService_CreateUserDerivesUsernameFromEmail(t *testing.T) {
 func TestIAMGRPCService_CreateUserWithoutEmailIsRefused(t *testing.T) {
 	svc := wiredIAMGRPCService(newMemIAM())
 
-	_, err := svc.CreateUser(unixOperatorContext(), &platformv1.CreateIAMUserRequest{TenantId: "acme"})
+	_, err := svc.CreateUser(operatorContext(), &platformv1.CreateIAMUserRequest{TenantId: "acme"})
 	require.Error(t, err)
 }
 
@@ -259,7 +299,7 @@ func TestIAMMCPParity(t *testing.T) {
 		"tenants":          iamTenantsScript,
 		"check_permission": iamCheckPermissionScript,
 	}
-	ctx := context.Background()
+	ctx := operatorContext()
 
 	for group, script := range scripts {
 		t.Run(group, func(t *testing.T) {
@@ -445,7 +485,7 @@ func iamErrorCases() map[string]iamErrorCase {
 // input. The SDK's MCP wire client retries every error one second apart, so
 // the MCP side is asserted at the tool registry the MCP server runs.
 func TestIAMMCPErrorParity(t *testing.T) {
-	ctx := unixOperatorContext()
+	ctx := operatorContext()
 	svc := wiredIAMGRPCService(newMemIAM())
 	registry := wiredIAMToolRegistry(newMemIAM())
 
@@ -465,7 +505,7 @@ func TestIAMMCPErrorParity(t *testing.T) {
 // above answers the typed unavailable error over both transports, before
 // any input check.
 func TestIAMMCPUnavailableParity(t *testing.T) {
-	ctx := unixOperatorContext()
+	ctx := operatorContext()
 	svc := NewIAMGRPCService(slog.Default(), nil, nil)
 	registry := mcp.NewToolRegistry(NewMCPServiceProvider(&MCPServiceProviderConfig{}), logging.DefaultLogger())
 
@@ -560,7 +600,7 @@ func newMCPTestDaemon(t *testing.T, socketPath string) *Daemon {
 // TestCreateMCPServer_HandsTheIAMClientsToTheProvider: with QuicBaaS IAM the
 // MCP IAM tools answer from the daemon's IAM client and its PEP.
 func TestCreateMCPServer_HandsTheIAMClientsToTheProvider(t *testing.T) {
-	ctx := unixOperatorContext()
+	ctx := operatorContext()
 	iam := newMemIAM()
 	_, err := iam.User().Create(ctx, "acme", &sdkiam.CreateUserRequest{Username: "alice", Email: "alice@acme.test"})
 	require.NoError(t, err)
@@ -588,7 +628,7 @@ func TestCreateMCPServer_HandsTheIAMClientsToTheProvider(t *testing.T) {
 // TestCreateMCPServer_WithoutIAMTheToolsAreUnavailable: without QuicBaaS IAM
 // the MCP IAM tools answer the typed unavailable error.
 func TestCreateMCPServer_WithoutIAMTheToolsAreUnavailable(t *testing.T) {
-	ctx := unixOperatorContext()
+	ctx := operatorContext()
 	d := newMCPTestDaemon(t, "/tmp/test-mcp-iam-absent.sock")
 	d.iamService = nil
 	_, err := d.createMCPServer()

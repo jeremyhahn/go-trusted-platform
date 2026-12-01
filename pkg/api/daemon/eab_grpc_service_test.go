@@ -71,7 +71,7 @@ func TestNewEABGRPCService_NilLoggerDefaults(t *testing.T) {
 // Unavailable status — never Unimplemented, never a panic.
 func TestEABGRPCService_NilServiceReturnsUnavailable(t *testing.T) {
 	service := NewEABGRPCService(logging.DefaultLogger(), nil, nil)
-	ctx := context.Background()
+	ctx := operatorContext()
 
 	calls := []struct {
 		name string
@@ -146,7 +146,7 @@ func TestEABGRPCService_NilDeliveryReturnsUnavailable(t *testing.T) {
 	svc := newFakeEABService()
 	cred, _ := svc.Generate(context.Background(), eab.GenerateParams{ProfileID: 1, TenantID: "t"})
 	service := NewEABGRPCService(logging.DefaultLogger(), svc, nil)
-	ctx := context.Background()
+	ctx := operatorContext()
 
 	if _, err := service.GetCredentialQRCode(ctx, &platformv1.GetEABCredentialQRCodeRequest{
 		CredentialId: cred.ID,
@@ -162,7 +162,7 @@ func TestEABGRPCService_NilDeliveryReturnsUnavailable(t *testing.T) {
 
 func TestEABGRPCService_CreateCredential(t *testing.T) {
 	service, svc, _ := newEABGRPCFixture()
-	ctx := unixOperatorContext()
+	ctx := operatorContext()
 	service.SetPEPClient(allowAllPEP(nil))
 
 	resp, err := service.CreateCredential(ctx, &platformv1.CreateEABCredentialRequest{
@@ -201,7 +201,7 @@ func TestEABGRPCService_CreateCredential(t *testing.T) {
 
 func TestEABGRPCService_CreateCredential_Errors(t *testing.T) {
 	service, svc, _ := newEABGRPCFixture()
-	ctx := unixOperatorContext()
+	ctx := operatorContext()
 	service.SetPEPClient(allowAllPEP(nil))
 
 	// Negative expiry rejected up front.
@@ -230,9 +230,25 @@ func TestEABGRPCService_CreateCredential_Errors(t *testing.T) {
 	}
 }
 
+// TestEABGRPCService_CreateCredential_NoExpiry pins the documented contract
+// (docs/eab/api.md §3): a request with only profile_id and tenant_id issues
+// a non-expiring credential.
+func TestEABGRPCService_CreateCredential_NoExpiry(t *testing.T) {
+	service, svc, _ := newEABGRPCFixture()
+	if _, err := service.CreateCredential(operatorContext(), &platformv1.CreateEABCredentialRequest{
+		ProfileId: 1,
+		TenantId:  "t",
+	}); err != nil {
+		t.Fatalf("omitted expiry: unexpected error %v", err)
+	}
+	if svc.lastGenerate.ProfileID != 1 || svc.lastGenerate.ExpiresIn != 0 {
+		t.Errorf("omitted expiry: expected Generate with ProfileID=1 ExpiresIn=0, got %+v", svc.lastGenerate)
+	}
+}
+
 func TestEABGRPCService_GetCredential(t *testing.T) {
 	service, svc, _ := newEABGRPCFixture()
-	ctx := context.Background()
+	ctx := operatorContext()
 	cred, _ := svc.Generate(ctx, eab.GenerateParams{ProfileID: 1, TenantID: "t"})
 
 	resp, err := service.GetCredential(ctx, &platformv1.GetEABCredentialRequest{CredentialId: cred.ID})
@@ -249,7 +265,7 @@ func TestEABGRPCService_GetCredential(t *testing.T) {
 
 func TestEABGRPCService_GetCredential_NotFound(t *testing.T) {
 	service, _, _ := newEABGRPCFixture()
-	if _, err := service.GetCredential(context.Background(),
+	if _, err := service.GetCredential(operatorContext(),
 		&platformv1.GetEABCredentialRequest{CredentialId: 999}); status.Code(err) != codes.NotFound {
 		t.Errorf("expected NotFound, got %v", err)
 	}
@@ -257,7 +273,7 @@ func TestEABGRPCService_GetCredential_NotFound(t *testing.T) {
 
 func TestEABGRPCService_GetCredentialByKeyID(t *testing.T) {
 	service, svc, _ := newEABGRPCFixture()
-	ctx := context.Background()
+	ctx := operatorContext()
 	cred, _ := svc.Generate(ctx, eab.GenerateParams{ProfileID: 1, TenantID: "t"})
 
 	resp, err := service.GetCredentialByKeyID(ctx,
@@ -277,7 +293,7 @@ func TestEABGRPCService_GetCredentialByKeyID(t *testing.T) {
 
 func TestEABGRPCService_ListCredentials_FilterCascade(t *testing.T) {
 	service, svc, _ := newEABGRPCFixture()
-	ctx := unixOperatorContext()
+	ctx := operatorContext()
 	service.SetPEPClient(allowAllPEP(nil))
 	_, _ = svc.Generate(ctx, eab.GenerateParams{ProfileID: 1, TenantID: "t1"})
 	_, _ = svc.Generate(ctx, eab.GenerateParams{ProfileID: 1, TenantID: "t2"})
@@ -327,7 +343,7 @@ func TestEABGRPCService_ListCredentials_FilterCascade(t *testing.T) {
 
 func TestEABGRPCService_ListCredentials_StatusAndActiveFilters(t *testing.T) {
 	service, svc, _ := newEABGRPCFixture()
-	ctx := unixOperatorContext()
+	ctx := operatorContext()
 	service.SetPEPClient(allowAllPEP(nil))
 	c1, _ := svc.Generate(ctx, eab.GenerateParams{ProfileID: 1, TenantID: "t1"})
 	_, _ = svc.Generate(ctx, eab.GenerateParams{ProfileID: 1, TenantID: "t1"})
@@ -358,7 +374,7 @@ func TestEABGRPCService_ListCredentials_StatusAndActiveFilters(t *testing.T) {
 
 func TestEABGRPCService_ListCredentials_Pagination(t *testing.T) {
 	service, svc, _ := newEABGRPCFixture()
-	ctx := unixOperatorContext()
+	ctx := operatorContext()
 	service.SetPEPClient(allowAllPEP(nil))
 	for i := 0; i < 5; i++ {
 		_, _ = svc.Generate(ctx, eab.GenerateParams{ProfileID: 1, TenantID: "t1"})
@@ -401,7 +417,7 @@ func TestEABGRPCService_ListCredentials_Pagination(t *testing.T) {
 
 func TestEABGRPCService_ListCredentials_SortOptions(t *testing.T) {
 	service, svc, _ := newEABGRPCFixture()
-	ctx := unixOperatorContext()
+	ctx := operatorContext()
 	service.SetPEPClient(allowAllPEP(nil))
 	for i := 0; i < 3; i++ {
 		_, _ = svc.Generate(ctx, eab.GenerateParams{ProfileID: 1, TenantID: "t1"})
@@ -443,7 +459,7 @@ func TestEABGRPCService_ListCredentials_SortOptions(t *testing.T) {
 
 func TestEABGRPCService_ListCredentials_PropagatesErrors(t *testing.T) {
 	service, svc, _ := newEABGRPCFixture()
-	ctx := unixOperatorContext()
+	ctx := operatorContext()
 	service.SetPEPClient(allowAllPEP(nil))
 
 	svc.errListByTenant = eab.ErrInvalidTenantID{TenantID: "x"}
@@ -462,7 +478,7 @@ func TestEABGRPCService_ListCredentials_PropagatesErrors(t *testing.T) {
 
 func TestEABGRPCService_RevokeCredential(t *testing.T) {
 	service, svc, _ := newEABGRPCFixture()
-	ctx := context.Background()
+	ctx := operatorContext()
 	cred, _ := svc.Generate(ctx, eab.GenerateParams{ProfileID: 1, TenantID: "t"})
 
 	resp, err := service.RevokeCredential(ctx, &platformv1.RevokeEABCredentialRequest{
@@ -488,7 +504,7 @@ func TestEABGRPCService_RevokeCredential(t *testing.T) {
 
 func TestEABGRPCService_ValidateCredential(t *testing.T) {
 	service, svc, _ := newEABGRPCFixture()
-	ctx := context.Background()
+	ctx := operatorContext()
 	cred, _ := svc.Generate(ctx, eab.GenerateParams{ProfileID: 1, TenantID: "t"})
 
 	resp, err := service.ValidateCredential(ctx, &platformv1.ValidateEABCredentialRequest{
@@ -511,7 +527,7 @@ func TestEABGRPCService_ValidateCredential(t *testing.T) {
 
 func TestEABGRPCService_ValidateCredential_Failures(t *testing.T) {
 	service, _, _ := newEABGRPCFixture()
-	ctx := context.Background()
+	ctx := operatorContext()
 
 	// Malformed base64: transport-level InvalidArgument.
 	if _, err := service.ValidateCredential(ctx, &platformv1.ValidateEABCredentialRequest{
@@ -539,7 +555,7 @@ func TestEABGRPCService_ValidateCredential_Failures(t *testing.T) {
 
 func TestEABGRPCService_DeleteCredential(t *testing.T) {
 	service, svc, _ := newEABGRPCFixture()
-	ctx := context.Background()
+	ctx := operatorContext()
 	cred, _ := svc.Generate(ctx, eab.GenerateParams{ProfileID: 1, TenantID: "t"})
 
 	resp, err := service.DeleteCredential(ctx, &platformv1.DeleteEABCredentialRequest{
@@ -561,7 +577,7 @@ func TestEABGRPCService_DeleteCredential(t *testing.T) {
 
 func TestEABGRPCService_GetCredentialQRCode(t *testing.T) {
 	service, svc, del := newEABGRPCFixture()
-	ctx := context.Background()
+	ctx := operatorContext()
 	cred, _ := svc.Generate(ctx, eab.GenerateParams{ProfileID: 1, TenantID: "t"})
 
 	resp, err := service.GetCredentialQRCode(ctx, &platformv1.GetEABCredentialQRCodeRequest{
@@ -584,7 +600,7 @@ func TestEABGRPCService_GetCredentialQRCode(t *testing.T) {
 
 func TestEABGRPCService_GetCredentialQRCode_Errors(t *testing.T) {
 	service, svc, del := newEABGRPCFixture()
-	ctx := context.Background()
+	ctx := operatorContext()
 	cred, _ := svc.Generate(ctx, eab.GenerateParams{ProfileID: 1, TenantID: "t"})
 
 	if _, err := service.GetCredentialQRCode(ctx, &platformv1.GetEABCredentialQRCodeRequest{
@@ -610,7 +626,7 @@ func TestEABGRPCService_GetCredentialQRCode_Errors(t *testing.T) {
 
 func TestEABGRPCService_GetEnrollmentURL(t *testing.T) {
 	service, svc, del := newEABGRPCFixture()
-	ctx := context.Background()
+	ctx := operatorContext()
 	cred, _ := svc.Generate(ctx, eab.GenerateParams{ProfileID: 1, TenantID: "t"})
 
 	resp, err := service.GetEnrollmentURL(ctx, &platformv1.GetEABEnrollmentURLRequest{
@@ -637,7 +653,7 @@ func TestEABGRPCService_GetEnrollmentURL(t *testing.T) {
 
 func TestEABGRPCService_GetEnrollmentURL_Errors(t *testing.T) {
 	service, svc, del := newEABGRPCFixture()
-	ctx := context.Background()
+	ctx := operatorContext()
 	cred, _ := svc.Generate(ctx, eab.GenerateParams{ProfileID: 1, TenantID: "t"})
 
 	if _, err := service.GetEnrollmentURL(ctx, &platformv1.GetEABEnrollmentURLRequest{
@@ -656,7 +672,7 @@ func TestEABGRPCService_GetEnrollmentURL_Errors(t *testing.T) {
 
 func TestEABGRPCService_MarkCredentialUsed(t *testing.T) {
 	service, svc, _ := newEABGRPCFixture()
-	ctx := context.Background()
+	ctx := operatorContext()
 	cred, _ := svc.Generate(ctx, eab.GenerateParams{ProfileID: 1, TenantID: "t"})
 
 	resp, err := service.MarkCredentialUsed(ctx, &platformv1.MarkEABCredentialUsedRequest{
@@ -681,7 +697,7 @@ func TestEABGRPCService_MarkCredentialUsed(t *testing.T) {
 
 func TestEABGRPCService_CleanupExpiredCredentials(t *testing.T) {
 	service, svc, _ := newEABGRPCFixture()
-	ctx := unixOperatorContext()
+	ctx := operatorContext()
 	service.SetPEPClient(allowAllPEP(nil))
 	svc.cleanupCount = 4
 
@@ -928,7 +944,7 @@ func TestEABGRPCService_UnboundCallerDecidedByPEP(t *testing.T) {
 			service, _, _ := newEABGRPCFixture()
 			var seen []*sdkiam.CheckRequest
 			service.SetPEPClient(registeredPairPEP("eab", tc.action, &seen))
-			if err := tc.call(service, unixOperatorContext(), "tenant-a"); err != nil {
+			if err := tc.call(service, operatorContext(), "tenant-a"); err != nil {
 				t.Fatalf("decided unix operator refused: %v", err)
 			}
 			if len(seen) != 1 {
@@ -942,7 +958,7 @@ func TestEABGRPCService_UnboundCallerDecidedByPEP(t *testing.T) {
 			service, svc, _ := newEABGRPCFixture()
 			var seen []*sdkiam.CheckRequest
 			service.SetPEPClient(denyAll(&seen))
-			err := tc.call(service, unixOperatorContext(), "tenant-a")
+			err := tc.call(service, operatorContext(), "tenant-a")
 			if got := status.Code(err); got != codes.PermissionDenied {
 				t.Fatalf("code = %v, want PermissionDenied (err %v)", got, err)
 			}
@@ -955,7 +971,7 @@ func TestEABGRPCService_UnboundCallerDecidedByPEP(t *testing.T) {
 		})
 		t.Run(tc.method+"/unix operator no PEP", func(t *testing.T) {
 			service, svc, _ := newEABGRPCFixture()
-			err := tc.call(service, unixOperatorContext(), "tenant-a")
+			err := tc.call(service, operatorContext(), "tenant-a")
 			if got := status.Code(err); got != codes.PermissionDenied {
 				t.Fatalf("code = %v, want PermissionDenied (err %v)", got, err)
 			}
@@ -1279,7 +1295,7 @@ func TestEABGRPCService_WildcardBearerTokenIsNotACertificate(t *testing.T) {
 
 func TestEABGRPCService_CleanupExpiredCredentials_Errors(t *testing.T) {
 	service, svc, _ := newEABGRPCFixture()
-	ctx := unixOperatorContext()
+	ctx := operatorContext()
 	service.SetPEPClient(allowAllPEP(nil))
 
 	svc.errCleanupExpired = context.DeadlineExceeded

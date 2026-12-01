@@ -1187,6 +1187,15 @@ func (e ErrIAMTenantForbidden) Error() string {
 	return fmt.Sprintf("IAM request names tenant %q: caller may not act on another tenant", e.Requested)
 }
 
+// ErrUnboundCaller is returned when a tenant or IAM request comes from a
+// caller with no tenant-bound identity and no Unix peer credentials, such as a
+// caller of a daemon run with SkipIAMValidation.
+type ErrUnboundCaller struct{}
+
+func (e ErrUnboundCaller) Error() string {
+	return "caller has no tenant binding and no peer credentials"
+}
+
 // ErrIAMRESTUnavailable is returned when the IAM REST routes cannot be
 // mounted on the daemon REST plane because a dependency is missing.
 type ErrIAMRESTUnavailable struct {
@@ -1307,6 +1316,16 @@ type ErrClusterRESTUnavailable struct {
 
 func (e ErrClusterRESTUnavailable) Error() string {
 	return "cluster REST routes unavailable: " + e.Reason
+}
+
+// ErrSwitchRESTUnavailable reports that the switch routes could not be
+// mounted on the daemon REST listener.
+type ErrSwitchRESTUnavailable struct {
+	Reason string
+}
+
+func (e ErrSwitchRESTUnavailable) Error() string {
+	return "switch REST routes unavailable: " + e.Reason
 }
 
 // ErrPIVRESTUnavailable reports that the PIV routes could not be mounted on

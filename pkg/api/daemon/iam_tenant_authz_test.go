@@ -76,9 +76,9 @@ func tokenCallerContext(tenantID string) context.Context {
 	return grpcapi.ContextWithAuthorizedContext(context.Background(), &platformtoken.AuthorizedContext{TenantID: tenantID})
 }
 
-// unixOperatorContext is the context of the local operator: a Unix-socket
+// operatorContext is the context of the local operator: a Unix-socket
 // caller with kernel-verified peer credentials and no tenant binding.
-func unixOperatorContext() context.Context {
+func operatorContext() context.Context {
 	return peercred.ContextWithUnixCredentials(context.Background(), peercred.UnixCredentials{PID: 1, UID: 0, GID: 0})
 }
 
@@ -282,8 +282,30 @@ func TestCallerTenant(t *testing.T) {
 			wantBound:  true,
 		},
 		{
-			name:      "unbound caller (Unix peer credentials or SkipIAMValidation)",
+			name:       "REST platform token",
+			ctx:        iammw.SetAuthorizedContext(context.Background(), &platformtoken.AuthorizedContext{TenantID: "tenant-r"}),
+			wantTenant: "tenant-r",
+			wantBound:  true,
+		},
+		{
+			name:       "REST IAM session",
+			ctx:        iammw.SetSessionInContext(context.Background(), tenantOnlySession{tenant: "tenant-s"}),
+			wantTenant: "tenant-s",
+			wantBound:  true,
+		},
+		{
+			name:      "Unix peer credentials are not a tenant binding",
+			ctx:       operatorContext(),
+			wantBound: false,
+		},
+		{
+			name:      "unbound caller with no credentials",
 			ctx:       context.Background(),
+			wantBound: false,
+		},
+		{
+			name:      "nil REST token context is not a binding",
+			ctx:       iammw.SetAuthorizedContext(context.Background(), nil),
 			wantBound: false,
 		},
 		{
@@ -318,14 +340,14 @@ func TestAuthorizeIAMTenant(t *testing.T) {
 	})
 
 	t.Run("Unix peer-credential operator with no PEP wired is refused", func(t *testing.T) {
-		err := authorizeIAMTenant(unixOperatorContext(), nil, "tenant-a")
+		err := authorizeIAMTenant(operatorContext(), nil, "tenant-a")
 		if status.Code(err) != codes.PermissionDenied {
 			t.Fatalf("code = %v, want PermissionDenied (err %v)", status.Code(err), err)
 		}
 	})
 
 	t.Run("Unix peer-credential operator the PEP allows is allowed", func(t *testing.T) {
-		ctx := withOperationMethod(unixOperatorContext(), "/platform.v1.PlatformIAMService/GetUser")
+		ctx := withOperationMethod(operatorContext(), "/platform.v1.PlatformIAMService/GetUser")
 		if err := authorizeIAMTenant(ctx, allowAllPEP(nil), "tenant-a"); err != nil {
 			t.Fatalf("authorizeIAMTenant() = %v, want nil", err)
 		}
@@ -344,6 +366,13 @@ func TestAuthorizeIAMTenant(t *testing.T) {
 
 	t.Run("tenant-less token does not match a named tenant", func(t *testing.T) {
 		err := authorizeIAMTenant(tokenCallerContext(""), nil, "tenant-b")
+		if status.Code(err) != codes.PermissionDenied {
+			t.Fatalf("code = %v, want PermissionDenied (err %v)", status.Code(err), err)
+		}
+	})
+
+	t.Run("tenant-less token with no requested tenant is refused", func(t *testing.T) {
+		err := authorizeIAMTenant(tokenCallerContext(""), "")
 		if status.Code(err) != codes.PermissionDenied {
 			t.Fatalf("code = %v, want PermissionDenied (err %v)", status.Code(err), err)
 		}
@@ -414,8 +443,8 @@ func TestIAMGRPCService_CrossTenantRPCsAreSystemOnly(t *testing.T) {
 		wantCode     codes.Code
 	}{
 		{name: "system tenant", systemTenant: "system", ctx: tokenCallerContext("system"), wantCode: codes.OK},
-		{name: "local operator", systemTenant: "system", ctx: unixOperatorContext(), wantCode: codes.OK},
-		{name: "local operator, no PEP wired", systemTenant: "system", ctx: unixOperatorContext(), noPEP: true, wantCode: codes.PermissionDenied},
+		{name: "local operator", systemTenant: "system", ctx: operatorContext(), wantCode: codes.OK},
+		{name: "local operator, no PEP wired", systemTenant: "system", ctx: operatorContext(), noPEP: true, wantCode: codes.PermissionDenied},
 		{name: "anonymous caller", systemTenant: "system", ctx: context.Background(), wantCode: codes.PermissionDenied},
 		{name: "other tenant", systemTenant: "system", ctx: tokenCallerContext("tenant-a"), wantCode: codes.PermissionDenied},
 		{name: "unset system tenant", systemTenant: "", ctx: tokenCallerContext("system"), wantCode: codes.PermissionDenied},
@@ -443,7 +472,7 @@ func TestIAMGRPCService_CrossTenantRPCsAreSystemOnly(t *testing.T) {
 			// that admits it, in the system tenant.
 			svc.pepClient = allowAllPEP(nil)
 			svc.SetSystemTenant("system")
-			listed, err := svc.ListTenants(unixOperatorContext(), &platformv1.ListIAMTenantsRequest{})
+			listed, err := svc.ListTenants(operatorContext(), &platformv1.ListIAMTenantsRequest{})
 			if err != nil {
 				t.Fatalf("ListTenants as the local caller: %v", err)
 			}

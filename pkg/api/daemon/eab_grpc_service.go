@@ -54,6 +54,10 @@ type EABGRPCService struct {
 	delivery EABDeliveryServicer
 	logger   *logging.Logger
 
+	// systemTenantID is the platform tenant whose callers see every
+	// tenant's credentials; empty means no caller is the system tenant.
+	systemTenantID string
+
 	// pepClient, when set, makes the IAM authorisation decision for the
 	// tenant-scoped EAB operations (docs/SPEC.md line 125). Without it the
 	// service falls back to the caller-tenant equality check.
@@ -205,9 +209,8 @@ func isMTLSPeerAuthorizedContext(authCtx *platformtoken.AuthorizedContext) bool 
 	return len(authCtx.Roles) == 0 && len(authCtx.Scopes) == 1 && authCtx.Scopes[0] == mtlsOperatorScope
 }
 
-// authorizeEABTenant authorises a tenant-scoped EAB operation. A bound caller
-// must carry a tenant and must name one tenant (the empty tenant spans every
-// tenant's store). With a PEP configured the IAM decision is final, with the
+// authorizeEABTenant authorises a tenant-scoped EAB operation in the tenant
+// scopeTenant chose. A bound caller must carry a tenant. With a PEP configured the IAM decision is final, with the
 // request tenant in CheckRequest.TenantID and the caller's OU tenant in the
 // subject, so policy can grant cross-tenant access (docs/SPEC.md line 125).
 // action is "read" or "write": the authorizer joins it with the "eab"
@@ -222,7 +225,9 @@ func (s *EABGRPCService) authorizeEABTenant(ctx context.Context, requestTenant, 
 	if !bound {
 		return authorizeUnboundCaller(ctx, s.pepClient, requestTenant)
 	}
-	if caller.tenantID == "" || requestTenant == "" {
+	// scopeTenant ran first: requestTenant is empty here only for the
+	// system tenant, which may span every tenant's store.
+	if caller.tenantID == "" {
 		return status.Error(codes.PermissionDenied, ErrIAMTenantForbidden{Requested: requestTenant}.Error())
 	}
 	if s.pepClient == nil {
@@ -270,6 +275,13 @@ func NewEABGRPCService(logger *logging.Logger, service EABServicer, delivery EAB
 		service:  service,
 		delivery: delivery,
 	}
+}
+
+// SetSystemTenant sets the platform tenant ID whose callers may act on
+// every tenant's EAB credentials. Any other tenant-bound caller, including
+// a REST IAM session, is scoped to its own tenant.
+func (s *EABGRPCService) SetSystemTenant(tenantID string) {
+	s.systemTenantID = tenantID
 }
 
 // requireService returns a typed Unavailable error when the backing EAB
@@ -388,13 +400,18 @@ func (s *EABGRPCService) CreateCredential(
 	if err := s.requireService(); err != nil {
 		return nil, err
 	}
-	if err := s.authorizeEABTenant(ctx, req.GetTenantId(), "write"); err != nil {
+
+	tenantID, err := s.scopeTenant(ctx, req.GetTenantId())
+	if err != nil {
+		return nil, err
+	}
+	if err := s.authorizeEABTenant(ctx, tenantID, "write"); err != nil {
 		return nil, err
 	}
 
 	params := eab.GenerateParams{
 		ProfileID:  req.GetProfileId(),
-		TenantID:   req.GetTenantId(),
+		TenantID:   tenantID,
 		HMACKeyLen: int(req.GetHmacKeyLength()),
 	}
 	if secs := req.GetExpiresInSeconds(); secs > 0 {
@@ -424,10 +441,16 @@ func (s *EABGRPCService) GetCredential(
 	if err := s.requireService(); err != nil {
 		return nil, err
 	}
+	if err := admitEABCaller(ctx); err != nil {
+		return nil, err
+	}
 
 	cred, err := s.service.Get(ctx, req.GetCredentialId())
 	if err != nil {
 		return nil, eabErrorToStatus(err)
+	}
+	if err := s.authorizeCredential(ctx, cred); err != nil {
+		return nil, err
 	}
 
 	return &platformv1.GetEABCredentialResponse{
@@ -445,10 +468,16 @@ func (s *EABGRPCService) GetCredentialByKeyID(
 	if err := s.requireService(); err != nil {
 		return nil, err
 	}
+	if err := admitEABCaller(ctx); err != nil {
+		return nil, err
+	}
 
 	cred, err := s.service.GetByKeyID(ctx, req.GetKeyId())
 	if err != nil {
 		return nil, eabErrorToStatus(err)
+	}
+	if err := s.authorizeCredential(ctx, cred); err != nil {
+		return nil, err
 	}
 
 	return &platformv1.GetEABCredentialResponse{
@@ -461,7 +490,9 @@ func (s *EABGRPCService) GetCredentialByKeyID(
 // filter cascade is: profile_id (then tenant_id refines), tenant_id, or
 // the full store when both are empty. status_filter and active_only
 // refine the result; pagination is applied last so pagination totals
-// reflect the filtered set. HMAC keys are never included.
+// reflect the filtered set. HMAC keys are never included. A tenant-bound
+// caller other than the system tenant is scoped to its own tenant: an empty
+// tenant_id lists only its tenant, and another tenant is PermissionDenied.
 func (s *EABGRPCService) ListCredentials(
 	ctx context.Context,
 	req *platformv1.ListEABCredentialsRequest,
@@ -470,11 +501,15 @@ func (s *EABGRPCService) ListCredentials(
 	if err := s.requireService(); err != nil {
 		return nil, err
 	}
-	if err := s.authorizeEABTenant(ctx, req.GetTenantId(), "read"); err != nil {
+
+	tenantID, err := s.scopeTenant(ctx, req.GetTenantId())
+	if err != nil {
 		return nil, err
 	}
-
-	creds, err := collectEABCredentials(ctx, s.service, req.GetProfileId(), req.GetTenantId())
+	if err := s.authorizeEABTenant(ctx, tenantID, "read"); err != nil {
+		return nil, err
+	}
+	creds, err := collectEABCredentials(ctx, s.service, req.GetProfileId(), tenantID)
 	if err != nil {
 		return nil, eabErrorToStatus(err)
 	}
@@ -607,6 +642,9 @@ func (s *EABGRPCService) RevokeCredential(
 		return nil, err
 	}
 
+	if err := s.ownedCredential(ctx, req.GetCredentialId()); err != nil {
+		return nil, err
+	}
 	if err := s.service.Revoke(ctx, req.GetCredentialId()); err != nil {
 		return nil, eabErrorToStatus(err)
 	}
@@ -632,6 +670,9 @@ func (s *EABGRPCService) ValidateCredential(
 	if err := s.requireService(); err != nil {
 		return nil, err
 	}
+	if err := admitEABCaller(ctx); err != nil {
+		return nil, err
+	}
 
 	hmacKey, err := decodeEABHMACKey(req.GetHmacKey())
 	if err != nil {
@@ -645,6 +686,9 @@ func (s *EABGRPCService) ValidateCredential(
 			ErrorMessage: err.Error(),
 			Timestamp:    timestamppb.Now(),
 		}, nil
+	}
+	if err := s.authorizeCredential(ctx, cred); err != nil {
+		return nil, err
 	}
 
 	return &platformv1.ValidateEABCredentialResponse{
@@ -663,6 +707,9 @@ func (s *EABGRPCService) DeleteCredential(
 		return nil, err
 	}
 
+	if err := s.ownedCredential(ctx, req.GetCredentialId()); err != nil {
+		return nil, err
+	}
 	if err := s.service.Delete(ctx, req.GetCredentialId()); err != nil {
 		return nil, eabErrorToStatus(err)
 	}
@@ -689,10 +736,16 @@ func (s *EABGRPCService) GetCredentialQRCode(
 		return nil, status.Error(codes.InvalidArgument,
 			ErrEABInvalidQRCodeSize{Size: int(req.GetSize())}.Error())
 	}
+	if err := admitEABCaller(ctx); err != nil {
+		return nil, err
+	}
 
 	cred, err := s.service.Get(ctx, req.GetCredentialId())
 	if err != nil {
 		return nil, eabErrorToStatus(err)
+	}
+	if err := s.authorizeCredential(ctx, cred); err != nil {
+		return nil, err
 	}
 
 	png, err := s.delivery.ToQRCodeSized(cred, int(req.GetSize()))
@@ -721,10 +774,16 @@ func (s *EABGRPCService) GetEnrollmentURL(
 	if err := s.requireDelivery(); err != nil {
 		return nil, err
 	}
+	if err := admitEABCaller(ctx); err != nil {
+		return nil, err
+	}
 
 	cred, err := s.service.Get(ctx, req.GetCredentialId())
 	if err != nil {
 		return nil, eabErrorToStatus(err)
+	}
+	if err := s.authorizeCredential(ctx, cred); err != nil {
+		return nil, err
 	}
 
 	var url string
@@ -755,6 +814,9 @@ func (s *EABGRPCService) MarkCredentialUsed(
 		return nil, err
 	}
 
+	if err := s.ownedCredential(ctx, req.GetCredentialId()); err != nil {
+		return nil, err
+	}
 	if err := s.service.MarkUsed(ctx, req.GetCredentialId()); err != nil {
 		return nil, eabErrorToStatus(err)
 	}
@@ -767,7 +829,9 @@ func (s *EABGRPCService) MarkCredentialUsed(
 
 // CleanupExpiredCredentials removes expired credentials. When tenant_id
 // is set only that tenant's expired credentials are deleted; otherwise
-// the store-wide cleanup runs.
+// the store-wide cleanup runs. A tenant-bound caller other than the system
+// tenant is scoped to its own tenant and never runs the store-wide cleanup;
+// another tenant is PermissionDenied.
 func (s *EABGRPCService) CleanupExpiredCredentials(
 	ctx context.Context,
 	req *platformv1.CleanupExpiredEABCredentialsRequest,
@@ -776,14 +840,19 @@ func (s *EABGRPCService) CleanupExpiredCredentials(
 	if err := s.requireService(); err != nil {
 		return nil, err
 	}
-	// A tenant-bound caller must name a tenant the IAM decision allows; the
-	// empty tenant (every tenant's expired credentials) is open only to an
-	// unbound Unix peer the PEP allows eab:write.
-	if err := s.authorizeEABTenant(ctx, req.GetTenantId(), "write"); err != nil {
+
+	// scopeTenant applies the tenant rule (an unscoped tenant-bound caller
+	// is scoped to its own tenant; only the system tenant and an unbound
+	// Unix peer reach every tenant), then the IAM decision must allow
+	// eab:write in the scoped tenant.
+	tenantID, err := s.scopeTenant(ctx, req.GetTenantId())
+	if err != nil {
 		return nil, err
 	}
-
-	deleted, err := cleanupExpiredEABCredentials(ctx, s.service, req.GetTenantId())
+	if err := s.authorizeEABTenant(ctx, tenantID, "write"); err != nil {
+		return nil, err
+	}
+	deleted, err := cleanupExpiredEABCredentials(ctx, s.service, tenantID)
 	if err != nil {
 		return nil, eabErrorToStatus(err)
 	}

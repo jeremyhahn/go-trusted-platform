@@ -33,7 +33,7 @@ import (
 
 func TestVPNGRPCService_SetPosturePolicyWithoutOPAIsUnavailable(t *testing.T) {
 	server, _ := newVPNTestServer(t)
-	ctx := vpnOperatorContext()
+	ctx := operatorContext()
 
 	_, err := server.SetPosturePolicy(ctx, &platformv1.SetVPNPosturePolicyRequest{
 		Policy: &platformv1.VPNPosturePolicy{TenantId: "acme", Name: "corp", Module: vpnTestPolicy},
@@ -48,12 +48,27 @@ func TestVPNGRPCService_SetPosturePolicyWithoutOPAIsUnavailable(t *testing.T) {
 	assert.Empty(t, listed.GetPolicies(), "a refused policy must not be stored")
 }
 
+// An unbound caller, with neither a tenant binding nor peer credentials, is
+// denied before the missing engine is reached, and nothing is stored.
+func TestVPNGRPCService_SetPosturePolicyWithoutOPAUnboundCallerIsDenied(t *testing.T) {
+	server, _ := newVPNTestServer(t)
+
+	_, err := server.SetPosturePolicy(context.Background(), &platformv1.SetVPNPosturePolicyRequest{
+		Policy: &platformv1.VPNPosturePolicy{TenantId: "acme", Name: "corp", Module: vpnTestPolicy},
+	})
+	assert.Equal(t, codes.PermissionDenied, status.Code(err), "got %v", err)
+
+	listed, err := server.ListPosturePolicies(operatorContext(), &platformv1.ListVPNPosturePoliciesRequest{})
+	require.NoError(t, err)
+	assert.Empty(t, listed.GetPolicies(), "a denied policy must not be stored")
+}
+
 func TestMCPProvidersSetPosturePolicyWithoutOPAIsUnavailable(t *testing.T) {
 	server, _ := newVPNTestServer(t)
 
 	for name, provider := range vpnProviders(server) {
 		t.Run(name, func(t *testing.T) {
-			_, err := provider.VPNPosturePolicySet(vpnOperatorContext(), "acme", "corp", vpnTestPolicy)
+			_, err := provider.VPNPosturePolicySet(operatorContext(), "acme", "corp", vpnTestPolicy)
 			assert.Equal(t, codes.Unavailable, status.Code(err), "got %v", err)
 		})
 	}
@@ -62,7 +77,7 @@ func TestMCPProvidersSetPosturePolicyWithoutOPAIsUnavailable(t *testing.T) {
 func TestQUICVPNCategorySetPosturePolicyWithoutOPAIsUnavailable(t *testing.T) {
 	handler, _ := newVPNQUICHandler(t)
 
-	resp := handler.HandleRequest(vpnOperatorContext(), vpnCategoryRequest(t, quicwire.VPNSubSetPosturePolicy,
+	resp := handler.HandleRequest(operatorContext(), vpnCategoryRequest(t, quicwire.VPNSubSetPosturePolicy,
 		&platformv1.SetVPNPosturePolicyRequest{Policy: &platformv1.VPNPosturePolicy{TenantId: "acme", Name: "corp", Module: vpnTestPolicy}}))
 	assert.Equal(t, quicwire.StatusUnavailable, resp.Status)
 }

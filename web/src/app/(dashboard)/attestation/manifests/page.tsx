@@ -23,7 +23,8 @@ import {
   XCircle,
   Loader2,
 } from "lucide-react";
-import { useApi, useAttestation, useToast } from "@/hooks";
+import { useApi, useAttestation, useCapabilities, useToast } from "@/hooks";
+import { ManifestDeleteButton } from "@/components/features/attestation/manifest-delete-button";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 
 /**
@@ -51,7 +52,10 @@ const statusConfig: Record<
   archived: { label: "Archived", variant: "outline", icon: XCircle },
 };
 
-const columns: ColumnDef<AttestationManifest>[] = [
+// The table's columns; the last one carries the gated Delete manifest control,
+// which calls onDeleted after the server deleted the row's manifest (#2038).
+function manifestColumns(onDeleted: () => void): ColumnDef<AttestationManifest>[] {
+  return [
   {
     accessorKey: "name",
     header: ({ column }) => (
@@ -130,7 +134,19 @@ const columns: ColumnDef<AttestationManifest>[] = [
       <span className="text-muted-foreground">{row.getValue("createdBy")}</span>
     ),
   },
-];
+  {
+    id: "actions",
+    header: () => <span className="sr-only">Actions</span>,
+    cell: ({ row }) => (
+      <ManifestDeleteButton
+        id={row.original.id}
+        label={row.original.name ?? row.original.id}
+        onDeleted={onDeleted}
+      />
+    ),
+  },
+  ];
+}
 
 /**
  * Attestation Manifests Page
@@ -146,6 +162,10 @@ export default function ManifestsPage() {
   const attestation = useAttestation();
 
   // Fetch manifests using SDK
+  // The list is read only when the server offers ListManifests
+  const { loading: capsLoading, capability } = useCapabilities();
+  const listCap = capability("GET /api/v1/attestation/manifests");
+
   const {
     data: manifestsData,
     isLoading,
@@ -155,6 +175,7 @@ export default function ManifestsPage() {
     () => attestation.listManifests({}),
     [],
     {
+      enabled: !capsLoading && listCap.enabled,
       onError: (err) => {
         toast({
           title: 'Error loading manifests',
@@ -164,6 +185,8 @@ export default function ManifestsPage() {
       },
     }
   );
+
+  const columns = React.useMemo(() => manifestColumns(() => void refetch()), [refetch]);
 
   // One clock sample per mount: manifest age is judged against when the page
   // was opened, not re-evaluated on every render (Date.now() is impure).
@@ -214,6 +237,21 @@ export default function ManifestsPage() {
     };
   }, [manifests]);
 
+  if (!capsLoading && !listCap.enabled) {
+    return (
+      <div className="container mx-auto py-6">
+        <Card data-testid="attestation-manifests-not-enabled">
+          <CardHeader>
+            <CardTitle>Manifests are not enabled on this server</CardTitle>
+          </CardHeader>
+          <CardContent>
+            <p className="text-sm text-muted-foreground">{listCap.reason}</p>
+          </CardContent>
+        </Card>
+      </div>
+    );
+  }
+
   if (error) {
     return (
       <div className="container mx-auto py-6">
@@ -236,7 +274,7 @@ export default function ManifestsPage() {
     );
   }
 
-  if (isLoading) {
+  if (isLoading || capsLoading) {
     return (
       <div className="container mx-auto py-6">
         <Card>

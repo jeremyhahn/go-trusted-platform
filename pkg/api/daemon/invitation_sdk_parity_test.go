@@ -78,7 +78,7 @@ func invokeInvitationServer(server platformv1.InvitationServiceServer, method st
 			proto.Merge(in.(proto.Message), req)
 			return nil
 		}
-		resp, err := desc.Handler(server, context.WithValue(context.Background(), ContextKeyIdentity, &auth.Identity{ID: "op", TenantID: "tenant-1"}), decode, nil)
+		resp, err := desc.Handler(server, operatorContext(), decode, nil)
 		if err != nil {
 			return nil, err
 		}

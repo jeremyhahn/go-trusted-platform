@@ -122,6 +122,7 @@ const navigation = [
       { title: "Device Templates", href: "/devices/templates" },
       { title: "vTPM Bundles", href: "/devices/vtpm" },
       { title: "IDevID/IAK", href: "/devices/idevid" },
+      { title: "BMC", href: "/devices/bmc" },
     ],
   },
   {
@@ -138,6 +139,7 @@ const navigation = [
       { title: "Virtual Machines", href: "/compute/vms" },
       { title: "Containers", href: "/compute/containers" },
       { title: "Snapshots", href: "/compute/snapshots" },
+      { title: "Migrations", href: "/compute/migrations" },
       { title: "Images", href: "/compute/images" },
       { title: "Registry", href: "/compute/registry" },
     ],
@@ -157,8 +159,11 @@ const navigation = [
       { title: "Overlays", href: "/networking/overlays" },
       { title: "VTEPs", href: "/networking/overlays/vteps" },
       { title: "Gateway", href: "/networking/gateway" },
+      { title: "Proxy Routes", href: "/networking/proxy" },
+      { title: "Proxy Pools", href: "/networking/proxy/pools" },
       { title: "VPN", href: "/networking/vpn" },
       { title: "PXE Boot", href: "/networking/pxe" },
+      { title: "Switches", href: "/networking/switches" },
     ],
   },
   {

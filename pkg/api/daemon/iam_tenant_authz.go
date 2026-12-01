@@ -2,6 +2,7 @@ package daemon
 
 import (
 	"context"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -21,13 +22,16 @@ import (
 
 // callerTenant reports the tenant the authenticated caller is bound to. The
 // second result is false when the caller carries no tenant-bound identity:
-// the Unix-socket operator, authenticated by peer credentials, and a caller
-// with no identity at all (a daemon run with SkipIAMValidation).
-// authorizeUnboundCaller decides the unbound case.
+// the Unix-socket operator, authenticated by peer credentials, and a caller of
+// a daemon run with SkipIAMValidation. Only the first can be admitted, and
+// only when the IAM decision point allows it, see authorizeUnboundCaller.
 //
 // The sources mirror the REST session: a validated platform token (gRPC,
-// QUIC or MCP) carries its tenant_id claim, and an mTLS client certificate carries
-// the tenant the certificate authenticator extracted from it.
+// QUIC or MCP) carries its tenant_id claim, an mTLS client certificate carries
+// the tenant the certificate authenticator extracted from it, and a REST
+// caller that reaches these servers with its request context carries the
+// verified platform token or IAM session the webservice middleware stored,
+// in the order callerPrincipal reads them.
 func callerTenant(ctx context.Context) (string, bool) {
 	if authCtx, ok := grpcapi.AuthorizedContextFromContext(ctx); ok && authCtx != nil {
 		return authCtx.TenantID, true
@@ -53,16 +57,13 @@ func callerTenant(ctx context.Context) (string, bool) {
 	if identity := IdentityFromContext(ctx); identity != nil {
 		return identity.TenantID, true
 	}
+	if authCtx, ok := iammw.AuthorizedContextFromContext(ctx); ok && authCtx != nil {
+		return authCtx.TenantID, true
+	}
+	if session, ok := iammw.GetSessionFromContext(ctx); ok && session != nil {
+		return session.TenantID(), true
+	}
 	return "", false
-}
-
-// errUnboundCaller is the refusal a caller with no identity at all gets from
-// a tenant-scoped call: no platform token, no mTLS identity and no Unix peer
-// credentials, so there is no tenant to check the request against.
-type errUnboundCaller struct{}
-
-func (errUnboundCaller) Error() string {
-	return "tenant-scoped call refused: the caller carries no authenticated identity"
 }
 
 // errUnixPeerDenied is the refusal a Unix peer gets when the IAM decision
@@ -135,13 +136,13 @@ func unixPeerPrincipal(creds peercred.UnixCredentials, tenantID string) *tokenPr
 // daemon with no PEP wired, a failed check and a denial are all refused
 // with codes.PermissionDenied.
 func authorizeUnboundCaller(ctx context.Context, pep quicbaassdk.IAMPEPClient, tenantID string) error {
-	creds, ok := peercred.UnixCredentialsFromContext(ctx)
-	if !ok {
-		return status.Error(codes.PermissionDenied, errUnboundCaller{}.Error())
+	if err := admitUnboundCaller(ctx); err != nil {
+		return err
 	}
+	creds, _ := peercred.UnixCredentialsFromContext(ctx)
 	resource, action, ok := unboundCallerPermission(ctx)
 	if !ok {
-		return status.Error(codes.PermissionDenied, errUnboundCaller{}.Error())
+		return status.Error(codes.PermissionDenied, ErrUnboundCaller{}.Error())
 	}
 	if pep == nil {
 		return status.Error(codes.PermissionDenied, ErrPEPClientNotAvailable{}.Error())
@@ -158,6 +159,72 @@ func authorizeUnboundCaller(ctx context.Context, pep quicbaassdk.IAMPEPClient, t
 		return status.Error(codes.PermissionDenied, errUnixPeerDenied{Subject: principal.Subject, Resource: resource, Action: action}.Error())
 	}
 	return nil
+}
+
+// admitUnboundCaller decides a caller with no tenant-bound identity. It is
+// admitted only with kernel-verified Unix peer credentials (the Unix-socket
+// operator and the embedded host); any other unbound caller, such as one of a
+// daemon run with SkipIAMValidation, is refused with codes.PermissionDenied.
+func admitUnboundCaller(ctx context.Context) error {
+	if _, ok := peercred.UnixCredentialsFromContext(ctx); ok {
+		return nil
+	}
+	return status.Error(codes.PermissionDenied, ErrUnboundCaller{}.Error())
+}
+
+// callerUserID returns the authenticated caller's numeric user id: the
+// subject of a platform token (gRPC, QUIC or MCP) or the IAM user id an mTLS
+// identity resolved to. It reports false when the caller has none, or when
+// the id is not a positive decimal integer.
+func callerUserID(ctx context.Context) (uint64, bool) {
+	id, err := strconv.ParseUint(callerSubject(ctx), 10, 64)
+	if err != nil || id == 0 {
+		return 0, false
+	}
+	return id, true
+}
+
+// callerSubject returns the verified caller's raw subject: a decimal IAM
+// user id, or a login name or email that has to be resolved to one.
+func callerSubject(ctx context.Context) string {
+	subject, _ := callerPrincipal(ctx)
+	return subject
+}
+
+// callerPrincipal returns the verified caller's raw subject and, from the
+// same credential, the other names it carries (the mTLS certificate email
+// and common name, or the IAM session email).
+func callerPrincipal(ctx context.Context) (string, []string) {
+	if authCtx, ok := grpcapi.AuthorizedContextFromContext(ctx); ok && authCtx != nil {
+		return authCtx.Subject, nil
+	} else if authCtx, ok := quic.AuthorizedContextFromContext(ctx); ok && authCtx != nil {
+		return authCtx.Subject, nil
+	} else if authCtx, ok := mcp.AuthorizedContextFromContext(ctx); ok && authCtx != nil {
+		return authCtx.Subject, nil
+	} else if identity := IdentityFromContext(ctx); identity != nil {
+		return identity.UserID, []string{identity.Email, identity.Name}
+	} else if authCtx, ok := iammw.AuthorizedContextFromContext(ctx); ok && authCtx != nil {
+		// The webservice REST path stores the verified platform token here.
+		return authCtx.Subject, nil
+	} else if session, ok := iammw.GetSessionFromContext(ctx); ok && session != nil {
+		// The webservice REST path stores a verified IAM session here.
+		return session.UserID(), []string{session.Email()}
+	}
+	return "", nil
+}
+
+// callerEmails returns the verified caller's login names or emails, in
+// order and without blanks or repeats, for resolution to a stored IAM user.
+func callerEmails(ctx context.Context) []string {
+	subject, aliases := callerPrincipal(ctx)
+	var out []string
+	for _, v := range append([]string{subject}, aliases...) {
+		if v == "" || slices.Contains(out, v) {
+			continue
+		}
+		out = append(out, v)
+	}
+	return out
 }
 
 // authorizeIAMTenant refuses an IAM request that names a tenant other than
@@ -179,8 +246,12 @@ func authorizeIAMTenant(ctx context.Context, pep quicbaassdk.IAMPEPClient, reque
 // iamTenantDecision is the own-tenant rule every transport applies to a
 // bound caller: the request may name only the caller's tenant. gRPC, QUIC
 // and MCP reach it through authorizeIAMTenant; REST calls it directly with
-// the tenant of the authenticated caller.
+// the tenant of the authenticated caller. A bound caller with no tenant is
+// never admitted, even when the request names no tenant either.
 func iamTenantDecision(caller, requested string) error {
+	if caller == "" {
+		return ErrIAMTenantForbidden{Requested: requested}
+	}
 	if caller == requested {
 		return nil
 	}
