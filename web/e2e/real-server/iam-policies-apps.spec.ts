@@ -3,7 +3,8 @@ import { expect, test } from './fixtures';
 /**
  * Real-server spec for the IAM policy and app pages (row #2054, epic #1665).
  *
- * Drives CreatePolicy, GetPolicy, UpdatePolicy (description only: the server
+ * Seeds a policy with a valid spec through the SDK's CreatePolicy, then drives
+ * GetPolicy, UpdatePolicy (description only: the server
  * refuses a spec on update), ValidatePolicy, GetApp and UpdateApp through the
  * console against the real server: no page.route, every answer comes from the
  * API. Each gated control is checked to be enabled by the server's
@@ -27,17 +28,33 @@ function unwrap(data: unknown, key: string): Record<string, unknown> {
 }
 
 test.describe('IAM policies and apps (real server)', () => {
-  test('creates a policy, views, validates and edits it', async ({ adminPage, sdk, tenant }) => {
+  test('seeds a policy, views, validates and edits it', async ({ adminPage, sdk, tenant }) => {
     const name = unique('e2e-policy');
 
-    // CreatePolicy
-    await adminPage.goto('/iam/policies/new');
-    await adminPage.getByLabel('Name *').fill(name);
-    await adminPage.getByLabel('Description').fill('created by the real-server spec');
-    const create = adminPage.getByRole('button', { name: 'Create Policy' });
-    await expect(create).toHaveAttribute('data-capability-enabled', 'true');
-    await create.click();
-    await expect(adminPage).toHaveURL(/\/iam\/policies\/?$/, { timeout: 15_000 });
+    // CreatePolicy through the SDK with a valid spec: the server refuses an
+    // update of a policy stored without one. The UI create form is covered by
+    // the new-policy page's component test.
+    const specYaml = [
+      'apiVersion: v1',
+      'kind: Policy',
+      'metadata:',
+      `  name: "${name}"`,
+      `  tenant: "${tenant.id}"`,
+      '  description: "created by the real-server spec"',
+      'spec:',
+      '  rules:',
+      '    - name: rule-1',
+      '      effect: allow',
+      '      actions: ["read"]',
+      '      resources: ["kv://e2e/*"]',
+    ].join('\n');
+    const created = await sdk.iam.createPolicy({
+      tenantId: tenant.id,
+      name,
+      description: 'created by the real-server spec',
+      specYaml,
+    } as Parameters<typeof sdk.iam.createPolicy>[0]);
+    expect(created.success).toBe(true);
 
     // GetPolicy
     await adminPage.goto(`/iam/policies/${encodeURIComponent(name)}`);
@@ -49,10 +66,10 @@ test.describe('IAM policies and apps (real server)', () => {
     const before = await sdk.iam.getPolicy(tenant.id, name);
     expect(before.success).toBe(true);
     const fetched = unwrap(before.data, 'policy');
-    const specYaml = String(fetched.spec_yaml ?? fetched.specYaml ?? '');
+    const storedSpec = String(fetched.spec_yaml ?? fetched.specYaml ?? '');
     const validate = adminPage.getByRole('button', { name: 'Validate', exact: true });
     await expect(validate).toHaveAttribute('data-capability-enabled', 'true');
-    if (specYaml === '') {
+    if (storedSpec === '') {
       await expect(adminPage.getByTestId('policy-validate-no-spec')).toBeVisible();
       await expect(validate).toBeDisabled();
     } else {
@@ -84,7 +101,11 @@ test.describe('IAM policies and apps (real server)', () => {
       });
     } else {
       await test.step('edit: UpdatePolicy persists the description', async () => {
-        expect(response.status()).toBe(200);
+        if (response.status() !== 200) {
+          throw new Error(
+            `UpdatePolicy answered ${response.status()} (want 200, or exactly 501 as the refusal): ${await response.text()}`,
+          );
+        }
         expect(response.ok()).toBe(true);
         await expect(adminPage.getByText('edited by the real-server spec', { exact: true })).toBeVisible({
           timeout: 15_000,
