@@ -351,3 +351,60 @@ func TestStateManager_UnregisterRacingPersist(t *testing.T) {
 		}
 	}
 }
+
+// TestStateManager_ConcurrentUnregisterDoesNotRestoreRemovedDevice runs two
+// Unregister calls on one device: the first blocks inside the store Delete
+// while the second starts. The second must find the device gone under the
+// store lock and never write the removed record back (#2081 Codex round 19).
+func TestStateManager_ConcurrentUnregisterDoesNotRestoreRemovedDevice(t *testing.T) {
+	for i := 0; i < 100; i++ {
+		store := newFakeDeviceStore()
+		sm := NewStateManager(WithDeviceStore(store))
+		mac, _ := net.ParseMAC("02:00:00:00:20:83")
+		if err := sm.Register(&DeviceInfo{ID: "dev-twice", MACAddress: mac, State: StateDiscovered}); err != nil {
+			t.Fatalf("Register: %v", err)
+		}
+
+		started, gate := make(chan struct{}), make(chan struct{})
+		store.mu.Lock()
+		store.deleteStarted, store.deleteGate = started, gate
+		store.mu.Unlock()
+
+		first := make(chan error, 1)
+		go func() { first <- sm.Unregister("dev-twice") }()
+		<-started
+
+		second := make(chan error, 1)
+		go func() { second <- sm.Unregister("dev-twice") }()
+		// Let the second call reach the store lock the first holds.
+		for j := 0; j < 10; j++ {
+			runtime.Gosched()
+		}
+		close(gate)
+
+		if err := <-first; err != nil {
+			t.Fatalf("iteration %d: first Unregister: %v", i, err)
+		}
+		// Any Delete the second call makes from here on fails, so a
+		// second call that reaches the store would restore the record.
+		store.mu.Lock()
+		store.deleteErr = errors.New("datastore unavailable")
+		store.mu.Unlock()
+
+		err := <-second
+		var notFound ErrDeviceNotFound
+		if !errors.As(err, &notFound) {
+			t.Fatalf("iteration %d: second Unregister = %v, want ErrDeviceNotFound", i, err)
+		}
+
+		store.mu.Lock()
+		_, stored := store.devices["dev-twice"]
+		store.mu.Unlock()
+		if stored {
+			t.Fatalf("iteration %d: datastore holds the device after Unregister", i)
+		}
+		if _, err := sm.Get("dev-twice"); err == nil {
+			t.Fatalf("iteration %d: device registered again after Unregister", i)
+		}
+	}
+}
