@@ -124,6 +124,10 @@ export default function EABCredentialsPage() {
   const expiryValid = expiry === "" || (/^[1-9]\d*$/.test(expiry) && Number.isSafeInteger(Number(expiry)));
   const [created, setCreated] = React.useState<EABCredential | undefined>(undefined);
   const [detail, setDetail] = React.useState<EABCredentialSummary | undefined>(undefined);
+  // The credential the operator opened last. The View buttons stay enabled
+  // while a request is in flight, so an answer is applied only while it still
+  // belongs to this credential: a late one never swaps the panel back.
+  const selected = React.useRef<number | undefined>(undefined);
   const [cleanupTenant, setCleanupTenant] = React.useState("");
   const [cleaned, setCleaned] = React.useState<number | undefined>(undefined);
 
@@ -169,9 +173,10 @@ export default function EABCredentialsPage() {
   const onView = async (id: number) => {
     setQRCode(undefined);
     setEnrollmentURL(undefined);
+    selected.current = id;
     try {
       const resp = await getCredential.mutateAsync(id);
-      setDetail(resp.credential);
+      if (selected.current === id) setDetail(resp.credential);
     } catch (err) {
       fail("GetCredential failed", err);
     }
@@ -230,7 +235,9 @@ export default function EABCredentialsPage() {
     try {
       await markUsed.mutateAsync(c.id);
       toast({ title: "Credential marked used", variant: "success" });
-      setDetail({ ...c, status: "USED" });
+      // Only the open credential's panel changes: another one opened while
+      // the request was in flight stays.
+      setDetail((d) => (d?.id === c.id ? { ...d, status: "USED" } : d));
       list.refetch?.();
     } catch (err) {
       fail("MarkCredentialUsed failed", err);
