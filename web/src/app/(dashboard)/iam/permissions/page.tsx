@@ -28,7 +28,7 @@ import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { Gated } from '@/components/features/capabilities/gated';
-import { PERMISSION_CHECK_UNAVAILABLE_REASON } from './check-permission-unavailable';
+import { backendUnavailableReason, errorMessage } from '@/lib/backend-unavailable';
 import { Shield, Key, FileText, AlertCircle, Loader2, Users } from 'lucide-react';
 
 const CHECK_OP = 'POST /api/v1/iam/tenants/{tenant}/permissions/check';
@@ -52,16 +52,19 @@ function CheckPermissionCard({ tenantId }: { tenantId: string }) {
   const [busy, setBusy] = React.useState(false);
   const [result, setResult] = React.useState<CheckResult | null>(null);
   const [failure, setFailure] = React.useState<string | null>(null);
+  // Set only when the server answers 501/503: the decision point is not
+  // configured on this deployment (e.g. embedded without a PEP backend).
+  const [unavailable, setUnavailable] = React.useState<string | undefined>(undefined);
 
   const onCheck = async (e: React.FormEvent) => {
     e.preventDefault();
-    // The embedded IAM decision point is not configured: send nothing.
-    if (PERMISSION_CHECK_UNAVAILABLE_REASON) return;
+    if (unavailable) return;
     setBusy(true);
     setFailure(null);
     setResult(null);
     try {
       const res = await iam.checkPermission({ tenantId, subjectId: subject, resource, action });
+      if (res.success === false) throw res.error;
       if (!res.data) {
         setFailure('The server returned no answer');
         return;
@@ -72,7 +75,9 @@ function CheckPermissionCard({ tenantId }: { tenantId: string }) {
         reason: res.data.reason,
       });
     } catch (err) {
-      setFailure(err instanceof Error ? err.message : 'Permission check failed');
+      const reason = backendUnavailableReason(err);
+      if (reason) setUnavailable(reason);
+      else setFailure(errorMessage(err, 'Permission check failed'));
     } finally {
       setBusy(false);
     }
@@ -85,25 +90,45 @@ function CheckPermissionCard({ tenantId }: { tenantId: string }) {
         <p className="text-sm text-muted-foreground">
           Ask the server whether a subject may take an action on a resource
         </p>
-        <p data-testid="iam-permission-check-unavailable" className="text-sm text-muted-foreground">
-          {PERMISSION_CHECK_UNAVAILABLE_REASON}
-        </p>
+        {unavailable && (
+          <p data-testid="iam-permission-check-unavailable" className="text-sm text-muted-foreground">
+            {unavailable}
+          </p>
+        )}
       </CardHeader>
       <CardContent>
         <form onSubmit={onCheck} className="grid gap-4 md:grid-cols-4 items-end">
           <div className="space-y-1">
             <Label htmlFor="perm-check-subject">Subject</Label>
-            <Input id="perm-check-subject" value={subject} onChange={(e) => setSubject(e.target.value)} required disabled />
+            <Input
+              id="perm-check-subject"
+              value={subject}
+              onChange={(e) => setSubject(e.target.value)}
+              required
+              disabled={!!unavailable}
+            />
           </div>
           <div className="space-y-1">
             <Label htmlFor="perm-check-resource">Resource</Label>
-            <Input id="perm-check-resource" value={resource} onChange={(e) => setResource(e.target.value)} required disabled />
+            <Input
+              id="perm-check-resource"
+              value={resource}
+              onChange={(e) => setResource(e.target.value)}
+              required
+              disabled={!!unavailable}
+            />
           </div>
           <div className="space-y-1">
             <Label htmlFor="perm-check-action">Action</Label>
-            <Input id="perm-check-action" value={action} onChange={(e) => setAction(e.target.value)} required disabled />
+            <Input
+              id="perm-check-action"
+              value={action}
+              onChange={(e) => setAction(e.target.value)}
+              required
+              disabled={!!unavailable}
+            />
           </div>
-          <Gated op={CHECK_OP} unavailableReason={PERMISSION_CHECK_UNAVAILABLE_REASON}>
+          <Gated op={CHECK_OP} unavailableReason={unavailable}>
             <Button type="submit" disabled={busy || !subject || !resource || !action}>
               {busy && <Loader2 className="mr-2 h-4 w-4 animate-spin" />}
               Check permission

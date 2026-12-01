@@ -4,6 +4,7 @@ import { useState } from 'react';
 import { useParams, usePathname, useRouter } from 'next/navigation';
 import { ArrowLeft, Loader2, Trash2 } from 'lucide-react';
 import { resolveDynamicId } from '@/utils/dynamic-route';
+import { backendUnavailableReason, errorMessage } from '@/lib/backend-unavailable';
 import { useAuth } from '@/contexts/AuthContext';
 import { useIAM, useApi, useMutation, useToast } from '@/hooks';
 import { useCapabilities } from '@/hooks/use-capabilities';
@@ -31,8 +32,6 @@ interface GroupWire {
   roleIds?: string[];
 }
 
-export const GROUP_MEMBERS_UNAVAILABLE_REASON =
-  'Group membership changes are not available yet: the go-quicbaas SDK embedded transport has no Group AddMember or RemoveMember (#949)';
 
 export default function GroupDetailClient() {
   const params = useParams();
@@ -77,19 +76,28 @@ export default function GroupDetailClient() {
   );
 
   const [newMember, setNewMember] = useState('');
+  // Set only when the server answers 501/503 to a membership change: the
+  // backend has no Group AddMember/RemoveMember on this deployment (#949).
+  const [membersUnavailable, setMembersUnavailable] = useState<string | undefined>(undefined);
   const memberError = (title: string) => (err: unknown) => {
+    const reason = backendUnavailableReason(err);
+    if (reason) {
+      setMembersUnavailable(reason);
+      return;
+    }
     toast({
       title,
-      description: err instanceof Error ? err.message : 'Unknown error',
+      description: errorMessage(err),
       variant: 'destructive',
     });
   };
 
-  // Held off until upstream ships Group AddMember/RemoveMember (docs/SPEC.md, #949).
   const addMemberMutation = useMutation(
     async (userId: string) => {
       if (!tenantId) throw new Error('No tenant ID');
-      return iam.addGroupMember({ tenantId, groupId, userId });
+      const res = await iam.addGroupMember({ tenantId, groupId, userId });
+      if (res && res.success === false) throw res.error;
+      return res;
     },
     {
       onSuccess: () => {
@@ -104,7 +112,9 @@ export default function GroupDetailClient() {
   const removeMemberMutation = useMutation(
     async (userId: string) => {
       if (!tenantId) throw new Error('No tenant ID');
-      return iam.removeGroupMember({ tenantId, groupId, userId });
+      const res = await iam.removeGroupMember({ tenantId, groupId, userId });
+      if (res && res.success === false) throw res.error;
+      return res;
     },
     {
       onSuccess: () => {
@@ -205,7 +215,7 @@ export default function GroupDetailClient() {
                     <span className="font-mono text-xs">{m}</span>
                     <Gated
                       op="DELETE /api/v1/iam/tenants/{tenant}/groups/{id}/members/{user}"
-                      unavailableReason={GROUP_MEMBERS_UNAVAILABLE_REASON}
+                      unavailableReason={membersUnavailable}
                     >
                       <Button
                         variant="ghost"
@@ -222,11 +232,18 @@ export default function GroupDetailClient() {
             ) : (
               <p className="text-sm text-muted-foreground">No members</p>
             )}
+            {membersUnavailable && (
+              <p data-testid="iam-group-members-unavailable" className="text-sm text-muted-foreground mt-2">
+                {membersUnavailable}
+              </p>
+            )}
             <form
               className="flex items-center gap-2 mt-2"
               onSubmit={(e) => {
-                // No AddMember until upstream ships it (docs/SPEC.md, #949).
                 e.preventDefault();
+                const userId = newMember.trim();
+                if (!userId || membersUnavailable) return;
+                addMemberMutation.mutate(userId);
               }}
             >
               <Input
@@ -235,11 +252,11 @@ export default function GroupDetailClient() {
                 value={newMember}
                 onChange={(e) => setNewMember(e.target.value)}
                 className="max-w-xs"
-                disabled
+                disabled={!!membersUnavailable}
               />
               <Gated
                 op="POST /api/v1/iam/tenants/{tenant}/groups/{id}/members/{user}"
-                unavailableReason={GROUP_MEMBERS_UNAVAILABLE_REASON}
+                unavailableReason={membersUnavailable}
               >
                 <Button
                   type="submit"
