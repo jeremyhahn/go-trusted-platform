@@ -1,6 +1,7 @@
 'use client';
 
 import { useState } from 'react';
+import Link from 'next/link';
 import { MoreHorizontal, Play, Square, Terminal, FileText, Trash2 } from 'lucide-react';
 import { formatDistanceToNow } from 'date-fns';
 import { Button } from '@/components/ui/button';
@@ -22,6 +23,7 @@ import {
 } from '@/components/ui/table';
 import { Badge } from '@/components/ui/badge';
 import { useCompute, useMutation, useToast, MutationError } from '@/hooks';
+import { useCapabilities } from '@/hooks/use-capabilities';
 import type { Container } from '@/types/infrastructure';
 
 interface ContainerTableProps {
@@ -47,6 +49,11 @@ export function ContainerTable({
   const [loading, setLoading] = useState<string | null>(null);
   const compute = useCompute();
   const { toast } = useToast();
+  // #2033 item 5: the row actions follow the server's capabilities.
+  const { capability } = useCapabilities();
+  const startCap = capability('POST /api/v1/compute/containers/{id}/start');
+  const stopCap = capability('POST /api/v1/compute/containers/{id}/stop');
+  const deleteCap = capability('DELETE /api/v1/compute/containers/{id}');
 
   const startContainerMutation = useMutation(
     (containerId: string) => compute.startContainer(containerId),
@@ -157,7 +164,14 @@ export function ContainerTable({
           ) : (
             containers.map((container) => (
               <TableRow key={container.id}>
-                <TableCell className="font-medium">{container.name}</TableCell>
+                <TableCell className="font-medium">
+                  <Link
+                    href={`/compute/containers/${encodeURIComponent(container.id)}`}
+                    className="hover:underline"
+                  >
+                    {container.name}
+                  </Link>
+                </TableCell>
                 <TableCell className="font-mono text-sm">{container.image}</TableCell>
                 <TableCell>
                   <Badge variant="outline" className={statusColors[container.status]}>
@@ -189,6 +203,8 @@ export function ContainerTable({
                       {container.status !== 'running' && (
                         <DropdownMenuItem
                           onClick={() => handleStart(container.id)}
+                          disabled={!startCap.enabled}
+                          title={startCap.enabled ? undefined : startCap.reason}
                         >
                           <Play className="mr-2 h-4 w-4" />
                           Start
@@ -198,6 +214,8 @@ export function ContainerTable({
                         <>
                           <DropdownMenuItem
                             onClick={() => handleStop(container.id)}
+                            disabled={!stopCap.enabled}
+                            title={stopCap.enabled ? undefined : stopCap.reason}
                           >
                             <Square className="mr-2 h-4 w-4" />
                             Stop
@@ -219,6 +237,8 @@ export function ContainerTable({
                       <DropdownMenuSeparator />
                       <DropdownMenuItem
                         onClick={() => handleDelete(container.id)}
+                        disabled={!deleteCap.enabled}
+                        title={deleteCap.enabled ? undefined : deleteCap.reason}
                         className="text-destructive"
                       >
                         <Trash2 className="mr-2 h-4 w-4" />

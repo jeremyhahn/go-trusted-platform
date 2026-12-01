@@ -187,3 +187,37 @@ type ErrEmptyPortClass struct {
 func (e ErrEmptyPortClass) Error() string {
 	return fmt.Sprintf("netplan: port class %q carries no zone in this plan", e.Class)
 }
+
+// ErrTenantSubnet reports a tenant's own subnet that cannot live in the
+// tenant's VRF.
+type ErrTenantSubnet struct {
+	// Subnet is the refused subnet.
+	Subnet netip.Prefix
+	// Reason says why it is refused.
+	Reason string
+}
+
+func (e ErrTenantSubnet) Error() string {
+	return fmt.Sprintf("netplan: tenant subnet %s %s", e.Subnet, e.Reason)
+}
+
+// ErrPlatformHost is returned when a platform-VRF host number or address
+// does not name a usable host of the platform-hosts range: the number is
+// outside 1-MaxPlatformHost, or the address is the range's network or
+// broadcast address or lies outside the range.
+type ErrPlatformHost struct {
+	// Range is the platform-hosts range of the plan.
+	Range netip.Prefix
+	// Host is the refused host number (set by PlatformHost).
+	Host int
+	// Addr is the refused address (set by PlatformHostNumber).
+	Addr netip.Addr
+}
+
+// Error implements error.
+func (e ErrPlatformHost) Error() string {
+	if e.Addr.IsValid() {
+		return fmt.Sprintf("netplan: %s is not a platform-VRF host address of %s", e.Addr, e.Range)
+	}
+	return fmt.Sprintf("netplan: platform-VRF host %d does not fit %s (hosts 1-%d)", e.Host, e.Range, MaxPlatformHost)
+}

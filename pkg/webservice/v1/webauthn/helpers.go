@@ -28,7 +28,6 @@ import (
 	"github.com/jeremyhahn/go-trusted-platform/pkg/storage/quicbaas"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/store/datastore"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/store/datastore/entities"
-	"github.com/jeremyhahn/go-trusted-platform/pkg/store/datastore/kvstore"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/util"
 	"github.com/jeremyhahn/go-trusted-platform/sdk/go/wire/restwire"
 )
@@ -193,7 +192,7 @@ func (h *WebAuthnRestHandler) writeRegistrationError(w http.ResponseWriter, r *h
 const sessionIDHeader = "X-Session-Id"
 
 // isNotFoundError reports whether the supplied error indicates a
-// missing record from the platform datastore, the kvstore DAO layer,
+// missing record from the platform datastore, the qrdb DAO layer,
 // or the quicbaas adapter — each speaks its own typed not-found error.
 func isNotFoundError(err error) bool {
 	if err == nil {
@@ -202,12 +201,7 @@ func isNotFoundError(err error) bool {
 	if errors.Is(err, datastore.ErrRecordNotFound) {
 		return true
 	}
-	var kvNotFound kvstore.ErrNotFound
-	if errors.As(err, &kvNotFound) {
-		return true
-	}
-	var kvNotFoundByIndex kvstore.ErrNotFoundByIndex
-	if errors.As(err, &kvNotFoundByIndex) {
+	if quicbaassdk.IsDAONotFound(err) {
 		return true
 	}
 	var notFound quicbaas.ErrNotFound
