@@ -40,11 +40,9 @@ describe('coverage matrix: AttestationService', () => {
   })
 
   it('names files that exist', () => {
-    for (const file of [
-      'src/app/(dashboard)/attestation/eventlogs/page.tsx',
-      'e2e/real-server/attestation-manifest-reads.spec.ts',
-    ]) {
-      expect(fs.existsSync(path.resolve(process.cwd(), file)), file).toBe(true)
-    }
+    const eventLogsPage = path.resolve(process.cwd(), 'src/app/(dashboard)/attestation/eventlogs/page.tsx')
+    expect(fs.existsSync(eventLogsPage), 'src/app/(dashboard)/attestation/eventlogs/page.tsx').toBe(true)
+    const manifestReadsSpec = path.resolve(process.cwd(), 'e2e/real-server/attestation-manifest-reads.spec.ts')
+    expect(fs.existsSync(manifestReadsSpec), 'e2e/real-server/attestation-manifest-reads.spec.ts').toBe(true)
   })
 })
