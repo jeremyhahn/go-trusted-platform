@@ -17,6 +17,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"reflect"
 	"sort"
 	"strings"
 	"sync"
@@ -985,6 +986,43 @@ func TestListManifests_Filters(t *testing.T) {
 				t.Fatal("expected non-nil result")
 			}
 		})
+	}
+}
+
+// TestListManifestsFiltersByRepository checks that the repository filter
+// scans the keys StoreManifest writes (namespace/manifests/<repo>:<tag>) and
+// matches the repository exactly, so "team/app" does not match "team/app2".
+func TestListManifestsFiltersByRepository(t *testing.T) {
+	storage, err := NewQuicBaaSStorage(newMockStorageClient())
+	if err != nil {
+		t.Fatalf("NewQuicBaaSStorage: %v", err)
+	}
+	ctx := context.Background()
+	for _, ref := range []string{"team/app:v1", "team/app:v2", "team/app2:v1", "other:v1"} {
+		if err := storage.StoreManifest(ctx, ref, &ImageManifest{SchemaVersion: 2}); err != nil {
+			t.Fatalf("StoreManifest(%s): %v", ref, err)
+		}
+	}
+
+	refs := func(opts ListOptions) []string {
+		t.Helper()
+		result, err := storage.ListManifests(ctx, opts)
+		if err != nil {
+			t.Fatalf("ListManifests(%+v): %v", opts, err)
+		}
+		got := make([]string, 0, len(result.Manifests))
+		for _, m := range result.Manifests {
+			got = append(got, m.Reference)
+		}
+		sort.Strings(got)
+		return got
+	}
+
+	if got, want := refs(ListOptions{Repository: "team/app"}), []string{"team/app:v1", "team/app:v2"}; !reflect.DeepEqual(got, want) {
+		t.Errorf("Repository team/app: got %v, want %v", got, want)
+	}
+	if got, want := refs(ListOptions{}), []string{"other:v1", "team/app2:v1", "team/app:v1", "team/app:v2"}; !reflect.DeepEqual(got, want) {
+		t.Errorf("no repository: got %v, want %v", got, want)
 	}
 }
 
