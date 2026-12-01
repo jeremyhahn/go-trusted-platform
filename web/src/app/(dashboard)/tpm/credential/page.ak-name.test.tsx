@@ -4,7 +4,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { ok, refused, stubControlPlane, withControlPlane, type Answer } from '@/test/control-plane-fetch';
 import TPMCredentialPage from './page';
 
-// #2069: the credential page's "Use attestation key" control fills the AK
+// #2069: the credential page's "Use platform AK" control fills the AK
 // name from GetAK through the SDK, gated on GET /api/v1/tpm/ak; a GetAK
 // answer without a name says so, and a refusal reaches the operator as a
 // destructive toast carrying the server's reason.
@@ -60,11 +60,11 @@ describe('TPMCredentialPage AK name from GetAK', () => {
     });
     await renderPage();
 
-    await click('Use attestation key');
+    await click('Use platform AK');
 
     await waitFor(() => expect(inputOf('AK name (base64)').value).toBe('AAuAAQ=='));
     expect(sent.some((r) => r.method === 'GET' && r.path === '/api/v1/tpm/ak')).toBe(true);
-    expect(screen.queryByTestId('ak-name-missing')).toBeNull();
+    expect(screen.queryByText(/returned no AK name/)).toBeNull();
   });
 
   it('says so when the GetAK answer carries no AK name', async () => {
@@ -74,17 +74,19 @@ describe('TPMCredentialPage AK name from GetAK', () => {
     });
     await renderPage();
 
-    await click('Use attestation key');
+    await click('Use platform AK');
 
-    await screen.findByTestId('ak-name-missing');
+    // The page refuses an answer with no name through the GetAK failure toast.
+    const toast = await screen.findByText(/the server returned no AK name/);
+    expect(toast.getAttribute('data-testid')).toBe('toast');
     expect(inputOf('AK name (base64)').value).toBe('');
   });
 
-  it('withholds Use attestation key when the server does not offer GET /api/v1/tpm/ak', async () => {
+  it('withholds Use platform AK when the server does not offer GET /api/v1/tpm/ak', async () => {
     stubControlPlane({ 'GET /api/v1/capabilities': caps([AK_OP]) });
     await renderPage();
 
-    const button = screen.getByRole('button', { name: 'Use attestation key' });
+    const button = screen.getByRole('button', { name: 'Use platform AK' });
     expect(button.getAttribute('data-capability-enabled')).toBe('false');
     expect(button.hasAttribute('disabled')).toBe(true);
     expect(button.getAttribute('title')).toBe(AK_REASON);
@@ -94,7 +96,7 @@ describe('TPMCredentialPage AK name from GetAK', () => {
     stubControlPlane({ 'GET /api/v1/capabilities': CAPS_ON, [AK_OP]: refused(404, 'no attestation key') });
     await renderPage();
 
-    await click('Use attestation key');
+    await click('Use platform AK');
 
     const toast = await screen.findByText(/no attestation key/);
     expect(toast.getAttribute('data-testid')).toBe('toast');
