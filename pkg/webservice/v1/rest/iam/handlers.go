@@ -735,6 +735,16 @@ func (h *IAMHandlers) ListGroups(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
+// membersUnavailableReason answers why a group's members could not be
+// listed: the gRPC status message when the error carries one, else the
+// error text.
+func membersUnavailableReason(err error) string {
+	if st, ok := status.FromError(err); ok && st.Message() != "" {
+		return st.Message()
+	}
+	return err.Error()
+}
+
 // GetGroup handles GET /api/v1/iam/tenants/{tenant}/groups/{id}
 func (h *IAMHandlers) GetGroup(w http.ResponseWriter, r *http.Request) {
 	tenantID := h.getTenantID(r)
@@ -759,15 +769,15 @@ func (h *IAMHandlers) GetGroup(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// The group record carries no members; the page's Remove rows come
-	// from the member list.
+	// from the member list. A group the backend can read stays readable
+	// when its members cannot be listed (the embedded SDK does not serve
+	// IAM.Group/ListMembers): the answer keeps the metadata and says why
+	// in members_unavailable, so the detail page (and Delete) still render.
+	resp := groupToResponse(group)
 	members, err := h.iamClient.ListGroupMembers(ctx, tenantID, groupID)
 	if err != nil {
-		h.handleError(w, r, err)
-		return
-	}
-
-	resp := groupToResponse(group)
-	if members != nil {
+		resp.MembersUnavailable = membersUnavailableReason(err)
+	} else if members != nil {
 		for _, m := range members.Members {
 			resp.Members = append(resp.Members, m.UserID)
 		}
