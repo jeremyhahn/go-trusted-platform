@@ -1038,7 +1038,7 @@ func completeLogin(t *testing.T, driver *loginpkg.Driver) string {
 	t.Helper()
 
 	req := httptest.NewRequest(http.MethodPost, "/webauthn/login/finish",
-		bytes.NewBufferString(`{"id":"Q1JFRC1JRA","type":"public-key","response":{}}`))
+		bytes.NewBufferString(`{"id":"Q1JFRC1JRA","rawId":"Q1JFRC1JRA","type":"public-key","response":{}}`))
 	req.Header.Set(loginpkg.SessionIDHeader, "sess-1")
 	req.Header.Set("Accept", "application/json")
 
@@ -1202,7 +1202,7 @@ func TestLoginRefusesWhenTheCeremonyNamesNobody(t *testing.T) {
 		&stubLoginClient{bearer: "broker.issued.bearer"}, handler.jwtService, nil)
 
 	req := httptest.NewRequest(http.MethodPost, "/webauthn/login/finish",
-		bytes.NewBufferString(`{"id":"Q1JFRC1JRA","type":"public-key","response":{}}`))
+		bytes.NewBufferString(`{"id":"Q1JFRC1JRA","rawId":"Q1JFRC1JRA","type":"public-key","response":{}}`))
 	req.Header.Set(loginpkg.SessionIDHeader, "sess-1")
 	req.Header.Set("Accept", "application/json")
 	w := httptest.NewRecorder()

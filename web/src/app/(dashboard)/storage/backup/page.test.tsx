@@ -37,6 +37,11 @@ vi.mock("@/hooks", async (importOriginal) => ({
   useToast: () => toastResult,
 }));
 
+// #2033 item 5: the page gates its controls on the server's capabilities; every op is on here.
+vi.mock("@/hooks/use-capabilities", () => ({
+  useCapabilities: () => ({ loading: false, error: undefined, capability: () => ({ enabled: true }) }),
+}));
+
 // The Radix menu's portal does not settle in jsdom, so row menus render inline.
 vi.mock("@/components/ui/dropdown-menu", async (importOriginal) => {
   const Pass = ({ children }: { children?: React.ReactNode }) => <>{children}</>;
@@ -86,7 +91,9 @@ describe("BackupPage", () => {
 
   it("maps every backup type and state, unknown values included", async () => {
     render(<BackupPage />);
-    await screen.findByText("nightly-full");
+    // Bounded wait for the listed rows: well inside the 10 s testTimeout on a loaded runner.
+    await screen.findByText("nightly-full", undefined, { timeout: 5000 });
+    await screen.findByText("odd-backup", undefined, { timeout: 5000 });
     expect(within(rowFor("nightly-full")).getByText("full")).toBeTruthy();
     expect(within(rowFor("nightly-full")).getByText("completed")).toBeTruthy();
     expect(within(rowFor("hourly-incr")).getByText("incremental")).toBeTruthy();

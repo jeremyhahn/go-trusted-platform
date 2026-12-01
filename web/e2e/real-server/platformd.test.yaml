@@ -525,6 +525,61 @@ proxy:
         mode: public
 
 # =============================================================================
+# SWITCH, the in-memory vendor (no hardware; #2066)
+# =============================================================================
+# The Playwright switch specs drive these ports: they list Eth1/1-5, disable
+# a port and move an access port to another VLAN. The memory vendor seeds
+# every port enabled and link-up and keeps the state in memory only.
+
+switches:
+  - name: harness-1
+    vendor: memory
+    ports:
+      - port: Eth1/1-4
+        mode: access
+        access_vlan: 10
+      - port: Eth1/5
+        mode: trunk
+        vlans: [10, 20]
+        native_vlan: 1
+
+# =============================================================================
+# OVERLAY, a loopback VTEP (no OVS, no VXLAN device; #2059)
+# =============================================================================
+# sdn.enabled stays false: no plan, OVS or zones are validated or applied.
+# The overlay controller keeps its state in memory and registers this node
+# as its one VTEP on the loopback address, so the /api/v1/overlay routes are
+# registered and answer 200. No tunnel or remote VTEP exists, so the tunnel
+# and MAC lists are empty and tunnel stats answer "tunnel not found".
+
+sdn:
+  enabled: false
+  overlay:
+    enabled: true
+    vtep-address: 127.0.0.1
+    underlay-interface: lo
+
+# =============================================================================
+# VTPM (bundles in the run directory)
+# =============================================================================
+# Without this block the service defaults to /var/lib/trusted-platform/vtpm,
+# which the unprivileged harness cannot create, so `platformd serve`
+# (pkg/daemon/commands/serve.go initVTPMServiceOnConfig) leaves the service
+# nil and every /api/v1/vtpm route is dark. Creating, starting, quoting,
+# sealing and the PCR ops also need the swtpm binary on PATH
+# (pkg/swtpm/swtpm.go); a runner without it gets createBundle's refusal.
+# The runner has swtpm but no OVMF package, so the harness (global-setup.ts)
+# writes blank OVMF_CODE.fd and OVMF_VARS.fd under trusted-data/ovmf and
+# createBundle copies that vars template (Secure Boot is off by default).
+
+vtpm:
+  base-dir: trusted-data/vtpm
+  ovmf-code: trusted-data/ovmf/OVMF_CODE.fd
+  ovmf-vars: trusted-data/ovmf/OVMF_VARS.fd
+  pcr-banks:
+    - sha256
+
+# =============================================================================
 # Default-config sections NOT enabled here (no simulator path)
 # =============================================================================
 # - acme.client: the default daemon enrols its own account against the

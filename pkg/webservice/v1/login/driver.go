@@ -15,6 +15,7 @@ package login
 
 import (
 	"context"
+	"errors"
 	"net/http"
 
 	quicbaas "github.com/jeremyhahn/go-quicbaas/sdk/go"
@@ -125,7 +126,7 @@ func (d *Driver) Begin(w http.ResponseWriter, r *http.Request, factorType quicba
 	begin, err := d.client.BeginLogin(r.Context(), beginReq)
 	if err != nil {
 		d.logger.Error(err, "unified BeginLogin failed")
-		d.writer.Error401(w, r, err)
+		d.writer.Error401(w, r, errLoginRefused)
 		return
 	}
 	if begin == nil {
@@ -179,10 +180,15 @@ func (d *Driver) finish(w http.ResponseWriter, r *http.Request, binder Binder, s
 		d.fail(w, r, err)
 		return
 	}
+	// The WebAuthn factor verifier checks that the factor it verified owns
+	// the asserted credential only when it is handed that credential's id.
+	// Without it a success says nothing about which credential signed, so
+	// the id is always supplied (#2491).
+	verifiedID := bindCredentialID(&finishReq)
 	finish, err := d.client.FinishLogin(r.Context(), finishReq)
 	if err != nil {
 		d.logger.Error(err, "unified FinishLogin failed")
-		d.writer.Error401(w, r, err)
+		d.writer.Error401(w, r, errLoginRefused)
 		return
 	}
 	// Fail closed: an error-free response is not authentication. The
@@ -202,7 +208,15 @@ func (d *Driver) finish(w http.ResponseWriter, r *http.Request, binder Binder, s
 	// ceremony ran in: a browser login authenticates into the user's own
 	// workspace (#662). The identity is copied so the backbone's answer is
 	// never edited in place.
-	tenantID, err := binder.Tenant(r.Context(), finish.Identity)
+	// The verified credential rides on the context so a binder can
+	// resume an unfinished invitation redemption bound to it (#2490).
+	// Only a credential the verifier was bound to rides: an unbound lookup
+	// key resumes nothing.
+	ctx := r.Context()
+	if verifiedID != "" {
+		ctx = withVerifiedCredential(ctx, verifiedID)
+	}
+	tenantID, err := binder.Tenant(ctx, finish.Identity)
 	if err != nil {
 		d.fail(w, r, err)
 		return
@@ -213,7 +227,7 @@ func (d *Driver) finish(w http.ResponseWriter, r *http.Request, binder Binder, s
 		// the workspace they would make an operating-tenant admin an admin
 		// of a workspace they are only a member of, so the session takes
 		// the workspace's roles instead, or none.
-		roles, err := d.workspaceRoles(r.Context(), tenantID, identity.Subject)
+		roles, err := d.workspaceRoles(ctx, tenantID, identity.Subject)
 		if err != nil {
 			d.fail(w, r, err)
 			return
@@ -229,6 +243,25 @@ func (d *Driver) finish(w http.ResponseWriter, r *http.Request, binder Binder, s
 	d.writer.Success200(w, r, newSession(bearer, expiresAt))
 }
 
+// bindCredentialID hands a FIDO2 finish's asserted credential id to the
+// factor verifier as MethodMetadata["credential_id"], so a successful
+// ceremony proves that credential signed, and returns the id. Any other
+// factor, or a FIDO2 finish with no lookup key, binds nothing and returns
+// "": no credential is then carried to an invitation continuation.
+func bindCredentialID(req *quicbaas.FinishLoginRequest) string {
+	if req.Type != quicbaas.FactorTypeFIDO2 || len(req.LookupKey) == 0 {
+		return ""
+	}
+	id := string(req.LookupKey)
+	metadata := make(map[string]string, len(req.MethodMetadata)+1)
+	for k, v := range req.MethodMetadata {
+		metadata[k] = v
+	}
+	metadata["credential_id"] = id
+	req.MethodMetadata = metadata
+	return id
+}
+
 // workspaceRoles returns the roles subject holds in the workspace tenantID.
 // With no resolver wired the answer is no roles. A resolver that fails
 // refuses the session: issuing it with no roles would hide the fault, and
@@ -239,6 +272,10 @@ func (d *Driver) workspaceRoles(ctx context.Context, tenantID, subject string) (
 	}
 	roles, err := d.roles.Roles(ctx, tenantID, subject)
 	if err != nil {
+		var inactive interface{ InactiveLifecycle() string }
+		if errors.As(err, &inactive) {
+			return nil, &InactiveAccountError{TenantID: tenantID, Subject: subject, Lifecycle: inactive.InactiveLifecycle()}
+		}
 		return nil, &WorkspaceRolesError{TenantID: tenantID, Subject: subject, Cause: err}
 	}
 	return roles, nil
@@ -258,7 +295,8 @@ func (d *Driver) binder(factorType quicbaas.FactorType) (Binder, error) {
 // The mapping is deliberate: a client that sent a bad proof gets 400, a
 // client whose proof did not authenticate gets 401, a deployment with no
 // login backbone gets 403 (the surface exists but is closed), as does a
-// principal with no workspace to land in, and a
+// principal with no workspace to land in or whose workspace account is
+// inactive, and a
 // platform wiring defect gets 500 — never a status that reads as a
 // client error when the platform is at fault.
 func (d *Driver) fail(w http.ResponseWriter, r *http.Request, err error) {
@@ -281,6 +319,11 @@ func (d *Driver) fail(w http.ResponseWriter, r *http.Request, err error) {
 		// The principal authenticated but has nowhere of its own to land.
 		// 403, not 401: the proof was good, the session is what is denied.
 		d.logger.Error(err, "authenticated principal has no workspace")
+		d.writer.Error403(w, r, err, nil)
+	case *InactiveAccountError:
+		// The proof was good but the workspace account is suspended,
+		// locked, disabled or deleting: the session is denied, 403.
+		d.logger.Error(err, "authenticated principal's workspace account is inactive")
 		d.writer.Error403(w, r, err, nil)
 	case *UnavailableError:
 		d.logger.Error(err, "unified login client not configured")

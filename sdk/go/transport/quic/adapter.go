@@ -512,6 +512,11 @@ var categorySubOpcodeMap = map[string]byte{
 	"/platform.v1.TPMService/GetCapabilities":       quicwire.SubOpTPM2Capabilities,
 	"/platform.v1.TPMService/GetPlatformAttributes": quicwire.SubOpTPM2PlatformAttrs,
 	"/platform.v1.TPMService/ExtendPCR":             quicwire.SubOpTPM2ExtendPCR,
+	"/platform.v1.TPMService/GetEventLog":           quicwire.SubOpTPM2EventLog,
+	"/platform.v1.TPMService/GetRandom":             quicwire.SubOpTPM2Random,
+	"/platform.v1.TPMService/MakeCredential":        quicwire.SubOpTPM2MakeCred,
+	"/platform.v1.TPMService/ActivateCredential":    quicwire.SubOpTPM2ActivateCred,
+	"/platform.v1.TPMService/GetAK":                 quicwire.SubOpTPM2GetIAK,
 
 	// PIV Service — OpPIVCategory (0x9B)
 	// Server dispatcher: pkg/api/daemon/phase35_quic.go::pivQUICDispatch
@@ -590,10 +595,11 @@ var categorySubOpcodeMap = map[string]byte{
 
 	// Tenant Service — OpTenantBarrierCategory (0x9E)
 	// Server dispatcher: pkg/api/daemon/quic_tenant.go::handleTenantBarrierCategory
-	"/platform.v1.TenantService/InitTenantBarrier":      quicwire.TenantBarrierSubInit,
-	"/platform.v1.TenantService/UnsealTenantBarrier":    quicwire.TenantBarrierSubUnseal,
-	"/platform.v1.TenantService/SealTenantBarrier":      quicwire.TenantBarrierSubSeal,
-	"/platform.v1.TenantService/GetTenantBarrierStatus": quicwire.TenantBarrierSubStatus,
+	"/platform.v1.TenantService/InitTenantBarrier":            quicwire.TenantBarrierSubInit,
+	"/platform.v1.TenantService/UnsealTenantBarrier":          quicwire.TenantBarrierSubUnseal,
+	"/platform.v1.TenantService/SealTenantBarrier":            quicwire.TenantBarrierSubSeal,
+	"/platform.v1.TenantService/GetTenantBarrierStatus":       quicwire.TenantBarrierSubStatus,
+	"/platform.v1.TenantService/CreateInitialAdminInvitation": quicwire.TenantBarrierSubInitialAdminInvitation,
 
 	// Config Delivery Service — OpProvisioningCategory (0xCF)
 	// Server dispatcher: pkg/api/daemon/quic_configdelivery.go::handleProvisioningCategory
@@ -826,6 +832,11 @@ var grpcMethodToOpcodeMap = map[string]byte{
 	"/platform.v1.TPMService/GetCapabilities":       quicwire.OpTPM2Category,
 	"/platform.v1.TPMService/GetPlatformAttributes": quicwire.OpTPM2Category,
 	"/platform.v1.TPMService/ExtendPCR":             quicwire.OpTPM2Category,
+	"/platform.v1.TPMService/GetEventLog":           quicwire.OpTPM2Category,
+	"/platform.v1.TPMService/GetRandom":             quicwire.OpTPM2Category,
+	"/platform.v1.TPMService/MakeCredential":        quicwire.OpTPM2Category,
+	"/platform.v1.TPMService/ActivateCredential":    quicwire.OpTPM2Category,
+	"/platform.v1.TPMService/GetAK":                 quicwire.OpTPM2Category,
 
 	// Device Service — proto: pkg/api/grpc/proto/device.proto
 	"/platform.v1.DeviceService/CreateDevice":       quicwire.OpDeviceRegister,
@@ -929,10 +940,11 @@ var grpcMethodToOpcodeMap = map[string]byte{
 	// payload[0] on the server (pkg/api/daemon/quic_tenant.go::handleTenantBarrierCategory).
 	// The SDK adapter prepends the sub-opcode automatically; see
 	// categorySubOpcodeMap above.
-	"/platform.v1.TenantService/InitTenantBarrier":      quicwire.OpTenantBarrierCategory,
-	"/platform.v1.TenantService/UnsealTenantBarrier":    quicwire.OpTenantBarrierCategory,
-	"/platform.v1.TenantService/SealTenantBarrier":      quicwire.OpTenantBarrierCategory,
-	"/platform.v1.TenantService/GetTenantBarrierStatus": quicwire.OpTenantBarrierCategory,
+	"/platform.v1.TenantService/InitTenantBarrier":            quicwire.OpTenantBarrierCategory,
+	"/platform.v1.TenantService/UnsealTenantBarrier":          quicwire.OpTenantBarrierCategory,
+	"/platform.v1.TenantService/SealTenantBarrier":            quicwire.OpTenantBarrierCategory,
+	"/platform.v1.TenantService/GetTenantBarrierStatus":       quicwire.OpTenantBarrierCategory,
+	"/platform.v1.TenantService/CreateInitialAdminInvitation": quicwire.OpTenantBarrierCategory,
 
 	// Config Delivery Service — proto: pkg/api/grpc/proto/configdelivery.proto
 	// All ConfigDeliveryService methods route to OpProvisioningCategory
