@@ -20,6 +20,7 @@ import (
 	"time"
 
 	"github.com/jeremyhahn/go-trusted-platform/pkg/app"
+	"github.com/jeremyhahn/go-trusted-platform/pkg/compute/pxe"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/device"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/device/entities"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/logging"
@@ -285,6 +286,14 @@ func initSDNPolicy(a *app.App, slogger *slog.Logger) *sdnPolicyComponents {
 // manager with the zero matrix denies every inter-zone pair on every port
 // it moves (#1896 F48).
 func newSharedZoneFlowManager(cfg policy.ZoneFlowManagerConfig) (*policy.ZoneFlowManager, error) {
+	return newSharedZoneFlowManagerWithPXE(cfg, nil)
+}
+
+// newSharedZoneFlowManagerWithPXE is newSharedZoneFlowManager with the
+// provisioning allowlists taken from the effective PXE service
+// configuration (provisioningAllowlistFrom); nil keeps the platform
+// defaults.
+func newSharedZoneFlowManagerWithPXE(cfg policy.ZoneFlowManagerConfig, pxeCfg *pxe.ServiceConfig) (*policy.ZoneFlowManager, error) {
 	ownGenerators := cfg.GeneratorSet == nil
 	if ownGenerators {
 		// Quarantined nodes resolve through the per-VRF host-services address only.
@@ -301,22 +310,69 @@ func newSharedZoneFlowManager(cfg policy.ZoneFlowManagerConfig) (*policy.ZoneFlo
 	}
 	// Provisioning admits boot, DNS and ACME traffic only to the servers
 	// the generator names (#1694): with none, a provisioning port gets DHCP
-	// and neighbor discovery and nothing else. Until the PXE backend sets
-	// its own boot ports and servers, the platform serves them: TFTP and
-	// the boot ports open to the provisioning zone's gateway addresses
-	// (an empty bind host resolves to them), ACME follows the boot
-	// servers, and DNS goes to the per-VRF host-services resolver, as for
-	// quarantine.
-	zfm.AllowProvisioningBootPorts("", defaultProvisioningBootPorts...)
-	zfm.AllowProvisioningServers(nil, []net.IP{net.IP(netplan.HostServices4.AsSlice())})
+	// and neighbor discovery and nothing else. The PXE service
+	// configuration names them (#2541); what it leaves empty the platform
+	// serves: TFTP and the boot ports open to the provisioning zone's
+	// gateway addresses (an empty bind host resolves to them), ACME follows
+	// the boot servers, and DNS goes to the per-VRF host-services
+	// resolver, as for quarantine.
+	allow := provisioningAllowlistFrom(pxeCfg)
+	zfm.AllowProvisioningBootPorts(allow.bindHost, allow.ports...)
+	zfm.AllowProvisioningServers(allow.acme, allow.dns)
 	return zfm, nil
+}
+
+// provisioningAllowlist is what the provisioning template opens: the boot
+// server's bind host and ports, and the ACME and DNS servers.
+type provisioningAllowlist struct {
+	bindHost string
+	ports    []uint16
+	acme     []net.IP
+	dns      []net.IP
+}
+
+// provisioningAllowlistFrom derives the provisioning allowlists from the
+// effective PXE service configuration: the iPXE bind host and HTTP port
+// (with the NBD port beside it), and the ACME and DNS servers. Every field
+// the configuration leaves empty, or a nil configuration, falls back to the
+// platform default: the provisioning gateway (empty bind host), the boot
+// ports defaultProvisioningBootPorts, ACME on the boot servers (nil) and
+// DNS on the per-VRF host-services resolver. It reads no file (#2541).
+func provisioningAllowlistFrom(pxeCfg *pxe.ServiceConfig) provisioningAllowlist {
+	allow := provisioningAllowlist{
+		ports: append([]uint16(nil), defaultProvisioningBootPorts...),
+		dns:   []net.IP{net.IP(netplan.HostServices4.AsSlice())},
+	}
+	if pxeCfg == nil {
+		return allow
+	}
+	if ipxeCfg := pxeCfg.IPXEConfig; ipxeCfg != nil {
+		allow.bindHost = ipxeCfg.BindHost
+		// The bootstrap device-script server listens one above the HTTP
+		// port, as in the defaults.
+		if p := ipxeCfg.HTTPPort; p > 0 && p < 65535 {
+			allow.ports = []uint16{uint16(p), uint16(p + 1), provisioningNBDPort}
+		}
+	}
+	if len(pxeCfg.ACMEServerIPs) > 0 {
+		allow.acme = append([]net.IP(nil), pxeCfg.ACMEServerIPs...)
+	}
+	if len(pxeCfg.DNSServerIPs) > 0 {
+		allow.dns = append([]net.IP(nil), pxeCfg.DNSServerIPs...)
+	}
+	return allow
 }
 
 // defaultProvisioningBootPorts are the TCP ports a provisioning device
 // boots through with the default PXE configuration: the iPXE HTTP server
 // (ipxe.DefaultHTTPPort), the bootstrap device-script server one above
 // it, and the NBD root export (pkg/bootstrap/nbd.DefaultPort).
-var defaultProvisioningBootPorts = []uint16{8080, 8081, 10809}
+var defaultProvisioningBootPorts = []uint16{8080, 8081, provisioningNBDPort}
+
+// provisioningNBDPort is the NBD root export's port
+// (pkg/bootstrap/nbd.DefaultPort), open whatever HTTP port the PXE service
+// configures.
+const provisioningNBDPort uint16 = 10809
 
 // wireQuarantineObserver constructs the QuarantineManager on the shared SDN
 // policy components and connects it to the attestation service as an
