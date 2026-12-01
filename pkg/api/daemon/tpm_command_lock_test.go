@@ -16,6 +16,9 @@ package daemon
 import (
 	"context"
 	"crypto/x509"
+	"log/slog"
+	"net/http"
+	"net/http/httptest"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -224,6 +227,78 @@ func TestTPMCommandLock_IdentityCallersNeverOverlap(t *testing.T) {
 	}
 	for st := range quicStatus {
 		require.Equal(t, quicwire.StatusOK, st)
+	}
+	require.Equal(t, int32(1), tpm.maxInflight.Load(), "TPM commands overlapped")
+}
+
+// The legacy REST identity routes reach the same TPM as gRPC, so they must
+// wait for the device lock while another transport holds it (#2563).
+func TestTPMCommandLock_RESTIdentityNeverOverlaps(t *testing.T) {
+	tpm := newOverlapTPM()
+	logger := logging.NewLogger(0, nil)
+
+	grpcTPM := newTPMGRPCServiceWith(tpm)
+	config := DefaultConfig()
+	config.RESTListenAddr = "127.0.0.1:0"
+	service, err := NewService(config)
+	require.NoError(t, err)
+	server, err := NewRESTServer(config, service, slog.Default())
+	require.NoError(t, err)
+	server.SetTPM2Service(tpm)
+	idevid := NewIDevIDGRPCService(logger)
+	idevid.SetTPM2Service(tpm)
+	server.SetIDevIDService(idevid)
+
+	ctx := context.Background()
+	errs := make(chan error, 4)
+	codesOut := make(chan int, 4)
+	var wg sync.WaitGroup
+	run := func(fn func() error) {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			errs <- fn()
+		}()
+	}
+
+	run(func() error {
+		_, err := grpcTPM.GetRandom(ctx, &platformv1.GetRandomRequest{NumBytes: 8})
+		return err
+	})
+	select {
+	case <-tpm.entered:
+	case <-time.After(5 * time.Second):
+		close(tpm.release)
+		t.Fatal("first gRPC command never reached the TPM")
+	}
+
+	for _, path := range []string{"/api/v1/tpm/device/attributes", "/api/v1/tpm/iak/exists"} {
+		run(func() error {
+			req := httptest.NewRequest(http.MethodGet, path, nil)
+			rec := httptest.NewRecorder()
+			server.router.ServeHTTP(rec, req)
+			codesOut <- rec.Code
+			return nil
+		})
+	}
+
+	overlapped := false
+	select {
+	case <-tpm.entered:
+		overlapped = true
+	case <-time.After(200 * time.Millisecond):
+	}
+	close(tpm.release)
+	wg.Wait()
+	close(errs)
+	close(codesOut)
+
+	require.False(t, overlapped, "a REST identity route reached the TPM while another command held the transport")
+	for err := range errs {
+		require.NoError(t, err)
+	}
+	for code := range codesOut {
+		require.Equal(t, http.StatusOK, code)
 	}
 	require.Equal(t, int32(1), tpm.maxInflight.Load(), "TPM commands overlapped")
 }
