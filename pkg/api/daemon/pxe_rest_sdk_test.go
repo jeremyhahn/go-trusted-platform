@@ -58,6 +58,19 @@ func (v scopedPlatformToken) Validate(context.Context, string, string, string, s
 // returns an SDK REST connection to it for a caller holding scopes (#975).
 func connectPXEREST(t *testing.T, server platformv1.PXEServiceServer, scopes ...string) grpc.ClientConnInterface {
 	t.Helper()
+	url, bundle := servePXEREST(t, server, scopes...)
+	adapter, err := sdkrest.Connect(context.Background(), platform.NewOptions(
+		platform.WithRESTAddr(url),
+		platform.WithTLSConfig(bundle.ClientTLSConfig()),
+		platform.WithBearerToken("operator-token"),
+	))
+	return connection(t, adapter, err)
+}
+
+// servePXEREST serves the PXE webservice as connectPXEREST describes, over
+// mutual TLS, and returns its URL and the TLS bundle a client presents.
+func servePXEREST(t *testing.T, server platformv1.PXEServiceServer, scopes ...string) (string, *testutil.TestTLSBundle) {
+	t.Helper()
 	logger := logging.DefaultLogger()
 	writer := response.NewResponseWriter(logger, nil)
 	tokens, err := iammw.NewPlatformTokenMiddleware(logger, writer, scopedPlatformToken{scopes: scopes},
@@ -83,12 +96,7 @@ func connectPXEREST(t *testing.T, server platformv1.PXEServiceServer, scopes ...
 	srv.TLS = bundle.ServerTLSConfig()
 	srv.StartTLS()
 	t.Cleanup(srv.Close)
-	adapter, err := sdkrest.Connect(context.Background(), platform.NewOptions(
-		platform.WithRESTAddr(srv.URL),
-		platform.WithTLSConfig(bundle.ClientTLSConfig()),
-		platform.WithBearerToken("operator-token"),
-	))
-	return connection(t, adapter, err)
+	return srv.URL, bundle
 }
 
 // TestSDKREST_PXEMethods drives every PXEService RPC through the SDK's REST
