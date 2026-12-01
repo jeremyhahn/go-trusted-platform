@@ -10,6 +10,7 @@ import { useRegistry } from './use-registry';
 // tags and manifests from the OCI surface at the host root.
 
 const STATUS = 'GET /api/v1/compute/images/status';
+const IMAGES_PATH = '/api/v1/compute/images';
 const TAGS = 'GET /v2/team/app/tags/list';
 
 const statusAnswer = ok({
@@ -87,6 +88,39 @@ describe('useRegistry gated reads, image list and inspect', () => {
 
     expect(result.current.imagesError).toBe('HTTP 500: registry down');
     expect(result.current.images).toBeNull();
+  });
+
+  it('keeps a newer filtered list when the slow mount list answers last', async () => {
+    stubControlPlane({
+      [STATUS]: statusAnswer,
+      [IMAGES]: ok({ images: [{ repository: 'team/other', tag: 'v2', size: 1, layers: 1 }], total: 1 }),
+    });
+    const inner = globalThis.fetch;
+    let release: () => void = () => {};
+    const held = new Promise<void>((r) => {
+      release = r;
+    });
+    vi.stubGlobal('fetch', async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = new URL(input instanceof Request ? input.url : String(input));
+      if (url.pathname === IMAGES_PATH && !url.searchParams.has('repository')) {
+        await held;
+        const answer = { images: [{ repository: 'team/app', tag: 'v1', size: 1, layers: 1 }], total: 1 };
+        return new Response(JSON.stringify(answer), { status: 200, headers: { 'Content-Type': 'application/json' } });
+      }
+      return inner(input, init);
+    });
+    const { result } = renderHook(() => useRegistry({ imagesEnabled: true }), {
+      wrapper: ({ children }: { children: ReactNode }) => withControlPlane(children),
+    });
+
+    await act(() => result.current.listImages('team/other', { limit: 50, offset: 0 }));
+    expect(result.current.images?.[0]?.repository).toBe('team/other');
+
+    await act(async () => {
+      release();
+      await new Promise((r) => setTimeout(r, 20));
+    });
+    expect(result.current.images?.[0]?.repository).toBe('team/other');
   });
 });
 

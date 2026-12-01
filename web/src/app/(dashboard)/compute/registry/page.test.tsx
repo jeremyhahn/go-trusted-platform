@@ -126,6 +126,40 @@ describe('RegistryPage', () => {
     await waitFor(() => expect(sent.filter((r) => `${r.method} ${r.path}` === LIST_PATH).length).toBe(2));
   });
 
+  it('keeps Previous after an empty page at an exact multiple of the page size', async () => {
+    stubControlPlane(allRoutes());
+    const inner = globalThis.fetch;
+    const fullPage = Array.from({ length: 50 }, (_, i) => ({
+      repository: 'team/app',
+      tag: `v${i}`,
+      digest: `${DIGEST}${i}`,
+      size: 1,
+      layers: 1,
+    }));
+    vi.stubGlobal('fetch', async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = new URL(input instanceof Request ? input.url : String(input));
+      if (`${(init?.method ?? 'GET').toUpperCase()} ${url.pathname}` === LIST_PATH) {
+        const body =
+          url.searchParams.get('offset') === '50' ? { images: [], total: 50 } : { images: fullPage, total: 50 };
+        return new Response(JSON.stringify(body), { status: 200, headers: { 'Content-Type': 'application/json' } });
+      }
+      return inner(input, init);
+    });
+    renderPage();
+
+    await screen.findByText('v49');
+    const next = screen.getByRole('button', { name: 'Next' });
+    await waitFor(() => expect(next.getAttribute('data-capability-enabled')).toBe('true'));
+    await click(next);
+
+    await screen.findByText('No images.');
+    const previous = screen.getByRole('button', { name: 'Previous' }) as HTMLButtonElement;
+    expect(previous.disabled).toBe(false);
+    await click(previous);
+
+    await screen.findByText('v0');
+  });
+
   it('inspects an image and shows its signatures, scan result and tags', async () => {
     const sent = stubControlPlane(allRoutes());
     renderPage();
