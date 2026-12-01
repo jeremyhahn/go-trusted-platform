@@ -29,7 +29,12 @@ type recordingSDKTarget struct {
 	ceremony daemon.CeremonyBackend
 	fido2    daemon.FIDO2Backend
 	cluster  daemon.ClusterServicer
+	luks     daemon.LUKSBackend
+	root     daemon.RootChecker
 }
+
+func (r *recordingSDKTarget) SetLUKSBackend(b daemon.LUKSBackend)      { r.luks = b }
+func (r *recordingSDKTarget) SetLUKSRootChecker(rc daemon.RootChecker) { r.root = rc }
 
 func (r *recordingSDKTarget) SetClusterService(s daemon.ClusterServicer) { r.cluster = s }
 
@@ -48,6 +53,24 @@ func TestWireSDKBackends_WiresCeremonyOnly(t *testing.T) {
 	}
 	if target.fido2 != nil {
 		t.Fatalf("FIDO2 backend = %T, want nil until the SDK exposes the daemon backend shape", target.fido2)
+	}
+}
+
+// TestWireSDKBackends_WiresLUKS verifies the wiring hands the daemon the
+// go-luks2 backend and the effective-UID root checker, so LUKS calls stop
+// answering "not configured" and "root required" on every transport.
+func TestWireSDKBackends_WiresLUKS(t *testing.T) {
+	target := &recordingSDKTarget{}
+	src := SDKBackendSources{SDK: &fakeQuicbaasClient{}}
+
+	if err := WireSDKBackends(target, src, logging.DefaultLogger()); err != nil {
+		t.Fatalf("WireSDKBackends: %v", err)
+	}
+	if b, ok := target.luks.(*LUKSBackend); !ok || b == nil {
+		t.Errorf("LUKS backend = %T, want a non-nil *LUKSBackend", target.luks)
+	}
+	if target.root == nil {
+		t.Error("LUKS root checker was not wired")
 	}
 }
 
