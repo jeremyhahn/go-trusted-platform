@@ -167,20 +167,33 @@ platform stores nothing about the volume.
 ## 6. Wiring as shipped
 
 `daemon.go` constructs `NewLUKSService(logger, nil, nil)` and registers it on
-REST, gRPC (TCP and Unix), QUIC and MCP. **No production code calls
-`SetLUKSBackend`, `SetLUKSRootChecker`, `NewLUKSBackend` or
-`DefaultRootChecker`.** The consequences on every server transport:
+REST, gRPC (TCP and Unix), QUIC and MCP. `backends.WireSDKBackends`, the path
+`platformd serve` and every embedded host (`WireEmbeddedHost`) take, then
+calls:
 
-- mutating operations return `ErrLUKSRootRequired` (the nil root checker reports
-  non-root), before the backend is ever consulted;
-- `status`, `list-slots`, `info` and `test-unlock` return `ErrLUKSNotConfigured`.
+- `SetLUKSBackend(NewLUKSBackend(logger))`: the go-luks2 backend, with no
+  FIDO2 or TPM enrolment handler;
+- `SetLUKSRootChecker(DefaultRootChecker())`: root is the process's effective
+  UID 0.
+
+The consequences on every server transport:
+
+- when platformd runs as root, passphrase, recovery, remove and change
+  operations and `status`, `list-slots`, `info` and `test-unlock` reach the
+  volume header through go-luks2;
+- when it does not, mutating operations return `ErrLUKSRootRequired` before
+  the backend is consulted;
+- FIDO2 and TPM keyslot enrolment still answer "not wired": `WireSDKBackends`
+  does not use `WithDefaultLUKSHandlers`, whose TPM handler opens its own TPM
+  connection.
 
 On the client side, every `platformctl luks` verb reaches the server through
 `platform.Client.LUKS()`, so after its local checks it returns the server's
-refusal above.
+answer above.
 
-The working pieces are the backend (exercised by its loopback tests) and the
-server-side transport adapters (exercised against a stub backend).
+The backend is exercised by its loopback tests, the server-side transport
+adapters against a stub backend, and the wiring by
+`TestWireSDKBackends_WiresLUKS`.
 
 ---
 

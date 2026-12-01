@@ -37,6 +37,8 @@ func (ErrCeremonyBackendRequiresSDK) Error() string {
 type SDKBackendTarget interface {
 	SetCeremonyBackend(b daemon.CeremonyBackend)
 	SetClusterService(svc daemon.ClusterServicer)
+	SetLUKSBackend(b daemon.LUKSBackend)
+	SetLUKSRootChecker(rc daemon.RootChecker)
 }
 
 // SDKBackendSources is what the ceremony backend is built from.
@@ -81,11 +83,18 @@ func PlatformAdminIdentity(a *app.App) AdminIdentity {
 // servicer (the embedded go-quicbaas cluster), it becomes the daemon's
 // cluster service on every transport; without one the cluster service stays
 // unset.
+//
+// The LUKS service gets the go-luks2 backend and the effective-UID root
+// checker, so passphrase, recovery, remove and change operations reach the
+// volume header when platformd runs as root. FIDO2 and TPM keyslot enrolment
+// handlers are not wired here and keep answering "not wired".
 func WireSDKBackends(target SDKBackendTarget, src SDKBackendSources, logger *logging.Logger) error {
 	if src.SDK == nil {
 		return ErrCeremonyBackendRequiresSDK{}
 	}
 	target.SetCeremonyBackend(NewCeremonyBackend(logger, src.SDK, src.Admin))
+	target.SetLUKSBackend(NewLUKSBackend(logger))
+	target.SetLUKSRootChecker(DefaultRootChecker())
 	if src.Cluster != nil {
 		target.SetClusterService(src.Cluster)
 	}
