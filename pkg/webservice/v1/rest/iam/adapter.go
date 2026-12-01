@@ -541,7 +541,11 @@ func (a *QuicBaaSIAMAdapter) ListPolicies(ctx context.Context, tenantID string, 
 	if err != nil {
 		return nil, err
 	}
-	collected := resp.Policies
+	// The upstream's storage ranges over a map, so its order changes from
+	// call to call; pages are cut from a name-sorted copy so consecutive
+	// pages neither repeat nor omit a policy.
+	collected := slices.Clone(resp.Policies)
+	slices.SortStableFunc(collected, func(x, y iamsdk.Policy) int { return strings.Compare(x.Name, y.Name) })
 	start := min(int(offset), len(collected))
 	end := len(collected)
 	if limit > 0 {
