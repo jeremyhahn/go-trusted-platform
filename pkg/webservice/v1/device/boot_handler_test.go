@@ -155,6 +155,38 @@ func TestBootHandler_DeliveryClosesTheHTTP1Connection(t *testing.T) {
 	}
 }
 
+// TestBootHandler_DeliveryOmitsConnectionHeaderOnHTTP3 pins Codex round 3
+// P1: HTTP/3 forbids the Connection header (RFC 9114 4.2), so the boot
+// delivery handler sets it only below HTTP/3; one delivery per HTTP/3
+// connection stays enforced by the shared BootConn claim.
+func TestBootHandler_DeliveryOmitsConnectionHeaderOnHTTP3(t *testing.T) {
+	cases := map[string]struct {
+		major, minor int
+		proto        string
+		want         string
+	}{
+		"HTTP/1.1 keeps Connection: close": {major: 1, minor: 1, proto: "HTTP/1.1", want: "close"},
+		"HTTP/2 keeps Connection: close":   {major: 2, minor: 0, proto: "HTTP/2.0", want: "close"},
+		"HTTP/3 carries no Connection":     {major: 3, minor: 0, proto: "HTTP/3.0", want: ""},
+	}
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			f := newBootFixture(t)
+			handler := NewBootHandler(logging.DefaultLogger(), &mockResponseWriter{}, f.service())
+			require.NotNil(t, handler)
+			req := boundRequest(t, provisioning.BootDeliveryPath, "nope")
+			req = req.WithContext(context.WithValue(req.Context(), ContextKeyDeviceSerial, "node-1.example"))
+			req.ProtoMajor, req.ProtoMinor, req.Proto = tc.major, tc.minor, tc.proto
+			rr := httptest.NewRecorder()
+			handler.HandleBootDelivery(rr, req)
+			assert.Equal(t, http.StatusBadRequest, rr.Code)
+			_, present := rr.Header()["Connection"]
+			assert.Equal(t, tc.want != "", present)
+			assert.Equal(t, tc.want, rr.Header().Get("Connection"))
+		})
+	}
+}
+
 // Owner ruling 369 d: an HTTP/2 connection ends after its boot delivery, so
 // another stream cannot carry a second one.
 func TestBootHandler_DeliveryEndsTheHTTP2Connection(t *testing.T) {
