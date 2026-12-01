@@ -1,6 +1,7 @@
 package daemon
 
 import (
+	"context"
 	"crypto/tls"
 	"crypto/x509"
 	"log/slog"
@@ -14,9 +15,25 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/jeremyhahn/go-quicbaas/sdk/go/platformtoken"
+
 	restapi "github.com/jeremyhahn/go-trusted-platform/pkg/api/rest"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/testutil"
 )
+
+// bmcGuardTokenValidator accepts every token and grants it scopes. It is
+// this file's own, so the guard test builds without the codec_msgpack tag.
+type bmcGuardTokenValidator struct {
+	scopes []string
+}
+
+func (v bmcGuardTokenValidator) ValidateToken(ctx context.Context, token string) (bool, error) {
+	return true, nil
+}
+
+func (v bmcGuardTokenValidator) AuthorizeToken(ctx context.Context, token, requiredPerm, dpopProof, htm, htu string) (*platformtoken.AuthorizedContext, error) {
+	return &platformtoken.AuthorizedContext{Subject: "u", Scopes: v.scopes}, nil
+}
 
 // bmcRESTReachedHandler is what serveBMCREST answers when the request got
 // past the guard: the route-table fake panics on any handler call.
@@ -119,14 +136,14 @@ func TestDaemonBMCREST_GuardsEveryRoute(t *testing.T) {
 	nonAdminScopes := []string{"bmc:read", "bmc:power", "bmc:write", "bmc:media"}
 
 	t.Run("a token without any bmc scope is refused on every route", func(t *testing.T) {
-		router, _ := bmcRESTRouter(t, restapi.NewScopeGuard(scopedTokenValidator{scopes: []string{"dns:read"}}, nil, nil))
+		router, _ := bmcRESTRouter(t, restapi.NewScopeGuard(bmcGuardTokenValidator{scopes: []string{"dns:read"}}, nil, nil))
 		for _, route := range routes {
 			assert.Equal(t, forbidden, serveBMCREST(router, route, withBMCBearer), route.String())
 		}
 	})
 
 	t.Run("a token without bmc:admin is refused on the admin routes only", func(t *testing.T) {
-		router, _ := bmcRESTRouter(t, restapi.NewScopeGuard(scopedTokenValidator{scopes: nonAdminScopes}, nil, nil))
+		router, _ := bmcRESTRouter(t, restapi.NewScopeGuard(bmcGuardTokenValidator{scopes: nonAdminScopes}, nil, nil))
 		for _, route := range routes {
 			want := bmcRESTReachedHandler
 			if route.admin() {
@@ -138,7 +155,7 @@ func TestDaemonBMCREST_GuardsEveryRoute(t *testing.T) {
 
 	t.Run("a token with every bmc scope reaches every route", func(t *testing.T) {
 		scopes := append([]string{"bmc:admin"}, nonAdminScopes...)
-		router, _ := bmcRESTRouter(t, restapi.NewScopeGuard(scopedTokenValidator{scopes: scopes}, nil, nil))
+		router, _ := bmcRESTRouter(t, restapi.NewScopeGuard(bmcGuardTokenValidator{scopes: scopes}, nil, nil))
 		for _, route := range routes {
 			assert.Equal(t, bmcRESTReachedHandler, serveBMCREST(router, route, withBMCBearer), route.String())
 		}
