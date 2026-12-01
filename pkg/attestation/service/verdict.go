@@ -51,7 +51,7 @@ func (s *Service) RecordDeviceVerdict(ctx context.Context, v verdict.DeviceVerdi
 	}
 
 	if v.BaselineCaptured {
-		if err := s.store.PutEvent(&store.Event{
+		if err := s.putEvent(ctx, &store.Event{
 			Kind:     store.EventKindPCRBaselineCaptured,
 			HostID:   v.HostID,
 			CN:       v.HostID,
@@ -74,7 +74,13 @@ func (s *Service) RecordDeviceVerdict(ctx context.Context, v verdict.DeviceVerdi
 		ev.Outcome = "fail"
 		ev.Reason = v.Reason
 	}
-	if err := s.store.PutEvent(ev); err != nil {
+	if err := s.putEvent(ctx, ev); err != nil {
+		return err
+	}
+	// The write may have outlived the caller's deadline (a store without
+	// PutEventContext, or a slow rename): a verdict whose caller has given
+	// up reaches no observer, so a refused boot delivery is never acted on.
+	if err := ctx.Err(); err != nil {
 		return err
 	}
 	s.dispatchRecordedVerdict(ctx, verdict.RecordedDeviceVerdict{
@@ -90,6 +96,24 @@ func (s *Service) RecordDeviceVerdict(ctx context.Context, v verdict.DeviceVerdi
 		s.dispatchVerdict(ctx, v.DeviceID, v.HostID, false, v.Reason)
 	}
 	return nil
+}
+
+// eventPutterContext is a store that refuses a write once the caller's
+// context is done (store.FileStore).
+type eventPutterContext interface {
+	PutEventContext(ctx context.Context, e *store.Event) error
+}
+
+// putEvent writes e only while ctx is live: through PutEventContext when the
+// store has it, else after a ctx check.
+func (s *Service) putEvent(ctx context.Context, e *store.Event) error {
+	if p, ok := s.store.(eventPutterContext); ok {
+		return p.PutEventContext(ctx, e)
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	return s.store.PutEvent(e)
 }
 
 // dispatchRecordedVerdict hands a logged verdict to every verdict observer.
