@@ -46,10 +46,10 @@ export const BMC_DELETE_USER_OP = 'DELETE /api/v1/bmc/{profileID:[0-9]+}/users/{
 export const BMC_USER_PASSWORD_OP = 'PUT /api/v1/bmc/{profileID:[0-9]+}/users/{slot:[0-9]+}/password';
 export const BMC_USER_PRIVILEGE_OP = 'PUT /api/v1/bmc/{profileID:[0-9]+}/users/{slot:[0-9]+}/privilege';
 
-// IPMI channel numbers 1-15 are addressable; the server masks the channel to
-// its low four bits, so anything outside this range would land on another channel.
-const CHANNEL_MIN = 1;
-const CHANNEL_MAX = 15;
+// CHANNEL is the one IPMI channel the card works on: ListUsers reads
+// channel 1, so a user created on another channel could not be listed or
+// edited here.
+const CHANNEL = 1;
 
 // wholeNumber parses the whole trimmed text as a decimal integer, or NaN
 // ("1x" and "1.5" are refused, where parseInt would read 1).
@@ -92,7 +92,6 @@ export function BMCUsersCard({ profileID }: BMCUsersCardProps) {
   const [username, setUsername] = useState('');
   const [password, setPassword] = useState('');
   const [privilege, setPrivilege] = useState<BMCPrivilege>('user');
-  const [channel, setChannel] = useState('1');
   const [enabled, setEnabled] = useState(true);
 
   const reload = useCallback(async () => {
@@ -170,9 +169,7 @@ export function BMCUsersCard({ profileID }: BMCUsersCardProps) {
   };
 
   const slotNumber = wholeNumber(slot);
-  const channelNumber = wholeNumber(channel);
-  const channelValid = channelNumber >= CHANNEL_MIN && channelNumber <= CHANNEL_MAX;
-  const createReady = slotNumber > 0 && channelValid && username.trim() !== '' && password !== '';
+  const createReady = slotNumber > 0 && username.trim() !== '' && password !== '';
 
   const createUser = async () => {
     if (!createReady) {
@@ -183,7 +180,7 @@ export function BMCUsersCard({ profileID }: BMCUsersCardProps) {
     const name = username.trim();
     await write(
       () =>
-        ops.createUser({ slot: slotNumber, username: name, enabled, privilege, channel: channelNumber, password: secret }),
+        ops.createUser({ slot: slotNumber, username: name, enabled, privilege, channel: CHANNEL, password: secret }),
       { title: 'User created', description: `${name} in slot ${slotNumber}` },
       'Create user failed',
     );
@@ -271,6 +268,7 @@ export function BMCUsersCard({ profileID }: BMCUsersCardProps) {
                 <th>Username</th>
                 <th>State</th>
                 <th>Privilege</th>
+                <th>Channel</th>
                 <th>Actions</th>
               </tr>
             </thead>
@@ -281,6 +279,7 @@ export function BMCUsersCard({ profileID }: BMCUsersCardProps) {
                   <td>{user.username}</td>
                   <td>{user.enabled ? 'Enabled' : 'Disabled'}</td>
                   <td>{bmcPrivilegeName(user.privilege)}</td>
+                  <td data-testid={`bmc-user-${user.slot}-channel`}>{user.channel}</td>
                   <td className="flex flex-wrap items-center gap-2 py-1">
                     <select
                       aria-label={`Privilege for slot ${user.slot}`}
@@ -375,20 +374,6 @@ export function BMCUsersCard({ profileID }: BMCUsersCardProps) {
                   </option>
                 ))}
               </select>
-            </div>
-            <div className="space-y-1">
-              <Label htmlFor="bmc-user-channel">Channel</Label>
-              <Input
-                id="bmc-user-channel"
-                inputMode="numeric"
-                value={channel}
-                onChange={(e) => setChannel(e.target.value)}
-              />
-              {channel.trim() !== '' && !channelValid && (
-                <p data-testid="bmc-user-channel-error" className="text-xs text-destructive">
-                  Channel must be a whole number from {CHANNEL_MIN} to {CHANNEL_MAX}.
-                </p>
-              )}
             </div>
             <div className="flex items-center gap-2 pt-6">
               <Checkbox id="bmc-user-enabled" checked={enabled} onCheckedChange={(v) => setEnabled(v === true)} />
