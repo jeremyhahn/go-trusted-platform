@@ -15,6 +15,7 @@ package daemon
 
 import (
 	"context"
+	"fmt"
 	"testing"
 
 	"github.com/jeremyhahn/go-trusted-platform/pkg/sdn/ovs"
@@ -103,6 +104,40 @@ func TestSDNService_FlushFlows_RefusesPolicyOwnedBridge(t *testing.T) {
 	resp, err := svc.FlushFlows(ctx, &platformv1.FlushFlowsRequest{BridgeId: "br0"})
 	require.NoError(t, err)
 	assert.True(t, resp.GetStatus().GetSuccess())
+	assert.Equal(t, 1, m.GetCallCount("DeleteAllFlows"))
+}
+
+// After a daemon restart s.policies is empty while OVS keeps the policy's
+// flows: FlushFlows reads the bridge's installed flows and refuses while any
+// carries the policy cookie namespace (Codex round 1 on #2553).
+func TestSDNService_FlushFlows_RefusesSurvivingPolicyCookieFlows(t *testing.T) {
+	svc, m := newPolicyFlowsService(t)
+	m.OnListFlows(func(ctx context.Context, bridgeName string) ([]*ovs.Flow, error) {
+		return []*ovs.Flow{
+			{Cookie: "0x0", Table: 0, Priority: 0},
+			{Cookie: fmt.Sprintf("0x%x", policyFlowCookie("restarted", 0)), Table: 0, Priority: 100},
+		}, nil
+	})
+	require.Empty(t, svc.policies)
+
+	_, err := svc.FlushFlows(context.Background(), &platformv1.FlushFlowsRequest{BridgeId: "br0"})
+	require.Error(t, err)
+	assert.Equal(t, codes.FailedPrecondition, status.Code(err))
+	assert.Zero(t, m.GetCallCount("DeleteAllFlows"))
+}
+
+func TestSDNService_FlushFlows_FlushesNonPolicyFlows(t *testing.T) {
+	svc, m := newPolicyFlowsService(t)
+	m.OnListFlows(func(ctx context.Context, bridgeName string) ([]*ovs.Flow, error) {
+		return []*ovs.Flow{
+			{Cookie: "0x0", Table: 0, Priority: 0},
+			{Cookie: "0x1234", Table: 1, Priority: 10},
+		}, nil
+	})
+
+	resp, err := svc.FlushFlows(context.Background(), &platformv1.FlushFlowsRequest{BridgeId: "br0"})
+	require.NoError(t, err)
+	assert.Equal(t, uint32(2), resp.GetDeletedCount())
 	assert.Equal(t, 1, m.GetCallCount("DeleteAllFlows"))
 }
 
