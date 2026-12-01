@@ -7,7 +7,7 @@
  * Uses the trusted-platform-sdk for API interactions.
  */
 
-import React, { useMemo, useCallback, useState } from 'react';
+import React, { useMemo, useCallback, useRef, useState } from 'react';
 import { useRouter } from 'next/navigation';
 import { ColumnDef } from '@tanstack/react-table';
 import { useIAM, useApi, useMutation, useToast } from '@/hooks';
@@ -131,6 +131,12 @@ export default function AppsPage() {
   // The rotated secret is shown once, until dismissed (#2054).
   const [rotatedSecret, setRotatedSecret] = useState<{ name: string; secret: string } | null>(null);
 
+  // One rotation at a time: a second rotation would invalidate the secret
+  // the first one shows (#2054). The ref guards the handler at once, the
+  // state disables the action.
+  const rotatingRef = useRef(false);
+  const [rotating, setRotating] = useState(false);
+
   // Rotate secret mutation
   const rotateSecretMutation = useMutation(
     async (clientId: string) => {
@@ -149,11 +155,15 @@ export default function AppsPage() {
           title: 'Client secret rotated',
           variant: 'success',
         });
+        rotatingRef.current = false;
+        setRotating(false);
         if (secret) {
           setRotatedSecret({ name: data?.name || clientId, secret });
         }
       },
       onError: (error) => {
+        rotatingRef.current = false;
+        setRotating(false);
         toast({
           title: 'Error rotating secret',
           description: error.message,
@@ -164,11 +174,14 @@ export default function AppsPage() {
   );
 
   const handleRotateSecret = useCallback((app: DisplayApplication) => {
+    if (rotatingRef.current) return;
     if (
       window.confirm(
         `Rotate the client secret of "${app.name}"? The old secret stops working at once.`
       )
     ) {
+      rotatingRef.current = true;
+      setRotating(true);
       rotateSecretMutation.mutate(app.clientId);
     }
   }, [rotateSecretMutation]);
@@ -302,7 +315,7 @@ export default function AppsPage() {
                 label: 'Rotate Secret',
                 onClick: () => handleRotateSecret(app),
                 separator: true,
-                disabled: !rotate.enabled,
+                disabled: !rotate.enabled || rotating,
                 title: rotate.enabled ? undefined : rotate.reason,
               },
               {
@@ -316,7 +329,7 @@ export default function AppsPage() {
         );
       },
     },
-  ], [handleView, handleEdit, handleDelete, handleRotateSecret, updateCap, deleteCap, rotate.enabled, rotate.reason]);
+  ], [handleView, handleEdit, handleDelete, handleRotateSecret, updateCap, deleteCap, rotate.enabled, rotate.reason, rotating]);
 
   // Show auth loading state
   if (authLoading) {
