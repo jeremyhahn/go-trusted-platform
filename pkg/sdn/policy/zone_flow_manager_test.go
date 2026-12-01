@@ -263,6 +263,7 @@ type partialInstallController struct {
 	deletesWhileUp int             // DeleteFlowsByPort calls made while the port was up
 	calls          []string        // flow and port-state calls in order (see record)
 	failStateUp    bool            // SetPortState(Up) fails (the attempt is still recorded)
+	failStateDown  bool            // SetPortState(Down) fails (the attempt is still recorded)
 }
 
 // testPortHoldCookie is the cookie of the OpenFlow drop that holds a port
@@ -337,6 +338,9 @@ func (c *partialInstallController) SetPortState(_ context.Context, portName stri
 	c.calls = append(c.calls, "state:"+string(s))
 	if s == ovs.PortStateUp && c.failStateUp {
 		return errors.New("set port up failed")
+	}
+	if s == ovs.PortStateDown && c.failStateDown {
+		return errors.New("set port down failed")
 	}
 	if c.down == nil {
 		c.down = map[string]bool{}
@@ -899,4 +903,67 @@ func TestRollbackFailure_KeepsHoldDrop(t *testing.T) {
 	}
 	require.True(t, dropping, "a top-priority drop for the port stays installed")
 	require.True(t, ctrl.down["tap0"], "a blocked port stays down")
+}
+
+// TestApplyZoneFlows_PortDownFailureKeepsExistingDrop checks a retried move
+// whose SetPortState(Down) fails keeps a block or hold drop that was already
+// installed for the port: the hold replaces the block in OpenFlow, so lifting
+// it would let a blocked port forward (#2541 Codex P1). A port that was not
+// dropping gets its hold lifted as before.
+func TestApplyZoneFlows_PortDownFailureKeepsExistingDrop(t *testing.T) {
+	dropping := func(live []zoneflows.FlowRule) bool {
+		for _, r := range live {
+			if r.Table == 0 && r.Priority == portBlockPriority && r.Match == "in_port=7" && r.Actions == "drop" {
+				return true
+			}
+		}
+		return false
+	}
+	retry := func(t *testing.T, ctrl *partialInstallController, m *ZoneFlowManager) error {
+		t.Helper()
+		ctrl.mu.Lock()
+		ctrl.calls = nil
+		ctrl.failStateUp = false
+		ctrl.failStateDown = true
+		ctrl.mu.Unlock()
+		return m.ApplyZoneFlows(context.Background(), "tap0", zone.ZoneControlPlane)
+	}
+	t.Run("after failed rollback", func(t *testing.T) {
+		ctx := context.Background()
+		ctrl, m := newPartialInstallZFM(t)
+		require.NoError(t, m.ApplyZoneFlows(ctx, "tap0", zone.ZoneQuarantine))
+		ctrl.mu.Lock()
+		ctrl.failInstalls = 2 // the new template, then the restore of the old one
+		ctrl.mu.Unlock()
+		require.ErrorIs(t, m.ApplyZoneFlows(ctx, "tap0", zone.ZoneControlPlane), ErrPortStateUnknown)
+
+		require.Error(t, retry(t, ctrl, m))
+		calls, live := snapshotCalls(ctrl)
+		require.NotContains(t, calls, "release-hold", "a blocked port keeps its drop: %v", calls)
+		require.True(t, dropping(live), "the blocked port's in_port drop stays installed")
+	})
+	t.Run("after failed release", func(t *testing.T) {
+		ctx := context.Background()
+		ctrl, m := newPartialInstallZFM(t)
+		require.NoError(t, m.ApplyZoneFlows(ctx, "tap0", zone.ZoneQuarantine))
+		ctrl.mu.Lock()
+		ctrl.failStateUp = true
+		ctrl.mu.Unlock()
+		require.Error(t, m.ApplyZoneFlows(ctx, "tap0", zone.ZoneControlPlane))
+
+		require.Error(t, retry(t, ctrl, m))
+		calls, live := snapshotCalls(ctrl)
+		require.NotContains(t, calls, "release-hold", "a held port keeps its drop: %v", calls)
+		require.True(t, dropping(live), "the held port's in_port drop stays installed")
+	})
+	t.Run("clean port", func(t *testing.T) {
+		ctx := context.Background()
+		ctrl, m := newPartialInstallZFM(t)
+		require.NoError(t, m.ApplyZoneFlows(ctx, "tap0", zone.ZoneQuarantine))
+
+		require.Error(t, retry(t, ctrl, m))
+		calls, live := snapshotCalls(ctrl)
+		require.Contains(t, calls, "release-hold", "a clean port gets its hold lifted: %v", calls)
+		require.False(t, dropping(live), "a clean port keeps forwarding on its current rules")
+	})
 }
