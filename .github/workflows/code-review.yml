@@ -4345,7 +4345,7 @@ jobs:
           # is a warning, never read as "no queue".
           base=$(jq -r '.base.ref // empty' <<<"$pr")
           base_repo=$(jq -r '.base.repo.full_name // empty' <<<"$pr")
-          [ -n "$base" ] && [ -n "$base_repo" ] || skip "its base branch cannot be read"
+          if [ -z "$base" ] || [ -z "$base_repo" ]; then skip "its base branch cannot be read"; fi
           jq -n --arg o "${base_repo%%/*}" --arg n "${base_repo#*/}" --arg b "$base" \
             --arg q 'query($o:String!,$n:String!,$b:String!){repository(owner:$o,name:$n){mergeQueue(branch:$b){id}}}' \
             '{query: $q, variables: {o: $o, n: $n, b: $b}}' > "$WORK/queue-query.json"
