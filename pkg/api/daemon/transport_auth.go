@@ -28,6 +28,7 @@ import (
 	"github.com/jeremyhahn/go-trusted-platform/pkg/api/quic"
 	restapi "github.com/jeremyhahn/go-trusted-platform/pkg/api/rest"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/auth"
+	"github.com/jeremyhahn/go-trusted-platform/pkg/common"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/logging"
 	platformv1 "github.com/jeremyhahn/go-trusted-platform/sdk/go/gen"
 )
@@ -283,6 +284,11 @@ func (a mtlsPeerAuthenticator) AuthenticatePeer(ctx context.Context, chain []*x5
 		Subject:  identity.ID,
 		Username: identity.Name,
 		TenantID: identity.TenantID,
+		// The operator certificate holds the admin role, so admin-gated
+		// routes (the registry image routes SetRegistryHandlers mounts) admit
+		// it as they admit the /init admin on the web listener. It carries no
+		// scopes: the IAM PEP decides every other operation (#2016).
+		Roles: []string{common.ROLE_ADMIN},
 	}, nil
 }
 

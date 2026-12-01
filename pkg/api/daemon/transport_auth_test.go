@@ -38,6 +38,7 @@ import (
 	"github.com/jeremyhahn/go-trusted-platform/pkg/api/quic"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/app"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/auth"
+	"github.com/jeremyhahn/go-trusted-platform/pkg/common"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/logging"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/sdn"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/storage/quicbaas"
@@ -606,6 +607,7 @@ func TestMTLSPeerAuthenticator_TrustedCertificate_IsTheOperator(t *testing.T) {
 	assert.Equal(t, "test-client", authCtx.Username)
 	assert.Equal(t, "Test Platform Client", authCtx.TenantID)
 	assert.Empty(t, authCtx.Scopes, "a certificate principal carries no scopes: the IAM PEP decides its permissions (#2016)")
+	assert.Contains(t, authCtx.Roles, common.ROLE_ADMIN, "the operator certificate is the platform admin")
 }
 
 func TestMTLSPeerAuthenticator_UntrustedCertificate_ReturnsError(t *testing.T) {
