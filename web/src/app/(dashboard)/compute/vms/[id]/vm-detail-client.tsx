@@ -443,12 +443,15 @@ export default function VMDetailPage() {
               <VMMigrateButton
                 vmId={vmId}
                 disabled={actionLoading}
-                // Fail closed: an unknown TPM state counts as a vTPM, which
-                // the server refuses to migrate (ErrMigrationVTPMUnsupported).
+                // The server's VM projection (instanceToVMProto in
+                // pkg/api/daemon/compute_grpc_service.go) sets config.tpm only
+                // for a guest with a vTPM, so an absent tpm is a guest without
+                // one; the server still refuses a vTPM guest
+                // (ErrMigrationVTPMUnsupported).
                 unsupportedReason={
-                  vm.config?.tpm?.enabled === false
-                    ? undefined
-                    : 'Live migration of a guest with a vTPM is not supported'
+                  vm.config?.tpm?.enabled === true
+                    ? 'Live migration of a guest with a vTPM is not supported'
+                    : undefined
                 }
                 onMigrated={() => {
                   // MigrateVM removed the source instance: leave its page.
