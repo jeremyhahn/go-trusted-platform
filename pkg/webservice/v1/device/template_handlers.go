@@ -171,6 +171,10 @@ func (h *TemplateHandler) UpdateTemplate(w http.ResponseWriter, r *http.Request)
 	if templateEntity.MatchRules == nil {
 		templateEntity.MatchRules = stored.MatchRules
 	}
+	// TemplateRequest carries no BMC field, so the stored config always stays.
+	if templateEntity.BMC == nil {
+		templateEntity.BMC = stored.BMC
+	}
 
 	if err := h.templateService.Update(r.Context(), templateEntity); err != nil {
 		h.logger.Errorf("failed to update template: id=%d error=%v", id, err)
