@@ -122,6 +122,43 @@ describe('useRegistry gated reads, image list and inspect', () => {
     });
     expect(result.current.images?.[0]?.repository).toBe('team/other');
   });
+
+  it('keeps the latest inspect when an earlier inspect answers last', async () => {
+    stubControlPlane({
+      [STATUS]: statusAnswer,
+      'GET /api/v1/compute/images/team/app:v2': ok({ Artifact: { Repository: 'team/app', Tag: 'v2' }, Tags: ['v2'] }),
+    });
+    const inner = globalThis.fetch;
+    let release: () => void = () => {};
+    const held = new Promise<void>((r) => {
+      release = r;
+    });
+    vi.stubGlobal('fetch', async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = new URL(input instanceof Request ? input.url : String(input));
+      if (url.pathname === '/api/v1/compute/images/team/app:v1') {
+        await held;
+        const answer = { Artifact: { Repository: 'team/app', Tag: 'v1' }, Tags: ['v1'] };
+        return new Response(JSON.stringify(answer), { status: 200, headers: { 'Content-Type': 'application/json' } });
+      }
+      return inner(input, init);
+    });
+    const { result } = renderRegistry();
+
+    let first: Promise<void> = Promise.resolve();
+    act(() => {
+      first = result.current.inspectImage('team/app', 'v1');
+    });
+    await act(() => result.current.inspectImage('team/app', 'v2'));
+    expect(result.current.inspection?.tag).toBe('v2');
+
+    await act(async () => {
+      release();
+      await first;
+    });
+    expect(result.current.inspection?.repository).toBe('team/app');
+    expect(result.current.inspection?.tag).toBe('v2');
+    expect(result.current.inspection?.detail?.Tags).toEqual(['v2']);
+  });
 });
 
 describe('useRegistry', () => {

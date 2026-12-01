@@ -232,9 +232,11 @@ describe('RegistryPage', () => {
     const sent = stubControlPlane(allRoutes());
     renderPage();
 
+    await screen.findByText('Read-write');
     await listTeamAppTags();
     const del = await screen.findByRole('button', { name: 'Delete v1' });
     await waitFor(() => expect(del.getAttribute('data-capability-enabled')).toBe('true'));
+    expect((del as HTMLButtonElement).disabled).toBe(false);
     await click(del);
     await click(screen.getByRole('button', { name: 'Delete' }));
 
@@ -270,5 +272,82 @@ describe('RegistryPage', () => {
 
     expect(screen.queryByText(/This cannot be undone/)).toBeNull();
     expect(sentTo(sent, DELETE_PATH)).toBe(false);
+  });
+
+  it('keeps Delete disabled while the registry status is still pending', async () => {
+    const sent = stubControlPlane(allRoutes());
+    const inner = globalThis.fetch;
+    let release: () => void = () => {};
+    const held = new Promise<void>((r) => {
+      release = r;
+    });
+    vi.stubGlobal('fetch', async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = new URL(input instanceof Request ? input.url : String(input));
+      if (`${(init?.method ?? 'GET').toUpperCase()} ${url.pathname}` === STATUS_PATH) await held;
+      return inner(input, init);
+    });
+    renderPage();
+
+    await listTeamAppTags();
+    const del = await screen.findByRole('button', { name: 'Delete v1' });
+    await waitFor(() => expect(del.getAttribute('data-capability-enabled')).toBe('true'));
+    expect((del as HTMLButtonElement).disabled).toBe(true);
+    expect(del.getAttribute('title')).toBe('The registry status is not confirmed');
+    await click(del);
+
+    expect(screen.queryByText(/This cannot be undone/)).toBeNull();
+    expect(sentTo(sent, DELETE_PATH)).toBe(false);
+    await act(async () => {
+      release();
+    });
+  });
+
+  it('keeps Delete disabled when the registry status is refused', async () => {
+    const sent = stubControlPlane({ ...allRoutes(), [STATUS_PATH]: refused(403, 'forbidden') });
+    renderPage();
+
+    await screen.findByText(/Failed to load status/);
+    await listTeamAppTags();
+    const del = await screen.findByRole('button', { name: 'Delete v1' });
+    await waitFor(() => expect(del.getAttribute('data-capability-enabled')).toBe('true'));
+    expect((del as HTMLButtonElement).disabled).toBe(true);
+    await click(del);
+
+    expect(screen.queryByText(/This cannot be undone/)).toBeNull();
+    expect(sentTo(sent, DELETE_PATH)).toBe(false);
+  });
+
+  it('keeps Delete disabled when the status op is off and sends no delete', async () => {
+    const sent = stubControlPlane(allRoutes([STATUS_OP]));
+    renderPage();
+
+    await expectGatedOff(() => screen.getByTestId('registry-status'));
+    await listTeamAppTags();
+    const del = await screen.findByRole('button', { name: 'Delete v1' });
+    await waitFor(() => expect(del.getAttribute('data-capability-enabled')).toBe('true'));
+    expect((del as HTMLButtonElement).disabled).toBe(true);
+    await click(del);
+
+    expect(screen.queryByText(/This cannot be undone/)).toBeNull();
+    expect(sentTo(sent, DELETE_PATH)).toBe(false);
+  });
+
+  it('marks signatures unavailable when the inspect answer carries none', async () => {
+    stubControlPlane({
+      ...allRoutes(),
+      [INSPECT_PATH]: ok({ Artifact: { Repository: 'team/app', Tag: 'v1', Digest: DIGEST }, Tags: ['v1', 'latest'] }),
+    });
+    renderPage();
+
+    const inspect = await screen.findByRole('button', { name: 'Inspect team/app:v1' });
+    await waitFor(() => expect(inspect.getAttribute('data-capability-enabled')).toBe('true'));
+    await click(inspect);
+
+    const panel = await screen.findByTestId('registry-image-detail');
+    await waitFor(() => expect(within(panel).getByText('latest')).toBeTruthy());
+    expect(within(panel).getByTestId('registry-signatures-unavailable').textContent).toBe(
+      'Signature information is not available from the registry.',
+    );
+    expect(within(panel).queryByText('No signatures.')).toBeNull();
   });
 });
