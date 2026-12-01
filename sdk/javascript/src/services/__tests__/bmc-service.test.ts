@@ -4,7 +4,7 @@
  */
 
 import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { BMC_CERT_OPERATION_TIMEOUT_MS, BMCService } from '../bmc-service.js';
+import { BMCService } from '../bmc-service.js';
 import { BMCService as IndexedBMCService } from '../index.js';
 import { BMCService as RootBMCService } from '../../index.js';
 import type { ApiClient } from '../../client/api-client.js';
@@ -24,8 +24,6 @@ function createMockApiClient(): ApiClient {
 }
 
 const noRetry = { retry: { enabled: false } };
-const certOp = { retry: { enabled: false }, timeout: BMC_CERT_OPERATION_TIMEOUT_MS };
-
 describe('BMCService', () => {
   let service: BMCService;
   let mockClient: ApiClient;
@@ -233,21 +231,8 @@ describe('BMCService', () => {
     expect('enrollBMC' in service).toBe(false);
   });
 
-  it('restoreFactoryCert posts to /v1/bmc/{id}/cert/restore with retries off', async () => {
-    vi.mocked(mockClient.post).mockResolvedValue({
-      success: true,
-      data: { device_id: 'd1', steps: [{ name: 'restore', ok: true }] },
-    });
-
-    await service.restoreFactoryCert(7);
-
-    expect(mockClient.post).toHaveBeenCalledTimes(1);
-    expect(vi.mocked(mockClient.post).mock.calls[0]?.[0]).toBe('/v1/bmc/7/cert/restore');
-    expect(vi.mocked(mockClient.post).mock.calls[0]?.[2]).toEqual(certOp);
-  });
-
-  it('cert operations outlast the five-minute BMC reset wait', () => {
-    expect(BMC_CERT_OPERATION_TIMEOUT_MS).toBeGreaterThan(5 * 60 * 1000);
+  it('has no restoreFactoryCert method until the restore moves the BMC trust records to the new certificate', () => {
+    expect('restoreFactoryCert' in service).toBe(false);
   });
 
   it('escapes a string profile id in the path', async () => {

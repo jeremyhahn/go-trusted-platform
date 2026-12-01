@@ -174,6 +174,12 @@ describe('useBMCStatus', () => {
     expect(fetchMock).toHaveBeenCalledTimes(1);
   });
 
+  it('offers no factory certificate restore', () => {
+    stubControlPlane({});
+    const { result } = renderStatus();
+    expect('restoreFactoryCert' in result.current).toBe(false);
+  });
+
   it('goes through the SDK BMCService', async () => {
     const provisionResult: BMCProvisionResult = {
       provision_id: 'p1',
