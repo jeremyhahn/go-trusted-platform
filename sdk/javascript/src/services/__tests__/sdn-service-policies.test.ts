@@ -39,6 +39,23 @@ describe('SDNService policies', () => {
     service = new SDNService(mockClient);
   });
 
+  // POST /api/v1/sdn/policies/create is create-only (pkg/api/rest
+  // sdn_handlers.go CreatePolicy): 201 on create, 409 when the id exists.
+  it('creates a policy on POST /v1/sdn/policies/create', async () => {
+    const data: ApplyPolicyResponse = { policy: { id: 'p1' } };
+    vi.mocked(mockClient.post).mockResolvedValue({ success: true, data });
+    const request: ApplyPolicyRequest = {
+      policyId: 'p1',
+      config: { name: 'deny-ssh', priority: 10, enabled: true, rules: [] },
+    };
+
+    const result = await service.createPolicy(request);
+
+    expect(mockClient.post).toHaveBeenCalledTimes(1);
+    expect(mockClient.post).toHaveBeenCalledWith('/v1/sdn/policies/create', request);
+    expect(result.data?.policy?.id).toBe('p1');
+  });
+
   it('applies a policy on POST /v1/sdn/policies', async () => {
     const data: ApplyPolicyResponse = { policy: { id: 'p1' } };
     vi.mocked(mockClient.post).mockResolvedValue({ success: true, data });

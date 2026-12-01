@@ -9,6 +9,22 @@ const PATH = '/api/v1/gateway/ipam/allocations';
 const A1 = { ip: '10.0.0.10', poolId: 'pool-a', hostname: 'node-a', allocatedAt: '2026-11-20T00:00:00Z' };
 const A2 = { ip: '10.0.0.11', poolId: 'pool-a', allocatedAt: '2026-11-21T00:00:00Z' };
 
+// A POST to the allocations route whose response is lost: the request may
+// have allocated an address, so the client must not send it again.
+function loseAllocateResponses(): () => number {
+  const answer = vi.mocked(fetch).getMockImplementation();
+  let posts = 0;
+  vi.mocked(fetch).mockImplementation(async (input: RequestInfo | URL, init?: RequestInit) => {
+    const url = new URL(input instanceof Request ? input.url : String(input));
+    if ((init?.method ?? 'GET').toUpperCase() === 'POST' && url.pathname === PATH) {
+      posts += 1;
+      throw new TypeError('network error');
+    }
+    return answer!(input, init);
+  });
+  return () => posts;
+}
+
 const allocated: Answer = {
   status: 201,
   body: { code: 201, success: true, payload: { status: { success: true, message: 'allocated' }, allocation: A2 } },
@@ -113,6 +129,19 @@ describe('useGatewayIPAM', () => {
     expect(post).toBeGreaterThanOrEqual(0);
     expect(sent[post].body).toMatchObject({ deviceId: 'dev-1' });
     expect(sent.slice(post + 1).some((r) => r.method === 'GET')).toBe(false);
+  });
+
+  it('sends a failed allocate once and never retries it', async () => {
+    stubControlPlane({ [`GET ${PATH}`]: ok({ allocations: [A1] }), [`POST ${PATH}`]: allocated });
+    const posts = loseAllocateResponses();
+    const { result } = render();
+    await waitFor(() => expect(result.current.isLoading).toBe(false));
+
+    await act(async () => {
+      await expect(result.current.allocate({ poolId: 'pool-a', deviceId: 'dev-1' })).rejects.toThrow();
+    });
+
+    expect(posts()).toBe(1);
   });
 });
 

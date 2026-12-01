@@ -183,17 +183,33 @@ describe('GatewayService', () => {
       await service.allocateIP(request);
 
       expectOnly('post');
-      expect(mockClient.post).toHaveBeenCalledWith('/v1/gateway/ipam/allocations', {
-        poolId: 'pool a',
-        deviceId: 'dev-1',
-        hostname: 'node-1',
-      });
+      expect(mockClient.post).toHaveBeenCalledWith(
+        '/v1/gateway/ipam/allocations',
+        {
+          poolId: 'pool a',
+          deviceId: 'dev-1',
+          hostname: 'node-1',
+        },
+        { retry: { enabled: false } }
+      );
     });
 
     it('allocateIP sends the poolId alone when the optional fields are not given', async () => {
       await service.allocateIP({ poolId: 'p1' });
 
-      expect(mockClient.post).toHaveBeenCalledWith('/v1/gateway/ipam/allocations', { poolId: 'p1' });
+      expect(mockClient.post).toHaveBeenCalledWith(
+        '/v1/gateway/ipam/allocations',
+        { poolId: 'p1' },
+        { retry: { enabled: false } }
+      );
+    });
+
+    // Each allocation takes an address from the pool, so a retried POST
+    // after a lost response would allocate a second one.
+    it('allocateIP turns the client retry off', async () => {
+      await service.allocateIP({ poolId: 'p1' });
+
+      expect(vi.mocked(mockClient.post).mock.calls[0]?.[2]).toEqual({ retry: { enabled: false } });
     });
 
     // The router registers DELETE /gateway/ipam/allocations and reads the
