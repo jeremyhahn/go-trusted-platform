@@ -237,6 +237,23 @@ func (s *Service) checkBundlePathContained(bundlePath string) error {
 	return nil
 }
 
+// confinedPath joins element onto root and returns the path only when element
+// is a single local path element and the joined path stays inside root. Both
+// checks use the shape CodeQL models as a go/path-injection guard
+// (filepath.IsLocal on the element and on the root-relative path), so every
+// path built from the returned value is a confined one.
+func confinedPath(root, element string) (string, error) {
+	if element == "" || element == "." || !filepath.IsLocal(element) || filepath.Base(element) != element {
+		return "", ErrInvalidConfig{Field: "path", Reason: fmt.Sprintf("%q must be a single path element", element)}
+	}
+	cleanRoot := filepath.Clean(root)
+	rel, err := filepath.Rel(cleanRoot, filepath.Join(cleanRoot, element))
+	if err != nil || rel == "." || !filepath.IsLocal(rel) {
+		return "", ErrInvalidConfig{Field: "path", Reason: fmt.Sprintf("%q must stay inside %s", element, cleanRoot)}
+	}
+	return filepath.Join(cleanRoot, rel), nil
+}
+
 func (s *Service) generateBundleID(hostname string) string {
 	timestamp := time.Now().UnixNano()
 	if hostname != "" {
@@ -898,9 +915,15 @@ func (s *Service) CloneTemplate(ctx context.Context, opts *CloneOptions) (*Bundl
 
 	// Generate new bundle ID
 	bundleID := s.generateBundleID(opts.Hostname)
-	bundlePath := s.config.BundlePath(bundleID)
-	if err := s.checkBundlePathContained(bundlePath); err != nil {
-		return nil, err
+	// Both paths come from caller input (TemplateID, Hostname); every later
+	// use goes through the confined values (CodeQL go/path-injection).
+	templatePath, err := confinedPath(s.config.TemplatesDir(), opts.TemplateID)
+	if err != nil {
+		return nil, ErrInvalidTemplateID{ID: opts.TemplateID, Reason: "must stay inside the templates dir"}
+	}
+	bundlePath, err := confinedPath(s.config.BundlesDir(), bundleID)
+	if err != nil {
+		return nil, ErrInvalidConfig{Field: "Hostname", Reason: "bundle path must stay inside the bundles dir"}
 	}
 
 	// Create bundle directories
@@ -909,7 +932,6 @@ func (s *Service) CloneTemplate(ctx context.Context, opts *CloneOptions) (*Bundl
 	}
 
 	// Copy template files
-	templatePath := s.config.TemplatePath(opts.TemplateID)
 	if info, err := os.Stat(filepath.Join(templatePath, "tpm")); err != nil || !info.IsDir() {
 		os.RemoveAll(bundlePath)
 		if err == nil {
