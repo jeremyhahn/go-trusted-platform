@@ -109,6 +109,46 @@ describe('BMCUsersCard', () => {
     expect((screen.getByLabelText('Password') as HTMLInputElement).type).toBe('password');
   });
 
+  it('refuses a channel outside 1-15 and sends no request', async () => {
+    const sent = stubControlPlane({
+      [CAPS_PATH]: caps(),
+      [`GET ${USERS_PATH}`]: users,
+      [`POST ${USERS_PATH}`]: ok({ slot: 5, username: 'new', enabled: true, privilege: 2, channel: 15 }),
+    });
+    renderCard();
+    await row(2);
+
+    fireEvent.change(screen.getByLabelText('Slot'), { target: { value: '5' } });
+    fireEvent.change(screen.getByLabelText('Username'), { target: { value: 'new' } });
+    fireEvent.change(screen.getByLabelText('Password'), { target: { value: newUserSecret } });
+    const addUser = () => screen.getByRole('button', { name: 'Add user' }) as HTMLButtonElement;
+
+    for (const bad of ['17', '0', '1x', '1.5']) {
+      fireEvent.change(screen.getByLabelText('Channel'), { target: { value: bad } });
+      expect(addUser().disabled).toBe(true);
+      expect(screen.getByTestId('bmc-user-channel-error').textContent).toBe(
+        'Channel must be a whole number from 1 to 15.',
+      );
+      fireEvent.click(addUser());
+    }
+    expect(sent.some((r) => r.method === 'POST' && r.path === USERS_PATH)).toBe(false);
+
+    fireEvent.change(screen.getByLabelText('Channel'), { target: { value: '15' } });
+    expect(addUser().disabled).toBe(false);
+    expect(screen.queryByTestId('bmc-user-channel-error')).toBeNull();
+  });
+
+  it('refuses a slot that is not a whole number', async () => {
+    stubControlPlane({ [CAPS_PATH]: caps(), [`GET ${USERS_PATH}`]: users });
+    renderCard();
+    await row(2);
+
+    fireEvent.change(screen.getByLabelText('Slot'), { target: { value: '5x' } });
+    fireEvent.change(screen.getByLabelText('Username'), { target: { value: 'new' } });
+    fireEvent.change(screen.getByLabelText('Password'), { target: { value: newUserSecret } });
+    expect((screen.getByRole('button', { name: 'Add user' }) as HTMLButtonElement).disabled).toBe(true);
+  });
+
   it('deletes a user only after the confirm dialog', async () => {
     const sent = stubControlPlane({
       [CAPS_PATH]: caps(),
