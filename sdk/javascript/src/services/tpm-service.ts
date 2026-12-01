@@ -82,12 +82,15 @@ import type { KeyAlgorithmProtoName } from '../types/ca.js';
 type WireKeyAttributes = Omit<KeyAttributes, 'algorithm'> & { algorithm: KeyAlgorithmProtoName };
 
 function toWireKeyAttributes(attributes: KeyAttributes): WireKeyAttributes {
-  return { ...attributes, algorithm: encodeEnum('algorithm', KEY_ALGORITHM_PROTO_NAMES, attributes.algorithm) };
+  return {
+    ...attributes,
+    algorithm: encodeEnum('algorithm', KEY_ALGORITHM_PROTO_NAMES, attributes.algorithm),
+  };
 }
 
 /** Replaces a request's attributes with their wire form. */
 function withWireAttributes<T extends { attributes?: KeyAttributes }>(
-  request: T,
+  request: T
 ): Omit<T, 'attributes'> & { attributes?: WireKeyAttributes } {
   const { attributes, ...rest } = request;
   if (attributes === undefined) {
@@ -98,7 +101,7 @@ function withWireAttributes<T extends { attributes?: KeyAttributes }>(
 
 /** Replaces a request's short PCR bank with its proto name. */
 function withWirePCRBank<T extends { pcrBank?: PCRBank }>(
-  request: T,
+  request: T
 ): Omit<T, 'pcrBank'> & { pcrBank?: PCRBankName } {
   const { pcrBank, ...rest } = request;
   if (pcrBank === undefined) {
@@ -112,7 +115,9 @@ function withWirePCRBank<T extends { pcrBank?: PCRBank }>(
  * DELETE /ek, /srk and /ak and decodes handle, algorithm and password from
  * the body (tpm.proto Delete*Request), so the handle is not a path segment.
  */
-function toWireDeleteKey(request: DeleteEKRequest | DeleteSRKRequest | DeleteAKRequest): Record<string, unknown> {
+function toWireDeleteKey(
+  request: DeleteEKRequest | DeleteSRKRequest | DeleteAKRequest
+): Record<string, unknown> {
   return {
     handle: request.handle,
     algorithm: encodeOptionalEnum('algorithm', KEY_ALGORITHM_PROTO_NAMES, request.algorithm),
@@ -215,7 +220,9 @@ export class TPMService extends BaseService {
    * @returns Clear result
    */
   async clear(request: TPMClearRequest): Promise<ApiResponse<TPMClearResponse>> {
-    return this.client.post<TPMClearResponse>(this.buildUrl('/clear'), request, { retry: { enabled: false } });
+    return this.client.post<TPMClearResponse>(this.buildUrl('/clear'), request, {
+      retry: { enabled: false },
+    });
   }
 
   // =========================================================================
@@ -229,7 +236,10 @@ export class TPMService extends BaseService {
    * @returns Created EK
    */
   async createEK(request?: CreateEKRequest): Promise<ApiResponse<CreateEKResponse>> {
-    return this.client.post<CreateEKResponse>(this.buildUrl('/ek'), withWireAttributes(request ?? {}));
+    return this.client.post<CreateEKResponse>(
+      this.buildUrl('/ek'),
+      withWireAttributes(request ?? {})
+    );
   }
 
   /**
@@ -239,9 +249,11 @@ export class TPMService extends BaseService {
    * @returns EK information
    */
   async getEK(request?: GetEKRequest): Promise<ApiResponse<GetEKResponse>> {
-    return this.client.get<GetEKResponse>(this.buildUrl('/ek', {
-      filters: { algorithm: request?.algorithm, handle: request?.handle?.toString() },
-    }));
+    return this.client.get<GetEKResponse>(
+      this.buildUrl('/ek', {
+        filters: { algorithm: request?.algorithm, handle: request?.handle?.toString() },
+      })
+    );
   }
 
   /**
@@ -250,10 +262,14 @@ export class TPMService extends BaseService {
    * @param request - Optional filter parameters
    * @returns EK certificate
    */
-  async getEKCertificate(request?: GetEKCertificateRequest): Promise<ApiResponse<GetEKCertificateResponse>> {
-    return this.client.get<GetEKCertificateResponse>(this.buildUrl('/ek/certificate', {
-      filters: { algorithm: request?.algorithm, handle: request?.handle?.toString() },
-    }));
+  async getEKCertificate(
+    request?: GetEKCertificateRequest
+  ): Promise<ApiResponse<GetEKCertificateResponse>> {
+    return this.client.get<GetEKCertificateResponse>(
+      this.buildUrl('/ek/certificate', {
+        filters: { algorithm: request?.algorithm, handle: request?.handle?.toString() },
+      })
+    );
   }
 
   /**
@@ -262,7 +278,9 @@ export class TPMService extends BaseService {
    * @param request - Import request
    * @returns Import result
    */
-  async importEKCertificate(request: ImportEKCertificateRequest): Promise<ApiResponse<ImportEKCertificateResponse>> {
+  async importEKCertificate(
+    request: ImportEKCertificateRequest
+  ): Promise<ApiResponse<ImportEKCertificateResponse>> {
     return this.client.post<ImportEKCertificateResponse>(this.buildUrl('/ek/certificate'), request);
   }
 
@@ -273,7 +291,11 @@ export class TPMService extends BaseService {
    * @returns Delete result
    */
   async deleteEK(request: DeleteEKRequest): Promise<ApiResponse<DeleteEKResponse>> {
-    return this.client.delete<DeleteEKResponse>(this.buildUrl('/ek'), undefined, toWireDeleteKey(request));
+    return this.client.delete<DeleteEKResponse>(
+      this.buildUrl('/ek'),
+      undefined,
+      toWireDeleteKey(request)
+    );
   }
 
   // =========================================================================
@@ -287,7 +309,10 @@ export class TPMService extends BaseService {
    * @returns Created SRK
    */
   async createSRK(request?: CreateSRKRequest): Promise<ApiResponse<CreateSRKResponse>> {
-    return this.client.post<CreateSRKResponse>(this.buildUrl('/srk'), withWireAttributes(request ?? {}));
+    return this.client.post<CreateSRKResponse>(
+      this.buildUrl('/srk'),
+      withWireAttributes(request ?? {})
+    );
   }
 
   /**
@@ -297,9 +322,11 @@ export class TPMService extends BaseService {
    * @returns SRK information
    */
   async getSRK(request?: GetSRKRequest): Promise<ApiResponse<GetSRKResponse>> {
-    return this.client.get<GetSRKResponse>(this.buildUrl('/srk', {
-      filters: { algorithm: request?.algorithm, handle: request?.handle?.toString() },
-    }));
+    return this.client.get<GetSRKResponse>(
+      this.buildUrl('/srk', {
+        filters: { algorithm: request?.algorithm, handle: request?.handle?.toString() },
+      })
+    );
   }
 
   /**
@@ -309,7 +336,11 @@ export class TPMService extends BaseService {
    * @returns Delete result
    */
   async deleteSRK(request: DeleteSRKRequest): Promise<ApiResponse<DeleteSRKResponse>> {
-    return this.client.delete<DeleteSRKResponse>(this.buildUrl('/srk'), undefined, toWireDeleteKey(request));
+    return this.client.delete<DeleteSRKResponse>(
+      this.buildUrl('/srk'),
+      undefined,
+      toWireDeleteKey(request)
+    );
   }
 
   // =========================================================================
@@ -326,9 +357,13 @@ export class TPMService extends BaseService {
    * @returns Created AK
    */
   async createAK(request?: CreateAKRequest): Promise<ApiResponse<CreateAKResponse>> {
-    return this.client.post<CreateAKResponse>(this.buildUrl('/ak'), withWireAttributes(request ?? {}), {
-      retry: { enabled: false },
-    });
+    return this.client.post<CreateAKResponse>(
+      this.buildUrl('/ak'),
+      withWireAttributes(request ?? {}),
+      {
+        retry: { enabled: false },
+      }
+    );
   }
 
   /**
@@ -338,9 +373,11 @@ export class TPMService extends BaseService {
    * @returns AK information
    */
   async getAK(request?: GetAKRequest): Promise<ApiResponse<GetAKResponse>> {
-    return this.client.get<GetAKResponse>(this.buildUrl('/ak', {
-      filters: { algorithm: request?.algorithm, handle: request?.handle?.toString() },
-    }));
+    return this.client.get<GetAKResponse>(
+      this.buildUrl('/ak', {
+        filters: { algorithm: request?.algorithm, handle: request?.handle?.toString() },
+      })
+    );
   }
 
   /**
@@ -419,9 +456,11 @@ export class TPMService extends BaseService {
    * @returns Event log
    */
   async getEventLog(request?: GetEventLogRequest): Promise<ApiResponse<GetEventLogResponse>> {
-    return this.client.get<GetEventLogResponse>(this.buildUrl('/eventlog', {
-      filters: { format: request?.format },
-    }));
+    return this.client.get<GetEventLogResponse>(
+      this.buildUrl('/eventlog', {
+        filters: { format: request?.format },
+      })
+    );
   }
 
   /**
@@ -488,12 +527,14 @@ export class TPMService extends BaseService {
    * @returns Read data
    */
   async readNVRAM(request: ReadNVRAMRequest): Promise<ApiResponse<ReadNVRAMResponse>> {
-    return this.client.get<ReadNVRAMResponse>(this.buildUrl(`/nvram/${request.index}`, {
-      filters: {
-        offset: request.offset?.toString(),
-        size: request.size?.toString(),
-      },
-    }));
+    return this.client.get<ReadNVRAMResponse>(
+      this.buildUrl(`/nvram/${request.index}`, {
+        filters: {
+          offset: request.offset?.toString(),
+          size: request.size?.toString(),
+        },
+      })
+    );
   }
 
   /**
@@ -548,7 +589,9 @@ export class TPMService extends BaseService {
    * @param request - AK name and optional secret
    * @returns Credential blob and encrypted secret
    */
-  async makeCredential(request: TPMMakeCredentialRequest): Promise<ApiResponse<TPMMakeCredentialResponse>> {
+  async makeCredential(
+    request: TPMMakeCredentialRequest
+  ): Promise<ApiResponse<TPMMakeCredentialResponse>> {
     return this.client.post<TPMMakeCredentialResponse>(this.buildUrl('/make-credential'), request);
   }
 
@@ -558,7 +601,12 @@ export class TPMService extends BaseService {
    * @param request - Credential blob and encrypted secret
    * @returns The recovered secret
    */
-  async activateCredential(request: TPMActivateCredentialRequest): Promise<ApiResponse<TPMActivateCredentialResponse>> {
-    return this.client.post<TPMActivateCredentialResponse>(this.buildUrl('/activate-credential'), request);
+  async activateCredential(
+    request: TPMActivateCredentialRequest
+  ): Promise<ApiResponse<TPMActivateCredentialResponse>> {
+    return this.client.post<TPMActivateCredentialResponse>(
+      this.buildUrl('/activate-credential'),
+      request
+    );
   }
 }
