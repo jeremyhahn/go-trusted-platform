@@ -2022,6 +2022,51 @@ func TestProcessZone_DeletedPublicAddressRecordNotRestored(t *testing.T) {
 	assert.Equal(t, 0, a, "operator-deleted A www restored")
 }
 
+// An operator who adds and then deletes a record the first boot held back
+// owns that name: a later restart with public addresses configured must not
+// bring the template's record back (Codex round 5 P1 on #2573).
+func TestProcessZone_OperatorMutationClearsPendingAddressRecords(t *testing.T) {
+	setupPublicAddressZoneTest(t)
+	ctx := context.Background()
+	mockDAO := mocks.NewMockZoneDAO()
+
+	// First boot without public addresses holds A and AAAA www back.
+	macros["PUBLIC_IPv4"] = ""
+	macros["PUBLIC_IPv6"] = ""
+	require.NoError(t, processZone(publicAddressWWWTemplate(), mockDAO, "public"))
+	saved, err := mockDAO.GetByName(ctx, "newzone.com.")
+	require.NoError(t, err)
+	require.NotNil(t, saved)
+	require.ElementsMatch(t, []string{"A/www", "AAAA/www"}, saved.PendingAddressRecords)
+
+	// The operator adds and deletes A and AAAA www through the service.
+	svc, _ := createServiceWithMockDAO(t, "test-tenant")
+	svc.zoneDAO = mockDAO
+	require.NoError(t, svc.AddRecord(ctx, "www.newzone.com.", "A", "198.51.100.7", 0))
+	require.NoError(t, svc.DeleteRecord(ctx, "www.newzone.com.", "A"))
+	require.NoError(t, svc.AddRecord(ctx, "www.newzone.com.", "AAAA", "2001:db8::7", 0))
+	require.NoError(t, svc.DeleteRecord(ctx, "www.newzone.com.", "AAAA"))
+
+	// A restart still without public addresses keeps the pending list clear.
+	require.NoError(t, processZone(publicAddressWWWTemplate(), mockDAO, "public"))
+	saved, err = mockDAO.GetByName(ctx, "newzone.com.")
+	require.NoError(t, err)
+	require.NotNil(t, saved)
+	assert.Empty(t, saved.PendingAddressRecords)
+
+	// Once the public addresses are configured, neither record comes back.
+	macros["PUBLIC_IPv4"] = "192.0.2.20"
+	macros["PUBLIC_IPv6"] = "2001:db8::20"
+	require.NoError(t, processZone(publicAddressWWWTemplate(), mockDAO, "public"))
+	saved, err = mockDAO.GetByName(ctx, "newzone.com.")
+	require.NoError(t, err)
+	require.NotNil(t, saved)
+	a, aaaa := countAddressRecords(saved, "www")
+	assert.Equal(t, 0, a, "operator-deleted A www restored")
+	assert.Equal(t, 0, aaaa, "operator-deleted AAAA www restored")
+	assert.Empty(t, saved.PendingAddressRecords)
+}
+
 func TestProcessZone_CNAMEReplacementNotShadowed(t *testing.T) {
 	ctx := context.Background()
 
@@ -2424,4 +2469,67 @@ func TestCoverage_Service_SaveAndSign_WithDNSSEC(t *testing.T) {
 	require.NoError(t, err)
 
 	assert.Greater(t, len(zone.RecordSet.DNSKEYRecords), 0)
+}
+
+// An operator add or delete of an address record or CNAME clears the pending
+// template entries of that owner, so a restart never restores a record the
+// operator took over (Codex round 5 P1 on #2573).
+func TestRecordMutation_ClearsPendingAddressRecords(t *testing.T) {
+	ctx := context.Background()
+	pendingAfter := func(t *testing.T, svc *Service) []string {
+		t.Helper()
+		z, err := svc.zoneDAO.GetByName(ctx, "example.com.")
+		require.NoError(t, err)
+		require.NotNil(t, z)
+		return z.PendingAddressRecords
+	}
+
+	for _, tc := range []struct {
+		recordType, value, other string
+	}{
+		{"A", "192.0.2.1", "AAAA/www"},
+		{"AAAA", "2001:db8::1", "A/www"},
+	} {
+		t.Run(tc.recordType+"/add", func(t *testing.T) {
+			svc, zone := newRecordAPIService(t)
+			zone.PendingAddressRecords = []string{"A/www", "AAAA/www", "A/mail"}
+			require.NoError(t, svc.AddRecord(ctx, "www.example.com.", tc.recordType, tc.value, 0))
+			assert.ElementsMatch(t, []string{tc.other, "A/mail"}, pendingAfter(t, svc))
+		})
+		t.Run(tc.recordType+"/add-delete", func(t *testing.T) {
+			svc, zone := newRecordAPIService(t)
+			zone.PendingAddressRecords = []string{"A/www", "AAAA/www", "A/mail"}
+			require.NoError(t, svc.AddRecord(ctx, "www.example.com.", tc.recordType, tc.value, 0))
+			require.NoError(t, svc.DeleteRecord(ctx, "www.example.com.", tc.recordType))
+			assert.ElementsMatch(t, []string{tc.other, "A/mail"}, pendingAfter(t, svc))
+		})
+	}
+
+	t.Run("canonical owner match", func(t *testing.T) {
+		svc, zone := newRecordAPIService(t)
+		zone.PendingAddressRecords = []string{"A/WWW", "A/mail"}
+		require.NoError(t, svc.AddRecord(ctx, "www.example.com.", "A", "192.0.2.1", 0))
+		assert.Equal(t, []string{"A/mail"}, pendingAfter(t, svc))
+	})
+
+	t.Run("CNAME clears both families", func(t *testing.T) {
+		svc, zone := newRecordAPIService(t)
+		zone.PendingAddressRecords = []string{"A/www", "AAAA/www", "A/mail"}
+		require.NoError(t, svc.AddRecord(ctx, "www.example.com.", "CNAME", "target.example.net.", 0))
+		assert.Equal(t, []string{"A/mail"}, pendingAfter(t, svc))
+	})
+
+	t.Run("other types leave pending", func(t *testing.T) {
+		svc, zone := newRecordAPIService(t)
+		zone.PendingAddressRecords = []string{"A/www", "AAAA/www"}
+		require.NoError(t, svc.AddRecord(ctx, "www.example.com.", "TXT", "v=spf1", 0))
+		assert.Equal(t, []string{"A/www", "AAAA/www"}, pendingAfter(t, svc))
+	})
+
+	t.Run("last entry leaves nil", func(t *testing.T) {
+		svc, zone := newRecordAPIService(t)
+		zone.PendingAddressRecords = []string{"A/www"}
+		require.NoError(t, svc.AddRecord(ctx, "www.example.com.", "A", "192.0.2.1", 0))
+		assert.Nil(t, pendingAfter(t, svc))
+	})
 }
