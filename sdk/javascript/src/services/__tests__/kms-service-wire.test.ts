@@ -222,14 +222,14 @@ describe('KMSService crypto wire shapes', () => {
         {
           version: 2,
           status: 'DISABLED',
-          algorithm: 'AES_256_GCM',
+          algorithm: 'AES-256-GCM',
           created_at: '2026-01-02T03:04:05Z',
           disabled_at: '2026-01-02T03:04:05Z',
         },
         {
           version: 1,
           status: 'ENABLED',
-          algorithm: 'AES_256_GCM',
+          algorithm: 'AES-256-GCM',
           created_at: '2026-01-02T03:04:05Z',
           disabled_at: '0001-01-01T00:00:00Z',
         },
@@ -243,16 +243,50 @@ describe('KMSService crypto wire shapes', () => {
     expect(resp.data?.versions[0]).toEqual({
       version: 2,
       status: 'DISABLED',
-      algorithm: 'AES_256_GCM',
+      algorithm: 'AES_256',
       createdAt: 1767323045,
       disabledAt: 1767323045,
     });
     expect(resp.data?.versions[1]).toEqual({
       version: 1,
       status: 'ENABLED',
-      algorithm: 'AES_256_GCM',
+      algorithm: 'AES_256',
       createdAt: 1767323045,
     });
+  });
+
+  it('getKeyVersions maps the server algorithm and status spellings into the SDK types', async () => {
+    const algorithms: Array<[string, string]> = [
+      ['AES-256-GCM', 'AES_256'],
+      ['RSA-2048', 'RSA_2048'],
+      ['RSA-4096', 'RSA_4096'],
+      ['ECDSA-P256', 'ECDSA_P256'],
+      ['ECDSA-P384', 'ECDSA_P384'],
+      ['ED25519', 'ED25519'],
+      ['CHACHA20-POLY1305', 'CHACHA20_POLY1305'],
+      ['UNKNOWN', 'UNSPECIFIED'],
+      ['X448', 'UNSPECIFIED'],
+    ];
+    const statuses: Array<[string, string]> = [
+      ['ENABLED', 'ENABLED'],
+      ['DISABLED', 'DISABLED'],
+      ['PENDING_DELETION', 'PENDING_DELETION'],
+      ['DELETED', 'DELETED'],
+      ['ROTATING', 'ROTATING'],
+      ['COMPROMISED', 'COMPROMISED'],
+      ['UNKNOWN', 'UNSPECIFIED'],
+      ['SOMETHING_ELSE', 'UNSPECIFIED'],
+    ];
+    answer(mockClient, 'get', {
+      versions: [
+        ...algorithms.map(([algorithm], i) => ({ version: i + 1, status: 'ENABLED', algorithm })),
+        ...statuses.map(([status], i) => ({ version: 100 + i, status, algorithm: 'AES-256-GCM' })),
+      ],
+    });
+    const resp = await service.getKeyVersions({ keyId: 'k1' });
+    const versions = resp.data?.versions ?? [];
+    expect(versions.slice(0, algorithms.length).map((v) => v.algorithm)).toEqual(algorithms.map(([, want]) => want));
+    expect(versions.slice(algorithms.length).map((v) => v.status)).toEqual(statuses.map(([, want]) => want));
   });
 
   it('getKeyVersions passes a refusal through unchanged', async () => {
