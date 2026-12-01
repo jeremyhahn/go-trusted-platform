@@ -80,8 +80,16 @@ const (
 	prioMatrixCTInvalid = 225
 	prioMatrixCTEstRel  = 220
 	prioMatrixCommitAll = 215
-	prioDefaultDrop     = prioBase - 100 // 900 — provisioning default drop
-	prioQDropDefault    = prioBase + 100 // 1100 — quarantine default drop (per doc: priority=100 relative to base)
+	// The provisioning and quarantine templates' own conntrack return
+	// path (ZoneFlowConfig.ReturnCTZone non-zero): below every template
+	// permit (lowest 1600) and above both template default drops (1100,
+	// 900), so a reply on a connection the matrix tracked passes the port
+	// before the default drop (#2541).
+	prioTemplateCTGate    = prioBase + 400 // 1400
+	prioTemplateCTInvalid = prioBase + 350 // 1350
+	prioTemplateCTEstRel  = prioBase + 300 // 1300
+	prioDefaultDrop       = prioBase - 100 // 900 — provisioning default drop
+	prioQDropDefault      = prioBase + 100 // 1100 — quarantine default drop (per doc: priority=100 relative to base)
 )
 
 // GeneratorSet holds per-zone generators selected by map dispatch.
@@ -742,7 +750,7 @@ func (gs *GeneratorSet) quarantine(portID string, in Ingress) []FlowRule {
 			Table:    0,
 			Priority: prioDNS,
 			Match:    matchInVLAN(portID, in, f.ipMatch("nw_proto=17", f.toDst(cfg.DNSServerIP.String()), fmt.Sprintf("tp_dst=%d", portDNS))),
-			Actions:  "normal",
+			Actions:  gs.permitAction(),
 		})
 	}
 
@@ -786,6 +794,8 @@ func (gs *GeneratorSet) quarantine(portID string, in Ingress) []FlowRule {
 			})
 		}
 	}
+
+	flows = append(flows, gs.returnCTRules(portID, in)...)
 
 	// Default drop (lowest priority for quarantine)
 	flows = append(flows, FlowRule{
@@ -858,7 +868,7 @@ func (gs *GeneratorSet) provisioning(portID string, in Ingress) []FlowRule {
 				Table:    0,
 				Priority: prioTFTP,
 				Match:    matchInVLAN(portID, in, f.ipMatch("nw_proto=6", f.toDst(ip.String()), fmt.Sprintf("tp_dst=%d", p))),
-				Actions:  "normal",
+				Actions:  gs.permitAction(),
 			})
 		}
 	}
@@ -884,6 +894,8 @@ func (gs *GeneratorSet) provisioning(portID string, in Ingress) []FlowRule {
 			})
 		}
 	}
+
+	flows = append(flows, gs.returnCTRules(portID, in)...)
 
 	// Default drop
 	flows = append(flows, FlowRule{
@@ -914,9 +926,63 @@ func (gs *GeneratorSet) serverRules(portID string, in Ingress, priority int, pro
 				Table:    0,
 				Priority: priority,
 				Match:    matchInVLAN(portID, in, f.ipMatch(proto, f.toDst(ip.String()), fmt.Sprintf("tp_dst=%d", p))),
-				Actions:  "normal",
+				Actions:  gs.permitAction(),
 			})
 		}
+	}
+	return flows
+}
+
+// permitAction is the action of a template server permit: with a return
+// conntrack zone the permit commits its connection there, so its replies
+// pass as established at the server's port (#2541); without one it
+// forwards as before.
+func (gs *GeneratorSet) permitAction() string {
+	if z := gs.cfg.ReturnCTZone; z != 0 {
+		return fmt.Sprintf("ct(commit,zone=%d),normal", z)
+	}
+	return "normal"
+}
+
+// returnCTRules are a template port's conntrack return path, emitted only
+// with a return conntrack zone: an untracked IP packet recirculates through
+// conntrack in that zone, an invalid one drops, and an established or
+// related one (a reply on a connection the matrix or a template permit
+// committed) forwards, all above the template's default drop. A new
+// connection still falls to the default drop (#2541).
+func (gs *GeneratorSet) returnCTRules(portID string, in Ingress) []FlowRule {
+	z := gs.cfg.ReturnCTZone
+	if z == 0 {
+		return nil
+	}
+	var flows []FlowRule
+	for _, f := range families {
+		flows = append(flows,
+			FlowRule{
+				Table:    0,
+				Priority: prioTemplateCTGate,
+				Match:    matchInVLAN(portID, in, f.ipMatch("ct_state=-trk")),
+				Actions:  fmt.Sprintf("ct(table=0,zone=%d)", z),
+			},
+			FlowRule{
+				Table:    0,
+				Priority: prioTemplateCTInvalid,
+				Match:    matchInVLAN(portID, in, f.ipMatch("ct_state=+inv+trk")),
+				Actions:  "drop",
+			},
+			FlowRule{
+				Table:    0,
+				Priority: prioTemplateCTEstRel,
+				Match:    matchInVLAN(portID, in, f.ipMatch("ct_state=+est+trk")),
+				Actions:  "normal",
+			},
+			FlowRule{
+				Table:    0,
+				Priority: prioTemplateCTEstRel,
+				Match:    matchInVLAN(portID, in, f.ipMatch("ct_state=+rel+trk")),
+				Actions:  "normal",
+			},
+		)
 	}
 	return flows
 }
