@@ -1,4 +1,4 @@
-# code-review-template: v5.14.2 -- the code review in Gitea or GitHub CI for a pull request
+# code-review-template: v5.14.3 -- the code review in Gitea or GitHub CI for a pull request
 # that carries `code-review` and `task:ready`, routed by its labels through
 # route-labels (labels.md §2). Codex on the `codex` runner reviews every such
 # PR; `agent:opencode` adds an advisory COMMENT review by the opencode job on
@@ -30,6 +30,24 @@
 #   COORDINATOR_TURNS         the codex rounds the project coordinator has
 #                             on a `needs-coordinator` PR after the two-round
 #                             stop (v5.9.8, Tenant Agent m2185); default 3
+#
+# v5.14.3 (2026-12-01, Tenant Agent order 13:43Z, handbook issue 172;
+# Codex round 2 on go-trusted-platform 2585): A REQUESTED REVIEW CANCELLED
+# BEFORE ITS GUARD STARTED IS A FAILED ATTEMPT. CODEX_ATTEMPT_JQ read a
+# completed folded job `Code Review (codex)` with no guard step as no
+# attempt, so a requested re-review whose job was cancelled while still
+# queued (no step ran) was invisible: the gates passed, and the guard
+# reused or carried, the earlier approval for the new request. Such a job
+# that ended cancelled, failure or timed_out is now failed (fail closed: a
+# job cancelled before any step cannot say whether a review was asked, so
+# a gate-only run cancelled while queued voids an approval as well; re-run
+# it, or request a review). Its `at` is the job's started_at, else its
+# created_at, else null (always after): the job is created for the request,
+# so it voids an approval posted before it and never one posted after it.
+# Unchanged: a skipped guard is no attempt; a job that ended skipped or
+# neutral with no steps is none; the gate-step rules. Its tests:
+# testdata/code-review-v5143-tests.py (and v5142's J11, which pinned the old
+# reading).
 #
 # v5.14.2 (2026-12-01, Tenant Agent order, handbook issue 161, ruling 443;
 # Codex's P1s on go-luks2 #529): THE ATTEMPT READERS KNOW THE FOLDED JOB,
@@ -1113,13 +1131,19 @@ env:
   #   - a guard step that was skipped: no review was asked (none);
   #   - a completed job whose guard ran but whose gate step never did:
   #     a failed, cancelled or timed-out review (failed);
+  #   - v5.14.3: a completed job with no guard step, ended cancelled,
+  #     failure or timed_out (a requested re-review cancelled while still
+  #     queued: no step ran): failed, fail closed, as the run cannot say
+  #     whether a review was asked; ended skipped or neutral: none;
   #   - a job still running, past a failed or cancelled step from the guard
   #     on: failed; otherwise queued, waiting or reviewing (live).
-  # `at` is when the review began (the guard's start, else the job's), in
-  # epoch seconds; GitHub writes step times with an offset. cr_failed($since)
-  # is a failed attempt that began at or after $since (an ISO time; null or
-  # unread is always after), so a failed re-review voids an approval posted
-  # before it, and never one posted after it.
+  # `at` is when the review began (the guard's start, else the job's, else,
+  # v5.14.3, the job's creation), in epoch seconds; GitHub writes step times
+  # with an offset. cr_failed($since) is a failed attempt that began at or
+  # after $since (an ISO time; null or unread is always after), so a failed
+  # re-review voids an approval posted before it, and never one posted after
+  # it. A job cancelled while queued was created for its request, so its
+  # `at` falls after an approval posted before that request.
   CODEX_ATTEMPT_JQ: |
     def cr_epoch:
       if type == "string" then
@@ -1141,13 +1165,14 @@ env:
            else {state: "failed", at: $at} end)
       elif .name == "Code Review (codex)" and ((.labels // []) | index("codex")) != null then
         (cr_guard as $g | cr_gate as $c
-         | (($g.started_at // .started_at) | cr_epoch) as $at
+         | (($g.started_at // .started_at // .created_at) | cr_epoch) as $at
          | if any(.steps[]?; .number >= ($g.number // 1000000) and .number < ($c.number // 1000000)
                              and (.conclusion == "failure" or .conclusion == "cancelled")) then {state: "failed", at: $at}
            elif $c.status == "in_progress" or ($c.status == "completed" and ($c.conclusion == "success" or $c.conclusion == "failure")) then {state: "done", at: $at}
            elif $g.status == "completed" and $g.conclusion == "skipped" then empty
            elif .status == "completed" then
-             (if $g == {} then empty else {state: "failed", at: $at} end)
+             (if $g == {} and (.conclusion == "skipped" or .conclusion == "neutral") then empty
+              else {state: "failed", at: $at} end)
            else {state: "live", at: $at} end)
       else empty end;
     def cr_jobs: if (.jobs | type) == "array" then .jobs[] else error("no jobs") end;
