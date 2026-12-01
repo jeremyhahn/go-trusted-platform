@@ -8,8 +8,8 @@
  * on the server's capabilities listing, and the list is not read while its op
  * is off. A password lives only in its password input until the call is sent;
  * it is cleared whatever the reply, and never logged. A refusal from the
- * control plane is shown verbatim. A privilege change on a disabled user asks
- * first, because the BMC enables the account for any level except no-access.
+ * control plane is shown verbatim. SetUserPrivilege (IPMI Set User Access)
+ * never enables an account, so a disabled user is offered no-access only.
  */
 
 import { useCallback, useEffect, useState } from 'react';
@@ -64,7 +64,11 @@ export interface BMCUsersCardProps {
   profileID: string;
 }
 
-type Pending = { kind: 'delete' | 'password' | 'privilege'; user: BMCUserEntry; level?: BMCPrivilege } | null;
+type Pending = { kind: 'delete' | 'password'; user: BMCUserEntry } | null;
+
+// DISABLED_TITLE explains why a disabled user's Set privilege is off: the
+// privilege write (IPMI Set User Access) does not enable the account.
+const DISABLED_TITLE = 'The account is disabled; this card cannot enable it';
 
 function errorText(e: unknown): string {
   return e instanceof Error ? e.message : 'The control plane did not answer';
@@ -199,10 +203,6 @@ export function BMCUsersCard({ profileID }: BMCUsersCardProps) {
       );
       return;
     }
-    if (target.kind === 'privilege') {
-      await writePrivilege(target.user, target.level ?? rowPrivilege(target.user));
-      return;
-    }
     const secret = newPassword;
     setNewPassword('');
     await write(
@@ -212,23 +212,20 @@ export function BMCUsersCard({ profileID }: BMCUsersCardProps) {
     );
   };
 
-  const writePrivilege = async (user: BMCUserEntry, level: BMCPrivilege) => {
+  // privilegeBlocked is true when the row's level would need the account
+  // enabled: the privilege write cannot enable it, only no-access applies.
+  const privilegeBlocked = (user: BMCUserEntry) => !user.enabled && rowPrivilege(user) !== 'no-access';
+
+  const setUserPrivilege = async (user: BMCUserEntry) => {
+    if (privilegeBlocked(user)) {
+      return;
+    }
+    const level = rowPrivilege(user);
     await write(
       () => ops.setUserPrivilege(user.slot, level, user.channel),
       { title: 'Privilege set', description: `slot ${user.slot} ${level}` },
       'Set privilege failed',
     );
-  };
-
-  // The BMC enables the account for any privilege except no-access, so a
-  // change on a disabled user waits for an explicit confirm.
-  const setUserPrivilege = async (user: BMCUserEntry) => {
-    const level = rowPrivilege(user);
-    if (!user.enabled && level !== 'no-access') {
-      setPending({ kind: 'privilege', user, level });
-      return;
-    }
-    await writePrivilege(user, level);
   };
 
   const rowPrivilege = (user: BMCUserEntry): BMCPrivilege => {
@@ -255,7 +252,9 @@ export function BMCUsersCard({ profileID }: BMCUsersCardProps) {
     <Card>
       <CardHeader>
         <CardTitle>Users</CardTitle>
-        <CardDescription>IPMI users on the BMC: add, delete, set a password or a channel privilege.</CardDescription>
+        <CardDescription>IPMI users on the BMC: add, delete, set a password or a channel privilege. A disabled user can only be set to
+          no-access: this card cannot enable an account.
+        </CardDescription>
       </CardHeader>
       <CardContent className="space-y-6">
         {status ? <p data-testid="bmc-users-status">{status}</p> : null}
@@ -301,7 +300,13 @@ export function BMCUsersCard({ profileID }: BMCUsersCardProps) {
                       ))}
                     </select>
                     <Gated op={BMC_USER_PRIVILEGE_OP}>
-                      <Button size="sm" variant="outline" onClick={() => void setUserPrivilege(user)} disabled={busy}>
+                      <Button
+                        size="sm"
+                        variant="outline"
+                        onClick={() => void setUserPrivilege(user)}
+                        disabled={busy || privilegeBlocked(user)}
+                        title={privilegeBlocked(user) ? DISABLED_TITLE : undefined}
+                      >
                         Set privilege
                       </Button>
                     </Gated>
@@ -412,16 +417,12 @@ export function BMCUsersCard({ profileID }: BMCUsersCardProps) {
             <DialogTitle>
               {pending?.kind === 'delete'
                 ? `Delete user ${pending.user.username}?`
-                : pending?.kind === 'privilege'
-                  ? `Enable user ${pending.user.username}?`
-                  : `Set the password of ${pending?.user.username ?? ''}`}
+                : `Set the password of ${pending?.user.username ?? ''}`}
             </DialogTitle>
             <DialogDescription>
               {pending?.kind === 'delete'
                 ? `Slot ${pending.user.slot} on BMC profile ${profileID} loses its user.`
-                : pending?.kind === 'privilege'
-                  ? `Slot ${pending.user.slot} on BMC profile ${profileID} is disabled. Setting the ${pending.level ?? ''} privilege enables the account again.`
-                  : `Slot ${pending?.user.slot ?? ''} on BMC profile ${profileID}.`}
+                : `Slot ${pending?.user.slot ?? ''} on BMC profile ${profileID}.`}
             </DialogDescription>
           </DialogHeader>
           {pending?.kind === 'password' ? (
@@ -447,11 +448,7 @@ export function BMCUsersCard({ profileID }: BMCUsersCardProps) {
             >
               Cancel
             </Button>
-            {pending?.kind === 'privilege' ? (
-              <Button onClick={() => void confirmPending()} disabled={busy}>
-                Enable and set privilege
-              </Button>
-            ) : pending?.kind === 'delete' ? (
+            {pending?.kind === 'delete' ? (
               <Button variant="destructive" onClick={() => void confirmPending()} disabled={busy}>
                 Confirm
               </Button>
