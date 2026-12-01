@@ -40,7 +40,7 @@ func TestSetPosturePolicy_WithoutOPAIsEngineUnavailable(t *testing.T) {
 	var invalid *ErrInvalidArgument
 	require.True(t, errors.As(err, &invalid), "a malformed request is refused before the engine: got %v", err)
 
-	policies, err := svc.ListPosturePolicies(ctx, "")
+	policies, err := svc.ListAllPosturePolicies(ctx)
 	require.NoError(t, err)
 	assert.Empty(t, policies, "a refused policy is never stored")
 }

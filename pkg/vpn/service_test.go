@@ -175,7 +175,7 @@ func TestListPeers_FiltersByTenantAndSorts(t *testing.T) {
 		require.NoError(t, err)
 	}
 
-	all, err := svc.ListPeers(ctx, "")
+	all, err := svc.ListAllPeers(ctx)
 	require.NoError(t, err)
 	require.Len(t, all, 3)
 	assert.Equal(t, []string{"a/9", "b/1", "b/2"}, []string{all[0].key(), all[1].key(), all[2].key()})
@@ -188,7 +188,7 @@ func TestListPeers_FiltersByTenantAndSorts(t *testing.T) {
 func TestListPeers_ReportsStoreFailures(t *testing.T) {
 	svc, storage := newTestService(t)
 	storage.ListError = errors.New("raft unavailable")
-	_, err := svc.ListPeers(context.Background(), "")
+	_, err := svc.ListAllPeers(context.Background())
 	var unavailable *ErrStoreUnavailable
 	require.True(t, errors.As(err, &unavailable), "got %v", err)
 }
@@ -231,7 +231,7 @@ func TestRevokePeer_RemovesTheEnrolment(t *testing.T) {
 	require.NoError(t, err)
 
 	require.NoError(t, svc.RevokePeer(ctx, "t", "d"))
-	peers, err := svc.ListPeers(ctx, "")
+	peers, err := svc.ListAllPeers(ctx)
 	require.NoError(t, err)
 	assert.Empty(t, peers)
 }
@@ -267,7 +267,7 @@ func TestGetPosturePolicy_RefusesUnknownAndMalformed(t *testing.T) {
 func TestListPosturePolicies_ReportsStoreFailures(t *testing.T) {
 	svc, storage := newTestService(t)
 	storage.ListError = errors.New("raft unavailable")
-	_, err := svc.ListPosturePolicies(context.Background(), "")
+	_, err := svc.ListAllPosturePolicies(context.Background())
 	var unavailable *ErrStoreUnavailable
 	require.True(t, errors.As(err, &unavailable), "got %v", err)
 }

@@ -118,7 +118,7 @@ func TestLeaseStore_IsolatesTenants(t *testing.T) {
 	tenantB, err := store.List(ctx, "b")
 	require.NoError(t, err)
 	assert.Len(t, tenantB, 2)
-	all, err := store.List(ctx, "")
+	all, err := store.list(ctx, func(*Lease) bool { return true })
 	require.NoError(t, err)
 	assert.Len(t, all, 3)
 
@@ -239,7 +239,7 @@ func TestLeaseStore_RefusesAnIncompleteLease(t *testing.T) {
 			assert.Equal(t, field, invalid.Field)
 		})
 	}
-	all, err := store.List(context.Background(), "")
+	all, err := store.list(context.Background(), func(*Lease) bool { return true })
 	require.NoError(t, err)
 	assert.Empty(t, all, "a refused lease is never stored")
 
@@ -332,7 +332,7 @@ func TestLeaseStore_SweepRemovesOnlyExpiredLeases(t *testing.T) {
 	removed, err := store.Sweep(ctx)
 	require.NoError(t, err)
 	assert.Equal(t, 2, removed, "a lease is expired at its ExpiresAt, as the gateway sweep holds")
-	left, err := store.List(ctx, "")
+	left, err := store.list(ctx, func(*Lease) bool { return true })
 	require.NoError(t, err)
 	require.Len(t, left, 1)
 	assert.Equal(t, "live", left[0].LeaseID)
