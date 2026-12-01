@@ -30,6 +30,10 @@ import (
 // go-tpm-tools simulator, so the EK depends only on the state file.
 const seededStateSize = 8
 
+// seededEKCertFile is where seededSWTPM.Stop persists the EK certificate
+// written to the simulator's NV index, beside tpm2-00.permall.
+const seededEKCertFile = "ek-cert.der"
+
 // seededSWTPM is a fake swtpm for the clone path. Initialize is a fresh
 // manufacture (new random seed in the state file); Start serves a simulator
 // seeded from that state file on a unix socket.
@@ -228,6 +232,7 @@ func TestService_CloneTemplate_ClonesHaveDistinctEKs(t *testing.T) {
 	const templateID = "identity-template"
 	writeSeededTemplate(t, config, templateID)
 
+	var stateDirs []string
 	for _, hostname := range []string{"vm-a.example.test", "vm-b.example.test"} {
 		bundle, err := service.CloneTemplate(context.Background(), &CloneOptions{
 			TemplateID: templateID,
@@ -235,6 +240,7 @@ func TestService_CloneTemplate_ClonesHaveDistinctEKs(t *testing.T) {
 		})
 		require.NoError(t, err, hostname)
 		require.NotNil(t, bundle.Manifest.EKCertificate, hostname)
+		stateDirs = append(stateDirs, bundle.TPMState.StateDir)
 	}
 
 	calls := ca.recorded()
@@ -246,4 +252,41 @@ func TestService_CloneTemplate_ClonesHaveDistinctEKs(t *testing.T) {
 	second, ok := calls[1].publicKey.(*rsa.PublicKey)
 	require.True(t, ok, "EK public key is %T, want *rsa.PublicKey", calls[1].publicKey)
 	require.False(t, first.Equal(second), "two clones of one template share an EK")
+
+	// The identity the CA certified is the one each clone keeps: reopen
+	// every clone's persisted state, read its EK back and match it against
+	// the persisted certificate and the key the CA saw (#2570 Codex round 7).
+	var persisted []*rsa.PublicKey
+	for i, stateDir := range stateDirs {
+		ek := persistedSeededEK(t, stateDir, calls[i].hostname)
+		require.True(t, ek.Equal(calls[i].publicKey), "%s: persisted EK is not the key the CA certified", calls[i].hostname)
+
+		der, err := os.ReadFile(filepath.Join(stateDir, seededEKCertFile))
+		require.NoError(t, err, "%s: the clone state keeps no EK certificate", calls[i].hostname)
+		cert, err := x509.ParseCertificate(der)
+		require.NoError(t, err)
+		require.Equal(t, calls[i].hostname, cert.Subject.CommonName)
+		require.True(t, ek.Equal(cert.PublicKey), "%s: persisted EK certificate does not certify the persisted EK", calls[i].hostname)
+		persisted = append(persisted, ek)
+	}
+	require.False(t, persisted[0].Equal(persisted[1]), "two clones persist one EK")
+}
+
+// persistedSeededEK starts a seededSWTPM on a clone's persisted state (no
+// Initialize) and reads the EK that state's seed yields.
+func persistedSeededEK(t *testing.T, stateDir, hostname string) *rsa.PublicKey {
+	t.Helper()
+	sw := &seededSWTPM{t: t, stateDir: stateDir}
+	require.NoError(t, sw.Start(context.Background()))
+	defer func() { require.NoError(t, sw.Stop()) }()
+
+	ops, err := NewTPMOperations(sw.SocketPath(), t.TempDir(), EKAlgorithmRSA, hostname, nil)
+	require.NoError(t, err)
+	defer ops.Close()
+	require.NoError(t, ops.Provision(""))
+	ek, err := ops.GetEKPublicKey()
+	require.NoError(t, err)
+	rsaEK, ok := ek.(*rsa.PublicKey)
+	require.True(t, ok, "EK public key is %T, want *rsa.PublicKey", ek)
+	return rsaEK
 }
