@@ -869,6 +869,30 @@ func TestTPM2Handler_HandleGetIAK(t *testing.T) {
 	assert.Equal(t, quicwire.StatusOK, resp.Status)
 }
 
+// TestTPM2Handler_HandleGetEK_ClearedIsNotFound: after a TPM2_Clear the SDK
+// still caches the EK attributes, but the key is gone; GetEK must answer
+// NotFound as gRPC GetEK does, not the stale key (docs/SPEC.md one answer on
+// every transport).
+func TestTPM2Handler_HandleGetEK_ClearedIsNotFound(t *testing.T) {
+	mock := newMockTPM()
+	mock.clearedHandles = map[xkmssdk.TPMHandle]bool{mock.ekAttrs.TPMAttributes.Handle: true}
+	h := NewTPM2Handler(logging.DefaultLogger())
+	h.SetTPM2Service(mock)
+	resp := h.HandleMessage(context.Background(), &quicwire.Request{Payload: []byte{quicwire.SubOpTPM2GetEK}})
+	assert.Equal(t, quicwire.StatusNotFound, resp.Status)
+}
+
+// TestTPM2Handler_HandleGetIAK_ClearedIsNotFound: the IAK a Clear removed is
+// NotFound, not the cached key.
+func TestTPM2Handler_HandleGetIAK_ClearedIsNotFound(t *testing.T) {
+	mock := newMockTPM()
+	mock.clearedHandles = map[xkmssdk.TPMHandle]bool{mock.iakAttrs.TPMAttributes.Handle: true}
+	h := NewTPM2Handler(logging.DefaultLogger())
+	h.SetTPM2Service(mock)
+	resp := h.HandleMessage(context.Background(), &quicwire.Request{Payload: []byte{quicwire.SubOpTPM2GetIAK}})
+	assert.Equal(t, quicwire.StatusNotFound, resp.Status)
+}
+
 func TestTPM2Handler_HandleCreateIAK_Success(t *testing.T) {
 	h := NewTPM2Handler(logging.DefaultLogger())
 	mock := newMockTPM()
