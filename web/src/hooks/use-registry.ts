@@ -132,6 +132,7 @@ export function useRegistry(options: UseRegistryOptions = {}): UseRegistryResult
   // next generation; only the newest read may set images, error or loading,
   // so a slow older answer never replaces the list a newer request asked for.
   const imagesGeneration = React.useRef(0);
+  const inspectGeneration = React.useRef(0);
 
   const listImages = React.useCallback(
     async (repository?: string, range: RegistryImageRange = {}) => {
@@ -155,6 +156,9 @@ export function useRegistry(options: UseRegistryOptions = {}): UseRegistryResult
 
   const inspectImage = React.useCallback(
     async (repository: string, tag: string) => {
+      // Only the newest inspect sets the panel: an earlier one answering last
+      // must not replace the image the user picked after it.
+      const generation = ++inspectGeneration.current;
       setInspection({ repository, tag, detail: null, error: null, isLoading: true });
       let next: RegistryInspection;
       try {
@@ -165,7 +169,7 @@ export function useRegistry(options: UseRegistryOptions = {}): UseRegistryResult
       } catch (e: unknown) {
         next = { repository, tag, detail: null, error: e instanceof Error ? e.message : String(e), isLoading: false };
       }
-      setInspection(next);
+      if (generation === inspectGeneration.current) setInspection(next);
     },
     [registry]
   );

@@ -56,7 +56,9 @@ function gateAttrs(op: string, answer: { enabled: boolean; reason?: string }) {
 
 function ImageDetail({ inspection }: { inspection: RegistryInspection }) {
   const { detail, error, isLoading } = inspection;
-  const signatures = detail?.Signatures ?? [];
+  // The registry's Inspect may not report signatures at all: absent is
+  // "unknown", not "none".
+  const signatures = detail?.Signatures;
   const scan = detail?.ScanResult ?? null;
   return (
     <Card data-testid="registry-image-detail">
@@ -85,7 +87,11 @@ function ImageDetail({ inspection }: { inspection: RegistryInspection }) {
             </div>
             <div>
               <h3 className="font-medium mb-1">Signatures</h3>
-              {signatures.length === 0 ? (
+              {signatures == null ? (
+                <p className="text-muted-foreground" data-testid="registry-signatures-unavailable">
+                  Signature information is not available from the registry.
+                </p>
+              ) : signatures.length === 0 ? (
                 <p className="text-muted-foreground">No signatures.</p>
               ) : (
                 <Table>
@@ -175,6 +181,15 @@ export default function RegistryPage() {
     inspection,
     inspectImage,
   } = useRegistry({ statusEnabled: statusCap.enabled, imagesEnabled: listCap.enabled });
+  // A manifest delete is offered only once the status read confirms the
+  // registry is writable: pending, refused or gated-off status keeps it off.
+  const writable =
+    statusCap.enabled && !isStatusLoading && !statusError && status?.ReadOnly === false;
+  const deleteTitle = writable
+    ? "Delete manifest"
+    : status?.ReadOnly === true
+      ? "The registry is read-only"
+      : "The registry status is not confirmed";
   const [filter, setFilter] = React.useState("");
   const [offset, setOffset] = React.useState(0);
 
@@ -225,7 +240,7 @@ export default function RegistryPage() {
   };
 
   const onConfirmDelete = async () => {
-    if (!tags || !pending || status?.ReadOnly) return;
+    if (!tags || !pending || !writable) return;
     const ref = `${tags.name}:${pending}`;
     setDeleting(true);
     try {
@@ -440,8 +455,8 @@ export default function RegistryPage() {
                           size="icon"
                           onClick={() => setPending(tag)}
                           aria-label={`Delete ${tag}`}
-                          disabled={status?.ReadOnly === true}
-                          title={status?.ReadOnly === true ? "The registry is read-only" : "Delete manifest"}
+                          disabled={!writable}
+                          title={deleteTitle}
                         >
                           <Trash2 className="h-4 w-4" />
                         </Button>
