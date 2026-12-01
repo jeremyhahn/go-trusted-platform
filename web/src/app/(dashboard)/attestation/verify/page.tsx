@@ -26,7 +26,7 @@ import {
   AlertTriangle,
   Loader2,
 } from "lucide-react";
-import { useApi, useAttestation, useToast } from "@/hooks";
+import { useApi, useAttestation, useCapabilities, useToast } from "@/hooks";
 import { ManifestVerifyButton } from "@/components/features/attestation/manifest-verify-button";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import type { VerifyManifestResponse } from "trusted-platform-sdk";
@@ -162,6 +162,10 @@ export default function VerifyPage() {
   const attestation = useAttestation();
 
   // Fetch manifests to show verification history
+  // The manifests are read only when the server offers ListManifests
+  const { loading: capsLoading, capability } = useCapabilities();
+  const listCap = capability("GET /api/v1/attestation/manifests");
+
   const {
     data: manifestsData,
     isLoading,
@@ -171,6 +175,7 @@ export default function VerifyPage() {
     () => attestation.listManifests({}),
     [],
     {
+      enabled: !capsLoading && listCap.enabled,
       onError: (err) => {
         toast({
           title: 'Error loading verifications',
@@ -273,6 +278,21 @@ export default function VerifyPage() {
     };
   }, [verifications]);
 
+  if (!capsLoading && !listCap.enabled) {
+    return (
+      <div className="container mx-auto py-6">
+        <Card data-testid="attestation-verify-not-enabled">
+          <CardHeader>
+            <CardTitle>Manifests are not enabled on this server</CardTitle>
+          </CardHeader>
+          <CardContent>
+            <p className="text-sm text-muted-foreground">{listCap.reason}</p>
+          </CardContent>
+        </Card>
+      </div>
+    );
+  }
+
   if (error) {
     return (
       <div className="container mx-auto py-6">
@@ -295,7 +315,7 @@ export default function VerifyPage() {
     );
   }
 
-  if (isLoading) {
+  if (isLoading || capsLoading) {
     return (
       <div className="container mx-auto py-6">
         <Card>

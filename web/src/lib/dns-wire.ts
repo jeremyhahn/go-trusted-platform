@@ -92,3 +92,55 @@ export function readZoneDetail(zone: Zone): DNSZoneDetail {
     records,
   };
 }
+
+/** One wire record as the records list and the resolve answers show it. */
+export interface WireRecordRow {
+  type: string;
+  name: string;
+  value: string;
+  ttl?: number;
+}
+
+function text(v: unknown): string {
+  return v === undefined || v === null ? '' : String(v);
+}
+
+/**
+ * Reads one protojson Record (ListRecordsResponse, ResolveResponse): its
+ * `type` and one typed body ({ a: {...} }, { srv: {...} }). The value is the
+ * type's full RDATA in zone-file order (platform_dns.proto): SRV as
+ * priority weight port target, TLSA as usage selector matchingType data,
+ * MX as priority value, CAA as flags tag "value"; the other types carry
+ * their data in `value`.
+ */
+export function readWireRecord(r: unknown): WireRecordRow {
+  const rec = (r ?? {}) as Record<string, unknown>;
+  const type = text(rec.type).replace(/^RECORD_TYPE_/, '');
+  const body = (Object.entries(rec).find(([k, v]) => k !== 'type' && v !== null && typeof v === 'object')?.[1] ??
+    {}) as Record<string, unknown>;
+
+  let value: string;
+  switch (type) {
+    case 'SRV':
+      value = [body.priority ?? 0, body.weight ?? 0, body.port ?? 0, text(body.target)].join(' ');
+      break;
+    case 'TLSA':
+      value = [body.usage ?? 0, body.selector ?? 0, body.matchingType ?? 0, text(body.data)].join(' ');
+      break;
+    case 'MX':
+      value = `${body.priority ?? 0} ${text(body.value)}`;
+      break;
+    case 'CAA':
+      value = `${body.flags ?? 0} ${text(body.tag)} "${text(body.value)}"`;
+      break;
+    default:
+      value = text(body.value);
+  }
+
+  return {
+    type,
+    name: text(body.name),
+    value,
+    ttl: typeof body.ttl === 'number' ? body.ttl : undefined,
+  };
+}

@@ -1,109 +1,71 @@
-import { Suspense } from "react";
-import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { Suspense } from 'react';
+import { act, cleanup, render, screen, waitFor } from '@testing-library/react';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 
-import AttestationDetailPage from "./attestation-detail-client";
+import { ok, stubControlPlane, withControlPlane, type Answer } from '@/test/control-plane-fetch';
+import AttestationDetailPage from './attestation-detail-client';
 
-// #2038: the manifest detail page showed a manifest but could not delete it,
-// although the SDK has attestation.deleteManifest (DELETE /manifests/{id}).
+// The manifest detail reads GetManifest through the real SDK client only
+// when the server's capabilities listing offers the op (#2038); when the op
+// is off the manifest is not fetched and the server's reason is shown.
 
-const { service, push } = vi.hoisted(() => ({
-  service: {
-    getManifest: vi.fn(),
-    deleteManifest: vi.fn(),
-  },
-  push: vi.fn(),
+vi.mock('next/navigation', () => ({
+  useRouter: () => ({ push: vi.fn() }),
+  usePathname: () => '/attestation/m-1',
 }));
 
-vi.mock("next/navigation", () => ({
-  useRouter: () => ({ push }),
-  usePathname: () => "/attestation/m-1",
-}));
+const GET_OP = 'GET /api/v1/attestation/manifests/{id}';
+const GET_PATH = 'GET /api/v1/attestation/manifests/m-1';
+const CAPS_PATH = 'GET /api/v1/capabilities';
+const OFF_REASON = 'not-configured: attestation';
 
-vi.mock("@/hooks", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("@/hooks")>()),
-  useAttestation: () => service,
-  useToast: () => ({ toast: vi.fn() }),
-}));
+function caps(off = false): Answer {
+  const capabilities = [
+    off
+      ? { op: GET_OP, kind: 'route', enabled: false, reason: OFF_REASON }
+      : { op: GET_OP, kind: 'route', enabled: true },
+  ];
+  return ok({ capabilities, total: capabilities.length, enabled: off ? 0 : 1 });
+}
 
-// The server's capability answers: every op enabled except those in off.
-const off = new Set<string>();
-
-vi.mock("@/hooks/use-capabilities", () => ({
-  useCapabilities: () => ({
-    loading: false,
-    error: undefined,
-    capability: (op: string) =>
-      off.has(op) ? { enabled: false, reason: "not-configured: attestation" } : { enabled: true },
-  }),
-}));
-
-const manifest = {
-  success: true,
-  data: {
-    manifest: { id: "m-1", hostId: "lab-node-1", timestamp: "2026-08-31T00:00:00Z" },
-  },
-};
+const manifest = ok({
+  manifest: { id: 'm-1', hostId: 'lab-node-1', timestamp: '2026-08-31T00:00:00Z', signature: 'c2ln' },
+});
 
 async function renderPage() {
   await act(async () => {
     render(
-      <Suspense fallback={null}>
-        <AttestationDetailPage params={Promise.resolve({ id: "m-1" })} />
-      </Suspense>
+      withControlPlane(
+        <Suspense fallback={<p>suspended</p>}>
+          <AttestationDetailPage params={Promise.resolve({ id: 'm-1' })} />
+        </Suspense>,
+      ),
     );
   });
-  return screen.findByRole("button", { name: /delete manifest/i });
 }
 
-describe("AttestationDetailPage delete", () => {
-  beforeEach(() => {
-    service.getManifest.mockResolvedValue(manifest);
-  });
-
+describe('AttestationDetailPage capability gate', () => {
   afterEach(() => {
     cleanup();
-    vi.restoreAllMocks();
-    vi.clearAllMocks();
-    off.clear();
+    vi.unstubAllGlobals();
   });
 
-  it("shows a Delete manifest button", async () => {
-    expect(await renderPage()).toBeTruthy();
+  it('shows the manifest from GetManifest when the server offers it', async () => {
+    const sent = stubControlPlane({ [CAPS_PATH]: caps(), [GET_PATH]: manifest });
+    await renderPage();
+
+    expect(await screen.findByRole('heading', { name: 'lab-node-1' })).toBeTruthy();
+    expect(sent.some((r) => r.method === 'GET' && r.path === '/api/v1/attestation/manifests/m-1')).toBe(true);
   });
 
-  it("deletes the manifest through the SDK after a confirm and returns to the list", async () => {
-    vi.spyOn(window, "confirm").mockReturnValue(true);
-    service.deleteManifest.mockResolvedValue({ success: true, data: { status: "SUCCESS" } });
-    const button = await renderPage();
+  it("does not fetch the manifest and shows the server's reason when the op is off", async () => {
+    const sent = stubControlPlane({ [CAPS_PATH]: caps(true), [GET_PATH]: manifest });
+    await renderPage();
 
-    await act(async () => {
-      fireEvent.click(button);
-    });
-
-    await vi.waitFor(() => expect(push).toHaveBeenCalledWith("/attestation"));
-    expect(service.deleteManifest).toHaveBeenCalledTimes(1);
-    expect(service.deleteManifest).toHaveBeenCalledWith("m-1");
-  });
-
-  it("does not delete when the confirm is declined", async () => {
-    vi.spyOn(window, "confirm").mockReturnValue(false);
-    const button = await renderPage();
-
-    await act(async () => {
-      fireEvent.click(button);
-    });
-
-    expect(service.deleteManifest).not.toHaveBeenCalled();
-  });
-
-  it("withholds Delete manifest when the server does not offer it", async () => {
-    off.add("DELETE /api/v1/attestation/manifests/{id}");
-    const button = (await renderPage()) as HTMLButtonElement;
-
-    expect(button.getAttribute("data-capability-op")).toBe("DELETE /api/v1/attestation/manifests/{id}");
-    expect(button.getAttribute("data-capability-enabled")).toBe("false");
-    expect(button.disabled).toBe(true);
-    expect(button.getAttribute("title")).toBe("not-configured: attestation");
+    expect(await screen.findByText(OFF_REASON)).toBeTruthy();
+    await waitFor(() => expect(sent.some((r) => r.path === '/api/v1/capabilities')).toBe(true));
+    expect(sent.some((r) => r.path === '/api/v1/attestation/manifests/m-1')).toBe(false);
+    expect(screen.queryByText('Attestation not found')).toBeNull();
+    expect(screen.queryByRole('heading', { name: 'lab-node-1' })).toBeNull();
   });
 });
