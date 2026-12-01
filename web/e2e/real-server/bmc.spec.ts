@@ -1,4 +1,4 @@
-import type { Page, Response } from '@playwright/test';
+import type { Page } from '@playwright/test';
 import { expect, test } from './fixtures';
 import { unwrapPayload } from './fixtures/wire';
 
@@ -20,20 +20,27 @@ interface Capability {
   enabled?: boolean;
 }
 
-function capabilitiesResponse(page: Page): Promise<Response> {
-  return page.waitForResponse(
-    (r) => r.request().method() === 'GET' && new URL(r.url()).pathname === '/api/v1/capabilities',
-  );
+// The body is read inside the waitForResponse chain, the moment the response
+// arrives: once the page moves on the browser may drop it, and a later
+// r.json() fails with "No resource with given identifier found".
+function capabilitiesResponse(page: Page): Promise<{ ok: boolean; status: number; body: unknown }> {
+  return page
+    .waitForResponse(
+      (r) => r.request().method() === 'GET' && new URL(r.url()).pathname === '/api/v1/capabilities',
+    )
+    .then(async (r) => ({ ok: r.ok(), status: r.status(), body: await r.json() }));
 }
 
 async function openBMCPage(page: Page): Promise<Map<string, boolean>> {
   const answer = capabilitiesResponse(page);
   await page.goto('/devices/bmc');
   await expect(page.getByRole('heading', { name: 'BMC', exact: true })).toBeVisible();
+  // The page asks for its capabilities only once a profile is entered, so the
+  // fill comes first; the body is already read inside capabilitiesResponse.
   await page.getByLabel('BMC profile ID').fill(UNKNOWN_PROFILE_ID);
   const r = await answer;
-  expect(r.ok(), `GET /api/v1/capabilities answered ${r.status()}`).toBe(true);
-  const payload = unwrapPayload<{ capabilities?: Capability[] }>(await r.json());
+  expect(r.ok, `GET /api/v1/capabilities answered ${r.status}`).toBe(true);
+  const payload = unwrapPayload<{ capabilities?: Capability[] }>(r.body);
   return new Map((payload.capabilities ?? []).map((c) => [c.op, c.enabled === true]));
 }
 

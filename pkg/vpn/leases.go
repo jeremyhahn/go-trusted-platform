@@ -158,10 +158,14 @@ func (s *LeaseStore) Delete(ctx context.Context, gatewayID, tenantID, leaseID st
 	return nil
 }
 
-// List returns the tenant's leases, or every tenant's when tenantID is empty,
-// ordered by issue time.
+// List returns the tenant's leases ordered by issue time. The tenant is
+// required: an empty tenant is refused with ErrInvalidArgument, never read as
+// every tenant.
 func (s *LeaseStore) List(ctx context.Context, tenantID string) ([]*Lease, error) {
-	return s.list(ctx, func(l *Lease) bool { return tenantID == "" || l.TenantID == tenantID })
+	if err := validateID("tenant_id", tenantID); err != nil {
+		return nil, err
+	}
+	return s.list(ctx, func(l *Lease) bool { return l.TenantID == tenantID })
 }
 
 // ListByGateway returns the leases gatewayID issued, ordered by issue time:

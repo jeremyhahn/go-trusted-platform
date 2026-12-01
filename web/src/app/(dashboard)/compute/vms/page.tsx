@@ -23,16 +23,22 @@ import { Gated } from '@/components/features/capabilities/gated';
 import { ServiceUnavailableState } from '@/components/features/platform';
 import { isServiceNotConfigured } from 'trusted-platform-sdk';
 import { useCompute, useApi, useToast } from '@/hooks';
+import { useCapabilities } from '@/hooks/use-capabilities';
 import type { VM } from '@/types/infrastructure';
 import { vmStatus } from '@/lib/compute-state';
+
+const LIST_VMS_OP = 'GET /api/v1/compute/vms';
 
 export default function VMsPage() {
   const { toast } = useToast();
   const compute = useCompute();
   const [statusFilter, setStatusFilter] = useState<string>('all');
   const [formOpen, setFormOpen] = useState(false);
+  const { loading: capsLoading, capability } = useCapabilities();
+  const listCap = capability(LIST_VMS_OP);
+  const listOff = !capsLoading && !listCap.enabled;
 
-  // Fetch VMs using SDK
+  // Fetch VMs using SDK once the server says it offers the read
   const {
     data: vmsData,
     isLoading: loading,
@@ -42,6 +48,7 @@ export default function VMsPage() {
     () => compute.listVMs(),
     [],
     {
+      enabled: !capsLoading && listCap.enabled,
       onError: (err) => {
         // A structured 503 means compute is not wired on this node
         // (e.g. a control plane) — rendered as an informational state
@@ -117,9 +124,11 @@ export default function VMsPage() {
           </p>
         </div>
         <div className="flex gap-2">
-          <Button variant="outline" size="icon" onClick={() => fetchVMs()} disabled={loading}>
-            <RefreshCw className={`h-4 w-4 ${loading ? 'animate-spin' : ''}`} />
-          </Button>
+          <Gated op={LIST_VMS_OP}>
+            <Button variant="outline" size="icon" aria-label="Refresh" onClick={() => fetchVMs()} disabled={loading}>
+              <RefreshCw className={`h-4 w-4 ${loading ? 'animate-spin' : ''}`} />
+            </Button>
+          </Gated>
           <Gated op="POST /api/v1/compute/vms">
             <Button onClick={() => setFormOpen(true)}>
               <Plus className="mr-2 h-4 w-4" />
@@ -168,7 +177,12 @@ export default function VMsPage() {
         </div>
       </div>
 
-      {loading ? (
+      {listOff ? (
+        <div className="rounded-lg border border-border bg-card p-6" data-testid="vm-list-off">
+          <p className="font-medium">Listing VMs is not enabled on this server</p>
+          <p className="text-sm text-muted-foreground mt-1">{listCap.reason}</p>
+        </div>
+      ) : capsLoading || loading ? (
         <div className="flex items-center justify-center h-64">
           <RefreshCw className="h-8 w-8 animate-spin text-muted-foreground" />
         </div>

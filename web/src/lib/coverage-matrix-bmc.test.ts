@@ -1,0 +1,68 @@
+// @vitest-environment node
+import fs from 'node:fs'
+import path from 'node:path'
+import { describe, expect, it } from 'vitest'
+
+// #2430: the BMC page #2198 shipped (#2039 scope) names the real-server spec,
+// and the status summary and proposed slices count its rows.
+
+const matrix = fs
+  .readFileSync(path.resolve(process.cwd(), '..', 'docs', 'ui', 'coverage-matrix.md'), 'utf8')
+  .split('\n')
+
+const page = '`(dashboard)/devices/bmc/page.tsx`'
+const spec = '`real-server/bmc.spec.ts`'
+const base = '/bmc/{profileID:[0-9]+}'
+
+const coveredRows: Array<[string, string]> = [
+  ['PowerOn', `POST ${base}/power`],
+  ['PowerOff', `POST ${base}/power`],
+  ['PowerReset', `POST ${base}/power`],
+  ['PowerCycle', `POST ${base}/power`],
+  ['PowerStatus', `GET ${base}/power`],
+  ['SetBootDevice', `POST ${base}/boot-device`],
+  ['GetBootDevice', `GET ${base}/boot-device`],
+  ['MountISO', `POST ${base}/virtual-media`],
+  ['UnmountISO', `DELETE ${base}/virtual-media`],
+  ['VirtualMediaStatus', `GET ${base}/virtual-media`],
+  ['GetSensors', `GET ${base}/sensors`],
+  ['GetSystemInfo', `GET ${base}/system-info`],
+  ['Provision', `POST ${base}/provision`],
+  ['ProvisionStatus', `GET ${base}/provision`],
+  ['GetWebCertificate', `GET ${base}/cert`],
+]
+
+function rowFor(op: string, route: string): string {
+  return `| \`BMCService.${op}\` | \`${route}\` | ${page} | - | ${spec} | covered |`
+}
+
+describe('coverage matrix: BMCService (#2039 scope, #2430)', () => {
+  it('lists the 15 row #2039 operations as covered by the real-server BMC spec', () => {
+    expect(coveredRows).toHaveLength(15)
+    for (const [op, route] of coveredRows) {
+      expect(matrix.filter((line) => line === rowFor(op, route)), op).toHaveLength(1)
+    }
+  })
+
+  it('counts the BMCService rows in the status summary', () => {
+    const rows = matrix.filter((line) => line.startsWith('| `BMCService.'))
+    const covered = rows.filter((line) => line.endsWith('| covered |')).length
+    const partial = rows.filter((line) => line.endsWith('| partial |')).length
+    const missing = rows.filter((line) => line.endsWith('| missing |')).length
+    const summary = `| BMCService | ${rows.length} | ${covered} | ${partial} | ${missing} | 0 | 0 |`
+    expect(summary).toBe('| BMCService | 23 | 15 | 0 | 8 | 0 | 0 |')
+    expect(matrix.filter((line) => line === summary)).toHaveLength(1)
+  })
+
+  it('lists the second BMC slice as the only BMC work left', () => {
+    const slice = matrix.filter((line) => line.startsWith('2. **BMCService (1/2)'))
+    expect(slice).toHaveLength(1)
+    expect(slice[0]).toContain('0 operations left')
+  })
+
+  it('names files that exist', () => {
+    for (const file of ['src/app/(dashboard)/devices/bmc/page.tsx', 'e2e/real-server/bmc.spec.ts']) {
+      expect(fs.existsSync(path.resolve(process.cwd(), file)), file).toBe(true)
+    }
+  })
+})
