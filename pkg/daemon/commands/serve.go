@@ -1248,6 +1248,11 @@ func runWithWebservices(cmd *cobra.Command, ctx context.Context, sigChan chan os
 		if err != nil {
 			return err
 		}
+		// First boot has run (admin.crt exists) once the registry is up.
+		if App.QuicBaaSConfig != nil && App.CA != nil {
+			ensureAdminTrustAnchor(App.QuicBaaSConfig.IsEmbedded(), App.CA,
+				App.QuicBaaSConfig.DataDir, adminTrustAnchorPath, logger.Warn)
+		}
 
 		params := v1.RegistryParams{
 			ACMEServerConfig:          acmeServerConfig,

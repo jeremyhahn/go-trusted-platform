@@ -6,7 +6,8 @@
  */
 
 import { useState, useEffect } from 'react';
-import { Plus, Filter, AlertCircle } from 'lucide-react';
+import Link from 'next/link';
+import { Plus, Filter, AlertCircle, Fingerprint, KeyRound } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import {
   Dialog,
@@ -101,6 +102,19 @@ export default function IDevIDPage() {
             Manage device identity certificates (IEEE 802.1AR)
           </p>
         </div>
+        <div className="flex items-center gap-2">
+        <Button variant="outline" asChild>
+          <Link href="/devices/idevid/iak">
+            <KeyRound className="mr-2 h-4 w-4" />
+            IAK
+          </Link>
+        </Button>
+        <Button variant="outline" asChild>
+          <Link href="/devices/idevid/identity">
+            <Fingerprint className="mr-2 h-4 w-4" />
+            Identity
+          </Link>
+        </Button>
         <Dialog open={isDialogOpen} onOpenChange={setIsDialogOpen}>
           <DialogTrigger asChild>
             <Button>
@@ -121,6 +135,7 @@ export default function IDevIDPage() {
             />
           </DialogContent>
         </Dialog>
+        </div>
       </div>
 
       {expiringCount > 0 && (
