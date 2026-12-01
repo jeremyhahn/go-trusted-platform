@@ -24,6 +24,7 @@ import { useCapabilities } from '@/hooks/use-capabilities';
 const RECORDS_OP = 'GET /api/v1/dns/zones/{zone}/records';
 const DNSSEC_OP = 'GET /api/v1/dns/zones/{zone}/dnssec';
 const SIGN_OP = 'POST /api/v1/dns/zones/{zone}/sign';
+const ADD_RECORD_OP = 'POST /api/v1/dns/zones/{zone}/records';
 // Only types the SDK's RECORD_TYPE_PROTO_NAMES encodes (the proto RecordType enum).
 const RECORD_TYPES = ['A', 'AAAA', 'CNAME', 'MX', 'NS', 'TXT', 'SRV', 'CAA', 'TLSA'];
 
@@ -162,10 +163,12 @@ export default function DNSZoneDetailPage() {
             <Upload className="mr-2 h-4 w-4" />
             Import
           </Button>
-          <Button onClick={() => setFormOpen(true)}>
-            <Plus className="mr-2 h-4 w-4" />
-            Add Record
-          </Button>
+          <Gated op={ADD_RECORD_OP}>
+            <Button onClick={() => setFormOpen(true)}>
+              <Plus className="mr-2 h-4 w-4" />
+              Add Record
+            </Button>
+          </Gated>
         </div>
       </div>
 
