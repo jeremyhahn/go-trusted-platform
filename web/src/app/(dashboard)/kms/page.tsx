@@ -56,7 +56,8 @@ export default function KMSKeysPage() {
   const { loading: capsLoading, capability } = useCapabilities();
   const listCap = capability("GET /api/v1/kms/keys");
   const rotateCap = capability("POST /api/v1/kms/keys/{name}/rotate");
-  const exportCap = capability("GET /api/v1/kms/keys/{name}/export");
+  // kms.exportKey sends POST /keys/{keyId}/export (sdk kms-service.ts exportKey).
+  const exportCap = capability("POST /api/v1/kms/keys/{name}/export");
   const deleteCap = capability("DELETE /api/v1/kms/keys/{name}");
   const listOff = !capsLoading && !listCap.enabled;
 
