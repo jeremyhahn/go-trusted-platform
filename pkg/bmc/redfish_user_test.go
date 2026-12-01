@@ -48,6 +48,9 @@ type fakeBMC struct {
 	// postNoURI makes the POST answer with no Location header and an
 	// empty JSON body, so the created URI is not reported.
 	postNoURI bool
+	// postRelativeLocation makes the POST answer with a relative Location
+	// header ("Accounts/<slot>") that resolves against the POST URL.
+	postRelativeLocation bool
 	// postDropsAccount makes the POST answer 201 but store no account.
 	postDropsAccount bool
 	// onLookup, when set, runs once at the first collection GET after a
@@ -173,6 +176,7 @@ func (f *fakeBMC) handleCollection(w http.ResponseWriter, r *http.Request) {
 		}
 		f.posted = true
 		noURI := f.postNoURI
+		relLoc := f.postRelativeLocation
 		f.mu.Unlock()
 		w.Header().Set("Content-Type", "application/json")
 		if noURI {
@@ -180,7 +184,11 @@ func (f *fakeBMC) handleCollection(w http.ResponseWriter, r *http.Request) {
 			_, _ = w.Write([]byte("{}"))
 			return
 		}
-		w.Header().Set("Location", acc.ODataID)
+		if relLoc {
+			w.Header().Set("Location", "Accounts/"+acc.ID)
+		} else {
+			w.Header().Set("Location", acc.ODataID)
+		}
 		w.WriteHeader(http.StatusCreated)
 		_ = json.NewEncoder(w).Encode(acc)
 	default:
@@ -377,6 +385,92 @@ func TestRedfishUM_CreateUser(t *testing.T) {
 	}
 	if bmc.accounts[3].RoleID != "Operator" {
 		t.Errorf("RoleID = %q, want Operator", bmc.accounts[3].RoleID)
+	}
+}
+
+// TestRedfishUM_CreateUser_RelativeLocation: a BMC answering the POST with a
+// relative Location ("Accounts/3") has it resolved against the POST URL, so
+// the verification GET and the enabling PATCH reach the created account and
+// nothing is rolled back.
+func TestRedfishUM_CreateUser_RelativeLocation(t *testing.T) {
+	bmc := newFakeBMC(t)
+	defer bmc.close()
+	bmc.postRelativeLocation = true
+	um, _ := NewRedfishUserManager(bmc.cfg(), nil)
+	defer um.Close()
+	pwd := memguard.NewMemoryEnclave([]byte("welcome1"))
+	defer pwd.Destroy()
+
+	err := um.CreateUser(context.Background(), User{
+		Slot:      3,
+		Username:  "newbie",
+		Enabled:   true,
+		Privilege: PrivilegeOperator,
+	}, pwd)
+	if err != nil {
+		t.Fatalf("CreateUser: %v", err)
+	}
+	bmc.mu.Lock()
+	defer bmc.mu.Unlock()
+	acc, ok := bmc.accounts[3]
+	if !ok {
+		t.Fatalf("account not created; have slots: %v", slotKeys(bmc.accounts))
+	}
+	if !acc.Enabled {
+		t.Errorf("account 3 not enabled")
+	}
+	const want = "/redfish/v1/AccountService/Accounts/3"
+	var gotGet, gotPatch bool
+	for _, r := range bmc.requests {
+		switch {
+		case r.method == http.MethodDelete:
+			t.Errorf("unexpected DELETE %s", r.path)
+		case r.method == http.MethodGet && r.path == want:
+			gotGet = true
+		case r.method == http.MethodPatch && r.path == want:
+			gotPatch = true
+		}
+	}
+	if !gotGet {
+		t.Errorf("no verification GET of %s", want)
+	}
+	if !gotPatch {
+		t.Errorf("no enabling PATCH of %s", want)
+	}
+}
+
+func TestPostedAccountURI(t *testing.T) {
+	const want = "/redfish/v1/AccountService/Accounts/3"
+	reqURL, err := url.Parse("https://bmc:443/redfish/v1/AccountService/Accounts")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name, location string
+	}{
+		{"relative", "Accounts/3"},
+		{"absolute path", want},
+		{"absolute URL", "https://bmc:443" + want},
+		{"no Location", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			resp := &http.Response{
+				StatusCode: http.StatusCreated,
+				Header:     http.Header{},
+				Body:       io.NopCloser(strings.NewReader(`{"@odata.id":"` + want + `"}`)),
+				Request:    &http.Request{Method: http.MethodPost, URL: reqURL},
+			}
+			if tc.location != "" {
+				resp.Header.Set("Location", tc.location)
+			}
+			got, err := postedAccountURI(resp)
+			if err != nil {
+				t.Fatalf("postedAccountURI: %v", err)
+			}
+			if got != want {
+				t.Errorf("postedAccountURI = %q, want %q", got, want)
+			}
+		})
 	}
 }
 
