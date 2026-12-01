@@ -3,7 +3,8 @@
  *
  * The server answers POST /api/v1/invitations/accept with the proto
  * AcceptInvitationResponse { status, invitation, timestamp }; accept() hands
- * that body through unchanged.
+ * that body through with the invitation's served proto enum status
+ * normalized, as get() does.
  */
 
 import { describe, it, expect, vi, beforeEach } from 'vitest';
@@ -48,9 +49,13 @@ describe('InvitationService.accept wire shape', () => {
   });
 
   it('reads the served status and accepted invitation', async () => {
+    // The server marshals the proto enum by name; accept() normalizes it.
     const served = {
       status: { success: true, message: 'accepted' },
-      invitation: acceptedInvitation,
+      invitation: {
+        ...acceptedInvitation,
+        status: 'INVITATION_STATUS_ACCEPTED' as unknown as Invitation['status'],
+      },
       timestamp: '2026-01-01T00:00:00Z',
     };
     vi.mocked(mockClient.post).mockResolvedValue({ success: true, data: served });
@@ -62,7 +67,8 @@ describe('InvitationService.accept wire shape', () => {
       token: 'tok-1',
       userId: 'u-1',
     });
-    expect(result.data).toEqual(served);
+    expect(result.data?.invitation.status).toBe('accepted');
+    expect(result.data?.status).toEqual(served.status);
     expect(result.data?.status.success).toBe(true);
     expect(result.data?.status.message).toBe('accepted');
     expect(result.data?.invitation.id).toBe('7');

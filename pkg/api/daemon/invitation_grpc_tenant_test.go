@@ -26,7 +26,8 @@ import (
 
 // TestInvitationGRPCService_RevokeDeleteInvitation_CallerTenantEnforced pins
 // the own-tenant rule (#2056): a caller bound to another tenant cannot revoke
-// or delete the invitation, while an own-tenant or unbound caller can.
+// or delete the invitation, while an own-tenant caller or the Unix operator can; an unbound caller
+// without peer credentials is refused.
 func TestInvitationGRPCService_RevokeDeleteInvitation_CallerTenantEnforced(t *testing.T) {
 	t.Run("other tenant is refused", func(t *testing.T) {
 		fake := &fakeInvitationServicer{getByIDResult: newTestInvitation()}
@@ -58,9 +59,39 @@ func TestInvitationGRPCService_RevokeDeleteInvitation_CallerTenantEnforced(t *te
 		}
 	})
 
+	t.Run("unbound caller without credentials is refused", func(t *testing.T) {
+		fake := &fakeInvitationServicer{getByIDResult: newTestInvitation()}
+		svc := NewInvitationGRPCService(logging.DefaultLogger(), fake)
+		ctx := context.Background()
+
+		revokeResp, err := svc.RevokeInvitation(ctx, &platformv1.RevokeInvitationRequest{InvitationId: 42, RevokerId: 7})
+		if status.Code(err) != codes.PermissionDenied {
+			t.Fatalf("RevokeInvitation code = %v (err %v), want PermissionDenied", status.Code(err), err)
+		}
+		if revokeResp != nil {
+			t.Fatalf("RevokeInvitation response = %v, want nil", revokeResp)
+		}
+
+		deleteResp, err := svc.DeleteInvitation(ctx, &platformv1.DeleteInvitationRequest{InvitationId: 42})
+		if status.Code(err) != codes.PermissionDenied {
+			t.Fatalf("DeleteInvitation code = %v (err %v), want PermissionDenied", status.Code(err), err)
+		}
+		if deleteResp != nil {
+			t.Fatalf("DeleteInvitation response = %v, want nil", deleteResp)
+		}
+
+		calls := fake.calls()
+		if calls.revokeCalls != 0 {
+			t.Fatalf("revokeCalls = %d, want 0", calls.revokeCalls)
+		}
+		if calls.deleteCalls != 0 {
+			t.Fatalf("deleteCalls = %d, want 0", calls.deleteCalls)
+		}
+	})
+
 	allowed := map[string]context.Context{
-		"own tenant":     tokenCallerContext("tenant-1"),
-		"unbound caller": context.Background(),
+		"own tenant":    tokenCallerContext("tenant-1"),
+		"unix operator": operatorContext(),
 	}
 	for name, ctx := range allowed {
 		t.Run(name+" is allowed", func(t *testing.T) {
