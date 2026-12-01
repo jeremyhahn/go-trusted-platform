@@ -729,6 +729,30 @@ func mergeConfigs(base, override *pkgiso.ISOBuildConfig) *pkgiso.ISOBuildConfig 
 		result.PlatformAPKDir = override.PlatformAPKDir
 	}
 
+	// Dynamic-configuration flags win over the config file's values; an
+	// unset flag keeps the file's value.
+	if override.ConfigServerURL != "" {
+		result.ConfigServerURL = override.ConfigServerURL
+	}
+	if override.BootstrapStrategy != "" {
+		result.BootstrapStrategy = override.BootstrapStrategy
+	}
+	if override.BootstrapDNS != "" {
+		result.BootstrapDNS = override.BootstrapDNS
+	}
+	if override.BootstrapNoiseKey != "" {
+		result.BootstrapNoiseKey = override.BootstrapNoiseKey
+	}
+	if override.BootstrapSPKIPin != "" {
+		result.BootstrapSPKIPin = override.BootstrapSPKIPin
+	}
+	if override.CABundlePath != "" {
+		result.CABundlePath = override.CABundlePath
+	}
+	if override.CAKeyAlgorithm != "" {
+		result.CAKeyAlgorithm = override.CAKeyAlgorithm
+	}
+
 	// Always override boolean flags
 	result.SecureBoot = override.SecureBoot
 	result.GenerateKeys = override.GenerateKeys
