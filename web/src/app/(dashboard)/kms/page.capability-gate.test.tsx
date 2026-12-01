@@ -113,13 +113,22 @@ vi.mock('@/components/ui/data-table-row-actions', () => ({
 const listOp = 'GET /api/v1/kms/keys';
 const createOp = 'POST /api/v1/kms/keys';
 const rotateOp = 'POST /api/v1/kms/keys/{name}/rotate';
-const exportOp = 'GET /api/v1/kms/keys/{name}/export';
+// The Export action calls kms.exportKey, which sends POST /keys/{keyId}/export
+// (sdk/javascript/src/services/kms-service.ts exportKey, client.post), so the
+// gate names the POST op; the capability lookup matches op strings exactly.
+const exportOp = 'POST /api/v1/kms/keys/{name}/export';
 const deleteOp = 'DELETE /api/v1/kms/keys/{name}';
 const reason = 'not-configured: kms';
 
 function offOps(...off: string[]) {
   caps.capability.mockImplementation((op: string) =>
     off.includes(op) ? { enabled: false, reason } : { enabled: true },
+  );
+}
+
+function onlyOps(...on: string[]) {
+  caps.capability.mockImplementation((op: string) =>
+    on.includes(op) ? { enabled: true } : { enabled: false, reason },
   );
 }
 
@@ -184,6 +193,25 @@ describe('KMSKeysPage capability gate', () => {
     const b = button('Export Key');
     expect(b.disabled).toBe(true);
     expect(b.title).toBe(reason);
+  });
+
+  it('keeps Export disabled when only the GET export op is advertised', () => {
+    onlyOps(listOp, 'GET /api/v1/kms/keys/{name}/export');
+    render(<KMSKeysPage />);
+    const b = button('Export Key');
+    expect(b.disabled).toBe(true);
+    expect(b.title).toBe(reason);
+    fireEvent.click(b);
+    expect(h.kms.exportKey).not.toHaveBeenCalled();
+  });
+
+  it('enables Export on the POST export op and the click calls exportKey', async () => {
+    onlyOps(listOp, exportOp);
+    render(<KMSKeysPage />);
+    const b = button('Export Key');
+    expect(b.disabled).toBe(false);
+    fireEvent.click(b);
+    await vi.waitFor(() => expect(h.kms.exportKey).toHaveBeenCalledWith({ keyId: 'k1' }));
   });
 
   it('loads the list and enables every control when all ops are on', () => {
