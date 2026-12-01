@@ -162,9 +162,37 @@ describe('KMSService crypto wire shapes', () => {
     expect(resp.data?.encryptedKey).toBe('ZW5j');
   });
 
-  it('generateDataKey sends algorithm, key_size and context when given', async () => {
-    await service.generateDataKey({ keyId: 'kek', algorithm: 'AES256' as never, keySize: 256, context: 'Y3R4' });
-    expect(posted(mockClient).body).toEqual({ key_id: 'kek', algorithm: 'AES256', key_size: 256, context: 'Y3R4' });
+  it('generateDataKey sends algorithm and key_size when given', async () => {
+    await service.generateDataKey({ keyId: 'kek', algorithm: 'AES256' as never, keySize: 256 });
+    expect(posted(mockClient).body).toEqual({ key_id: 'kek', algorithm: 'AES256', key_size: 256 });
+  });
+
+  it('generateDataKey refuses a nonempty context and sends no request', async () => {
+    const resp = await service.generateDataKey({ keyId: 'kek', context: 'Y3R4' });
+    expect(resp.success).toBe(false);
+    expect(resp.error?.code).toBe('UNSUPPORTED_CONTEXT');
+    expect(mockClient.post).not.toHaveBeenCalled();
+  });
+
+  it('generateDataKey treats an empty context as unset', async () => {
+    answer(mockClient, 'post', { key_id: 'kek', plaintext_key: 'cGxhaW4=', encrypted_key: 'ZW5j' });
+    const resp = await service.generateDataKey({ keyId: 'kek', context: '' });
+    expect(resp.success).toBe(true);
+    expect(posted(mockClient).body).toEqual({ key_id: 'kek' });
+  });
+
+  it('generateWrappedDataKey refuses a nonempty context and sends no request', async () => {
+    const resp = await service.generateWrappedDataKey({ wrappingKeyId: 'wk', context: 'Y3R4' });
+    expect(resp.success).toBe(false);
+    expect(resp.error?.code).toBe('UNSUPPORTED_CONTEXT');
+    expect(mockClient.post).not.toHaveBeenCalled();
+  });
+
+  it('generateWrappedDataKey treats an empty context as unset', async () => {
+    answer(mockClient, 'post', { wrapping_key_id: 'wk', wrapped_key: 'd3JhcA==' });
+    const resp = await service.generateWrappedDataKey({ wrappingKeyId: 'wk', context: '' });
+    expect(resp.success).toBe(true);
+    expect(posted(mockClient).body).toEqual({ wrapping_key_id: 'wk' });
   });
 
   it('generateWrappedDataKey posts to /v1/kms/data-keys/wrapped and maps wrapped_key', async () => {
