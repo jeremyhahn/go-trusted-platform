@@ -37,6 +37,8 @@ vi.mock('@/hooks/use-capabilities', () => ({
 const h = vi.hoisted(() => ({
   toast: vi.fn(),
   refetch: vi.fn(),
+  // The GET group answer useApi hands the page; null keeps the default.
+  answer: null as unknown,
   iam: {
     getGroup: vi.fn(),
     deleteGroup: vi.fn(),
@@ -52,7 +54,7 @@ vi.mock('@/hooks', () => ({
       fetcher();
     }
     return {
-      data: { group: { name: 'admins', description: '', members: ['u-7'], roles: [] } },
+      data: h.answer ?? { group: { name: 'admins', description: '', members: ['u-7'], roles: [] } },
       loading: false,
       isLoading: false,
       error: null,
@@ -91,6 +93,7 @@ describe('GroupDetailClient members', () => {
     h.iam.addGroupMember.mockReset().mockResolvedValue({ data: {} });
     h.iam.removeGroupMember.mockReset().mockResolvedValue({ data: {} });
     h.refetch.mockReset();
+    h.answer = null;
   });
 
   afterEach(() => {
@@ -141,6 +144,28 @@ describe('GroupDetailClient members', () => {
     );
     await waitFor(() => expect(h.refetch).toHaveBeenCalled());
     expect(h.iam.removeGroupMember).not.toHaveBeenCalled();
+  });
+
+  it('the REST GetGroup wire shape gives a Remove per member, refreshed after an add', async () => {
+    // The answer of GET /api/v1/iam/tenants/{tenant}/groups/{id}: snake_case,
+    // members are user IDs, no member_ids field (Codex P1, review 6138231810).
+    h.answer = { id: 'g1', tenant_id: 't-1', name: 'admins', members: ['u-1', 'u-2'] };
+    const { rerender } = render(<GroupDetailClient />);
+
+    expect(screen.getByText('u-1')).toBeTruthy();
+    expect(screen.getByText('u-2')).toBeTruthy();
+    expect(screen.getAllByRole('button', { name: 'Remove' })).toHaveLength(2);
+
+    h.refetch.mockImplementation(() => {
+      h.answer = { id: 'g1', tenant_id: 't-1', name: 'admins', members: ['u-1', 'u-2', 'u-9'] };
+    });
+    fireEvent.change(screen.getByLabelText('User ID'), { target: { value: 'u-9' } });
+    fireEvent.submit(addForm());
+    await waitFor(() => expect(h.refetch).toHaveBeenCalled());
+    rerender(<GroupDetailClient />);
+
+    expect(screen.getByText('u-9')).toBeTruthy();
+    expect(screen.getAllByRole('button', { name: 'Remove' })).toHaveLength(3);
   });
 
   it('an empty User ID sends no add', async () => {
