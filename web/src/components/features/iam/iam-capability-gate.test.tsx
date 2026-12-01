@@ -17,12 +17,10 @@ vi.mock("@/hooks/use-capabilities", () => ({
 }));
 
 import { PolicyValidateCard } from "./policy-validate-card";
-import { PolicyTestCard } from "./policy-test-card";
 import { PolicyEditCard } from "./policy-edit-card";
 import { AppRenameForm } from "./app-rename-form";
 
 const VALIDATE_OP = "POST /api/v1/iam/tenants/{tenant}/policies/validate";
-const TEST_OP = "POST /api/v1/iam/tenants/{tenant}/policies/test";
 const UPDATE_POLICY_OP = "PUT /api/v1/iam/tenants/{tenant}/policies/{id}";
 const UPDATE_APP_OP = "PUT /api/v1/iam/tenants/{tenant}/apps/{id}";
 
@@ -58,34 +56,6 @@ describe("PolicyValidateCard capability gate", () => {
     expectOff(button);
     fireEvent.click(button);
     expect(validate).not.toHaveBeenCalled();
-  });
-});
-
-describe("PolicyTestCard capability gate", () => {
-  function fill() {
-    fireEvent.change(screen.getByLabelText("Subject"), { target: { value: "user-1" } });
-    fireEvent.change(screen.getByLabelText("Action"), { target: { value: "read" } });
-    fireEvent.change(screen.getByLabelText("Resource"), { target: { value: "kv://a" } });
-  }
-
-  it("names the test op on its submit button", () => {
-    render(<PolicyTestCard test={vi.fn()} />);
-    fill();
-    const button = screen.getByRole("button", { name: "Run test" });
-    expectGated(button, TEST_OP);
-    expect((button as HTMLButtonElement).disabled).toBe(false);
-  });
-
-  it("disables Run test with the reason when the op is off", () => {
-    off.add(TEST_OP);
-    const test = vi.fn();
-    render(<PolicyTestCard test={test} />);
-    fill();
-    const button = screen.getByRole("button", { name: "Run test" });
-    expectGated(button, TEST_OP);
-    expectOff(button);
-    fireEvent.click(button);
-    expect(test).not.toHaveBeenCalled();
   });
 });
 

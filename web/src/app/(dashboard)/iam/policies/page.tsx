@@ -15,8 +15,6 @@ import { useAuth } from '@/contexts/AuthContext';
 import { useCapabilities } from '@/hooks/use-capabilities';
 import type { CapabilityAnswer } from '@/hooks/use-capabilities';
 import { Gated } from '@/components/features/capabilities/gated';
-import { PolicyTestCard } from '@/components/features/iam/policy-test-card';
-import type { PolicyTestRequest, PolicyTestResult } from '@/components/features/iam/policy-test-card';
 import { DataTable, createSelectColumn } from '@/components/ui/data-table';
 import { DataTableColumnHeader } from '@/components/ui/data-table-column-header';
 import { DataTableRowActions } from '@/components/ui/data-table-row-actions';
@@ -129,22 +127,6 @@ export default function PoliciesPage() {
       },
     }
   );
-
-  // Evaluates one request against the tenant's policies (TestPolicy, #2054).
-  const testPolicy = useCallback(async (req: PolicyTestRequest): Promise<PolicyTestResult> => {
-    if (!tenantId) {
-      throw new Error('No tenant ID available');
-    }
-    const r = await iam.testPolicy({ tenantId, ...req });
-    if (!r.data) {
-      throw new Error('The server returned no policy test result');
-    }
-    return {
-      allowed: r.data.allowed,
-      matchedPolicy: r.data.matchedPolicy,
-      matchedRule: r.data.matchedRule,
-    };
-  }, [tenantId, iam]);
 
   const handleView = useCallback((policy: DisplayPolicy) => {
     router.push(`/iam/policies/${encodeURIComponent(policy.name)}`);
@@ -416,10 +398,9 @@ export default function PoliciesPage() {
         </CardContent>
       </Card>
 
-      {/* PlatformIAMService.TestPolicy: the card's Run test button is gated
-          on the server's TestPolicy op; a server that refuses the request
-          (for example 501) shows the card's error (#2054). */}
-      <PolicyTestCard test={testPolicy} />
+      {/* No policy test control: the server's TestPolicy sends no policy
+          name upstream and cannot produce a decision, so the operation stays
+          unavailable until it is supported (#2054). */}
     </div>
   );
 }
