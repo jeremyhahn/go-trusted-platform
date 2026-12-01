@@ -740,6 +740,14 @@ func (s *SDNService) FlushFlows(ctx context.Context, req *platformv1.FlushFlowsR
 	if err != nil {
 		return nil, status.Error(codes.Internal, fmt.Sprintf("failed to list flows: %v", err))
 	}
+	// s.policies is empty after a daemon restart while OVS keeps the
+	// policy's flows: refuse while any installed flow carries a policy
+	// cookie.
+	for _, fl := range flows {
+		if fl != nil && isPolicyFlowCookie(fl.Cookie) {
+			return nil, status.Errorf(codes.FailedPrecondition, "bridge %s carries policy flows (cookie %s): remove the policy with DeletePolicy", bridgeName, fl.Cookie)
+		}
+	}
 	deletedCount := uint32(len(flows))
 
 	// Delete all flows via OVS
@@ -1841,6 +1849,16 @@ func samePolicyCookie(a, b string) bool {
 	}
 	const ownerMask = uint64(0xFFFF) << 48
 	return ca&ownerMask == policyFlowCookieOwner && ca>>16 == cb>>16
+}
+
+// isPolicyFlowCookie reports whether an installed flow's cookie is in the
+// policy namespace (policyFlowCookieOwner in the high 16 bits).
+func isPolicyFlowCookie(cookie string) bool {
+	c, err := strconv.ParseUint(strings.TrimPrefix(strings.ToLower(strings.TrimSpace(cookie)), "0x"), 16, 64)
+	if err != nil {
+		return false
+	}
+	return c&(uint64(0xFFFF)<<48) == policyFlowCookieOwner
 }
 
 // policyCookieCollision returns the ID of the first of others whose flow
