@@ -40,6 +40,7 @@ const (
 	SDNService_GetPortStats_FullMethodName      = "/platform.v1.SDNService/GetPortStats"
 	SDNService_GetFlowStats_FullMethodName      = "/platform.v1.SDNService/GetFlowStats"
 	SDNService_ApplyPolicy_FullMethodName       = "/platform.v1.SDNService/ApplyPolicy"
+	SDNService_CreatePolicy_FullMethodName      = "/platform.v1.SDNService/CreatePolicy"
 	SDNService_GetPolicy_FullMethodName         = "/platform.v1.SDNService/GetPolicy"
 	SDNService_ListPolicies_FullMethodName      = "/platform.v1.SDNService/ListPolicies"
 	SDNService_DeletePolicy_FullMethodName      = "/platform.v1.SDNService/DeletePolicy"
@@ -84,6 +85,7 @@ type SDNServiceClient interface {
 	GetFlowStats(ctx context.Context, in *GetFlowStatsRequest, opts ...grpc.CallOption) (*GetFlowStatsResponse, error)
 	// Policy operations
 	ApplyPolicy(ctx context.Context, in *ApplyPolicyRequest, opts ...grpc.CallOption) (*ApplyPolicyResponse, error)
+	CreatePolicy(ctx context.Context, in *CreatePolicyRequest, opts ...grpc.CallOption) (*CreatePolicyResponse, error)
 	GetPolicy(ctx context.Context, in *GetPolicyRequest, opts ...grpc.CallOption) (*GetPolicyResponse, error)
 	ListPolicies(ctx context.Context, in *ListPoliciesRequest, opts ...grpc.CallOption) (*ListPoliciesResponse, error)
 	DeletePolicy(ctx context.Context, in *DeletePolicyRequest, opts ...grpc.CallOption) (*DeletePolicyResponse, error)
@@ -314,6 +316,16 @@ func (c *sDNServiceClient) ApplyPolicy(ctx context.Context, in *ApplyPolicyReque
 	return out, nil
 }
 
+func (c *sDNServiceClient) CreatePolicy(ctx context.Context, in *CreatePolicyRequest, opts ...grpc.CallOption) (*CreatePolicyResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(CreatePolicyResponse)
+	err := c.cc.Invoke(ctx, SDNService_CreatePolicy_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
 func (c *sDNServiceClient) GetPolicy(ctx context.Context, in *GetPolicyRequest, opts ...grpc.CallOption) (*GetPolicyResponse, error) {
 	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
 	out := new(GetPolicyResponse)
@@ -437,6 +449,7 @@ type SDNServiceServer interface {
 	GetFlowStats(context.Context, *GetFlowStatsRequest) (*GetFlowStatsResponse, error)
 	// Policy operations
 	ApplyPolicy(context.Context, *ApplyPolicyRequest) (*ApplyPolicyResponse, error)
+	CreatePolicy(context.Context, *CreatePolicyRequest) (*CreatePolicyResponse, error)
 	GetPolicy(context.Context, *GetPolicyRequest) (*GetPolicyResponse, error)
 	ListPolicies(context.Context, *ListPoliciesRequest) (*ListPoliciesResponse, error)
 	DeletePolicy(context.Context, *DeletePolicyRequest) (*DeletePolicyResponse, error)
@@ -519,6 +532,9 @@ func (UnimplementedSDNServiceServer) GetFlowStats(context.Context, *GetFlowStats
 }
 func (UnimplementedSDNServiceServer) ApplyPolicy(context.Context, *ApplyPolicyRequest) (*ApplyPolicyResponse, error) {
 	return nil, status.Error(codes.Unimplemented, "method ApplyPolicy not implemented")
+}
+func (UnimplementedSDNServiceServer) CreatePolicy(context.Context, *CreatePolicyRequest) (*CreatePolicyResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method CreatePolicy not implemented")
 }
 func (UnimplementedSDNServiceServer) GetPolicy(context.Context, *GetPolicyRequest) (*GetPolicyResponse, error) {
 	return nil, status.Error(codes.Unimplemented, "method GetPolicy not implemented")
@@ -943,6 +959,24 @@ func _SDNService_ApplyPolicy_Handler(srv interface{}, ctx context.Context, dec f
 	return interceptor(ctx, in, info, handler)
 }
 
+func _SDNService_CreatePolicy_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(CreatePolicyRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(SDNServiceServer).CreatePolicy(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: SDNService_CreatePolicy_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(SDNServiceServer).CreatePolicy(ctx, req.(*CreatePolicyRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
 func _SDNService_GetPolicy_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
 	in := new(GetPolicyRequest)
 	if err := dec(in); err != nil {
@@ -1170,6 +1204,10 @@ var SDNService_ServiceDesc = grpc.ServiceDesc{
 		{
 			MethodName: "ApplyPolicy",
 			Handler:    _SDNService_ApplyPolicy_Handler,
+		},
+		{
+			MethodName: "CreatePolicy",
+			Handler:    _SDNService_CreatePolicy_Handler,
 		},
 		{
 			MethodName: "GetPolicy",
