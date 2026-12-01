@@ -149,9 +149,10 @@ func (m *redfishUserManager) ListUsers(ctx context.Context) ([]User, error) {
 
 // CreateUser creates an account in slot u.Slot.
 //
-//   - u.Slot == 0: ErrInvalidConfig on the slot field, as on IPMI: the
-//     account a Redfish POST lands in is not reported back to the caller,
-//     so a create without a slot could not say which account it made.
+//   - u.Slot == 0: the BMC chooses the slot. POST the account (disabled),
+//     find it at the URI the POST reports or, with none, in the account
+//     list by user name, check the user name, then enable it in whatever
+//     slot the BMC assigned. A failed check deletes the account as below.
 //   - u.Slot names an existing account with an empty UserName (a fixed-slot
 //     BMC's free account): PATCH that account with the new user.
 //   - u.Slot names an account in use: ErrSlotOccupied.
@@ -182,25 +183,27 @@ func (m *redfishUserManager) CreateUser(ctx context.Context, u User, password *m
 		role = "ReadOnly"
 	}
 	enabled := u.Enabled && u.Privilege != PrivilegeNoAccess
-	if u.Slot == 0 {
-		return ErrInvalidConfig{Field: "slot", Reason: "a slot is required: the account the Redfish service picks is not reported back"}
-	}
+	// anySlot: the caller left the slot to the BMC, so whichever slot it
+	// assigns is accepted.
+	anySlot := u.Slot == 0
 
-	var acc redfishAccount
-	status, err := m.transport.doJSON(ctx, "GET", accountPath(u.Slot), nil, &acc)
-	switch {
-	case err == nil && acc.Username == "":
-		// A fixed-slot BMC's empty account: fill it in place.
-		return password.Open(func(pw []byte) error {
-			name, pass := u.Username, string(pw)
-			body := redfishAccountPatch{UserName: &name, Password: &pass, RoleID: &role, Enabled: &enabled}
-			_, err := m.transport.doJSON(ctx, "PATCH", accountPath(u.Slot), body, nil)
+	if !anySlot {
+		var acc redfishAccount
+		status, err := m.transport.doJSON(ctx, "GET", accountPath(u.Slot), nil, &acc)
+		switch {
+		case err == nil && acc.Username == "":
+			// A fixed-slot BMC's empty account: fill it in place.
+			return password.Open(func(pw []byte) error {
+				name, pass := u.Username, string(pw)
+				body := redfishAccountPatch{UserName: &name, Password: &pass, RoleID: &role, Enabled: &enabled}
+				_, err := m.transport.doJSON(ctx, "PATCH", accountPath(u.Slot), body, nil)
+				return err
+			})
+		case err == nil:
+			return ErrSlotOccupied{Slot: u.Slot}
+		case status != http.StatusNotFound:
 			return err
-		})
-	case err == nil:
-		return ErrSlotOccupied{Slot: u.Slot}
-	case status != http.StatusNotFound:
-		return err
+		}
 	}
 
 	var resp *http.Response
@@ -261,6 +264,10 @@ func (m *redfishUserManager) CreateUser(ctx context.Context, u User, password *m
 
 	if created != "" {
 		assigned := slotFromAccountID(path.Base(created))
+		if anySlot {
+			// The BMC chose: take its slot as the one asked for.
+			u.Slot = assigned
+		}
 		var acc redfishAccount
 		_, gerr := m.transport.doJSON(ctx, "GET", created, nil, &acc)
 		switch {
@@ -316,7 +323,7 @@ func (m *redfishUserManager) CreateUser(ctx context.Context, u User, password *m
 		if found.Username != u.Username {
 			continue
 		}
-		if found.Slot == u.Slot {
+		if anySlot || found.Slot == u.Slot {
 			return enable(accountPath(found.Slot))
 		}
 		notHonored := ErrRedfishSlotNotHonored{Requested: u.Slot, Assigned: found.Slot}

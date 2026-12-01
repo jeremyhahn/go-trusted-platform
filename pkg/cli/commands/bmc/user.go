@@ -607,11 +607,22 @@ func runStandaloneUserCreate(cmd *cobra.Command, standalone *standaloneBMCFlags,
 			return err
 		}
 
+		// Slot 0 (the default) lets the BMC choose: report the slot the
+		// account landed in, never 0.
+		slot := flags.slot
+		if slot == 0 {
+			assigned, err := resolveStandaloneUserSlot(ctx, mgr, flags.username)
+			if err != nil {
+				return err
+			}
+			slot = uint32(assigned)
+		}
+
 		resp := userActionResponse{
 			ProfileID: standalone.host,
 			Action:    "create",
 			Username:  flags.username,
-			Slot:      flags.slot,
+			Slot:      slot,
 			Status:    "success",
 		}
 
