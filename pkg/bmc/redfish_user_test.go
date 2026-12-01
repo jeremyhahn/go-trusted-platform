@@ -737,33 +737,51 @@ func TestRedfishUM_CreateUser_FillsEmptyFixedSlot(t *testing.T) {
 // A create without a slot is refused before any request: the account the
 // Redfish service would pick is not reported back, so the caller could not
 // learn the real slot (the IPMI manager refuses slot 0 the same way).
-func TestRedfishUM_CreateUser_SlotZeroRefused(t *testing.T) {
-	bmc := newFakeBMC(t)
-	defer bmc.close()
-	um, _ := NewRedfishUserManager(bmc.cfg(), nil)
-	defer um.Close()
-	pwd := memguard.NewMemoryEnclave([]byte("welcome1"))
-	defer pwd.Destroy()
+func TestRedfishUM_CreateUser_SlotZeroAutoAssigns(t *testing.T) {
+	cases := []struct {
+		name  string
+		setup func(*fakeBMC)
+	}{
+		{name: "location", setup: func(*fakeBMC) {}},
+		{name: "no URI, list by name", setup: func(b *fakeBMC) { b.postNoURI = true }},
+		{name: "relative location", setup: func(b *fakeBMC) { b.postRelativeLocation = true }},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			bmc := newFakeBMC(t)
+			defer bmc.close()
+			tc.setup(bmc)
+			um, _ := NewRedfishUserManager(bmc.cfg(), nil)
+			defer um.Close()
+			pwd := memguard.NewMemoryEnclave([]byte("welcome1"))
+			defer pwd.Destroy()
 
-	err := um.CreateUser(context.Background(), User{
-		Username:  "newbie",
-		Enabled:   true,
-		Privilege: PrivilegeOperator,
-	}, pwd)
-	var badCfg ErrInvalidConfig
-	if !errors.As(err, &badCfg) {
-		t.Fatalf("CreateUser without a slot: error = %v, want ErrInvalidConfig", err)
-	}
-	if badCfg.Field != "slot" {
-		t.Errorf("ErrInvalidConfig.Field = %q, want slot", badCfg.Field)
-	}
-	for _, req := range bmc.requests {
-		if req.method == http.MethodPost {
-			t.Errorf("unexpected POST %s; a create without a slot must send nothing", req.path)
-		}
-	}
-	if _, ok := bmc.accounts[3]; ok {
-		t.Errorf("account 3 created; have slots: %v", slotKeys(bmc.accounts))
+			err := um.CreateUser(context.Background(), User{
+				Username:  "newbie",
+				Enabled:   true,
+				Privilege: PrivilegeOperator,
+			}, pwd)
+			if err != nil {
+				t.Fatalf("CreateUser with slot 0: %v", err)
+			}
+			bmc.mu.Lock()
+			defer bmc.mu.Unlock()
+			acc, ok := bmc.accounts[3]
+			if !ok {
+				t.Fatalf("account 3 not created; have slots: %v", slotKeys(bmc.accounts))
+			}
+			if acc.Username != "newbie" {
+				t.Errorf("account 3 username = %q, want newbie", acc.Username)
+			}
+			if !acc.Enabled {
+				t.Error("account 3 not enabled")
+			}
+			for _, req := range bmc.requests {
+				if req.method == http.MethodDelete {
+					t.Errorf("unexpected DELETE %s", req.path)
+				}
+			}
+		})
 	}
 }
 
