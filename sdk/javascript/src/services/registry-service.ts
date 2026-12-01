@@ -171,9 +171,15 @@ export class RegistryService extends BaseService {
    */
   async listImages(options: ListImagesOptions = {}): Promise<ApiResponse<RegistryImageList>> {
     const filters: Record<string, string | number> = {};
-    if (options.repository) filters.repository = options.repository;
-    if (options.limit !== undefined) filters.limit = options.limit;
-    if (options.offset !== undefined) filters.offset = options.offset;
+    if (options.repository) {
+      filters.repository = options.repository;
+    }
+    if (options.limit !== undefined) {
+      filters.limit = options.limit;
+    }
+    if (options.offset !== undefined) {
+      filters.offset = options.offset;
+    }
     return this.client.get<RegistryImageList>(this.buildUrl('', { filters }));
   }
 
