@@ -64,6 +64,7 @@ type mockIAMClient struct {
 	deleteGroupFn       func(ctx context.Context, tenantID, groupID string) error
 	addGroupMemberFn    func(ctx context.Context, tenantID, groupID, userID string) error
 	removeGroupMemberFn func(ctx context.Context, tenantID, groupID, userID string) error
+	listGroupMembersFn  func(ctx context.Context, tenantID, groupID string) (*iamsdk.ListMembersResponse, error)
 
 	// Role methods
 	createRoleFn func(ctx context.Context, tenantID string, req *iamsdk.CreateRoleRequest) (*iamsdk.Role, error)
@@ -209,6 +210,13 @@ func (m *mockIAMClient) RemoveGroupMember(ctx context.Context, tenantID, groupID
 		return m.removeGroupMemberFn(ctx, tenantID, groupID, userID)
 	}
 	return status.Error(codes.Unimplemented, "not implemented")
+}
+
+func (m *mockIAMClient) ListGroupMembers(ctx context.Context, tenantID, groupID string) (*iamsdk.ListMembersResponse, error) {
+	if m.listGroupMembersFn != nil {
+		return m.listGroupMembersFn(ctx, tenantID, groupID)
+	}
+	return nil, status.Error(codes.Unimplemented, "not implemented")
 }
 
 func (m *mockIAMClient) CreateRole(ctx context.Context, tenantID string, req *iamsdk.CreateRoleRequest) (*iamsdk.Role, error) {
@@ -1216,6 +1224,16 @@ func TestGetGroup_Success(t *testing.T) {
 				Name: "Engineering",
 			}, nil
 		},
+		listGroupMembersFn: func(ctx context.Context, tenantID, groupID string) (*iamsdk.ListMembersResponse, error) {
+			assert.Equal(t, "tenant-1", tenantID)
+			assert.Equal(t, "engineering", groupID)
+			return &iamsdk.ListMembersResponse{
+				Members: []iamsdk.GroupMember{
+					{UserID: "u-1", Username: "alice"},
+					{UserID: "u-2", Username: "bob"},
+				},
+			}, nil
+		},
 	}
 
 	handlers, writer := newTestHandlers(iamClient, &mockPEPClient{})
@@ -1226,6 +1244,15 @@ func TestGetGroup_Success(t *testing.T) {
 	handlers.GetGroup(rec, req)
 
 	assert.Equal(t, http.StatusOK, writer.lastStatus)
+	body, err := json.Marshal(writer.lastPayload)
+	require.NoError(t, err)
+	var got struct {
+		ID      string   `json:"id"`
+		Members []string `json:"members"`
+	}
+	require.NoError(t, json.Unmarshal(body, &got))
+	assert.Equal(t, "engineering", got.ID)
+	assert.Equal(t, []string{"u-1", "u-2"}, got.Members)
 }
 
 func TestUpdateGroup_Success(t *testing.T) {
@@ -2456,6 +2483,27 @@ func TestGetGroup_GRPCError(t *testing.T) {
 	handlers.GetGroup(rec, req)
 
 	assert.Equal(t, http.StatusNotFound, writer.lastStatus)
+}
+
+func TestGetGroup_MembersError(t *testing.T) {
+	t.Parallel()
+	iamClient := &mockIAMClient{
+		getGroupFn: func(ctx context.Context, tenantID, groupID string) (*iamsdk.Group, error) {
+			return &iamsdk.Group{ID: groupID, Name: "Engineering"}, nil
+		},
+		listGroupMembersFn: func(ctx context.Context, tenantID, groupID string) (*iamsdk.ListMembersResponse, error) {
+			return nil, status.Error(codes.PermissionDenied, "cannot list members")
+		},
+	}
+
+	handlers, writer := newTestHandlers(iamClient, &mockPEPClient{})
+
+	req := createRequestWithVars(http.MethodGet, "/api/v1/iam/tenants/tenant-1/groups/engineering", nil, map[string]string{"tenant": "tenant-1", "id": "engineering"})
+	rec := httptest.NewRecorder()
+
+	handlers.GetGroup(rec, req)
+
+	assert.Equal(t, http.StatusForbidden, writer.lastStatus)
 }
 
 func TestUpdateGroup_MissingTenantID(t *testing.T) {
