@@ -46,6 +46,7 @@ describe('AttestationService device verdicts', () => {
           passed: false,
           cryptographic: true,
           reason: 'pcr mismatch',
+          recordedAt: '2026-01-01T00:00:00Z',
         },
       ],
     };

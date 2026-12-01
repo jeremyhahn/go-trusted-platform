@@ -31,6 +31,8 @@ export interface UseSDNPoliciesResult {
   refetch: () => Promise<void>;
   get: (id: string) => Promise<SDNPolicy | undefined>;
   apply: (request: SDNApplyPolicyRequest) => Promise<SDNPolicy | undefined>;
+  // Create-only: rejects with a 409 ApiFailure when the id already exists.
+  create: (request: SDNApplyPolicyRequest) => Promise<SDNPolicy | undefined>;
   remove: (id: string) => Promise<void>;
 }
 
