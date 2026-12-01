@@ -435,6 +435,13 @@ export class KMSService extends BaseService {
    * @returns Hash value
    */
   async hash(request: HashRequest): Promise<ApiResponse<HashResponse>> {
+    // The server hashes every other name with SHA256, so it is refused here.
+    if (!HMAC_HASHES.has(request.algorithm)) {
+      return refusal(
+        'UNSUPPORTED_HASH_ALGORITHM',
+        `the server hashes only with SHA256, SHA384 or SHA512, not ${request.algorithm}`,
+      );
+    }
     const resp = await this.client.post<WireHashResponse>(this.buildUrl('/hash'), {
       data: request.data,
       hash: request.algorithm,
@@ -444,6 +451,12 @@ export class KMSService extends BaseService {
       const named = WIRE_HASH_NAMES[resp.data.hash];
       if (named === undefined) {
         return refusal('UNEXPECTED_HASH_ALGORITHM', `the server answered an unknown hash algorithm ${resp.data.hash}`);
+      }
+      if (named !== request.algorithm) {
+        return refusal(
+          'UNEXPECTED_HASH_ALGORITHM',
+          `the server answered a ${named} digest for a ${request.algorithm} request`,
+        );
       }
       algorithm = named;
     }

@@ -191,11 +191,10 @@ test.describe('KMS Crypto tools (real server)', () => {
     await openTools(adminPage);
     await adminPage.getByLabel('Data to hash', { exact: true }).fill('real-server crypto tools');
     const r = await press(adminPage, 'Hash', 'POST', HASH_PATH);
-    if (!r.ok()) {
-      await expectRefusal(adminPage, r, 'Hash failed', 'hash-digest');
-      return;
-    }
+    expect(r.ok(), `Hash answered ${r.status()}: ${await refusalText(r)}`).toBe(true);
     const answer = unwrapPayload<{ digest?: string }>(await r.json());
+    // The page hashes with its default SHA256: a 32-byte digest.
+    expect(Buffer.from(answer.digest ?? '', 'base64').length).toBe(32);
     await expect(adminPage.getByTestId('hash-digest')).toHaveText(b64Hex(answer.digest ?? ''));
   });
 
@@ -208,11 +207,9 @@ test.describe('KMS Crypto tools (real server)', () => {
     await openTools(adminPage);
     await adminPage.getByLabel('Byte count', { exact: true }).fill('16');
     const r = await press(adminPage, 'Generate Random', 'POST', RANDOM_PATH);
-    if (!r.ok()) {
-      await expectRefusal(adminPage, r, 'Random failed', 'kms-random-bytes');
-      return;
-    }
+    expect(r.ok(), `Random answered ${r.status()}: ${await refusalText(r)}`).toBe(true);
     const answer = unwrapPayload<{ bytes?: string }>(await r.json());
+    expect(Buffer.from(answer.bytes ?? '', 'base64').length).toBe(16);
     await expect(adminPage.getByTestId('kms-random-bytes')).toHaveText(b64Hex(answer.bytes ?? ''));
   });
 
