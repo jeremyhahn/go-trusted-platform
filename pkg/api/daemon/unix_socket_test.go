@@ -152,6 +152,53 @@ func TestListenUnixSocket_PathNearTheSunPathLimit(t *testing.T) {
 	}
 }
 
+// A published path longer than sun_path would rename into place but no
+// client could connect to it: listenUnixSocket refuses it before creating
+// anything.
+func TestListenUnixSocket_PathOverTheSunPathLimitIsRefused(t *testing.T) {
+	const pathLen = 120
+	base := socktest.Dir(t)
+	pad := pathLen - len("/s") - len(base) - len("/")
+	if pad < 1 {
+		t.Skipf("socket base %q too long for a %d-byte path", base, pathLen)
+	}
+	parent := filepath.Join(base, strings.Repeat("p", pad))
+	if err := os.MkdirAll(parent, 0o755); err != nil {
+		t.Fatalf("mkdir: %v", err)
+	}
+	path := filepath.Join(parent, "s")
+	if len(path) != pathLen {
+		t.Fatalf("path is %d bytes, want %d", len(path), pathLen)
+	}
+
+	ln, err := listenUnixSocket(path, 0o600)
+	if ln != nil {
+		_ = ln.Close()
+		t.Fatalf("listenUnixSocket returned a listener for a %d-byte path", pathLen)
+	}
+	var tooLong *ErrUnixSocketPathTooLong
+	if !errors.As(err, &tooLong) {
+		t.Fatalf("listenUnixSocket error = %v, want *ErrUnixSocketPathTooLong", err)
+	}
+	if tooLong.Path != path || tooLong.Len != pathLen || tooLong.Max != maxUnixSocketPath {
+		t.Fatalf("error = %+v, want Path %q Len %d Max %d", tooLong, path, pathLen, maxUnixSocketPath)
+	}
+	if _, err := os.Lstat(path); !os.IsNotExist(err) {
+		t.Fatalf("socket path after refusal: lstat err %v, want not exist", err)
+	}
+	entries, err := os.ReadDir(parent)
+	if err != nil {
+		t.Fatalf("read socket dir: %v", err)
+	}
+	if len(entries) != 0 {
+		names := make([]string, 0, len(entries))
+		for _, e := range entries {
+			names = append(names, e.Name())
+		}
+		t.Fatalf("socket dir holds %v, want nothing", names)
+	}
+}
+
 // currentUmask reads the process umask; it sets and restores it at once.
 func currentUmask() int {
 	u := syscall.Umask(0o022)
