@@ -23,6 +23,7 @@ import (
 	"time"
 
 	xkmssdk "github.com/jeremyhahn/go-quicbaas/sdk/go/xkms"
+	"github.com/jeremyhahn/go-trusted-platform/pkg/api/tpmlock"
 	platformv1 "github.com/jeremyhahn/go-trusted-platform/sdk/go/gen"
 )
 
@@ -203,32 +204,57 @@ type DeviceAttributesRESTResponse struct {
 // =============================================================================
 
 // registerIDevIDRoutes registers IDevID/IAK REST endpoints.
+// withTPMLock runs h under the device's shared TPM command lock, the one
+// gRPC, MCP and QUIC take, so a REST identity call never interleaves its
+// TPM commands with another transport's (#2563). A caller that gives up
+// while waiting gets 503. Without a TPM service h runs as is and answers
+// its own 503.
+func (s *RESTServer) withTPMLock(h http.HandlerFunc) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		if s.tpm2Service == nil {
+			h(w, r)
+			return
+		}
+		release, err := tpmlock.For(s.tpm2Service).Acquire(r.Context())
+		if err != nil {
+			s.writeError(w, http.StatusServiceUnavailable, err)
+			return
+		}
+		defer release()
+		h(w, r)
+	}
+}
+
 func (s *RESTServer) registerIDevIDRoutes() {
 	api := s.router.PathPrefix(restBasePath).Subrouter()
+	locked := s.withTPMLock
 
-	// IDevID operations - paths match test adapter expectations
-	api.HandleFunc("/tpm/idevid", s.handleIDevIDInfo).Methods(http.MethodGet)
-	api.HandleFunc("/tpm/idevid/exists", s.handleHasIDevID).Methods(http.MethodGet)
-	api.HandleFunc("/tpm/idevid/generate", s.handleIDevIDGenerate).Methods(http.MethodPost)
-	api.HandleFunc("/tpm/idevid", s.handleIDevIDDelete).Methods(http.MethodDelete)
-	api.HandleFunc("/tpm/idevid/csr", s.handleIDevIDCSR).Methods(http.MethodPost)
-	api.HandleFunc("/tpm/idevid/cert", s.handleIDevIDGetCert).Methods(http.MethodGet)
-	api.HandleFunc("/tpm/idevid/install", s.handleIDevIDInstallCert).Methods(http.MethodPost)
+	// IDevID operations - paths match test adapter expectations. Every
+	// handler that reaches the TPM runs under the device's shared command
+	// lock (#2563); the certificate deletes go through the IDevID service,
+	// which takes that lock itself, so they are not wrapped again.
+	api.HandleFunc("/tpm/idevid", locked(s.handleIDevIDInfo)).Methods(http.MethodGet)
+	api.HandleFunc("/tpm/idevid/exists", locked(s.handleHasIDevID)).Methods(http.MethodGet)
+	api.HandleFunc("/tpm/idevid/generate", locked(s.handleIDevIDGenerate)).Methods(http.MethodPost)
+	api.HandleFunc("/tpm/idevid", locked(s.handleIDevIDDelete)).Methods(http.MethodDelete)
+	api.HandleFunc("/tpm/idevid/csr", locked(s.handleIDevIDCSR)).Methods(http.MethodPost)
+	api.HandleFunc("/tpm/idevid/cert", locked(s.handleIDevIDGetCert)).Methods(http.MethodGet)
+	api.HandleFunc("/tpm/idevid/install", locked(s.handleIDevIDInstallCert)).Methods(http.MethodPost)
 	api.HandleFunc("/tpm/idevid/cert", s.handleIDevIDDeleteCert).Methods(http.MethodDelete)
 
 	// IAK operations - paths match test adapter expectations
-	api.HandleFunc("/tpm/iak", s.handleIAKInfo).Methods(http.MethodGet)
-	api.HandleFunc("/tpm/iak/exists", s.handleHasIAK).Methods(http.MethodGet)
-	api.HandleFunc("/tpm/iak/generate", s.handleIAKGenerate).Methods(http.MethodPost)
-	api.HandleFunc("/tpm/iak", s.handleIAKDelete).Methods(http.MethodDelete)
-	api.HandleFunc("/tpm/iak/csr", s.handleIAKCSR).Methods(http.MethodPost)
-	api.HandleFunc("/tpm/iak/cert", s.handleIAKGetCert).Methods(http.MethodGet)
-	api.HandleFunc("/tpm/iak/install", s.handleIAKInstallCert).Methods(http.MethodPost)
+	api.HandleFunc("/tpm/iak", locked(s.handleIAKInfo)).Methods(http.MethodGet)
+	api.HandleFunc("/tpm/iak/exists", locked(s.handleHasIAK)).Methods(http.MethodGet)
+	api.HandleFunc("/tpm/iak/generate", locked(s.handleIAKGenerate)).Methods(http.MethodPost)
+	api.HandleFunc("/tpm/iak", locked(s.handleIAKDelete)).Methods(http.MethodDelete)
+	api.HandleFunc("/tpm/iak/csr", locked(s.handleIAKCSR)).Methods(http.MethodPost)
+	api.HandleFunc("/tpm/iak/cert", locked(s.handleIAKGetCert)).Methods(http.MethodGet)
+	api.HandleFunc("/tpm/iak/install", locked(s.handleIAKInstallCert)).Methods(http.MethodPost)
 	api.HandleFunc("/tpm/iak/cert", s.handleIAKDeleteCert).Methods(http.MethodDelete)
 
 	// Device attributes. POST /tpm/activate-credential is the TPMService
 	// route in pkg/api/rest/tpm_handlers.go.
-	api.HandleFunc("/tpm/device/attributes", s.handleDeviceAttributes).Methods(http.MethodGet)
+	api.HandleFunc("/tpm/device/attributes", locked(s.handleDeviceAttributes)).Methods(http.MethodGet)
 
 	s.logger.Info("IDevID/IAK REST routes registered")
 
