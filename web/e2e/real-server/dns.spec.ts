@@ -121,6 +121,109 @@ function rrsigKey(s: RRSIGRecord): string {
   return `${s.name ?? ''}|${s.typeCovered}|${s.signature}`;
 }
 
+const ADD_RECORD_OP = 'POST /api/v1/dns/zones/{zone}/records';
+const UPDATE_RECORD_OP = 'PUT /api/v1/dns/zones/{zone}/records';
+const DELETE_RECORD_OP = 'DELETE /api/v1/dns/zones/{zone}/records/{type}/{name}';
+
+test.describe('DNS zone and record writes', () => {
+  test("GetZone: the zone page shows what the server's GET /dns/zones/{zone} answered", async ({ adminPage, sdk }) => {
+    const { zone, skip } = await zoneUnderTest(sdk);
+    test.skip(!!skip, skip);
+    const cap = await serverCapability(sdk, GET_ZONE_OP);
+    test.skip(cap?.enabled !== true, `${GET_ZONE_OP} is not offered: ${cap?.reason ?? 'not listed'}`);
+    const answered = apiResponse(adminPage, 'GET', /^\/api\/v1\/dns\/zones\/[^/]+$/);
+    await adminPage.goto(`/networking/dns/${encodeURIComponent(zone as string)}`);
+    const resp = await answered;
+    expect(resp.ok(), `GET /dns/zones/{zone} answered ${resp.status()}`).toBeTruthy();
+    await expect(adminPage.getByText(zone as string).first()).toBeVisible();
+  });
+
+  test('Add Record, Edit and Delete are withheld when their capability is off', async ({ adminPage, sdk }) => {
+    const { zone, skip } = await zoneUnderTest(sdk);
+    test.skip(!!skip, skip);
+    const sent = dnsRequests(adminPage);
+    await adminPage.goto(`/networking/dns/${encodeURIComponent(zone as string)}`);
+
+    const add = adminPage.getByRole('button', { name: 'Add Record' });
+    if (!(await assertGate(sdk, add, ADD_RECORD_OP))) {
+      await assertWithheld(adminPage, add, sent, `POST /api/v1/dns/zones/${zone}/records`);
+    }
+
+    const actions = adminPage.getByRole('button', { name: /^Actions for / });
+    test.skip((await actions.count()) === 0, `zone ${zone} lists no record with an Actions menu`);
+    await actions.first().click();
+    const edit = adminPage.getByRole('menuitem', { name: 'Edit' });
+    if (!(await assertGate(sdk, edit, UPDATE_RECORD_OP))) {
+      await assertWithheld(adminPage, edit, sent, `PUT /api/v1/dns/zones/${zone}/records`);
+    }
+    const del = adminPage.getByRole('menuitem', { name: 'Delete' });
+    if (!(await assertGate(sdk, del, DELETE_RECORD_OP))) {
+      await del.click({ force: true });
+      await adminPage.waitForLoadState('networkidle');
+      expect(sent.some((s) => s.startsWith('DELETE ') && s.includes('/records/'))).toBe(false);
+    }
+  });
+
+  test('adds, edits and deletes a record on a disposable zone', async ({ adminPage, sdk }) => {
+    for (const op of [REGISTER_OP, DELETE_ZONE_OP, GET_ZONE_OP, ADD_RECORD_OP, UPDATE_RECORD_OP, DELETE_RECORD_OP]) {
+      const cap = await serverCapability(sdk, op);
+      test.skip(cap?.enabled !== true, `${op} is not offered: ${cap?.reason ?? 'not listed'}`);
+    }
+    const zone = `e2e-rec-${Date.now()}.test.`;
+    const bare = zone.replace(/\.$/, '');
+    let registered = false;
+    try {
+      const reg = await sdk.dns.register({ fqdn: `host.${bare}`, ip: '192.0.2.250' });
+      registered = reg.success;
+      expect(reg.success, `register host.${bare} failed: ${JSON.stringify(reg.error)}`).toBeTruthy();
+      await adminPage.goto(`/networking/dns/${encodeURIComponent(zone)}`);
+      const recordsPath = /^\/api\/v1\/dns\/zones\/[^/]+\/records$/;
+
+      // Add Record
+      await adminPage.getByRole('button', { name: 'Add Record' }).click();
+      const dialog = adminPage.getByRole('dialog');
+      await dialog.getByLabel('Name').fill('e2e');
+      await dialog.getByLabel('Value').fill('192.0.2.10');
+      const added = apiResponse(adminPage, 'POST', recordsPath);
+      await dialog.getByRole('button', { name: 'Create' }).click();
+      const addResp = await added;
+      expect(addResp.ok(), `POST .../records answered ${addResp.status()}`).toBeTruthy();
+      const row = adminPage.getByRole('row').filter({ hasText: '192.0.2.10' });
+      await expect(row).toHaveCount(1);
+
+      // Edit
+      await row.getByRole('button', { name: /^Actions for / }).click();
+      await adminPage.getByRole('menuitem', { name: 'Edit' }).click();
+      await dialog.getByLabel('Value').fill('192.0.2.11');
+      const updated = apiResponse(adminPage, 'PUT', recordsPath);
+      await dialog.getByRole('button', { name: 'Update' }).click();
+      const updResp = await updated;
+      expect(updResp.ok(), `PUT .../records answered ${updResp.status()}`).toBeTruthy();
+      const edited = adminPage.getByRole('row').filter({ hasText: '192.0.2.11' });
+      await expect(edited).toHaveCount(1);
+      const afterEdit = await sdk.dns.listRecords({ zoneName: zone });
+      expect(afterEdit.success, `listRecords failed: ${JSON.stringify(afterEdit.error)}`).toBeTruthy();
+      expect(JSON.stringify(afterEdit.data?.records ?? [])).toContain('192.0.2.11');
+
+      // Delete asks window.confirm first.
+      adminPage.once('dialog', (d) => void d.accept());
+      await edited.getByRole('button', { name: /^Actions for / }).click();
+      const deleted = apiResponse(adminPage, 'DELETE', /^\/api\/v1\/dns\/zones\/[^/]+\/records\/[^/]+\/[^/]+$/);
+      await adminPage.getByRole('menuitem', { name: 'Delete' }).click();
+      const delResp = await deleted;
+      expect(delResp.ok(), `DELETE .../records answered ${delResp.status()}`).toBeTruthy();
+      await expect(edited).toHaveCount(0);
+      const afterDelete = await sdk.dns.listRecords({ zoneName: zone });
+      expect(afterDelete.success, `listRecords failed: ${JSON.stringify(afterDelete.error)}`).toBeTruthy();
+      expect(JSON.stringify(afterDelete.data?.records ?? [])).not.toContain('192.0.2.11');
+    } finally {
+      if (registered) {
+        await deleteDisposableZone(sdk, zone);
+      }
+    }
+  });
+});
+
 test.describe('DNS access', () => {
   test('redirects the DNS page to login when not authenticated', async ({ page }) => {
     await page.goto('/networking/dns');
