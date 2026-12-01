@@ -1,12 +1,12 @@
 // #2053: the permissions page carries a "Check permission" card for the
-// server's POST /api/v1/iam/tenants/{tenant}/permissions/check. The embedded
-// IAM decision point (IAM.PEP) is not configured, so the card shows as
-// unavailable with a reason, its inputs and button are disabled and no check
-// is sent, whatever the op's capability says. The button keeps its op gate.
-import { cleanup, fireEvent, render, screen } from '@testing-library/react';
+// server's POST /api/v1/iam/tenants/{tenant}/permissions/check. The card is
+// enabled when the server offers the op, and sends the check. When the server
+// answers 501 or 503 (a backend that does not implement the check, as the
+// embedded deployment without an IAM decision point), the card shows the
+// server's reason and holds the button off. Other failures show an alert.
+import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import PermissionsPage from './page';
-import { PERMISSION_CHECK_UNAVAILABLE_REASON } from './check-permission-unavailable';
 
 vi.mock('next/navigation', () => ({
   usePathname: () => '/iam/permissions',
@@ -74,30 +74,80 @@ describe('PermissionsPage check permission', () => {
     vi.restoreAllMocks();
   });
 
-  it('shows the card as unavailable and sends no check while every op is on', async () => {
-    h.iam.checkPermission.mockResolvedValue({ data: { allowed: true, matchedPolicy: 'p-read' } });
-    render(<PermissionsPage />);
+  function button(): HTMLButtonElement {
+    return screen.getByRole('button', { name: 'Check permission' }) as HTMLButtonElement;
+  }
 
-    expect(screen.getByTestId('iam-permission-check')).toBeTruthy();
-    expect(screen.getByTestId('iam-permission-check-unavailable').textContent).toBe(
-      PERMISSION_CHECK_UNAVAILABLE_REASON,
-    );
-    const button = screen.getByRole('button', { name: 'Check permission' }) as HTMLButtonElement;
-    expect(button.disabled).toBe(true);
-    expect(button.getAttribute('title')).toBe(PERMISSION_CHECK_UNAVAILABLE_REASON);
-    expect(button.getAttribute('data-capability-enabled')).toBe('false');
-    for (const label of ['Subject', 'Resource', 'Action']) {
-      expect((screen.getByLabelText(label) as HTMLInputElement).disabled).toBe(true);
-    }
-
+  async function submit() {
     fill();
-    const form = button.closest('form');
+    const form = button().closest('form');
     expect(form).not.toBeNull();
     fireEvent.submit(form as HTMLFormElement);
-    fireEvent.click(button);
-    await new Promise((resolve) => setTimeout(resolve, 0));
-    expect(h.iam.checkPermission).not.toHaveBeenCalled();
+    await waitFor(() => expect(h.iam.checkPermission).toHaveBeenCalledTimes(1));
+  }
+
+  it('sends the check and shows the answer when the server offers the op', async () => {
+    h.iam.checkPermission.mockResolvedValue({ success: true, data: { allowed: true, matchedPolicy: 'p-read' } });
+    render(<PermissionsPage />);
+
+    expect(screen.queryByTestId('iam-permission-check-unavailable')).toBeNull();
+    for (const label of ['Subject', 'Resource', 'Action']) {
+      expect((screen.getByLabelText(label) as HTMLInputElement).disabled).toBe(false);
+    }
+    fill();
+    expect(button().disabled).toBe(false);
+    expect(button().getAttribute('data-capability-enabled')).toBe('true');
+    expect(button().getAttribute('data-integration-gap')).toBeNull();
+
+    await submit();
+    expect(h.iam.checkPermission).toHaveBeenCalledWith({
+      tenantId: 't-1',
+      subjectId: 'alice',
+      resource: '/api/v1/secrets/*',
+      action: 'read',
+    });
+    const result = await screen.findByTestId('iam-permission-check-result');
+    expect(result.textContent).toContain('Allowed');
+    expect(result.textContent).toContain('p-read');
+  });
+
+  it.each([501, 503])('shows the server reason and holds the check off on a %i answer', async (status) => {
+    h.iam.checkPermission.mockResolvedValue({
+      success: false,
+      error: { status, message: 'IAM decision point not configured' },
+    });
+    render(<PermissionsPage />);
+    await submit();
+
+    const note = await screen.findByTestId('iam-permission-check-unavailable');
+    expect(note.textContent).toContain('IAM decision point not configured');
+    expect(note.textContent).toContain(`HTTP ${status}`);
+    expect(button().disabled).toBe(true);
+    expect(button().getAttribute('data-integration-gap')).toBe('true');
+    expect(button().getAttribute('title')).toContain('IAM decision point not configured');
+    expect(screen.queryByText('Permission check failed')).toBeNull();
     expect(screen.queryByTestId('iam-permission-check-result')).toBeNull();
+  });
+
+  it('treats a thrown 503 the same as a returned one', async () => {
+    h.iam.checkPermission.mockRejectedValue(Object.assign(new Error('pep unavailable'), { status: 503 }));
+    render(<PermissionsPage />);
+    await submit();
+
+    const note = await screen.findByTestId('iam-permission-check-unavailable');
+    expect(note.textContent).toContain('pep unavailable');
+    expect(button().disabled).toBe(true);
+  });
+
+  it('shows other failures as an error and keeps the check available', async () => {
+    h.iam.checkPermission.mockResolvedValue({ success: false, error: { status: 500, message: 'boom' } });
+    render(<PermissionsPage />);
+    await submit();
+
+    expect(await screen.findByText('boom')).toBeTruthy();
+    expect(screen.queryByTestId('iam-permission-check-unavailable')).toBeNull();
+    expect(button().getAttribute('data-integration-gap')).toBeNull();
+    expect(button().disabled).toBe(false);
   });
 
   it('gates the button on the permission-check op', () => {
@@ -106,11 +156,10 @@ describe('PermissionsPage check permission', () => {
     );
     render(<PermissionsPage />);
     fill();
-    const button = screen.getByRole('button', { name: 'Check permission' });
-    expect(button.getAttribute('data-capability-op')).toBe(checkOp);
-    expect((button as HTMLButtonElement).disabled).toBe(true);
-    expect(button.getAttribute('title')).toBe(PERMISSION_CHECK_UNAVAILABLE_REASON);
-    fireEvent.click(button);
+    expect(button().getAttribute('data-capability-op')).toBe(checkOp);
+    expect(button().disabled).toBe(true);
+    expect(button().getAttribute('title')).toBe('not-configured: iam');
+    fireEvent.click(button());
     expect(h.iam.checkPermission).not.toHaveBeenCalled();
   });
 });

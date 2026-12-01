@@ -1,5 +1,5 @@
 import type { PlatformClient } from 'trusted-platform-sdk';
-import { expect, test } from './fixtures';
+import { expect, sessionClaims, test } from './fixtures';
 
 /**
  * IAM group members, permission check and tenants gates against the real
@@ -7,10 +7,13 @@ import { expect, test } from './fixtures';
  *
  * Each page reads the capabilities from the daemon itself, and every control
  * carries its op's answer in data-capability-op / data-capability-enabled.
- * Add member, Remove and Check permission are held off for the embedded SDK
- * gap (no Group AddMember/RemoveMember, IAM decision point not configured;
- * docs/SPEC.md, #949): they keep their op, are disabled and carry
- * data-integration-gap="true" whatever the server answers.
+ * Add member, Remove and Check permission are enabled when the server offers
+ * their ops. The members test creates its own disposable group (setup
+ * asserted, deleted in finally) and adds the admin to it, so Remove always
+ * has a member. When the server answers 501/503 (a backend without Group
+ * AddMember/RemoveMember or an IAM decision point, as the embedded
+ * deployment; docs/SPEC.md, #949) the controls show its reason, are disabled
+ * and carry data-integration-gap="true".
  * The tenant routes are system-only: the tenants test runs as the system
  * admin (systemPage / systemRequest) and creates and deletes one disposable
  * tenant; a separate test checks the tenant admin is refused.
@@ -35,7 +38,9 @@ interface CapabilityEntry {
   reason?: string;
 }
 
+const GROUP_CREATE_OP = 'POST /api/v1/iam/tenants/{tenant}/groups';
 const GROUP_GET_OP = 'GET /api/v1/iam/tenants/{tenant}/groups/{id}';
+const GROUP_DELETE_OP = 'DELETE /api/v1/iam/tenants/{tenant}/groups/{id}';
 const MEMBER_ADD_OP = 'POST /api/v1/iam/tenants/{tenant}/groups/{id}/members/{user}';
 const MEMBER_REMOVE_OP = 'DELETE /api/v1/iam/tenants/{tenant}/groups/{id}/members/{user}';
 const PERMISSION_LIST_OPS = [
@@ -61,42 +66,63 @@ function entry(caps: CapabilityEntry[], op: string): CapabilityEntry {
 }
 
 test.describe('IAM group members, permission check and tenants against the real platformd', () => {
-  test('group detail member controls are held off for the embedded SDK gap', async ({
-    adminPage,
-    sdk,
-    tenant,
-  }) => {
+  test('group detail adds and removes a member of a disposable group', async ({ adminPage, sdk, tenant }) => {
     const caps = await capabilityList(sdk);
-    const get = entry(caps, GROUP_GET_OP);
-    if (!get.enabled) {
-      test.skip(true, `the server does not offer ${GROUP_GET_OP}: ${get.reason ?? ''}`);
-      return;
+    for (const op of [GROUP_CREATE_OP, GROUP_GET_OP, GROUP_DELETE_OP, MEMBER_ADD_OP, MEMBER_REMOVE_OP]) {
+      const e = entry(caps, op);
+      expect(e.enabled, `the spec needs ${op}: ${e.reason ?? ''}`).toBe(true);
     }
-    const groups = await sdk.iam.listGroups({ tenantId: tenant.id });
-    const group = groups.success ? groups.data?.groups?.[0] : undefined;
-    if (!group) {
-      test.skip(true, 'the tenant has no group to open, and the spec creates none');
-      return;
-    }
+    const userId = (await sessionClaims(adminPage.context())).sub;
+    expect(typeof userId === 'string' && userId !== '', 'the admin session carries a sub').toBe(true);
+    const member = userId as string;
 
-    await adminPage.goto(`/iam/groups/${encodeURIComponent(group.id)}`);
-    const add = adminPage.getByRole('button', { name: 'Add member', exact: true });
-    // Held off for the embedded SDK gap, whatever the server enables.
-    await expect(add).toHaveAttribute('data-capability-op', MEMBER_ADD_OP);
-    await expect(add).toHaveAttribute('data-capability-enabled', 'false');
-    await expect(add).toHaveAttribute('data-integration-gap', 'true');
-    await expect(add).toBeDisabled();
+    const groupId = `e2e-g-${Date.now().toString(36)}`;
+    const created = await sdk.iam.createGroup({ tenantId: tenant.id, id: groupId, name: `E2E group ${groupId}` });
+    expect(created.success, `createGroup ${groupId}: ${JSON.stringify(created.error)}`).toBe(true);
+    try {
+      const got = await sdk.iam.getGroup(tenant.id, groupId);
+      expect(got.success, `getGroup ${groupId} after create: ${JSON.stringify(got.error)}`).toBe(true);
 
-    const removes = adminPage.getByRole('button', { name: 'Remove', exact: true });
-    for (const remove of await removes.all()) {
+      await adminPage.goto(`/iam/groups/${encodeURIComponent(groupId)}`);
+      const add = adminPage.getByRole('button', { name: 'Add member', exact: true });
+      await expect(add).toHaveAttribute('data-capability-op', MEMBER_ADD_OP);
+      await expect(add).toHaveAttribute('data-capability-enabled', 'true');
+      await expect(add).toBeEnabled();
+      await adminPage.getByLabel('User ID').fill(member);
+      await add.click();
+
+      // The server either adds the member, or answers 501/503 for a backend
+      // without Group AddMember: then both controls show its reason.
+      const listed = adminPage.getByText(member, { exact: true });
+      const unavailable = adminPage.getByTestId('iam-group-members-unavailable');
+      await expect(listed.or(unavailable)).toBeVisible();
+      if (await unavailable.isVisible()) {
+        await expect(add).toHaveAttribute('data-integration-gap', 'true');
+        await expect(add).toBeDisabled();
+        await expect(unavailable).not.toBeEmpty();
+        return;
+      }
+
+      const remove = adminPage.getByRole('button', { name: 'Remove', exact: true });
+      await expect(remove).toHaveCount(1);
       await expect(remove).toHaveAttribute('data-capability-op', MEMBER_REMOVE_OP);
-      await expect(remove).toHaveAttribute('data-capability-enabled', 'false');
-      await expect(remove).toHaveAttribute('data-integration-gap', 'true');
-      await expect(remove).toBeDisabled();
+      await expect(remove).toHaveAttribute('data-capability-enabled', 'true');
+      await remove.click();
+      const empty = adminPage.getByText('No members', { exact: true });
+      await expect(empty.or(unavailable)).toBeVisible();
+      if (await unavailable.isVisible()) {
+        await expect(remove).toHaveAttribute('data-integration-gap', 'true');
+        await expect(remove).toBeDisabled();
+        return;
+      }
+      await expect(listed).toBeHidden();
+    } finally {
+      const deleted = await sdk.iam.deleteGroup(tenant.id, groupId);
+      expect(deleted.success, `deleteGroup ${groupId}: ${JSON.stringify(deleted.error)}`).toBe(true);
     }
   });
 
-  test('permissions page Check permission is held unavailable for the embedded SDK gap', async ({
+  test('permissions page Check permission sends the check or shows the server reason', async ({
     adminPage,
     sdk,
   }) => {
@@ -111,9 +137,22 @@ test.describe('IAM group members, permission check and tenants against the real 
     await expect(card).toBeVisible();
     const check = card.getByRole('button', { name: 'Check permission', exact: true });
     await expect(check).toHaveAttribute('data-capability-op', PERMISSION_CHECK_OP);
-    await expect(check).toHaveAttribute('data-integration-gap', 'true');
-    await expect(check).toBeDisabled();
-    await expect(card.getByTestId('iam-permission-check-unavailable')).toBeVisible();
+    if (!entry(caps, PERMISSION_CHECK_OP).enabled) {
+      await expect(check).toBeDisabled();
+      return;
+    }
+    await card.getByLabel('Subject').fill('e2e-subject');
+    await card.getByLabel('Resource').fill('/api/v1/iam/tenants');
+    await card.getByLabel('Action').fill('read');
+    await expect(check).toBeEnabled();
+    await check.click();
+    const result = card.getByTestId('iam-permission-check-result');
+    const unavailable = card.getByTestId('iam-permission-check-unavailable');
+    await expect(result.or(unavailable)).toBeVisible();
+    if (await unavailable.isVisible()) {
+      await expect(check).toHaveAttribute('data-integration-gap', 'true');
+      await expect(check).toBeDisabled();
+    }
   });
 
   test('the system admin creates, lists and deletes a disposable tenant', async ({
