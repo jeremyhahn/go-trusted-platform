@@ -112,6 +112,18 @@ export function useSDNPolicies(filter: SDNPolicyFilter = {}): UseSDNPoliciesResu
     [sdn, refetch]
   );
 
+  // Create-only: POST /api/v1/sdn/policies/create answers 409 when the id
+  // exists, so a policy created concurrently is never overwritten.
+  const create = React.useCallback(
+    async (request: SDNApplyPolicyRequest) => {
+      const res = await sdn.createPolicy(request);
+      if (res.error) throw apiFailure(res.error);
+      await refetch();
+      return res.data?.policy;
+    },
+    [sdn, refetch]
+  );
+
   const remove = React.useCallback(
     async (id: string) => {
       const res = await sdn.deletePolicy(id);
@@ -121,5 +133,5 @@ export function useSDNPolicies(filter: SDNPolicyFilter = {}): UseSDNPoliciesResu
     [sdn, refetch]
   );
 
-  return { policies, isLoading, error, notConfigured, refetch, get, apply, remove };
+  return { policies, isLoading, error, notConfigured, refetch, get, apply, create, remove };
 }

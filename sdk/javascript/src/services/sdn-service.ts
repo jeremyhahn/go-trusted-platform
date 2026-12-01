@@ -452,6 +452,15 @@ export class SDNService extends BaseService {
   }
 
   /**
+   * Create a policy: POST /api/v1/sdn/policies/create. Create-only: the
+   * server answers 201 on create and 409 when the policy id already exists,
+   * so a policy created concurrently is never overwritten.
+   */
+  async createPolicy(request: ApplyPolicyRequest): Promise<ApiResponse<ApplyPolicyResponse>> {
+    return this.client.post<ApplyPolicyResponse>(this.buildUrl('/policies/create'), request);
+  }
+
+  /**
    * List policies: GET /api/v1/sdn/policies, optionally narrowed by `type` and `target_id`.
    */
   async listPolicies(

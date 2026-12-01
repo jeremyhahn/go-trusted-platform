@@ -262,7 +262,11 @@ export class GatewayService extends BaseService {
     if (request.hostname !== undefined) {
       body.hostname = request.hostname;
     }
-    return this.client.post<AllocateIPResponse>(this.buildUrl('/ipam/allocations'), body);
+    // Not idempotent: each POST takes an address from the pool, so a retry
+    // after a lost response would allocate a second one.
+    return this.client.post<AllocateIPResponse>(this.buildUrl('/ipam/allocations'), body, {
+      retry: { enabled: false },
+    });
   }
 
   /**
