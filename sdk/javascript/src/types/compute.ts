@@ -1129,3 +1129,47 @@ export interface VerifyVMAttestationResponse {
   /** Actual PCR values */
   actualPcrs?: PCRValue[];
 }
+
+/**
+ * Attest container request (POST /containers/{id}/attest)
+ */
+export interface AttestContainerRequest {
+  /** Container ID */
+  id: string;
+  /** Nonce (base64). AttestContainer does not bind the quote to it yet; the server takes its own evidence. */
+  nonce?: string;
+  /** PCR indices */
+  pcrIndices?: number[];
+  /** PCR bank */
+  pcrBank?: PCRBank;
+}
+
+/**
+ * Attest container response
+ */
+export interface AttestContainerResponse {
+  /** Operation status */
+  status: ComputeStatus;
+  /** Quote (base64) */
+  quote?: string;
+  /** Signature (base64) */
+  signature?: string;
+  /** PCR values */
+  pcrValues?: PCRValue[];
+  /** Event log (base64) */
+  eventLog?: string;
+  /** AK public key (base64) */
+  akPublic?: string;
+  /** Container ID */
+  containerId?: string;
+  /** Container name */
+  containerName?: string;
+  /** Image digest (base64) */
+  imageDigest?: string;
+  /** Config digest (base64) */
+  configDigest?: string;
+  /** Whether the server verified the quote */
+  verified?: boolean;
+  /** Quote timestamp */
+  timestamp?: string;
+}

@@ -2,6 +2,7 @@
 import fs from 'node:fs'
 import path from 'node:path'
 import { describe, expect, it } from 'vitest'
+import { webPath } from './web-path'
 
 // #2044: every op a compute page or card passes to <Gated> must be a route
 // the server serves. A typo would read "not offered by this server" on the
@@ -39,7 +40,7 @@ const patterns = [
 ]
 
 function gatedOps(file: string): string[] {
-  const source = fs.readFileSync(path.resolve(process.cwd(), file), 'utf8')
+  const source = fs.readFileSync(webPath(file), 'utf8')
   const ops: string[] = []
   for (const re of patterns) {
     for (const m of source.matchAll(re)) ops.push(m[1])
