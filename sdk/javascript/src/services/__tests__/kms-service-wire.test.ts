@@ -71,6 +71,24 @@ describe('KMSService crypto wire shapes', () => {
   });
 
   it.each(['SHA1', 'SHA3_256', 'SHA3_512'])(
+    'hash refuses hash algorithm %s the server would replace and posts nothing',
+    async (alg) => {
+      const resp = await service.hash({ data: 'aGVsbG8=', algorithm: alg as never });
+      expect(resp.success).toBe(false);
+      expect(resp.error?.code).toBe('UNSUPPORTED_HASH_ALGORITHM');
+      expect(mockClient.post).not.toHaveBeenCalled();
+    },
+  );
+
+  it('hash refuses an answer naming another algorithm than the one asked', async () => {
+    answer(mockClient, 'post', { hash: 'SHA-256', digest: 'ZGlnZXN0' });
+    const resp = await service.hash({ data: 'aGVsbG8=', algorithm: 'SHA384' as never });
+    expect(resp.success).toBe(false);
+    expect(resp.data).toBeUndefined();
+    expect(resp.error?.code).toBe('UNEXPECTED_HASH_ALGORITHM');
+  });
+
+  it.each(['SHA1', 'SHA3_256', 'SHA3_512'])(
     'hmac and verifyHMAC refuse hash algorithm %s the server would replace and post nothing',
     async (alg) => {
       const mac = await service.hmac({ keyId: 'k', message: 'bXNn', hashAlgorithm: alg as never });
