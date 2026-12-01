@@ -21,6 +21,7 @@ import (
 	"crypto/x509"
 	"crypto/x509/pkix"
 	"encoding/asn1"
+	"encoding/json"
 	"errors"
 	"math/big"
 	"testing"
@@ -70,13 +71,33 @@ func (f fakeSecurity) KMS() quicbaas.KMSClient { return f.kms }
 // fakeKV records every metadata write.
 type fakeKV struct {
 	quicbaas.KVClient
-	putErr error
-	puts   []*service.PutRequest
+	putErr  error
+	puts    []*service.PutRequest
+	records map[uint64][]byte
+	deletes []uint64
 }
 
 func (f *fakeKV) Put(ctx context.Context, req *service.PutRequest) (*service.PutResponse, error) {
 	f.puts = append(f.puts, req)
+	if f.putErr == nil {
+		if f.records == nil {
+			f.records = map[uint64][]byte{}
+		}
+		f.records[req.ID] = req.Data
+	}
 	return nil, f.putErr
+}
+
+func (f *fakeKV) Get(ctx context.Context, req *service.GetRequest) (*service.GetResponse, error) {
+	data, ok := f.records[req.ID]
+	return &service.GetResponse{ID: req.ID, Found: ok, Data: data}, nil
+}
+
+func (f *fakeKV) Delete(ctx context.Context, req *service.DeleteRequest) (*service.DeleteResponse, error) {
+	f.deletes = append(f.deletes, req.ID)
+	_, ok := f.records[req.ID]
+	delete(f.records, req.ID)
+	return &service.DeleteResponse{Deleted: ok}, nil
 }
 
 type fakeKeyStoreClient struct {
@@ -191,6 +212,88 @@ func TestQuicBaaSKMSKeyStore_GenerateKSKPublishesTheKMSPublicKey(t *testing.T) {
 	assert.Equal(t, uint16(dns.ZONE|dns.SEP), dnskey.Flags)
 	assert.Len(t, kv.puts, 1, "the key metadata is stored")
 	assert.Empty(t, k.deleted)
+}
+
+func TestQuicBaaSKMSKeyStore_GetDNSKEYReadsBackItsOwnMetadata(t *testing.T) {
+	k, _ := newECDSAKMS(t)
+	kv := &fakeKV{}
+	store := newTestKeyStore(t, k, kv)
+	ctx := context.Background()
+
+	generated, err := store.GenerateKSK(ctx, "a", "example.com.", dns.ECDSAP256SHA256)
+	require.NoError(t, err)
+
+	got, err := store.GetDNSKEY(ctx, "a", "example.com.", KeyTypeKSK)
+
+	require.NoError(t, err)
+	assert.Equal(t, generated.String(), got.String())
+}
+
+// seedForeignMetadata generates tenant "a"'s KSK for example.com., then stores
+// its metadata, changed by mutate, under the entity ID of tenant "b"'s KSK for
+// example.com., as a hash collision or an ambiguous key ID would leave it.
+func seedForeignMetadata(t *testing.T, mutate func(*dnssecKeyMetadata)) (*QuicBaaSKMSKeyStore, *fakeKMS, *fakeKV, uint64) {
+	t.Helper()
+	k, _ := newECDSAKMS(t)
+	kv := &fakeKV{}
+	store := newTestKeyStore(t, k, kv)
+
+	_, err := store.GenerateKSK(context.Background(), "a", "example.com.", dns.ECDSAP256SHA256)
+	require.NoError(t, err)
+	ownID := keyIDToEntityID(makeKeyID("a", "example.com.", KeyTypeKSK))
+
+	var metadata dnssecKeyMetadata
+	require.NoError(t, json.Unmarshal(kv.records[ownID], &metadata))
+	mutate(&metadata)
+	data, err := json.Marshal(&metadata)
+	require.NoError(t, err)
+
+	foreignID := keyIDToEntityID(makeKeyID("b", "example.com.", KeyTypeKSK))
+	kv.records = map[uint64][]byte{foreignID: data}
+	return store, k, kv, foreignID
+}
+
+func TestQuicBaaSKMSKeyStore_GetDNSKEYRefusesAnotherKeysMetadata(t *testing.T) {
+	cases := map[string]func(*dnssecKeyMetadata){
+		"another tenant": func(m *dnssecKeyMetadata) {},
+		"another zone": func(m *dnssecKeyMetadata) {
+			m.TenantID = "b"
+			m.ZoneName = "other.example."
+		},
+		"another key type": func(m *dnssecKeyMetadata) {
+			m.TenantID = "b"
+			m.KeyType = KeyTypeZSK
+		},
+	}
+	for name, mutate := range cases {
+		t.Run(name, func(t *testing.T) {
+			store, _, _, _ := seedForeignMetadata(t, mutate)
+
+			_, err := store.GetDNSKEY(context.Background(), "b", "example.com.", KeyTypeKSK)
+
+			require.ErrorContains(t, err, "belongs to another key")
+		})
+	}
+}
+
+func TestQuicBaaSKMSKeyStore_DeleteKeyKeepsAnotherKeysMetadata(t *testing.T) {
+	store, k, kv, foreignID := seedForeignMetadata(t, func(m *dnssecKeyMetadata) {})
+	ctx := context.Background()
+
+	require.NoError(t, store.DeleteKey(ctx, "b", "example.com.", KeyTypeKSK))
+
+	assert.Equal(t, []string{makeKeyID("b", "example.com.", KeyTypeKSK)}, k.deleted, "the KMS key is deleted")
+	assert.Empty(t, kv.deletes, "another key's metadata is not deleted")
+	assert.Contains(t, kv.records, foreignID)
+
+	_, err := store.GenerateKSK(ctx, "c", "example.com.", dns.ECDSAP256SHA256)
+	require.NoError(t, err)
+	ownID := keyIDToEntityID(makeKeyID("c", "example.com.", KeyTypeKSK))
+
+	require.NoError(t, store.DeleteKey(ctx, "c", "example.com.", KeyTypeKSK))
+
+	assert.Equal(t, []uint64{ownID}, kv.deletes, "a key's own metadata is deleted")
+	assert.NotContains(t, kv.records, ownID)
 }
 
 func TestQuicBaaSKMSKeyStore_UnavailablePublicKeyDeletesTheKey(t *testing.T) {
