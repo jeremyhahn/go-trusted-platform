@@ -352,15 +352,17 @@ func (m *ZoneFlowManager) holdPortDown(ctx context.Context, portID, ofPort strin
 }
 
 // releasePort sets the port admin-up once its new or restored rules are
-// installed. A failure leaves the rules in place and the port down.
+// installed, then lifts the OpenFlow hold drop. The port is brought up while
+// the hold still drops its traffic, so a failed SetPortState(Up) leaves the
+// hold in place (fail closed); only after it succeeds is the hold removed. A
+// failed hold removal returns its error with the port still held.
 func (m *ZoneFlowManager) releasePort(ctx context.Context, portID, ofPort string) error {
-	// The new (or restored) rules are installed: lift the hold drop, then
-	// bring the port up. A failed lift leaves the port held and down.
-	if err := m.flowController.DeleteHoldFlow(m.bridgeName, ofPort); err != nil {
-		return &WrappedError{Msg: "zone flow manager: remove port hold drop after installing its rules", Err: err}
-	}
+	// Order: port up first (still held by the drop), then lift the hold.
 	if err := m.portController.SetPortState(ctx, portID, ovs.PortStateUp); err != nil {
 		return &WrappedError{Msg: "zone flow manager: set port up after installing its rules", Err: err}
+	}
+	if err := m.flowController.DeleteHoldFlow(m.bridgeName, ofPort); err != nil {
+		return &WrappedError{Msg: "zone flow manager: remove port hold drop after installing its rules", Err: err}
 	}
 	return nil
 }
