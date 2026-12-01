@@ -367,14 +367,15 @@ func (s *QuicBaaSStorage) ListManifests(ctx context.Context, opts ListOptions) (
 		return nil, ErrRegistryClosed{}
 	}
 
-	// Build prefix for listing
-	prefix := s.namespace
+	// Build prefix for listing. StoreManifest keys a manifest as
+	// manifestKey(ref) = namespace/manifests/<repository>:<tag>, so a
+	// repository filter ends at the ":" to match that repository exactly
+	// ("team/app" must not match "team/app2"); Prefix narrows what follows.
+	prefix := s.namespace + "/manifests/"
 	if opts.Repository != "" {
-		prefix = s.namespace + "/" + opts.Repository
+		prefix += opts.Repository + ":"
 	}
-	if opts.Prefix != "" {
-		prefix = prefix + "/" + opts.Prefix
-	}
+	prefix += opts.Prefix
 
 	limit := opts.Limit
 	if limit <= 0 {
