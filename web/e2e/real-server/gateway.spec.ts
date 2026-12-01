@@ -186,10 +186,6 @@ test.describe('Gateway BGP peers and IP allocations (real server)', () => {
     const created = await adminPage.request.post(POOLS_PATH, {
       data: { id: poolId, name: poolId, cidr, description: 'gateway real-server e2e (#2051)' },
     });
-    test.skip(
-      [403, 404, 405, 501, 503].includes(created.status()),
-      `IPAM pool create refused (HTTP ${created.status()}): ${await created.text()}`,
-    );
     expect(created.ok(), `pool create failed: HTTP ${created.status()} ${await created.text()}`).toBeTruthy();
 
     let allocatedIP = '';
