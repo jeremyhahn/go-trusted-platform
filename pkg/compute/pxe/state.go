@@ -290,6 +290,12 @@ func (sm *StateManager) Transition(deviceID string, newState ProvisioningState, 
 		updatedDevice.UpdatedAt = now
 		updatedDevice.StateChangedAt = now
 
+		// Record the transition on the device in the same swap as the
+		// state change, so GetEvents shows it. Built on every attempt:
+		// currentState can change between CAS retries.
+		event := sm.createTransitionEvent(deviceID, currentState, newState, reason)
+		updatedDevice.Events = append(updatedDevice.Events, event)
+
 		// Create new entry with incremented version
 		newEntry := &deviceEntry{
 			device:  updatedDevice,
@@ -298,8 +304,6 @@ func (sm *StateManager) Transition(deviceID string, newState ProvisioningState, 
 
 		// Attempt atomic swap
 		if sm.devices.CompareAndSwap(deviceID, currentEntry, newEntry) {
-			// Generate and emit event
-			event := sm.createTransitionEvent(deviceID, currentState, newState, reason)
 			sm.emitEvent(event)
 			return nil
 		}
