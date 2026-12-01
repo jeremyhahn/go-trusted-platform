@@ -538,4 +538,78 @@ describe('EABCredentialsPage', () => {
   it('shows an enrollment URL only under the credential it was asked for', async () => {
     await lateDelivery('/5/url', 'Get enrollment URL', 'eab-enrollment-url');
   });
+
+  // The View buttons stay enabled while a request is in flight, so an answer
+  // for credential 5 arriving after the operator opened credential 6 must not
+  // swap the panel (and the Mark used and delivery targets) back to 5.
+  function holdTwoCredentials(suffix: string, extra: Record<string, Answer> = {}): () => void {
+    const six = { ...credential, id: 6, keyId: 'kid-six' };
+    stubControlPlane(
+      routes({
+        [LIST_PATH]: ok({ credentials: [credential, six], pagination: { page: 1, pageSize: 50, totalItems: 2, totalPages: 1 } }),
+        'GET /api/v1/eab/credentials/5': ok({ credential }),
+        'GET /api/v1/eab/credentials/6': ok({ credential: six }),
+        ...extra,
+      }),
+    );
+    let release!: () => void;
+    const held = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const answer = globalThis.fetch;
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = input instanceof Request ? input.url : String(input);
+        if (new URL(url, 'http://localhost').pathname.endsWith(suffix)) await held;
+        return answer(input, init);
+      }),
+    );
+    return release;
+  }
+
+  async function releaseLate(release: () => void) {
+    await act(async () => {
+      release();
+      await new Promise((resolve) => setTimeout(resolve, 50));
+    });
+  }
+
+  it('keeps the credential opened last when an earlier View answers late', async () => {
+    const release = holdTwoCredentials('/credentials/5');
+    renderPage();
+
+    await screen.findByText('kid-six');
+    await waitEnabled('View kid-five');
+    await click('View kid-five');
+    await click('View kid-six');
+    await waitFor(() => expect(screen.getByTestId('eab-detail').textContent).toContain('kid-six'));
+
+    await releaseLate(release);
+    expect(screen.getByTestId('eab-detail').textContent).toContain('kid-six');
+    expect(screen.getByTestId('eab-detail').textContent).not.toContain('kid-five');
+  });
+
+  it('keeps the credential opened last when an earlier Mark used answers late', async () => {
+    vi.spyOn(window, 'confirm').mockReturnValue(true);
+    const release = holdTwoCredentials('/credentials/5/used', {
+      'POST /api/v1/eab/credentials/5/used': ok({ status: { success: true, message: 'used' } }),
+    });
+    renderPage();
+
+    await screen.findByText('kid-six');
+    await waitEnabled('View kid-five');
+    await click('View kid-five');
+    await waitFor(() => expect(screen.getByTestId('eab-detail').textContent).toContain('kid-five'));
+    await waitEnabled('Mark used');
+    await click('Mark used');
+    await click('View kid-six');
+    await waitFor(() => expect(screen.getByTestId('eab-detail').textContent).toContain('kid-six'));
+
+    await releaseLate(release);
+    const detail = screen.getByTestId('eab-detail').textContent;
+    expect(detail).toContain('kid-six');
+    expect(detail).not.toContain('kid-five');
+    expect(detail).not.toContain('USED');
+  });
 });
