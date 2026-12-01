@@ -1,7 +1,6 @@
 import type { Page, Request, Response } from '@playwright/test';
 import type {
   CAInfo,
-  Certificate,
   GetCAInfoResponse,
   IssueCertificateResponse,
   PlatformClient,
@@ -50,14 +49,31 @@ async function caCapabilities(sdk: PlatformClient): Promise<Record<string, Capab
 
 /** The CA's own root certificate PEM, read through the SDK; undefined when the server gives none. */
 async function rootPem(sdk: PlatformClient): Promise<string | undefined> {
-  const res = await sdk.ca.getRootCertificate();
+  // The daemon serves the CA's certificates as the CA bundle; /ca/root
+  // answers a summary with no PEM. Ask for raw PEM first, then the JSON
+  // bundle, whose `bundle` field is Go []byte and so arrives base64.
+  const raw = await sdk.ca.downloadBundle();
+  const fromRaw = raw.success ? firstCertificate(raw.data) : undefined;
+  if (fromRaw) return fromRaw;
+
+  const res = await sdk.ca.getBundle();
   if (!res.success || !res.data) return undefined;
-  const wire = res.data as Certificate & { payload?: Certificate; certificate?: Certificate };
-  // Certificate.pem is protobuf bytes, so the REST answer carries it base64.
-  const value = wire.pem || wire.payload?.pem || wire.certificate?.pem || undefined;
+  const wire = res.data as unknown as {
+    bundle?: string | { pem?: string };
+    pem?: string;
+    payload?: { bundle?: string | { pem?: string } };
+  };
+  const field = wire.bundle ?? wire.payload?.bundle ?? wire.pem;
+  const value = typeof field === 'string' ? field : field?.pem;
   if (!value) return undefined;
-  if (value.startsWith('-----BEGIN')) return value;
-  return Buffer.from(value, 'base64').toString('utf8');
+  return firstCertificate(value.startsWith('-----BEGIN') ? value : Buffer.from(value, 'base64').toString('utf8'));
+}
+
+// firstCertificate returns the first PEM certificate block in text, so the
+// Verify textarea holds one certificate.
+function firstCertificate(text: unknown): string | undefined {
+  if (typeof text !== 'string' || !text.trimStart().startsWith('-----BEGIN CERTIFICATE-----')) return undefined;
+  return /-----BEGIN CERTIFICATE-----[\s\S]*?-----END CERTIFICATE-----/.exec(text)?.[0];
 }
 
 /** Whether the server's CA is initialized, read through the SDK; false when it gives no answer. */
@@ -188,9 +204,12 @@ test.describe('CA info page (real server)', () => {
       await expectWithheld(adminPage, 'Verify', caps[VERIFY_OP], VERIFY_PATH);
       return;
     }
-    // The CA's own root when the server hands it out; otherwise a junk PEM,
-    // which the server either refuses or calls invalid.
-    const root = await rootPem(sdk);
+    // An initialized CA hands out its own certificate in the CA bundle, and
+    // that certificate must verify. Only an uninitialized CA, which has no
+    // bundle, gets a junk PEM that the server refuses or calls invalid.
+    const initialized = await caInitialized(sdk);
+    const root = initialized ? await rootPem(sdk) : undefined;
+    if (initialized) expect(root, 'an initialized CA hands out its bundle').toBeTruthy();
     await openCAInfo(adminPage);
     await adminPage.getByLabel('Certificate (PEM)').fill(root ?? JUNK_CERT_PEM);
 
@@ -200,7 +219,16 @@ test.describe('CA info page (real server)', () => {
     await button.click();
     const r = await res;
     expect(JSON.parse(r.request().postData() ?? '{}').verifyRevocation, 'verify asks for the revocation check').toBe(true);
-    if (root) expect(r.status(), "the CA's own root is verifiable").toBe(200);
+
+    if (initialized) {
+      expect(r.status(), `the CA's own certificate is verifiable: ${await refusalText(r)}`).toBe(200);
+      const answer = unwrapPayload<VerifyCertificateResponse>(await r.json());
+      expect(answer.valid, `the CA's own certificate verifies: ${(answer.errors ?? []).join('; ')}`).toBe(true);
+      const verdict = adminPage.getByTestId('ca-verify-verdict');
+      await expect(verdict).toContainText('Valid');
+      for (const w of answer.warnings ?? []) await expect(verdict).toContainText(w);
+      return;
+    }
 
     if (!r.ok()) {
       const text = await refusalText(r);
@@ -212,10 +240,9 @@ test.describe('CA info page (real server)', () => {
     }
 
     const answer = unwrapPayload<VerifyCertificateResponse>(await r.json());
-    if (root) expect(answer.valid, "the CA's own root verifies").toBe(true);
-    if (!root) expect(answer.valid).toBe(false);
+    expect(answer.valid).toBe(false);
     const verdict = adminPage.getByTestId('ca-verify-verdict');
-    await expect(verdict).toContainText(answer.valid ? 'Valid' : 'Invalid');
+    await expect(verdict).toContainText('Invalid');
     for (const e of answer.errors ?? []) await expect(verdict).toContainText(e);
     for (const w of answer.warnings ?? []) await expect(verdict).toContainText(w);
   });
