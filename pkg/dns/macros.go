@@ -221,14 +221,14 @@ func restorePublicAddressRecords(existing *entities.Zone, template entities.Zone
 	hasCNAME := make(map[string]bool, len(existing.RecordSet.CNAMERecords))
 	for _, rec := range existing.RecordSet.CNAMERecords {
 		if rec != nil {
-			hasCNAME[rec.Name] = true
+			hasCNAME[ownerKey(rec.Name, existing.Name)] = true
 		}
 	}
 
 	hasA := make(map[string]bool, len(existing.RecordSet.ARecords))
 	for _, rec := range existing.RecordSet.ARecords {
 		if rec != nil {
-			hasA[rec.Name] = true
+			hasA[ownerKey(rec.Name, existing.Name)] = true
 		}
 	}
 	for _, rec := range template.RecordSet.ARecords {
@@ -245,15 +245,15 @@ func restorePublicAddressRecords(existing *entities.Zone, template entities.Zone
 		// The record is no longer held back: it is restored now, or the
 		// operator has since given the name a CNAME or an A record.
 		removePendingAddressRecord(existing, key)
-		if hasCNAME[r.Name] {
+		if hasCNAME[ownerKey(r.Name, existing.Name)] {
 			log.Infof("Zone %s: not restoring A record %q, the name now has a CNAME", existing.Name, r.Name)
 			continue
 		}
-		if hasA[r.Name] {
+		if hasA[ownerKey(r.Name, existing.Name)] {
 			continue
 		}
 		existing.RecordSet.ARecords = append(existing.RecordSet.ARecords, &r)
-		hasA[r.Name] = true
+		hasA[ownerKey(r.Name, existing.Name)] = true
 		restored = true
 		log.Infof("Zone %s: restoring A record %q, its public address is now configured", existing.Name, r.Name)
 	}
@@ -261,7 +261,7 @@ func restorePublicAddressRecords(existing *entities.Zone, template entities.Zone
 	hasAAAA := make(map[string]bool, len(existing.RecordSet.AAAARecords))
 	for _, rec := range existing.RecordSet.AAAARecords {
 		if rec != nil {
-			hasAAAA[rec.Name] = true
+			hasAAAA[ownerKey(rec.Name, existing.Name)] = true
 		}
 	}
 	for _, rec := range template.RecordSet.AAAARecords {
@@ -276,15 +276,15 @@ func restorePublicAddressRecords(existing *entities.Zone, template entities.Zone
 			continue
 		}
 		removePendingAddressRecord(existing, key)
-		if hasCNAME[r.Name] {
+		if hasCNAME[ownerKey(r.Name, existing.Name)] {
 			log.Infof("Zone %s: not restoring AAAA record %q, the name now has a CNAME", existing.Name, r.Name)
 			continue
 		}
-		if hasAAAA[r.Name] {
+		if hasAAAA[ownerKey(r.Name, existing.Name)] {
 			continue
 		}
 		existing.RecordSet.AAAARecords = append(existing.RecordSet.AAAARecords, &r)
-		hasAAAA[r.Name] = true
+		hasAAAA[ownerKey(r.Name, existing.Name)] = true
 		restored = true
 		log.Infof("Zone %s: restoring AAAA record %q, its public address is now configured", existing.Name, r.Name)
 	}
