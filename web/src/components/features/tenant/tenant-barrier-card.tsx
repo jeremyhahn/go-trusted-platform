@@ -6,7 +6,7 @@
  * is withheld, with the server's reason, when its op is not offered (#2067).
  */
 
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 
 import { Gated } from '@/components/features/capabilities/gated';
 import { Button } from '@/components/ui/button';
@@ -30,22 +30,34 @@ export function TenantBarrierCard({ tenantId }: { tenantId: string }) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
+  // Only the newest status read may set the card: an older read that answers
+  // after a newer one (a mount read overtaken by a mutation's refresh) is dropped.
+  const loadGeneration = useRef(0);
+
   const load = useCallback(async () => {
+    const generation = ++loadGeneration.current;
     if (!statusCap.enabled) {
       return;
     }
     try {
       const res = await barrier.getStatus(tenantId);
+      if (generation !== loadGeneration.current) {
+        return;
+      }
       if (res.success) {
         setStatus(res.data?.barrierStatus ?? null);
       } else {
         setError(res.error?.message ?? 'request failed');
       }
     } catch (e) {
-      setError(e instanceof Error ? e.message : 'request failed');
+      if (generation === loadGeneration.current) {
+        setError(e instanceof Error ? e.message : 'request failed');
+      }
     }
   }, [barrier, tenantId, statusCap.enabled]);
 
+  // A new tenant (or a new load) takes a new generation, so a read still
+  // pending for the previous one is dropped.
   useEffect(() => {
     void load();
   }, [load]);
@@ -58,18 +70,21 @@ export function TenantBarrierCard({ tenantId }: { tenantId: string }) {
     setBusy(true);
     setError(null);
     try {
-      const res = await action();
-      if (res.success) {
-        onSuccess?.();
-      } else {
-        setError(res.error?.message ?? 'request failed');
+      try {
+        const res = await action();
+        if (res.success) {
+          onSuccess?.();
+        } else {
+          setError(res.error?.message ?? 'request failed');
+        }
+      } catch (e) {
+        setError(e instanceof Error ? e.message : 'request failed');
       }
-    } catch (e) {
-      setError(e instanceof Error ? e.message : 'request failed');
+      // The controls stay busy until the refreshed status answers.
+      await load();
     } finally {
       setBusy(false);
     }
-    await load();
   };
 
   return (
