@@ -197,7 +197,8 @@ func TestRegisterInvitedUser_MirrorFailureLeavesInvitationPending(t *testing.T) 
 	require.ErrorAs(t, err, &mirrorErr)
 	assert.Equal(t, "tenant-a", mirrorErr.TenantID)
 
-	userService.AssertCalled(t, "Delete", mock.Anything, mock.AnythingOfType("uint64"))
+	// The saved user is kept for a retry (#2081 Codex round 19).
+	userService.AssertNotCalled(t, "Delete", mock.Anything, mock.Anything)
 	invitationService.AssertNotCalled(t, "Accept", mock.Anything, mock.Anything, mock.Anything)
 }
 

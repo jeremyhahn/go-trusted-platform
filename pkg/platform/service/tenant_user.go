@@ -213,31 +213,6 @@ func (s *TenantUserService) unacceptedRedemption(ctx context.Context, existing *
 		!existing.CreatedAt.Before(inv.CreatedAt)
 }
 
-// ownsSavedUser reports whether the user this redemption saved is still
-// its own record, so the IAM mirror-failure compensation may delete it
-// (#2362). Another platformd sharing the stores can save the same
-// email-derived ID and accept the invitation while this call's mirror is
-// outstanding; deleting then would remove that daemon's committed user.
-// The record is this call's only while the invitation is still pending
-// and the stored user carries this invitation's ID and the instant this
-// call stamped. Every failed read or differing value answers false, so an
-// ambiguous answer keeps the record. A redemption that commits between
-// this check and the Delete is not excluded: closing that window needs a
-// conditional delete the store does not offer.
-func (s *TenantUserService) ownsSavedUser(
-	ctx context.Context, userID uint64, token string, invitationID uint64, savedAt time.Time,
-) bool {
-	inv, err := s.invitationService.GetByToken(ctx, token)
-	if err != nil || inv == nil || inv.Status != entities.InvitationStatusPending {
-		return false
-	}
-	stored, err := s.userService.Get(ctx, userID)
-	if err != nil || stored == nil {
-		return false
-	}
-	return stored.InvitationID == invitationID && stored.CreatedAt.Equal(savedAt)
-}
-
 // RegisterNewUser creates a new tenant and registers the user as the owner.
 // Steps:
 // 0. Claim the email; a concurrent registration or redemption of it is refused
@@ -364,18 +339,6 @@ func (s *TenantUserService) rollbackTenant(ctx context.Context, tenantID string)
 	}
 }
 
-// rollbackTimeout bounds the compensation of a failed registration.
-const rollbackTimeout = 30 * time.Second
-
-// rollbackContext returns the context the compensation of a failed
-// registration runs on: it keeps the request's values but not its
-// cancellation, and is bounded by rollbackTimeout, so a request canceled after
-// the IAM write still removes what it wrote, and a hung store or IAM call
-// cannot hold the request forever (#2362).
-func rollbackContext(ctx context.Context) (context.Context, context.CancelFunc) {
-	return context.WithTimeout(context.WithoutCancel(ctx), rollbackTimeout)
-}
-
 // iamMirrorRoles is the IAM role set a platform user is mirrored with: the
 // tenant owner gets DefaultTenantOwnerRole, every other user none.
 func iamMirrorRoles(user *entities.User) []string {
@@ -412,8 +375,8 @@ const DefaultTenantOwnerRole = "admin"
 //  4. Set user.TenantID = invitation.TenantID
 //  5. Set user.IsTenantOwner = false
 //  6. Add role from invitation to user
-//  7. Save the user, then mirror it into IAM; a mirror failure deletes the
-//     saved user only while this call still owns it (ownsSavedUser), else keeps it
+//  7. Save the user, then mirror it into IAM; a mirror failure keeps the
+//     saved user and the pending invitation for a retry
 //  8. Accept the invitation; a refusal keeps the saved user and the IAM mirror for a retry
 //  9. Return the RegisterResult with IsNewTenant = false
 func (s *TenantUserService) RegisterInvitedUser(
@@ -536,36 +499,23 @@ func (s *TenantUserService) RegisterInvitedUser(
 	// the IAM surface cannot see is not registered (#2362). The IAM roles
 	// are the invitation's role, plus the owner role for an owner
 	// invitation, so an ordinary invitee keeps the access it was invited
-	// with. A mirror failure leaves the invitation pending and deletes the
-	// saved user only while this redemption can still prove it owns the
-	// record (ownsSavedUser); any other answer keeps it, since another
-	// daemon may have committed the same user meanwhile. An Accept
+	// with. A mirror failure leaves the invitation pending and keeps the
+	// saved user: the store has no conditional delete, so no ownership
+	// check can exclude another daemon committing the same user before
+	// the Delete (#2081 Codex round 19). A retry of the invitation
+	// completes the redemption over the kept user (unacceptedRedemption),
+	// as after a failed Accept. An Accept
 	// refusal undoes nothing: another redemption may have committed the
 	// same records.
 	if s.iamMirror != nil {
 		var err error
 		_, err = s.iamMirror.MirrorInvitedUser(ctx, invitation.TenantID, user.Email, user.DisplayName, invitedMirrorRoles(user, invitation.Role))
 		if err != nil {
-			s.logger.Error(err, "failed to mirror invited user into IAM tenant, rolling back registration",
+			s.logger.Error(err, "failed to mirror invited user into IAM tenant, keeping the saved user for a retry",
 				"user_id", user.ID,
 				"email", user.Email,
 				"tenant_id", invitation.TenantID,
 			)
-			rbCtx, cancel := rollbackContext(ctx)
-			if s.ownsSavedUser(rbCtx, user.ID, invitationToken, invitation.ID, now) {
-				if delErr := s.userService.Delete(rbCtx, user.ID); delErr != nil {
-					s.logger.Error(delErr, "failed to delete invited user after IAM mirror failure",
-						"user_id", user.ID,
-					)
-				}
-			} else {
-				s.logger.Warn("kept the saved invited user after IAM mirror failure: this redemption cannot prove it still owns the record",
-					"user_id", user.ID,
-					"email", user.Email,
-					"tenant_id", invitation.TenantID,
-				)
-			}
-			cancel()
 			return nil, ErrIAMMirrorFailed{Email: user.Email, TenantID: invitation.TenantID, Cause: err}
 		}
 	}
