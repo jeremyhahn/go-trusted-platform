@@ -248,6 +248,31 @@ describe('DeviceLookupPage', () => {
     await findToast('Profile unassigned');
   });
 
+  // pkg/device/wire_id.go emits uint64 ids as decimal strings; Number()
+  // would round this one to ...992 and name another profile (#2515).
+  it('assigns and unassigns a profile id above 2^53 by its exact decimal string', async () => {
+    vi.stubGlobal('confirm', vi.fn(() => true));
+    const bigProfile = { id: '9007199254740993', name: 'config-profile' };
+    const { sent } = await findConfig({
+      [FIND_CONFIG]: ok(bigProfile),
+      ['POST /api/v1/device/profiles/9007199254740993/assign']: ok(bigProfile),
+      ['POST /api/v1/device/profiles/9007199254740993/unassign']: ok(bigProfile),
+    });
+
+    await waitEnabled('Assign');
+    await click('Assign');
+    await findToast('Profile assigned');
+    await waitEnabled('Unassign');
+    await click('Unassign');
+    await findToast('Profile unassigned');
+
+    const posts = sent.filter((r) => r.method === 'POST' && /\/(un)?assign$/.test(r.path)).map((r) => r.path);
+    expect(posts).toEqual([
+      '/api/v1/device/profiles/9007199254740993/assign',
+      '/api/v1/device/profiles/9007199254740993/unassign',
+    ]);
+  });
+
   it('does not assign or unassign when the confirm is declined', async () => {
     vi.stubGlobal('confirm', vi.fn(() => false));
     const { sent } = await findConfig({});

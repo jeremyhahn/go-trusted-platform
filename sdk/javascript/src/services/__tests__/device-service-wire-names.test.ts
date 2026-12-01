@@ -142,4 +142,24 @@ describe('DeviceService profile write bodies', () => {
 
     expect(mockClient.post).toHaveBeenCalledWith('/v1/device/profiles/7/unassign');
   });
+
+  // pkg/device/wire_id.go emits uint64 profile ids as decimal strings; a
+  // JS number rounds an id above 2^53 to another profile (#2515).
+  it('assign and unassign keep a profile id above 2^53 as its decimal string', async () => {
+    await service.assignProfileToDevice({ profileId: '9007199254740993', ekSerial: 'ek-1' });
+    await service.unassignProfileFromDevice('9007199254740993');
+
+    expect(mockClient.post).toHaveBeenNthCalledWith(1, '/v1/device/profiles/9007199254740993/assign', {
+      ek_serial: 'ek-1',
+    });
+    expect(mockClient.post).toHaveBeenNthCalledWith(2, '/v1/device/profiles/9007199254740993/unassign');
+  });
+
+  it('assign and unassign refuse a profile id that is not a decimal string', async () => {
+    await expect(service.assignProfileToDevice({ profileId: '7/../x', ekSerial: 'ek-1' })).rejects.toThrow(
+      'profileId must be a decimal string'
+    );
+    await expect(service.unassignProfileFromDevice('7/../x')).rejects.toThrow('profileId must be a decimal string');
+    expect(mockClient.post).not.toHaveBeenCalled();
+  });
 });
