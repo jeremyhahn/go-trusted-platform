@@ -571,6 +571,7 @@ POST /api/v1/sdn/flows
 POST /api/v1/sdn/gateway/ipam/allocations
 POST /api/v1/sdn/gateway/ipam/pools
 POST /api/v1/sdn/policies
+POST /api/v1/sdn/policies/create
 POST /api/v1/sdn/vlans
 POST /api/v1/sdn/zones
 POST /api/v1/switches/{switch}/ports/{port}/disable

@@ -39,10 +39,9 @@ import { ProxyService } from '../services/proxy-service.js';
 import { InvitationService } from '../services/invitation-service.js';
 import { EABService } from '../services/eab-service.js';
 
-// Data Platform Services (key-value, batch, query, etc.)
+// Data Platform Services (key-value, query, etc.)
 import {
   KVService,
-  BatchService,
   TransactionService,
   QueryService,
   TimeSeriesService,
@@ -249,14 +248,11 @@ export class PlatformClient {
   public readonly eab: EABService;
 
   // =========================================================================
-  // Data Platform Services (key-value, batch, query, timeseries)
+  // Data Platform Services (key-value, query, timeseries)
   // =========================================================================
 
   /** Key-value service for CRUD operations and Watch */
   public readonly kv: KVService;
-
-  /** Batch service for atomic batch operations */
-  public readonly batch: BatchService;
 
   /** Transaction service for compare-and-swap transactions */
   public readonly transaction: TransactionService;
@@ -392,9 +388,8 @@ export class PlatformClient {
     this.invitation = new InvitationService(t);
     this.eab = new EABService(t);
 
-    // Initialize Data Platform Services (6)
+    // Initialize Data Platform Services (5)
     this.kv = new KVService(t);
-    this.batch = new BatchService(t);
     this.transaction = new TransactionService(t);
     this.query = new QueryService(t);
     this.quicBaaSTimeSeries = new TimeSeriesService(t);
