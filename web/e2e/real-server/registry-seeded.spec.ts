@@ -99,12 +99,14 @@ test.describe('Registry with a seeded image', () => {
   });
 
   // Ported from the mocked web/e2e/registry.spec.ts "shows an error for an
-  // unknown repository": the server answers 404 for a repository never pushed.
-  test('an unknown repository shows the list error the server answered', async ({ adminPage }) => {
+  // unknown repository": the real server answers 200 with an empty tag list
+  // for a repository never pushed, so the page says it has no tags. The
+  // refused-list error is covered by compute/registry/page.tags-error.test.tsx.
+  test('an unknown repository lists no tags', async ({ adminPage }) => {
     const name = `e2e/missing-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
     const res = await listTags(adminPage, name);
-    expect(res.ok(), `GET /v2/${name}/tags/list answered ${res.status()}`).toBe(false);
-    await expect(adminPage.getByText(/failed to list tags/i)).toBeVisible();
+    expect(res.ok(), `GET /v2/${name}/tags/list answered ${res.status()}`).toBe(true);
+    await expect(adminPage.getByText(`${name} has no tags.`)).toBeVisible();
     await expect(adminPage.getByRole('button', { name: /^Delete / })).toHaveCount(0);
   });
 
