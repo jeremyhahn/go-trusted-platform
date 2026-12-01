@@ -294,11 +294,22 @@ func (v *DeviceQuoteVerifier) Verify(ctx context.Context, deviceID string, evide
 	if !result.Verified {
 		dv.Reason = result.Message
 	}
-	// Nor is a verdict published once the deadline has passed.
-	if err := v.pastDeadline(ctx); err != nil {
-		return nil, ErrAttestationFailed{Reason: "verification did not finish before its deadline", Err: err}
+	// Nor is a verdict published once the deadline has passed, unless a TOFU
+	// baseline was committed: a permanent baseline always carries its
+	// capture audit, so that verdict is recorded on a context the expired
+	// deadline cannot cancel, and the delivery is still refused after it.
+	late := v.pastDeadline(ctx)
+	if late != nil && !dv.BaselineCaptured {
+		return nil, ErrAttestationFailed{Reason: "verification did not finish before its deadline", Err: late}
 	}
-	v.record(ctx, dv)
+	if dv.BaselineCaptured {
+		v.record(context.WithoutCancel(ctx), dv)
+	} else {
+		v.record(ctx, dv)
+	}
+	if late != nil {
+		return nil, ErrAttestationFailed{Reason: "verification did not finish before its deadline", Err: late}
+	}
 
 	return result, nil
 }
