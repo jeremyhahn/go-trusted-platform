@@ -1,4 +1,17 @@
-# ci-template: v1.64 merge queue and hosted default + v1.63 main-only runner labels + v1.62 pool overflow + v1.61 main push group per commit + v1.60 runner selection + v1.35.1 + v1.42 hermetic gate + v1.51 reviewed + v1.52 fork check + v1.53 main group, gate and vars mask + v1.53 LAN mask script + v1.60 runner-selection events (customized)
+# ci-template: v1.65 balanced preflight + v1.64 merge queue and hosted default + v1.63 main-only runner labels + v1.62 pool overflow + v1.61 main push group per commit + v1.60 runner selection + v1.35.1 + v1.42 hermetic gate + v1.51 reviewed + v1.52 fork check + v1.53 main group, gate and vars mask + v1.53 LAN mask script + v1.60 runner-selection events (customized)
+#
+# v1.65 balanced preflight (handbook PR 160, 6d217fc; handbook issue #159,
+# the v1.64 defect: a balanced repository's preflight waited in the hosted
+# queue): when the repository variable CI_RUNNER_POOL is `balanced`,
+# preflight takes the template's v1.63 runs-on expression exactly (the
+# main-only label on a push to main when CI_MAIN_RUNNER_LABEL and
+# CI_MAIN_RUNNER_LABEL_DOCKER are set, otherwise bigdisk or
+# CI_PREFLIGHT_RUNS_ON, read again, for a push to main and a
+# same-repository pull request; merge_group and every other event stay
+# ubuntu-latest). Without `balanced`, ubuntu-latest on every event, as in
+# v1.64. The template's Runner labels lint changes are not taken (that
+# step is not adopted here, v1.38); pkg/arch's ci_runners_test.go and
+# citiers_test.go hold the expression instead.
 #
 # v1.64 merge queue and hosted default (handbook PR 155, 129788e), with
 # v1.63 main-only runner labels (handbook PR 147, 1bc7de4), adopted
@@ -399,7 +412,8 @@ jobs:
   # xkmsctl and xkey depend only on sdk/go) are further steps in this job.
   # A source check with grep, not a stage: it runs on the runner's shell.
   # v1.23: a lint-class check, so it stays on the PR tier.
-  # v1.64: hosted (ubuntu-latest) on every event.
+  # v1.64: hosted (ubuntu-latest) on every event; v1.65: the v1.63
+  # placement again when CI_RUNNER_POOL is `balanced`.
   # CUSTOMIZE: this repository has no go-objstore seam and no import, so
   # OBJSTORE_SEAMS is empty and any import fails.
   preflight:
@@ -407,7 +421,15 @@ jobs:
     # v1.64 (owner direction 12-01): ubuntu-latest on every event; the
     # v1.49, v1.52 and v1.60 self-hosted placements and CI_PREFLIGHT_RUNS_ON
     # are withdrawn. Off github.com it was already the ubuntu-latest label.
-    runs-on: ubuntu-latest   # v1.64
+    # v1.65 (Tenant Agent order 04:54Z, the v1.64 defect): when the
+    # repository variable CI_RUNNER_POOL is `balanced`, preflight takes the
+    # template's v1.63 expression exactly (bigdisk for a push to main and a
+    # same-repository pull request, the main-only label on a push to main,
+    # CI_PREFLIGHT_RUNS_ON read again), so a balanced run no longer waits in
+    # the hosted queue for its ten-second preflight. A merge_group run and
+    # every other event still take ubuntu-latest. Without `balanced`,
+    # ubuntu-latest on every event, as in v1.64.
+    runs-on: ${{ vars.CI_RUNNER_POOL == 'balanced' && (github.server_url == 'https://github.com' && github.event_name == 'push' && github.ref == 'refs/heads/main' && vars.CI_MAIN_RUNNER_LABEL && vars.CI_MAIN_RUNNER_LABEL_DOCKER && fromJSON(format('["self-hosted","linux","x64","{0}"]', vars.CI_MAIN_RUNNER_LABEL)) || github.server_url == 'https://github.com' && ((github.event_name == 'push' && github.ref == 'refs/heads/main') || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository)) && fromJSON(vars.CI_PREFLIGHT_RUNS_ON || '["self-hosted","linux","x64","bigdisk"]') || 'ubuntu-latest') || 'ubuntu-latest' }}   # v1.65
     # v1.26: a draft PR runs no CI; every job that needs this one skips with it.
     if: ${{ !github.event.pull_request.draft }}
     timeout-minutes: 10       # v1.34: the three jobs had 5 each
@@ -818,11 +840,12 @@ jobs:
             echo "$hits"; exit 1
           fi
           echo "OK: no go-objstore import outside the storage seam"
-      # code-review v5.14.0 adoption: the suites the handbook's docs-ci runs
-      # at 129788e, v5.12.10 to v5.13.0 (v5.12.10 and v5.12.13 load
-      # code-review-v5130-tests.py, v5.12.17 loads v5.12.14's). Not here:
-      # code-review-v5140-tests.py, which the handbook's CI does not run yet.
-      - name: The code-review template's v5.12.10 to v5.13.0 tests
+      # code-review v5.14.1 adoption: the suites the handbook's docs-ci runs
+      # at 6d217fc, v5.12.10 to v5.13.0 and v5.14.1 (v5.12.10 and v5.12.13
+      # load code-review-v5130-tests.py, v5.12.17 loads v5.12.14's). Not
+      # here: code-review-v5140-tests.py, which the handbook's CI does not
+      # run.
+      - name: The code-review template's v5.12.10 to v5.13.0 and v5.14.1 tests
         run: |
           python3 -I testdata/code-review-v51210-tests.py .github/workflows/code-review.yml
           python3 -I testdata/code-review-v51211-tests.py .github/workflows/code-review.yml
@@ -834,6 +857,7 @@ jobs:
           python3 -I testdata/code-review-v51217-tests.py .github/workflows/code-review.yml
           python3 -I testdata/code-review-v51218-tests.py .github/workflows/code-review.yml
           python3 -I testdata/code-review-v5130-tests.py .github/workflows/code-review.yml
+          python3 -I testdata/code-review-v5141-tests.py .github/workflows/code-review.yml
 
   # v1.30 (fix 1, parallel jobs; fix 5, gosec on the PR tier): the
   # lint-class stages, moved from the image job, in a job of their own that

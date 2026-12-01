@@ -625,9 +625,10 @@ func ciTierFindings(wf ciWorkflow) []error {
 		guarded := scheduleGuardedIf[j.If]
 		// preflight (changes and the guard) cannot carry the guard; on bigdiskRoute,
 		// and only on it, a schedule run never reaches the pool. ci-template
-		// v1.64 runs preflight on ubuntu-latest on every event, so its v1.60
-		// placement (withdrawnPreflightRunsOn) is no longer an exemption.
-		routed := (j.ID == changesJobID || j.ID == scheduleGuardJobID) && j.RunsOn == bigdiskRoute
+		// v1.65's poolPreflightRunsOn sends a schedule run to ubuntu-latest too,
+		// so it is the other exemption; the v1.60 placement
+		// (withdrawnPreflightRunsOn) is not one.
+		routed := (j.ID == changesJobID || j.ID == scheduleGuardJobID) && (j.RunsOn == bigdiskRoute || j.RunsOn == poolPreflightRunsOn)
 		if strings.Contains(j.RunsOn, bigdiskLabel) && !guarded && !routed {
 			fail(j.Line, "a bigdisk job's if: carries the schedule guard `("+scheduleGuardExpr+")`: without it a schedule run fills the runner while main is busy")
 		}

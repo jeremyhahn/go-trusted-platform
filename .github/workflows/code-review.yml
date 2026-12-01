@@ -1,4 +1,4 @@
-# code-review-template: v5.14.0 -- the code review in Gitea or GitHub CI for a pull request
+# code-review-template: v5.14.1 -- the code review in Gitea or GitHub CI for a pull request
 # that carries `code-review` and `task:ready`, routed by its labels through
 # route-labels (labels.md §2). Codex on the `codex` runner reviews every such
 # PR; `agent:opencode` adds an advisory COMMENT review by the opencode job on
@@ -30,6 +30,18 @@
 #   COORDINATOR_TURNS         the codex rounds the project coordinator has
 #                             on a `needs-coordinator` PR after the two-round
 #                             stop (v5.9.8, Tenant Agent m2185); default 3
+#
+# v5.14.1 (2026-12-01, owner order: "Require merge queue" on every main
+# ruleset): THE RE-ARM STEP WORKS WITH AND WITHOUT A MERGE QUEUE. `Re-arm
+# auto-merge on the approved head` still arms squash auto-merge first
+# (under a queue GitHub then adds the PR to the queue once its required
+# checks pass). On GitHub's clean-status refusal it reads whether the base
+# branch has a merge queue, GraphQL repository.mergeQueue(branch:) non-null:
+# with one it calls enqueuePullRequest pinned to the approved head (a
+# queue refuses the direct merge); with none it squash-merges as before.
+# An unreadable or failed answer at any call is the step's warning, as
+# every other refusal is; it is never read as "no queue". No trigger, job,
+# name or permission changes. Its tests: testdata/code-review-v5141-tests.py.
 #
 # v5.14.0 (2026-12-01, owner direction 12-01, with ci-template v1.64): THE
 # MERGE QUEUE. The workflow takes `merge_group` (checks_requested), so the
@@ -4094,7 +4106,9 @@ jobs:
       # step passed: a codex APPROVED stands on this exact head. Squash
       # auto-merge is armed pinned to that head; GitHub merges once its
       # required checks pass. A PR GitHub reads in clean status cannot be
-      # armed and is squash-merged here, pinned to the approved head. Never
+      # armed: under a merge queue on its base branch it is added to the
+      # queue (v5.14.1), otherwise it is squash-merged here; both pinned to
+      # the approved head. Never
       # fails the job: the verdict is the confirm step's, and an arm that does
       # not take is a warning the factory's project check retries.
       - name: Re-arm auto-merge on the approved head
@@ -4155,8 +4169,43 @@ jobs:
             *"clean status"*) ;;
             *) skip "GitHub refused to arm auto-merge: $why" ;;
           esac
-          # Clean status: every requirement is met, so GitHub merges now on a
-          # call pinned to the approved head, and refuses it on any other.
+          # v5.14.1: clean status under a merge queue. A base branch whose
+          # ruleset requires a merge queue refuses a direct merge, so the PR
+          # joins the queue instead, pinned to the approved head. The base
+          # branch has a queue exactly when GraphQL's
+          # repository.mergeQueue(branch:) is non-null; an unreadable answer
+          # is a warning, never read as "no queue".
+          base=$(jq -r '.base.ref // empty' <<<"$pr")
+          base_repo=$(jq -r '.base.repo.full_name // empty' <<<"$pr")
+          [ -n "$base" ] && [ -n "$base_repo" ] || skip "its base branch cannot be read"
+          jq -n --arg o "${base_repo%%/*}" --arg n "${base_repo#*/}" --arg b "$base" \
+            --arg q 'query($o:String!,$n:String!,$b:String!){repository(owner:$o,name:$n){mergeQueue(branch:$b){id}}}' \
+            '{query: $q, variables: {o: $o, n: $n, b: $b}}' > "$WORK/queue-query.json"
+          out=$(gh_call POST "$FORGE_API/graphql" "$WORK/queue-query.json") ||
+            skip "GitHub gave no answer to whether $base has a merge queue: $(head -c 300 <<<"$out")"
+          queue=$(jq -r 'if (.errors // []) != [] then "error: " + ([.errors[] | .message // "?"] | join("; "))
+                         elif (.data.repository // null) == null then "error: no repository in the answer"
+                         elif .data.repository.mergeQueue == null then "none"
+                         elif (.data.repository.mergeQueue.id // "") != "" then "queue"
+                         else "error: a merge queue with no id" end' <<<"$out" 2>/dev/null) || queue="error: an unreadable answer"
+          case "$queue" in
+            queue)
+              jq -n --arg id "$node" --arg h "$EVENT_SHA" \
+                --arg q 'mutation($id:ID!,$h:GitObjectID!){enqueuePullRequest(input:{pullRequestId:$id,expectedHeadOid:$h}){mergeQueueEntry{position}}}' \
+                '{query: $q, variables: {id: $id, h: $h}}' > "$WORK/enqueue-query.json"
+              out=$(gh_call POST "$FORGE_API/graphql" "$WORK/enqueue-query.json") ||
+                skip "GitHub gave no answer to adding it to the $base merge queue: $(head -c 300 <<<"$out")"
+              why=$(jq -r '[.errors[]? | .message // "?"] | join("; ")' <<<"$out" 2>/dev/null) || why="an unreadable answer"
+              [ -z "$why" ] || skip "GitHub read it clean but refused to add it to the $base merge queue at $EVENT_SHA: $why"
+              echo "PR $PR_NUM added to the $base merge queue at $EVENT_SHA (position $(jq -r '.data.enqueuePullRequest.mergeQueueEntry.position // "?"' <<<"$out")): GitHub read it clean, so auto-merge could not be armed (ruling 742 (3))."
+              exit 0
+              ;;
+            none) ;;
+            *) skip "whether $base has a merge queue cannot be read (${queue#error: })" ;;
+          esac
+          # Clean status and no merge queue: every requirement is met, so
+          # GitHub merges now on a call pinned to the approved head, and
+          # refuses it on any other.
           jq -n --arg s "$EVENT_SHA" '{merge_method: "squash", sha: $s}' > "$WORK/merge.json"
           out=$(gh_call PUT "$REPO_API/pulls/$PR_NUM/merge" "$WORK/merge.json") ||
             skip "GitHub read it clean but refused the squash merge at $EVENT_SHA: $(jq -r '.message // empty' <<<"$out" 2>/dev/null | head -c 300)"

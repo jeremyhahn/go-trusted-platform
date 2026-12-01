@@ -35,8 +35,12 @@ url = a[-1]
 with open(os.environ["FAKE_LOG"], "a") as f:
     f.write(method + " " + url + "\n")
 r = json.load(open(os.environ["FAKE_RESP"]))
+data = open(a[a.index("--data-binary") + 1][1:]).read() if "--data-binary" in a else ""
 if method == "GET":
     body, code = r["pr"], 200
+elif url.endswith("/graphql") and "mergeQueue(branch:" in data:
+    # v5.14.1: the base branch's merge-queue read; none here.
+    body, code = {"data": {"repository": {"mergeQueue": None}}}, 200
 elif url.endswith("/graphql"):
     body, code = r["arm"], 200
 else:
@@ -73,7 +77,7 @@ BLOCK = run_block()
 
 def run(labels, arm=None):
     pr = {"state": "open", "draft": False, "auto_merge": None, "node_id": "PR_1",
-          "head": {"sha": SHA}, "labels": [{"name": n} for n in labels]}
+          "head": {"sha": SHA}, "base": {"ref": "main", "repo": {"full_name": "o/r"}}, "labels": [{"name": n} for n in labels]}
     with tempfile.TemporaryDirectory() as d:
         d = pathlib.Path(d)
         (d / "bin").mkdir()

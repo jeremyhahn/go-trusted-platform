@@ -112,6 +112,10 @@ func runnerProblems(body []byte) []string {
 			}
 		case isSelectionRunsOn(j.runsOn.Value):
 			// The preflight selection; its step keeps fork pull requests hosted.
+		case isPoolPreflight(j):
+			// ci-template v1.65: hosted unless CI_RUNNER_POOL is balanced, and
+			// then only a push to main or a same-repository pull request
+			// leaves the hosted runner, so no fork reaches it.
 		case strings.Contains(j.runsOn.Value, "${{"):
 			problems = append(problems, where+" runs on an expression, which can pick a self-hosted label: "+strconv.Quote(j.runsOn.Value))
 		case j.runsOn.Value != hostedRunner:
@@ -121,12 +125,19 @@ func runnerProblems(body []byte) []string {
 		}
 		// A self-hosted runner is persistent: fork pull requests must
 		// never reach it, so the job's if: carries the same-repository guard.
-		if j.runsOn != nil && (j.runsOn.Kind != yaml.ScalarNode || (j.runsOn.Value != hostedRunner && !isSelectionRunsOn(j.runsOn.Value))) &&
+		if j.runsOn != nil && (j.runsOn.Kind != yaml.ScalarNode || (j.runsOn.Value != hostedRunner && !isSelectionRunsOn(j.runsOn.Value) && !isPoolPreflight(j))) &&
 			!strings.Contains(j.cond, sameRepoExpr) {
 			problems = append(problems, where+": self-hosted runner without the fork guard")
 		}
 	}
 	return problems
+}
+
+// isPoolPreflight reports whether j is the preflight job on exactly the
+// ci-template v1.65 expression; on any other job, or any other expression,
+// the runner rule refuses it.
+func isPoolPreflight(j runnerJob) bool {
+	return j.name == "preflight" && j.runsOn != nil && j.runsOn.Kind == yaml.ScalarNode && j.runsOn.Value == poolPreflightRunsOn
 }
 
 // mapValue returns the value of key in the mapping n, or nil.
@@ -191,9 +202,19 @@ const (
 	selectionPoolEnv  = "${{ vars.CI_RUNNER_POOL }}"
 	// withdrawnPreflightRunsOn is preflight's runs-on before ci-template
 	// v1.64 (v1.60, #2387): the bigdisk pool, or CI_PREFLIGHT_RUNS_ON, on a
-	// push to main or a same-repository pull request. v1.64 runs preflight on
-	// hostedRunner on every event; the expression is kept here only so the
-	// mutation tests prove it is refused if it comes back.
+	// push to main or a same-repository pull request, whatever the pool.
+	// v1.65 reads it only under CI_RUNNER_POOL=balanced (poolPreflightRunsOn);
+	// the bare expression is kept here only so the mutation tests prove it
+	// is refused if it comes back.
+	// poolPreflightRunsOn is preflight's runs-on since ci-template v1.65
+	// (handbook #159/#160, the v1.64 defect): when CI_RUNNER_POOL is
+	// `balanced`, the template's v1.63 expression exactly (the main-only
+	// label on a push to main with both main-only labels set, otherwise
+	// bigdisk or CI_PREFLIGHT_RUNS_ON for a push to main and a
+	// same-repository pull request, ubuntu-latest for every other event,
+	// merge_group and a fork pull request included); without `balanced`,
+	// ubuntu-latest on every event, as in v1.64. Only preflight may carry it.
+	poolPreflightRunsOn = `${{ vars.CI_RUNNER_POOL == 'balanced' && (github.server_url == 'https://github.com' && github.event_name == 'push' && github.ref == 'refs/heads/main' && vars.CI_MAIN_RUNNER_LABEL && vars.CI_MAIN_RUNNER_LABEL_DOCKER && fromJSON(format('["self-hosted","linux","x64","{0}"]', vars.CI_MAIN_RUNNER_LABEL)) || github.server_url == 'https://github.com' && ((github.event_name == 'push' && github.ref == 'refs/heads/main') || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository)) && fromJSON(vars.CI_PREFLIGHT_RUNS_ON || '["self-hosted","linux","x64","bigdisk"]') || 'ubuntu-latest') || 'ubuntu-latest' }}`
 	withdrawnPreflightRunsOn = `${{ github.server_url == 'https://github.com' && ((github.event_name == 'push' && github.ref == 'refs/heads/main') || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository)) && fromJSON(vars.CI_PREFLIGHT_RUNS_ON || '["self-hosted","linux","x64","bigdisk"]') || 'ubuntu-latest' }}`
 )
 
@@ -233,11 +254,12 @@ func eventArms(run string) []string {
 // selectionRunsOn is the runs-on every job of ci.yml carries under v1.48:
 // a job whose steps run Docker reads runner_docker, CI Gate reads runner with
 // the hosted fallback, the others read runner. preflight takes
-// hostedRunner on every event (ci-template v1.64; before it, the
+// poolPreflightRunsOn (ci-template v1.65: hostedRunner on every event unless
+// CI_RUNNER_POOL is balanced; v1.64 had hostedRunner alone, v1.60 the
 // withdrawnPreflightRunsOn expression); image keeps its ruling 999 oversize
 // waiver.
 var selectionRunsOn = map[string]string{
-	"preflight":  hostedRunner,
+	"preflight":  poolPreflightRunsOn,
 	"lint":       selectionDocker,
 	"image":      "bigdisk-docker",
 	"lint-gates": selectionRunner,
@@ -465,6 +487,11 @@ func TestSelectionProblems_Mutations(t *testing.T) {
 		{"preflight back on the v1.60 placement", func(b string) string {
 			return replaceJobRunner(t, b, "preflight", withdrawnPreflightRunsOn)
 		}, "job preflight runs on"},
+		// ci-template v1.65: the v1.64 literal again would put a balanced
+		// repository's preflight back in the hosted queue.
+		{"preflight back on the v1.64 literal", func(b string) string {
+			return replaceJobRunner(t, b, "preflight", hostedRunner)
+		}, "job preflight runs on"},
 		{"the hosted default dropped", func(b string) string {
 			return inSelectionStep(t, b, selectionPoolGate, "if false; then")
 		}, "before its event case"},
@@ -530,6 +557,7 @@ func TestRunnerProblems_Mutations(t *testing.T) {
 			return replaceJobRunner(t, b, "race", split+"  "+selfHostedWaiver+"oversize: measured 24.2 GB")
 		}, "job race runs on an expression"},
 		{"preflight's withdrawn expression on another job", lint(withdrawnPreflightRunsOn), "job lint runs on an expression"},
+		{"preflight's v1.65 expression on another job", lint(poolPreflightRunsOn), "job lint runs on an expression"},
 		{"preflight's withdrawn expression back on preflight", func(b string) string {
 			return replaceJobRunner(t, b, "preflight", withdrawnPreflightRunsOn)
 		}, "job preflight runs on an expression"},
