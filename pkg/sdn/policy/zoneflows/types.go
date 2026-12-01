@@ -70,6 +70,15 @@ type ZoneFlowConfig struct {
 	// gates instead of punching straight through them (#567).
 	Terminal Terminal
 
+	// ReturnCTZone is the conntrack zone the matrix rules track
+	// service-scoped pairs in (MatrixRuleConfig.ReturnCTZone). Non-zero,
+	// the provisioning and quarantine templates commit their server
+	// permits to it and pass established/related replies above their
+	// default drop, so the template permits, which outrank the matrix
+	// conntrack gate, do not cut the matrix's return traffic (#2541).
+	// Zero leaves the templates without conntrack rules.
+	ReturnCTZone uint16
+
 	// Provisioning configures the provisioning-zone template generator.
 	Provisioning ProvisioningConfig
 

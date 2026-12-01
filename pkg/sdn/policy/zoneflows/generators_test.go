@@ -692,3 +692,111 @@ func TestMatrixServiceRules_Q6ServicePortMappings(t *testing.T) {
 		})
 	}
 }
+
+// TestTemplates_KeepConntrackReturnTraffic compiles the provisioning and
+// quarantine templates together with the matrix rules: the template permits
+// sit far above the matrix conntrack gate, so (a) a provisioning DNS request
+// must commit itself to conntrack, and (b) the replies a provisioning or
+// quarantine device sends on a connection the control plane opened (the
+// service-scoped reverse pair) must pass an established/related permit above
+// the template's default drop, while a new connection still drops (#2541).
+func TestTemplates_KeepConntrackReturnTraffic(t *testing.T) {
+	const ctZone = 7
+	commit := "ct(commit,zone=7),normal"
+	gate := "ct(table=0,zone=7)"
+	zones := []zone.ZoneConfig{
+		{
+			Name:    zone.ZoneProvisioning,
+			Isolate: true,
+			AllowTo: []zone.ZonePath{{Zone: zone.ZoneControlPlane, Services: []string{"dns"}}},
+		},
+		{Name: zone.ZoneQuarantine, Isolate: true},
+		{
+			Name:    zone.ZoneControlPlane,
+			Isolate: true,
+			AllowTo: []zone.ZonePath{
+				{Zone: zone.ZoneProvisioning, Services: []string{"ssh"}},
+				{Zone: zone.ZoneQuarantine, Services: []string{"ssh"}},
+			},
+		},
+	}
+	nets := map[zone.Zone]zoneflows.NetworkSummary{
+		zone.ZoneProvisioning: {VLAN: 201, Subnet: "192.0.2.0/24", Subnet6: "2001:db8:1::/64"},
+		zone.ZoneQuarantine:   {VLAN: 202, Subnet: "198.51.100.0/24", Subnet6: "2001:db8:2::/64"},
+		zone.ZoneControlPlane: {VLAN: 200, Subnet: "10.4.6.0/24", Subnet6: "2001:db8:6::/64"},
+	}
+	matrix := zoneflows.CompileMatrixRules(zoneflows.MatrixRuleConfig{
+		Matrix:         zone.CompileMatrix(zones),
+		Zones:          zones,
+		NetworksByZone: nets,
+		ReturnCTZone:   ctZone,
+	})
+
+	for _, fam := range []struct{ dns, client string }{
+		{"10.4.6.53", "10.4.6.20"},
+		{"2001:db8:6::53", "2001:db8:6::20"},
+	} {
+		gs := zoneflows.NewGeneratorSet(zoneflows.ZoneFlowConfig{
+			ReturnCTZone: ctZone,
+			Quarantine:   zoneflows.QuarantineConfig{DNSServerIP: net.ParseIP(fam.dns)},
+		})
+		gs.SetProvisioningServers(nil, []net.IP{net.ParseIP(fam.dns)})
+
+		pkt := func(port, vlan, proto, ct, dst, tp string) map[string]string {
+			p := map[string]string{"in_port": port, "dl_vlan": vlan, "nw_proto": proto, "tp_dst": tp, "ct_state": ct}
+			if strings.Contains(dst, ":") {
+				p["dl_type"], p["ipv6_dst"] = "0x86dd", dst
+			} else {
+				p["dl_type"], p["nw_dst"] = "0x0800", dst
+			}
+			return p
+		}
+
+		for _, port := range []struct {
+			name, id, vlan string
+			z              zone.Zone
+			wantDNS        string
+		}{
+			{"provisioning", "5", "201", zone.ZoneProvisioning, commit},
+			{"quarantine", "6", "202", zone.ZoneQuarantine, commit},
+		} {
+			vlan, _ := strconv.Atoi(port.vlan)
+			rules := append(gs.Generate(port.id, port.z, zoneflows.Tagged(uint16(vlan))), matrix...)
+			for _, step := range []struct {
+				name string
+				pkt  map[string]string
+				want string
+			}{
+				{"DNS request", pkt(port.id, port.vlan, "17", "", fam.dns, "53"), port.wantDNS},
+				{"reply before conntrack", pkt(port.id, port.vlan, "6", "", fam.client, "40000"), gate},
+				{"reply", pkt(port.id, port.vlan, "6", "+est+trk", fam.client, "40000"), "normal"},
+				{"related ICMP error", pkt(port.id, port.vlan, "6", "+rel+trk", fam.client, "40000"), "normal"},
+				{"invalid", pkt(port.id, port.vlan, "6", "+inv+trk", fam.client, "40000"), "drop"},
+				{"new connection", pkt(port.id, port.vlan, "6", "+new+trk", fam.client, "40000"), "drop"},
+			} {
+				w, ok := winner(rules, step.pkt)
+				if !ok || w.Actions != step.want {
+					t.Errorf("%s %s %s: winner %q (%s, priority %d), want %s",
+						port.name, fam.dns, step.name, w.Match, w.Actions, w.Priority, step.want)
+				}
+			}
+		}
+	}
+}
+
+// TestTemplates_NoReturnCTZoneUnchanged keeps the templates as they were
+// when no return conntrack zone is configured: plain normal permits and no
+// conntrack rule.
+func TestTemplates_NoReturnCTZoneUnchanged(t *testing.T) {
+	gs := zoneflows.NewGeneratorSet(zoneflows.ZoneFlowConfig{
+		Quarantine: zoneflows.QuarantineConfig{DNSServerIP: net.ParseIP("10.4.6.53")},
+	})
+	gs.SetProvisioningServers(nil, []net.IP{net.ParseIP("10.4.6.53")})
+	for _, z := range []zone.Zone{zone.ZoneProvisioning, zone.ZoneQuarantine} {
+		for _, r := range gs.Generate("5", z, zoneflows.Tagged(201)) {
+			if strings.Contains(r.Actions, "ct(") || strings.Contains(r.Match, "ct_state") {
+				t.Errorf("%s: unexpected conntrack rule %q (%s)", z, r.Match, r.Actions)
+			}
+		}
+	}
+}
