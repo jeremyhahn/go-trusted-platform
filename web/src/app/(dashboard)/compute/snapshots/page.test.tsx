@@ -23,7 +23,12 @@ afterEach(() => {
 
 const CREATE_OP = 'POST /api/v1/compute/vms/{id}/snapshots';
 
+const LIST_VMS_OP = 'GET /api/v1/compute/vms';
+const LIST_SNAPSHOTS_OP = 'GET /api/v1/compute/vms/{id}/snapshots';
+
 const SNAPSHOT_OPS = [
+  LIST_VMS_OP,
+  LIST_SNAPSHOTS_OP,
   CREATE_OP,
   'POST /api/v1/compute/vms/{id}/snapshots/{snapshotId}/restore',
   'DELETE /api/v1/compute/vms/{id}/snapshots/{snapshotId}',
@@ -172,6 +177,57 @@ describe('SnapshotsPage Create Snapshot', () => {
       expect(destructive.some((t) => (t.textContent ?? '').includes('not running'))).toBe(true);
     });
     expect(screen.getByRole('dialog')).toBeTruthy();
+  });
+});
+
+// #2044: the page reads ListVMs and, per VM, ListSnapshots only when the
+// server's capabilities listing offers the op; an off op shows its reason in
+// place of the table and sends no request.
+describe('SnapshotsPage read gates', () => {
+  function reads(sent: SentRequest[], path: string) {
+    return sent.filter((r) => r.method === 'GET' && r.path === path);
+  }
+
+  it('sends no ListVMs or ListSnapshots read and shows the reason when ListVMs is off', async () => {
+    const sent = stubControlPlane({ ...shared(), 'GET /api/v1/capabilities': caps([LIST_VMS_OP]) });
+    render(withControlPlane(<SnapshotsPage />));
+
+    const off = await screen.findByTestId('snapshots-vms-off');
+    expect(off.textContent).toContain('Listing VMs is not enabled on this server');
+    expect(off.textContent).toContain('not-configured: compute');
+    expect(screen.queryByText('No Snapshots Found')).toBeNull();
+    expect(reads(sent, '/api/v1/compute/vms')).toHaveLength(0);
+    expect(reads(sent, LIST)).toHaveLength(0);
+  });
+
+  it('sends no ListSnapshots read and shows the reason when ListSnapshots is off', async () => {
+    const sent = stubControlPlane({ ...shared(), 'GET /api/v1/capabilities': caps([LIST_SNAPSHOTS_OP]) });
+    render(withControlPlane(<SnapshotsPage />));
+
+    const off = await screen.findByTestId('snapshots-list-off');
+    expect(off.textContent).toContain('Listing snapshots is not enabled on this server');
+    expect(off.textContent).toContain('not-configured: compute');
+    await waitFor(() => expect(reads(sent, '/api/v1/compute/vms')).toHaveLength(1));
+    expect(reads(sent, LIST)).toHaveLength(0);
+    expect(screen.queryByText('No Snapshots Found')).toBeNull();
+    expect(screen.queryAllByTestId('toast').some((t) => (t.textContent ?? '').includes('Error loading snapshots'))).toBe(
+      false,
+    );
+  });
+
+  it('reads both when both are on', async () => {
+    const sent = stubControlPlane(shared());
+    await renderPage();
+
+    // The empty state can show before the per-VM ListSnapshots read is sent,
+    // so wait for both reads rather than checking them at once (main CI run
+    // 46455616967 failed here).
+    await waitFor(() => {
+      expect(reads(sent, '/api/v1/compute/vms').length).toBeGreaterThan(0);
+      expect(reads(sent, LIST).length).toBeGreaterThan(0);
+    });
+    expect(screen.queryByTestId('snapshots-vms-off')).toBeNull();
+    expect(screen.queryByTestId('snapshots-list-off')).toBeNull();
   });
 });
 

@@ -158,6 +158,25 @@ test.describe('Compute pages', () => {
 
   test('the snapshots page shows what the server answered', async ({ adminPage, sdk }) => {
     const listed = await capabilityMap(sdk);
+    const vmsCap = listed.get(LIST_VMS_OP);
+    const snapshotsCap = listed.get(LIST_SNAPSHOTS_OP);
+    // Every per-VM ListSnapshots read the page sends.
+    let snapshotReads = 0;
+    adminPage.on('request', (r) => {
+      if (r.method() === 'GET' && /^\/api\/v1\/compute\/vms\/[^/]+\/snapshots$/.test(new URL(r.url()).pathname)) {
+        snapshotReads += 1;
+      }
+    });
+    if (isOff(vmsCap)) {
+      // ListVMs off: the reason, and neither the VMs nor their snapshots are read.
+      const sent = countGets(adminPage, '/api/v1/compute/vms');
+      await adminPage.goto('/compute/snapshots');
+      await expect(adminPage.getByTestId('snapshots-vms-off')).toBeVisible();
+      if (vmsCap?.reason) await expect(adminPage.getByTestId('snapshots-vms-off')).toContainText(vmsCap.reason);
+      expect(sent()).toBe(0);
+      expect(snapshotReads).toBe(0);
+      return;
+    }
     const vmsRes = apiResponse(adminPage, '/api/v1/compute/vms');
     await adminPage.goto('/compute/snapshots');
     const res = await vmsRes;
@@ -169,6 +188,14 @@ test.describe('Compute pages', () => {
     if (!res.ok()) {
       await expect(adminPage.getByText('Error Loading Snapshots')).toBeVisible();
       return;
+    }
+    if (isOff(snapshotsCap)) {
+      // ListSnapshots off: the reason in place of the table, and no per-VM read.
+      await expect(adminPage.getByTestId('snapshots-list-off')).toBeVisible();
+      if (snapshotsCap?.reason) {
+        await expect(adminPage.getByTestId('snapshots-list-off')).toContainText(snapshotsCap.reason);
+      }
+      expect(snapshotReads).toBe(0);
     }
     await expectGated(
       adminPage.getByRole('button', { name: 'Create Snapshot' }),

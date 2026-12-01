@@ -232,6 +232,13 @@ func TestAuthorizeIAMTenant(t *testing.T) {
 			t.Fatalf("code = %v, want PermissionDenied (err %v)", status.Code(err), err)
 		}
 	})
+
+	t.Run("tenant-less token with no requested tenant is refused", func(t *testing.T) {
+		err := authorizeIAMTenant(tokenCallerContext(""), "")
+		if status.Code(err) != codes.PermissionDenied {
+			t.Fatalf("code = %v, want PermissionDenied (err %v)", status.Code(err), err)
+		}
+	})
 }
 
 // TestIAMGRPCService_TenantBinding is the gRPC half of #401: the same three
