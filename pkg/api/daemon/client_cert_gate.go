@@ -87,9 +87,13 @@ func quicClientCertOptional(req *quicwire.Request) bool {
 // method but BootCertificate. BootDelivery and everything else still arrive
 // with a verified leaf, on the same listener (#690). Fails closed: mTLS with
 // no resolvable client CA pool is a typed error (#550).
-func grpcTCPServerTLS(config *Config, logger *logging.Logger) ([]grpc.ServerOption, error) {
+func grpcTCPServerTLS(config *Config, logger *logging.Logger, bootStats *bootConnStats) ([]grpc.ServerOption, error) {
 	if !config.grpcTLSMaterialPresent() {
 		return nil, nil
+	}
+	if bootStats == nil {
+		// The listener is then not stamped: windows start at TagConn.
+		bootStats = newBootConnStats()
 	}
 	// Prefer a USABLE in-memory certificate, fall back to files. This
 	// mirrors grpcTLSMaterialPresent: keying on mere non-nilness would
@@ -119,7 +123,7 @@ func grpcTCPServerTLS(config *Config, logger *logging.Logger) ([]grpc.ServerOpti
 			grpc.ChainStreamInterceptor(ClientCertGateStreamInterceptor()))
 		logger.Info("gRPC TCP server mTLS enabled", "addr", config.GRPCListenAddr)
 	}
-	return append(opts, grpc.Creds(credentials.NewTLS(tlsConfig)), grpc.StatsHandler(bootConnStats{})), nil
+	return append(opts, grpc.Creds(credentials.NewTLS(tlsConfig)), grpc.StatsHandler(bootStats)), nil
 }
 
 // quicServerMTLS turns on mTLS for the QUIC listener when the configuration

@@ -15,6 +15,9 @@ package daemon
 
 import (
 	"context"
+	"net"
+	"sync"
+	"sync/atomic"
 	"time"
 
 	"google.golang.org/grpc/stats"
@@ -22,22 +25,110 @@ import (
 	"github.com/jeremyhahn/go-trusted-platform/pkg/attestation/channelbind"
 )
 
+// bootAcceptStampTTL bounds how long an accept stamp waits for its TagConn.
+// grpc-go closes a connection whose handshake has not finished within its
+// ConnectionTimeout (120 s by default), so a stamp older than this belongs
+// to a connection that never reached TagConn. It is longer than that
+// timeout and than twice DefaultBootDeliverWindow, so a live connection
+// never loses its stamp to the pruning.
+const bootAcceptStampTTL = 5 * time.Minute
+
+// bootAcceptPruneEvery is the least time between two prunes of the stamps:
+// the map is swept on Accept, at most this often, so a burst of accepts
+// costs one sweep, not one per connection.
+const bootAcceptPruneEvery = 10 * time.Second
+
 // bootConnStats records each gRPC TLS connection for boot delivery (owner
-// ruling 369 d). grpc-go calls TagConn after the TLS handshake, and every
-// stream context on that connection derives from the context it returns, so
-// BootDelivery can claim the connection once.
-type bootConnStats struct{}
-
-var _ stats.Handler = bootConnStats{}
-
-func (bootConnStats) TagConn(ctx context.Context, _ *stats.ConnTagInfo) context.Context {
-	return channelbind.WithBootConn(ctx, channelbind.NewBootConn(time.Now()))
+// ruling 369 d). Every stream context on a connection derives from the
+// context TagConn returns, so BootDelivery can claim the connection once.
+//
+// grpc-go calls TagConn only after the HTTP/2 transport is built (client
+// preface and SETTINGS read), so a client that finished TLS, took the
+// exporter and then held back its preface would get a fresh window if
+// TagConn started it. The window therefore starts at TCP accept: the
+// listener returned by wrap stamps each accepted connection, and TagConn
+// starts the window from that stamp (Codex round 4 P1).
+type bootConnStats struct {
+	accepted  sync.Map // remote address -> time.Time of accept
+	lastPrune atomic.Int64
+	now       func() time.Time
 }
 
-func (bootConnStats) TagRPC(ctx context.Context, _ *stats.RPCTagInfo) context.Context {
+var _ stats.Handler = (*bootConnStats)(nil)
+
+func newBootConnStats() *bootConnStats {
+	return &bootConnStats{now: time.Now}
+}
+
+// wrap returns l with every accepted connection stamped for TagConn. A nil
+// handler leaves l as it is.
+func (b *bootConnStats) wrap(l net.Listener) net.Listener {
+	if b == nil || l == nil {
+		return l
+	}
+	return &bootAcceptListener{Listener: l, stats: b}
+}
+
+// stamp records conn's accept time, pruning stamps older than
+// bootAcceptStampTTL at most every bootAcceptPruneEvery.
+func (b *bootConnStats) stamp(conn net.Conn) {
+	now := b.now()
+	if addr := conn.RemoteAddr(); addr != nil {
+		b.accepted.Store(addr.String(), now)
+	}
+	last := b.lastPrune.Load()
+	if now.UnixNano()-last < int64(bootAcceptPruneEvery) || !b.lastPrune.CompareAndSwap(last, now.UnixNano()) {
+		return
+	}
+	b.accepted.Range(func(key, value any) bool {
+		if at, ok := value.(time.Time); !ok || now.Sub(at) > bootAcceptStampTTL {
+			b.accepted.Delete(key)
+		}
+		return true
+	})
+}
+
+// acceptedAt takes the accept stamp of the connection from remote, falling
+// back to now when there is none (a listener that was not wrapped, such as
+// a Unix socket or a test listener).
+func (b *bootConnStats) acceptedAt(remote net.Addr) time.Time {
+	if remote != nil {
+		if v, ok := b.accepted.LoadAndDelete(remote.String()); ok {
+			if at, ok := v.(time.Time); ok {
+				return at
+			}
+		}
+	}
+	return b.now()
+}
+
+func (b *bootConnStats) TagConn(ctx context.Context, info *stats.ConnTagInfo) context.Context {
+	var remote net.Addr
+	if info != nil {
+		remote = info.RemoteAddr
+	}
+	return channelbind.WithBootConn(ctx, channelbind.NewBootConn(b.acceptedAt(remote)))
+}
+
+func (*bootConnStats) TagRPC(ctx context.Context, _ *stats.RPCTagInfo) context.Context {
 	return ctx
 }
 
-func (bootConnStats) HandleRPC(context.Context, stats.RPCStats) {}
+func (*bootConnStats) HandleRPC(context.Context, stats.RPCStats) {}
 
-func (bootConnStats) HandleConn(context.Context, stats.ConnStats) {}
+func (*bootConnStats) HandleConn(context.Context, stats.ConnStats) {}
+
+// bootAcceptListener stamps each accepted connection for bootConnStats.
+type bootAcceptListener struct {
+	net.Listener
+	stats *bootConnStats
+}
+
+func (l *bootAcceptListener) Accept() (net.Conn, error) {
+	conn, err := l.Listener.Accept()
+	if err != nil {
+		return conn, err
+	}
+	l.stats.stamp(conn)
+	return conn, nil
+}
