@@ -279,6 +279,93 @@ describe('KMSCryptoToolsPage', () => {
     expect(screen.queryByTestId('key-versions')).toBeNull();
   });
 
+  it('hides the digest once the data or algorithm changes', async () => {
+    stubControlPlane(routes());
+    renderPage();
+    change('Data to hash', 'hello');
+    await click('Hash');
+    expect(await screen.findByTestId('hash-digest')).toBeTruthy();
+    change('Data to hash', 'other');
+    expect(screen.queryByTestId('hash-digest')).toBeNull();
+    change('Data to hash', 'hello');
+    expect(screen.getByTestId('hash-digest')).toBeTruthy();
+    change('Hash algorithm', 'SHA384');
+    expect(screen.queryByTestId('hash-digest')).toBeNull();
+  });
+
+  it('never shows a digest answered late for old data', async () => {
+    stubControlPlane(routes());
+    const answerFetch = globalThis.fetch;
+    let release: () => void = () => undefined;
+    const held = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    vi.stubGlobal('fetch', async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = input instanceof Request ? input.url : String(input);
+      if (url.endsWith('/kms/hash')) await held;
+      return answerFetch(input, init);
+    });
+    renderPage();
+    change('Data to hash', 'hello');
+    await click('Hash');
+    change('Data to hash', 'other');
+    await act(async () => {
+      release();
+      await held;
+    });
+    await waitFor(() => expect((screen.getByRole('button', { name: 'Hash' }) as HTMLButtonElement).disabled).toBe(false));
+    expect(screen.queryByTestId('hash-digest')).toBeNull();
+  });
+
+  it('hides the key versions once the key name changes', async () => {
+    stubControlPlane(routes());
+    renderPage();
+    change('Key name', 'k1');
+    await click('List Versions');
+    expect(await screen.findByTestId('key-versions')).toBeTruthy();
+    change('Key name', 'k2');
+    expect(screen.queryByTestId('key-versions')).toBeNull();
+  });
+
+  it('drops the key versions when a later lookup is refused', async () => {
+    const r = routes();
+    stubControlPlane(r);
+    renderPage();
+    change('Key name', 'k1');
+    await click('List Versions');
+    expect(await screen.findByTestId('key-versions')).toBeTruthy();
+    r[VERSIONS_PATH] = refused(404, 'no such key');
+    await click('List Versions');
+    expect((await screen.findByTestId('toast')).textContent).toContain('Key versions failed');
+    expect(screen.queryByTestId('key-versions')).toBeNull();
+  });
+
+  it('never shows key versions answered late for another key', async () => {
+    stubControlPlane(routes());
+    const answerFetch = globalThis.fetch;
+    let release: () => void = () => undefined;
+    const held = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    vi.stubGlobal('fetch', async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = input instanceof Request ? input.url : String(input);
+      if (url.endsWith('/versions')) await held;
+      return answerFetch(input, init);
+    });
+    renderPage();
+    change('Key name', 'k1');
+    await click('List Versions');
+    change('Key name', 'k2');
+    await act(async () => {
+      release();
+      await held;
+    });
+    await waitFor(() =>
+      expect((screen.getByRole('button', { name: 'List Versions' }) as HTMLButtonElement).disabled).toBe(false),
+    );
+    expect(screen.queryByTestId('key-versions')).toBeNull();
+  });
+
   it('withholds the controls the server does not offer and skips the status read', async () => {
     const sent = stubControlPlane({ ...routes(), [CAPS_PATH]: caps(KMS_OPS) });
     renderPage();
