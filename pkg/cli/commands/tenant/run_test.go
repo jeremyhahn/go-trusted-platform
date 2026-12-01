@@ -15,6 +15,7 @@ package tenant
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"net"
 	"path/filepath"

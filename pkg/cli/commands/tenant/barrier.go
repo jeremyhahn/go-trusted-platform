@@ -18,6 +18,8 @@ import (
 	"encoding/base64"
 	"encoding/hex"
 	"fmt"
+
+	platformv1 "github.com/jeremyhahn/go-trusted-platform/sdk/go/gen"
 	"io"
 	"os"
 	"strings"
@@ -371,7 +373,8 @@ func newBarrierStatusCommand(getFlags func() *cli.CommonFlags) *cobra.Command {
 		Short: "Report per-tenant barrier status",
 		Long: `Report the current sealed/initialized state and active strategy
 metadata for a per-tenant barrier. Uninitialized barriers report sealed=true
-and initialized=false rather than erroring.`,
+and initialized=false rather than erroring. The tenant's isolation is reported
+too; a prefix-isolated tenant has no barrier, so its barrier fields do not apply.`,
 		Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			return runBarrierStatus(getFlags(), args[0])
@@ -400,14 +403,7 @@ func runBarrierStatus(flags *cli.CommonFlags, tenantName string) error {
 		return ErrOperationFailed{Operation: "barrier status", TenantID: t.ID, Err: err}
 	}
 
-	resp := &BarrierStatusResponse{
-		TenantID:       t.ID,
-		TenantName:     tenantName,
-		Sealed:         st.GetSealed(),
-		Initialized:    st.GetInitialized(),
-		Strategy:       st.GetStrategy(),
-		HardwareBacked: st.GetHardwareBacked(),
-	}
+	resp := barrierStatusResponse(t.ID, tenantName, st)
 
 	printer := base.Printer()
 	switch flags.OutputFormat {
@@ -415,6 +411,13 @@ func runBarrierStatus(flags *cli.CommonFlags, tenantName string) error {
 		return printer.Print(resp)
 	case cli.OutputFormatTable:
 		printer.PrintInfo(fmt.Sprintf("Tenant:          %s (%s)", tenantName, t.ID))
+		if resp.Isolation != "" {
+			printer.PrintInfo(fmt.Sprintf("Isolation:       %s", resp.Isolation))
+		}
+		if resp.Isolation == "prefix" {
+			printer.PrintInfo("Barrier:         not applicable (prefix isolation)")
+			return nil
+		}
 		printer.PrintInfo(fmt.Sprintf("Sealed:          %t", resp.Sealed))
 		printer.PrintInfo(fmt.Sprintf("Initialized:     %t", resp.Initialized))
 		printer.PrintInfo(fmt.Sprintf("Strategy:        %s", resp.Strategy))
@@ -429,8 +432,23 @@ func runBarrierStatus(flags *cli.CommonFlags, tenantName string) error {
 type BarrierStatusResponse struct {
 	TenantID       string `json:"tenant_id" yaml:"tenant_id"`
 	TenantName     string `json:"tenant_name" yaml:"tenant_name"`
+	Isolation      string `json:"isolation,omitempty" yaml:"isolation,omitempty"`
 	Sealed         bool   `json:"sealed" yaml:"sealed"`
 	Initialized    bool   `json:"initialized" yaml:"initialized"`
 	Strategy       string `json:"strategy" yaml:"strategy"`
 	HardwareBacked bool   `json:"hardware_backed" yaml:"hardware_backed"`
+}
+
+// barrierStatusResponse builds the CLI answer from the server's barrier status,
+// carrying the tenant's isolation ("prefix" for a tenant with no barrier).
+func barrierStatusResponse(tenantID, name string, st *platformv1.TenantBarrierStatus) *BarrierStatusResponse {
+	return &BarrierStatusResponse{
+		TenantID:       tenantID,
+		TenantName:     name,
+		Isolation:      st.GetIsolation(),
+		Sealed:         st.GetSealed(),
+		Initialized:    st.GetInitialized(),
+		Strategy:       st.GetStrategy(),
+		HardwareBacked: st.GetHardwareBacked(),
+	}
 }
