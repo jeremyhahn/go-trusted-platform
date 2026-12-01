@@ -1,4 +1,3 @@
-#!/usr/bin/env python3
 """Tests for code-review-template v5.12.18 (the Tenant Agent's 16:21Z order
 (4), 11-29): the workflow concurrency group. On GitHub a `synchronize`,
 `opened`, `reopened` or `ready_for_review` run is in one group per PR,

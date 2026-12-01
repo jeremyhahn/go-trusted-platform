@@ -845,7 +845,7 @@ jobs:
       # load code-review-v5130-tests.py, v5.12.17 loads v5.12.14's). Not
       # here: code-review-v5140-tests.py, which the handbook's CI does not
       # run.
-      - name: The code-review template's v5.12.10 to v5.13.0 and v5.14.1 tests
+      - name: The code-review template's v5.12.10 to v5.13.0 and v5.14.1 to v5.14.2 tests
         run: |
           python3 -I testdata/code-review-v51210-tests.py .github/workflows/code-review.yml
           python3 -I testdata/code-review-v51211-tests.py .github/workflows/code-review.yml
@@ -858,6 +858,7 @@ jobs:
           python3 -I testdata/code-review-v51218-tests.py .github/workflows/code-review.yml
           python3 -I testdata/code-review-v5130-tests.py .github/workflows/code-review.yml
           python3 -I testdata/code-review-v5141-tests.py .github/workflows/code-review.yml
+          python3 -I testdata/code-review-v5142-tests.py .github/workflows/code-review.yml
 
   # v1.30 (fix 1, parallel jobs; fix 5, gosec on the PR tier): the
   # lint-class stages, moved from the image job, in a job of their own that

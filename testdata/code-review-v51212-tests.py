@@ -1,4 +1,3 @@
-#!/usr/bin/env python3
 """code-review-v51212-tests.py -- the regression tests for code-review.yml
 v5.12.12 (Tenant Agent rulings 1083 (5) and 1084 (1); Codex on
 go-trusted-platform #2227: an approved head passed the gate while a

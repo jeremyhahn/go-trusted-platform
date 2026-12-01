@@ -1,4 +1,3 @@
-#!/usr/bin/env python3
 """code-review-v51210-tests.py -- the regression tests for code-review.yml
 v5.12.10 (Codex's P1 on trusted-firmware #653: every non-draft suite carries
 the required context `Code Review (codex)`).

@@ -1,4 +1,3 @@
-#!/usr/bin/env python3
 """code-review-v5130-tests.py -- the regression tests for code-review.yml
 v5.13.0 (Tenant Agent order 21:20Z, 2026-11-30: a review needs no hosted
 slot).
