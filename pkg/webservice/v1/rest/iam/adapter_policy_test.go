@@ -23,6 +23,9 @@ type recordingPolicies struct {
 	creates   int
 	listLimit []int
 	tested    []*iamsdk.TestPolicyRequest
+	// orders, when set, gives the policy names List returns on each call
+	// (call i answers orders[i]), as a map-backed upstream may reorder them.
+	orders [][]string
 }
 
 func (p *recordingPolicies) Create(_ context.Context, _ string, req *iamsdk.CreatePolicyRequest) (*iamsdk.Policy, error) {
@@ -32,6 +35,13 @@ func (p *recordingPolicies) Create(_ context.Context, _ string, req *iamsdk.Crea
 
 func (p *recordingPolicies) List(_ context.Context, _ string, req *iamsdk.ListPoliciesRequest) (*iamsdk.ListPoliciesResponse, error) {
 	p.listLimit = append(p.listLimit, req.Limit)
+	if call := len(p.listLimit) - 1; call < len(p.orders) {
+		out := make([]iamsdk.Policy, 0, len(p.orders[call]))
+		for _, n := range p.orders[call] {
+			out = append(out, iamsdk.Policy{Name: n})
+		}
+		return &iamsdk.ListPoliciesResponse{Policies: out}, nil
+	}
 	end := len(p.policies)
 	if req.Limit > 0 && req.Limit < end {
 		end = req.Limit
@@ -209,6 +219,29 @@ func TestQuicBaaSIAMAdapter_ListPoliciesWithoutCursor(t *testing.T) {
 	require.NoError(t, err)
 	assert.Empty(t, resp.Policies)
 	assert.Equal(t, int64(5), resp.Total)
+}
+
+// The upstream's memory storage ranges over a map, so each List may return
+// the policies in another order; the pages are cut from a name-sorted copy,
+// so consecutive pages neither repeat nor omit a policy.
+func TestQuicBaaSIAMAdapter_ListPoliciesSortsByNameAcrossPages(t *testing.T) {
+	t.Parallel()
+	adapter, up := newRecordingAdapter()
+	up.orders = [][]string{
+		{"p5", "p3", "p1", "p4", "p2"},
+		{"p2", "p4", "p5", "p1", "p3"},
+		{"p4", "p1", "p3", "p2", "p5"},
+	}
+	var names []string
+	for _, offset := range []int32{0, 2, 4} {
+		resp, err := adapter.ListPolicies(context.Background(), "tenant-a", 2, offset)
+		require.NoError(t, err)
+		assert.Equal(t, int64(5), resp.Total)
+		for _, p := range resp.Policies {
+			names = append(names, p.Name)
+		}
+	}
+	assert.Equal(t, []string{"p1", "p2", "p3", "p4", "p5"}, names)
 }
 
 // TestPolicy evaluates against the named policy; the pinned SDK refuses a
