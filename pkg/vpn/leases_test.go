@@ -127,6 +127,19 @@ func TestLeaseStore_IsolatesTenants(t *testing.T) {
 	require.NoError(t, err, "deleting tenant a's lease leaves tenant b's lease of the same id")
 }
 
+func TestLeaseStore_ListRefusesAnEmptyTenant(t *testing.T) {
+	store, _ := newTestLeaseStore(t)
+	ctx := context.Background()
+	_, err := store.Put(ctx, testLease("a", "x"))
+	require.NoError(t, err)
+
+	leases, err := store.List(ctx, "")
+	var invalid *ErrInvalidArgument
+	require.True(t, errors.As(err, &invalid), "an empty tenant is not every tenant: got %v", err)
+	assert.Equal(t, "tenant_id", invalid.Field)
+	assert.Nil(t, leases)
+}
+
 func TestLeaseStore_ListOrdersByIssueTime(t *testing.T) {
 	store, _ := newTestLeaseStore(t)
 	ctx := context.Background()

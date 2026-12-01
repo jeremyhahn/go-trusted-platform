@@ -193,6 +193,37 @@ func TestListPeers_ReportsStoreFailures(t *testing.T) {
 	require.True(t, errors.As(err, &unavailable), "got %v", err)
 }
 
+// An empty tenant is a missing tenant, never "every tenant": the tenant-scoped
+// lists refuse it before reading the store.
+func TestListPeers_RefusesAnEmptyTenant(t *testing.T) {
+	svc, storage := newTestService(t)
+	ctx := context.Background()
+	// A store read would fail with ErrStoreUnavailable, so ErrInvalidArgument
+	// proves the store was never read.
+	storage.ListError = errors.New("the store must not be read")
+
+	lists := map[string]func() error{
+		"ListPeers": func() error {
+			_, err := svc.ListPeers(ctx, "")
+			return err
+		},
+		"ListPosturePolicies": func() error {
+			_, err := svc.ListPosturePolicies(ctx, "")
+			return err
+		},
+	}
+	for name, list := range lists {
+		t.Run(name, func(t *testing.T) {
+			err := list()
+			var unavailable *ErrStoreUnavailable
+			assert.False(t, errors.As(err, &unavailable), "the store was read: %v", err)
+			var invalid *ErrInvalidArgument
+			require.True(t, errors.As(err, &invalid), "got %v", err)
+			assert.Equal(t, "tenant_id", invalid.Field)
+		})
+	}
+}
+
 func TestRevokePeer_RemovesTheEnrolment(t *testing.T) {
 	svc, _ := newTestService(t)
 	ctx := context.Background()
