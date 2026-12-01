@@ -45,14 +45,14 @@ const routes = (): Record<string, Answer> => ({
       {
         version: 1,
         status: 'ENABLED',
-        algorithm: 'AES_256_GCM',
+        algorithm: 'AES-256-GCM',
         created_at: '2026-01-02T03:04:05Z',
         disabled_at: '0001-01-01T00:00:00Z',
       },
       {
         version: 2,
         status: 'DISABLED',
-        algorithm: 'AES_256_GCM',
+        algorithm: 'AES-256-GCM',
         created_at: '2026-01-02T03:04:05Z',
         disabled_at: '2026-01-02T03:04:05Z',
       },
@@ -202,7 +202,9 @@ describe('KMSCryptoToolsPage', () => {
     const first = screen.getAllByTestId('key-version-row')[0]?.textContent ?? '';
     expect(first).toContain('1');
     expect(first).toContain('ENABLED');
-    expect(first).toContain('AES_256_GCM');
+    expect(first).toContain('AES_256');
+    expect(first).not.toContain('GCM');
+    expect(first).not.toContain('UNSPECIFIED');
     expect(first).toContain('2026-01-02T03:04:05.000Z');
   });
 
