@@ -343,7 +343,17 @@ func postedAccountURI(resp *http.Response) (string, error) {
 	}
 	if loc := resp.Header.Get("Location"); loc != "" {
 		if lu, err := url.Parse(loc); err == nil && lu.Path != "" {
-			return lu.Path, nil
+			// A relative Location ("Accounts/3") is resolved against the
+			// POST URL; the transport joins the path onto the origin, so
+			// it must be absolute.
+			if resp.Request != nil && resp.Request.URL != nil {
+				lu = resp.Request.URL.ResolveReference(lu)
+			}
+			p := lu.Path
+			if !strings.HasPrefix(p, "/") {
+				p = "/" + p
+			}
+			return p, nil
 		}
 	}
 	var acc redfishAccount
