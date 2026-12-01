@@ -86,6 +86,7 @@ var phase35QUICRefusals = []phase35QUICRefusal{
 	{ErrCeremonyOfficerRequired, quicwire.StatusInvalidArgument},
 	{ErrCeremonyChallengeRequired, quicwire.StatusInvalidArgument},
 	{ErrCeremonyCSRRequired, quicwire.StatusInvalidArgument},
+	{ErrCeremonyInvalidInit, quicwire.StatusInvalidArgument},
 	{ErrPIVSlotRequired, quicwire.StatusInvalidArgument},
 	{ErrPIVDeviceRequired, quicwire.StatusInvalidArgument},
 	{ErrPIVPayloadRequired, quicwire.StatusInvalidArgument},
