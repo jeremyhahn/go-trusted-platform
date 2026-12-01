@@ -200,6 +200,50 @@ func removePendingAddressRecord(zone *entities.Zone, key string) {
 	zone.PendingAddressRecords = pending
 }
 
+// clearPendingAddressRecords drops the pending template entries an operator
+// record mutation takes over: an A add or delete clears the owner's A entry,
+// AAAA its AAAA entry, and a CNAME both, since a CNAME takes the name over.
+// Owners compare by canonical name, so "www", "WWW" and "www.zone." match.
+// Other record types leave the list alone.
+func clearPendingAddressRecords(zone *entities.Zone, recordType, name string) {
+	var types []string
+	switch recordType {
+	case "A", "AAAA":
+		types = []string{recordType}
+	case "CNAME":
+		types = []string{"A", "AAAA"}
+	default:
+		return
+	}
+	owner := ownerKey(name, zone.Name)
+	pending := make([]string, 0, len(zone.PendingAddressRecords))
+	for _, k := range zone.PendingAddressRecords {
+		if pendingKeyMatches(k, types, owner, zone.Name) {
+			continue
+		}
+		pending = append(pending, k)
+	}
+	if len(pending) == 0 {
+		pending = nil
+	}
+	zone.PendingAddressRecords = pending
+}
+
+// pendingKeyMatches reports whether the pending key "<T>/<n>" has one of
+// types and an owner whose canonical name is owner.
+func pendingKeyMatches(key string, types []string, owner, zoneName string) bool {
+	t, n, ok := strings.Cut(key, "/")
+	if !ok {
+		return false
+	}
+	for _, want := range types {
+		if t == want {
+			return ownerKey(n, zoneName) == owner
+		}
+	}
+	return false
+}
+
 // restorePublicAddressRecords appends to an existing zone the template's
 // public address records (A records whose value uses ${PUBLIC_IPv4}, AAAA
 // records whose value uses ${PUBLIC_IPv6}) that a first boot with no public
