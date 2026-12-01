@@ -268,7 +268,11 @@ export default function EABCredentialsPage() {
     try {
       await deleteCredential.mutateAsync(c.id);
       toast({ title: "Credential deleted", variant: "success" });
-      if (detail?.id === c.id) setDetail(undefined);
+      // Applied to the selection current when the answer arrives, not the one
+      // captured when Delete was clicked: the operator may have opened another
+      // credential, or the deleted one, while the request was in flight.
+      setDetail((d) => (d?.id === c.id ? undefined : d));
+      if (selected.current === c.id) selected.current = undefined;
       list.refetch?.();
     } catch (err) {
       fail("DeleteCredential failed", err);
