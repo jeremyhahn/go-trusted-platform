@@ -35,8 +35,10 @@ async function openBMCPage(page: Page): Promise<Map<string, boolean>> {
   const answer = capabilitiesResponse(page);
   await page.goto('/devices/bmc');
   await expect(page.getByRole('heading', { name: 'BMC', exact: true })).toBeVisible();
-  const r = await answer;
+  // The page asks for its capabilities only once a profile is entered, so the
+  // fill comes first; the body is already read inside capabilitiesResponse.
   await page.getByLabel('BMC profile ID').fill(UNKNOWN_PROFILE_ID);
+  const r = await answer;
   expect(r.ok, `GET /api/v1/capabilities answered ${r.status}`).toBe(true);
   const payload = unwrapPayload<{ capabilities?: Capability[] }>(r.body);
   return new Map((payload.capabilities ?? []).map((c) => [c.op, c.enabled === true]));
