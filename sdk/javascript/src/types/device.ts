@@ -940,8 +940,8 @@ export interface FindConfigForDeviceRequest {
  * Assign profile to device request
  */
 export interface AssignProfileToDeviceRequest {
-  /** Profile ID */
-  profileId: number;
+  /** Profile ID as the decimal string the server emits (a uint64 does not fit a JS number) */
+  profileId: string;
   /** Endorsement key serial number */
   ekSerial?: string;
   /** MAC address */

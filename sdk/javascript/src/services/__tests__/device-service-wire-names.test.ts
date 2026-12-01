@@ -118,7 +118,7 @@ describe('DeviceService profile write bodies', () => {
   // reads ek_serial, mac_address and device_id; the profile id is the path
   // (#2049).
   it('assignProfileToDevice sends ek_serial, mac_address and device_id', async () => {
-    await service.assignProfileToDevice({ profileId: 7, ekSerial: 'ek-1', macAddress: 'aa:bb', deviceId: 'd-1' });
+    await service.assignProfileToDevice({ profileId: '7', ekSerial: 'ek-1', macAddress: 'aa:bb', deviceId: 'd-1' });
 
     expect(mockClient.post).toHaveBeenCalledWith('/v1/device/profiles/7/assign', {
       ek_serial: 'ek-1',
@@ -132,13 +132,13 @@ describe('DeviceService profile write bodies', () => {
   });
 
   it('assignProfileToDevice leaves out the fields it is not given', async () => {
-    await service.assignProfileToDevice({ profileId: 7, ekSerial: 'ek-1' });
+    await service.assignProfileToDevice({ profileId: '7', ekSerial: 'ek-1' });
 
     expect(mockClient.post).toHaveBeenCalledWith('/v1/device/profiles/7/assign', { ek_serial: 'ek-1' });
   });
 
   it('unassignProfileFromDevice posts to the unassign route', async () => {
-    await service.unassignProfileFromDevice(7);
+    await service.unassignProfileFromDevice('7');
 
     expect(mockClient.post).toHaveBeenCalledWith('/v1/device/profiles/7/unassign');
   });

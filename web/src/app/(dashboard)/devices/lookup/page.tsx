@@ -268,10 +268,12 @@ export default function DeviceLookupPage() {
   };
 
   const foundConfig = configProfile?.state === "found" ? configProfile.value : undefined;
-  const configId = foundConfig ? Number(foundConfig.id) : NaN;
+  // The server emits uint64 profile ids as decimal strings (pkg/device/wire_id.go);
+  // Number() would round one above 2^53 to another profile's id.
+  const configId = foundConfig?.id;
 
   const onAssign = async () => {
-    if (!foundConfig || !Number.isInteger(configId)) return;
+    if (!foundConfig || configId === undefined || !/^[0-9]+$/.test(configId)) return;
     if (!window.confirm(`Assign profile "${foundConfig.name}" to this device?`)) return;
     setConfigBusy(true);
     try {
@@ -289,7 +291,7 @@ export default function DeviceLookupPage() {
   };
 
   const onUnassign = async () => {
-    if (!foundConfig || !Number.isInteger(configId)) return;
+    if (!foundConfig || configId === undefined || !/^[0-9]+$/.test(configId)) return;
     if (!window.confirm(`Unassign profile "${foundConfig.name}" from its device?`)) return;
     setConfigBusy(true);
     try {

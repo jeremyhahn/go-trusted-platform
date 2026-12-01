@@ -147,7 +147,7 @@ const routes: RouteCase[] = [
     method: 'assignProfileToDevice',
     verb: 'post',
     path: '/v1/device/profiles/7/assign',
-    call: (s) => s.assignProfileToDevice({ profileId: 7 } as never),
+    call: (s) => s.assignProfileToDevice({ profileId: '7' } as never),
   },
   // Templates: singular.
   { method: 'createTemplate', verb: 'post', path: '/v1/device/templates', call: (s) => s.createTemplate({} as never) },
