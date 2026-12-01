@@ -34,7 +34,12 @@ const rows: Array<[string, string, string, string]> = [
   ['TPMService.CreateSRK', 'POST /srk', keysAndStatus, keysSpec],
   ['TPMService.DeleteSRK', 'DELETE /srk', keysAndStatus, keysSpec],
   ['TPMService.CreateAK', 'POST /ak', md(quotePage), provisionSpec],
-  ['TPMService.GetAK', 'GET /ak', md(quotePage), provisionSpec],
+  [
+    'TPMService.GetAK',
+    'GET /ak',
+    `${md('(dashboard)/tpm/credential/page.tsx')}<br>${md(quotePage)}`,
+    `real-server/tpm-ops.spec.ts\`<br>\`${provisionSpec}`,
+  ],
   ['TPMService.Quote', 'POST /quote', md(quotePage), provisionSpec],
   ['TPMService.VerifyQuote', 'POST /quote/verify', md(quotePage), provisionSpec],
   ['TPMService.Certify', 'POST /certify', md(keysPage), keysSpec],

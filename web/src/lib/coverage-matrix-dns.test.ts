@@ -9,7 +9,8 @@ const lines = fs.readFileSync(matrixPath, 'utf8').split('\n');
 const listPage = '`(dashboard)/networking/dns/page.tsx`';
 const zonePage = '`(dashboard)/networking/dns/[zone]/page.tsx`';
 const realSpec = '`real-server/dns.spec.ts`';
-const bothSpecs = '`networking.spec.ts`<br>`real-server/dns.spec.ts`';
+// The matrix credits the zone list operations to the mocked networking spec.
+const bothSpecs = '`networking.spec.ts`';
 
 const rows: Array<[string, string, string, string]> = [
   ['CreateZone', 'POST /zones', listPage, bothSpecs],
