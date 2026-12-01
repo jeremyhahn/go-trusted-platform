@@ -1,4 +1,3 @@
-#!/usr/bin/env python3
 """Tests for ci-template v1.44 (Tenant Agent ruling 887): the LAN mask.
 
 Internal addresses stay out of public repositories, and their CI logs count.

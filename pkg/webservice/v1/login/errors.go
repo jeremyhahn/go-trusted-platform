@@ -13,7 +13,16 @@
 
 package login
 
-import quicbaas "github.com/jeremyhahn/go-quicbaas/sdk/go"
+import (
+	"errors"
+
+	quicbaas "github.com/jeremyhahn/go-quicbaas/sdk/go"
+)
+
+// errLoginRefused is the only answer a caller gets when the backbone refuses
+// a login ceremony. The backbone's own error is logged server-side; its text
+// can name a factor or a credential and is never written to the response.
+var errLoginRefused = errors.New("login refused")
 
 // UnavailableError reports that no unified login client is wired. The
 // driver fails closed with it rather than falling back to a locally

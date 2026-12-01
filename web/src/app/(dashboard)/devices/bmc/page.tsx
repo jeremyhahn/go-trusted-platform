@@ -21,6 +21,8 @@ import { BMCUsersCard } from '@/components/features/bmc/bmc-users-card';
 export default function BMCPage() {
   const [profileID, setProfileID] = useState('');
   const id = profileID.trim();
+  // Bumped after each successful power action so the system card re-reads power.
+  const [powerChanges, setPowerChanges] = useState(0);
 
   return (
     <div className="space-y-6">
@@ -42,8 +44,8 @@ export default function BMCPage() {
 
       {id !== '' && (
         <div key={id} className="grid gap-6 lg:grid-cols-2">
-          <BMCSystemCard profileID={id} />
-          <BMCPowerCard profileID={id} />
+          <BMCSystemCard profileID={id} refreshKey={powerChanges} />
+          <BMCPowerCard profileID={id} onChanged={() => setPowerChanges((n) => n + 1)} />
           <BMCBootMediaCard profileID={id} />
           <BMCProvisionCard profileID={id} />
           <BMCSensorsCard profileID={id} />

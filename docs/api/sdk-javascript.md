@@ -217,7 +217,7 @@ The JavaScript SDK provides access to data, AI/ML, security, and infrastructure 
 
 | Category | Services | Count |
 |----------|----------|-------|
-| Data | kv, batch, transaction, query, quicBaaSTimeSeries, quicBaaSBackup | 6 |
+| Data | kv, transaction, query, quicBaaSTimeSeries, quicBaaSBackup | 5 |
 | AI/ML | vector, embedding, ollama | 3 |
 | Security | auth, dataKms, secrets, crypto, dynamicSecrets, certificate, seal, rbac, clusterDek | 9 |
 | Infrastructure | cluster, health, operations, cache, parameterStore, scheduler, quicBaaSObjectStorage, quicBaaSObjectStorageAdmin, objectTransfer | 9 |
