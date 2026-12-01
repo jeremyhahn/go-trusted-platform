@@ -42,6 +42,28 @@ async function enabledButton(name: string) {
   return button;
 }
 
+// holdStatusReads keeps every barrier status read pending until the test
+// answers it, so a test decides the order the answers land in.
+function holdStatusReads() {
+  const inner = globalThis.fetch;
+  const held: ((answer: Answer) => void)[] = [];
+  vi.stubGlobal(
+    'fetch',
+    vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = new URL(input instanceof Request ? input.url : String(input));
+      if ((init?.method ?? 'GET').toUpperCase() !== 'GET' || url.pathname !== '/api/v1/tenants/t1/barrier') {
+        return inner(input, init);
+      }
+      const answer = await new Promise<Answer>((resolve) => held.push(resolve));
+      return new Response(JSON.stringify(answer.body), {
+        status: answer.status,
+        headers: { 'Content-Type': 'application/json' },
+      });
+    })
+  );
+  return held;
+}
+
 describe('TenantBarrierCard', () => {
   afterEach(() => {
     cleanup();
@@ -180,6 +202,55 @@ describe('TenantBarrierCard', () => {
 
     const alert = await screen.findByRole('alert');
     expect(alert.textContent).toContain('barrier already sealed');
+  });
+
+  it('keeps the latest status when an earlier read answers last', async () => {
+    stubControlPlane({
+      'GET /api/v1/capabilities': caps(),
+      'POST /api/v1/tenants/t1/barrier/unseal': ok({ status: { code: 0 } }),
+    });
+    const held = holdStatusReads();
+    renderCard();
+
+    // The first read (sealed) is still pending when the operator unseals.
+    await waitFor(() => expect(held.length).toBe(1));
+    fireEvent.change(screen.getByLabelText('Unseal key'), { target: { value: 'a2V5' } });
+    fireEvent.click(await enabledButton('Unseal'));
+    await waitFor(() => expect(held.length).toBe(2));
+
+    // The newer read answers first, the older one last.
+    held[1](barrier({ sealed: false, initialized: true }));
+    const status = await screen.findByTestId('tenant-barrier-status');
+    await waitFor(() => expect(status.textContent).toContain('Unsealed'));
+    held[0](barrier({ sealed: true, initialized: true }));
+
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(status.textContent).toContain('Unsealed');
+  });
+
+  it('keeps Initialize, Unseal and Seal busy until the status read after a mutation answers', async () => {
+    stubControlPlane({
+      'GET /api/v1/capabilities': caps(),
+      'POST /api/v1/tenants/t1/barrier/seal': ok({ status: { code: 0 } }),
+    });
+    const held = holdStatusReads();
+    renderCard();
+
+    await waitFor(() => expect(held.length).toBe(1));
+    held[0](barrier({ sealed: false, initialized: true }));
+    fireEvent.change(screen.getByTestId('tenant-barrier-init-passphrase'), { target: { value: 'operator-pass' } });
+    fireEvent.change(screen.getByLabelText('Unseal key'), { target: { value: 'a2V5' } });
+    fireEvent.click(await enabledButton('Seal'));
+
+    await waitFor(() => expect(held.length).toBe(2));
+    for (const name of ['Initialize', 'Unseal', 'Seal']) {
+      expect((screen.getByRole('button', { name }) as HTMLButtonElement).disabled).toBe(true);
+    }
+
+    held[1](barrier({ sealed: true, initialized: true }));
+    await enabledButton('Seal');
+    await enabledButton('Unseal');
+    await enabledButton('Initialize');
   });
 
   it('withholds Initialize, Unseal and Seal with the server reason when their ops are not offered', async () => {
