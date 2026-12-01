@@ -1220,6 +1220,19 @@ func (e *ErrUnixSocketMode) Error() string {
 
 func (e *ErrUnixSocketMode) Unwrap() error { return e.Cause }
 
+// ErrUnixSocketPathTooLong is returned when a Unix socket path the daemon
+// would publish exceeds the sun_path limit: no client could connect to it,
+// so the daemon refuses it before creating anything.
+type ErrUnixSocketPathTooLong struct {
+	Path string
+	Len  int
+	Max  int
+}
+
+func (e *ErrUnixSocketPathTooLong) Error() string {
+	return fmt.Sprintf("unix socket path %s is %d bytes, over the %d-byte sun_path limit", e.Path, e.Len, e.Max)
+}
+
 // ErrIAMRESTUnavailable is returned when the IAM REST routes cannot be
 // mounted on the daemon REST plane because a dependency is missing.
 type ErrIAMRESTUnavailable struct {

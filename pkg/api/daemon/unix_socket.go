@@ -22,6 +22,11 @@ var chmodSocket = os.Chmod
 // umask is not touched. A chmod failure closes the listener and returns
 // *ErrUnixSocketMode; closing the returned listener unlinks path.
 func listenUnixSocket(path string, mode os.FileMode) (net.Listener, error) {
+	// Rename below has no sun_path limit, but clients dial path itself:
+	// refuse a path no client could connect to before creating anything.
+	if len(path) > maxUnixSocketPath {
+		return nil, &ErrUnixSocketPathTooLong{Path: path, Len: len(path), Max: maxUnixSocketPath}
+	}
 	// A short name keeps the private path short; a path that still exceeds
 	// sun_path binds through the directory's fd below.
 	dir, err := os.MkdirTemp(filepath.Dir(path), ".s")
