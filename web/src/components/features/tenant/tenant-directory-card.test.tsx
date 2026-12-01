@@ -1,4 +1,4 @@
-import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { ok, refused, stubControlPlane, withControlPlane, type Answer } from '@/test/control-plane-fetch';
@@ -197,6 +197,69 @@ describe('TenantDirectoryCard', () => {
     fireEvent.click(await enabledButton('Previous page'));
     await screen.findByTestId('tenant-row-t1');
     expect(pageReads(sent).at(-1)?.get('offset')).toBe('0');
+  });
+
+  // Codex P1 on PR #2372 (round 28): an older page answer that lands last must not
+  // replace the rows of the page the operator is on now.
+  it('ignores a page response that arrives after a newer one', async () => {
+    const respond = (answer: Answer) =>
+      new Response(JSON.stringify(answer.body), {
+        status: answer.status,
+        headers: { 'Content-Type': 'application/json' },
+      });
+    let holding = false;
+    const held: { offset: string; resolve: (answer: Answer) => void }[] = [];
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = new URL(input instanceof Request ? input.url : String(input));
+        const method = (init?.method ?? 'GET').toUpperCase();
+        if (method === 'GET' && url.pathname === '/api/v1/capabilities') {
+          return respond(caps());
+        }
+        if (method === 'GET' && url.pathname === '/api/v1/tenants') {
+          if (!holding) {
+            return respond(PAGE_ONE);
+          }
+          const offset = url.searchParams.get('offset') ?? '0';
+          return new Promise<Response>((resolve) => {
+            held.push({ offset, resolve: (answer) => resolve(respond(answer)) });
+          });
+        }
+        return respond(refused(404, `no route for ${method} ${url.pathname}`));
+      })
+    );
+    render(withControlPlane(<TenantDirectoryCard pageSize={2} />));
+
+    await screen.findByTestId('tenant-row-t1');
+    await waitFor(() => expect(screen.getByTestId('tenant-directory-total').textContent).toContain('3'));
+    holding = true;
+
+    fireEvent.click(await enabledButton('Next page'));
+    await waitFor(() => expect(held.map((h) => h.offset)).toEqual(['2']));
+    fireEvent.click(await enabledButton('Previous page'));
+    await waitFor(() => expect(held.map((h) => h.offset)).toEqual(['2', '0']));
+    fireEvent.click(await enabledButton('Next page'));
+    await waitFor(() => expect(held.map((h) => h.offset)).toEqual(['2', '0', '2']));
+
+    // The newest read (offset 2) answers first, the older offset 0 read last.
+    await act(async () => {
+      held[2]?.resolve(PAGE_TWO);
+    });
+    await screen.findByTestId('tenant-row-t3');
+    await act(async () => {
+      held[1]?.resolve(PAGE_ONE);
+      await new Promise((r) => setTimeout(r, 50));
+    });
+
+    expect(screen.queryByTestId('tenant-row-t3')).not.toBeNull();
+    expect(screen.queryByTestId('tenant-row-t1')).toBeNull();
+    expect(screen.getByTestId('tenant-directory-total').textContent).toBe('3–3 of 3');
+
+    await act(async () => {
+      held[0]?.resolve(PAGE_TWO);
+      await new Promise((r) => setTimeout(r, 0));
+    });
   });
 
   it('manages a tenant on the second page', async () => {
