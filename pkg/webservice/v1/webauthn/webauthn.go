@@ -23,7 +23,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"log/slog"
 	"net/http"
 
 	quicbaassdk "github.com/jeremyhahn/go-quicbaas/sdk/go"
@@ -188,7 +187,7 @@ func (h *WebAuthnRestHandler) FinishRegistration(w http.ResponseWriter, r *http.
 		h.responseWriter.Error400(w, r, ErrAuthenticationFailed)
 		return
 	}
-	h.logger.Debug("sdk FinishRegistration ok", slog.String("credential_id", credential.CredentialID))
+	h.logger.Debug("sdk FinishRegistration ok")
 	user := &entities.User{ID: userID, Email: registration.Email}
 	if existing, err := h.userService.Get(r.Context(), userID); err == nil {
 		user = existing

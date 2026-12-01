@@ -890,7 +890,7 @@ func TestDecodeFinishRegistrationBody_Invalid(t *testing.T) {
 // no session-model wrapper) is accepted and correlated with the ceremony
 // session persisted at begin time.
 func TestDecodeFinishRegistrationBody_BrowserShape(t *testing.T) {
-	raw := `{"id":"cred-1","rawId":"cred-1","type":"public-key","response":{"clientDataJSON":"e30","attestationObject":"e30"}}`
+	raw := `{"id":"Y3JlZC0x","rawId":"Y3JlZC0x","type":"public-key","response":{"clientDataJSON":"e30","attestationObject":"e30"}}`
 	out, err := decodeFinishRegistrationBody(bytes.NewReader([]byte(raw)), "sess-from-begin")
 	require.NoError(t, err)
 	assert.Equal(t, "sess-from-begin", out.SessionID)
@@ -1396,7 +1396,7 @@ func TestFinishLogin_DelegatesTheAssertionAndReturnsTheIssuedSession(t *testing.
 
 	const credentialID = "Q1JFRC1JRA"
 	request := httptest.NewRequest(http.MethodPost, "/webauthn/login/finish",
-		bytes.NewReader([]byte(`{"id":"`+credentialID+`","type":"public-key"}`)))
+		bytes.NewReader([]byte(`{"id":"`+credentialID+`","rawId":"`+credentialID+`","type":"public-key"}`)))
 	request.Header.Set(login.SessionIDHeader, "sess-1")
 
 	recorder := httptest.NewRecorder()

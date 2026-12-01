@@ -174,7 +174,7 @@ func newTestDriverWithIssuer(
 // assertionBody is a minimal browser PublicKeyCredential: the driver only
 // needs the credential id, and the backbone verifies the rest.
 func assertionBody(credentialID string) string {
-	return `{"id":"` + credentialID + `","type":"public-key","response":{}}`
+	return `{"id":"` + credentialID + `","rawId":"` + credentialID + `","type":"public-key","response":{}}`
 }
 
 func fido2BeginResponse(t *testing.T, sessionID string) *quicbaas.BeginLoginResponse {
@@ -490,6 +490,42 @@ func TestDriverSurfacesBackboneRefusalsAsUnauthorized(t *testing.T) {
 	if recorder.Code != http.StatusUnauthorized {
 		t.Fatalf("expected 401 when finish is refused, got %d", recorder.Code)
 	}
+}
+
+// A backbone refusal is logged server-side but answered with a fixed,
+// generic message: its text, which can name a factor or a credential id,
+// never reaches the caller.
+func TestDriverAnswersBackboneRefusalsWithAGenericMessage(t *testing.T) {
+	const detail = "fido2 factor credential-0123 not registered"
+	leaks := func(t *testing.T, body string) {
+		t.Helper()
+		for _, fragment := range []string{"fido2", "factor", "credential-0123", "not registered"} {
+			if strings.Contains(body, fragment) {
+				t.Fatalf("401 body carries backbone error text %q: %s", fragment, body)
+			}
+		}
+	}
+
+	beginFailure := &fakeClient{beginErr: errors.New(detail)}
+	driver := newTestDriver(t, beginFailure, &singleShotBinder{})
+	recorder := httptest.NewRecorder()
+	driver.Begin(recorder, httptest.NewRequest(http.MethodPost, "/login", nil), quicbaas.FactorTypePIV)
+	if recorder.Code != http.StatusUnauthorized {
+		t.Fatalf("expected 401 when begin is refused, got %d", recorder.Code)
+	}
+	leaks(t, recorder.Body.String())
+
+	finishFailure := &fakeClient{
+		begin:     &quicbaas.BeginLoginResponse{SessionID: "sess"},
+		finishErr: errors.New(detail),
+	}
+	driver = newTestDriver(t, finishFailure, &singleShotBinder{})
+	recorder = httptest.NewRecorder()
+	driver.Begin(recorder, httptest.NewRequest(http.MethodPost, "/login", nil), quicbaas.FactorTypePIV)
+	if recorder.Code != http.StatusUnauthorized {
+		t.Fatalf("expected 401 when finish is refused, got %d", recorder.Code)
+	}
+	leaks(t, recorder.Body.String())
 }
 
 func TestDriverRejectsABeginResponseThatIsNil(t *testing.T) {
