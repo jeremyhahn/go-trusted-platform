@@ -15,8 +15,20 @@ vi.mock("next/navigation", () => ({
   useSearchParams: () => new URLSearchParams(),
 }));
 
+// The page gates its controls on the server's capabilities; every op is on here.
+const capabilities = vi.hoisted(() => ({
+  loading: false,
+  error: undefined,
+  capability: () => ({ enabled: true }),
+}));
+
+vi.mock("@/hooks/use-capabilities", () => ({
+  useCapabilities: () => capabilities,
+}));
+
 vi.mock("@/hooks", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/hooks")>()),
+  useCapabilities: () => capabilities,
   useAttestation: () => ({ listManifests: vi.fn() }),
   useToast: () => ({ toast: vi.fn() }),
   useApi: () => ({

@@ -146,7 +146,8 @@ describe('ManifestsPage verify and delete', () => {
     await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
     expect(sent.filter((r) => r.method === 'DELETE')).toHaveLength(0);
 
-    fireEvent.click(await screen.findByRole('button', { name: 'Delete manifest' }));
+    // The table rows carry main's own per-row Delete manifest; use the card's.
+    fireEvent.click(await within(card).findByRole('button', { name: 'Delete manifest' }));
     dialog = await screen.findByRole('dialog');
     fireEvent.click(within(dialog).getByRole('button', { name: 'Delete' }));
 
