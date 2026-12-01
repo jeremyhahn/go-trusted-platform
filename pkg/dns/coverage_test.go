@@ -1872,6 +1872,7 @@ func TestProcessZone_RestoresPublicAddressRecordsOnceConfigured(t *testing.T) {
 	require.Len(t, saved.RecordSet.ARecords, 1)
 	assert.Equal(t, "app", saved.RecordSet.ARecords[0].Name)
 	assert.Empty(t, saved.RecordSet.AAAARecords)
+	firstSerial := saved.RecordSet.SOARecord.Serial
 
 	// Restart with public addresses configured.
 	macros["PUBLIC_IPv4"] = "192.0.2.20"
@@ -1895,6 +1896,10 @@ func TestProcessZone_RestoresPublicAddressRecordsOnceConfigured(t *testing.T) {
 	assert.Greater(t, len(saved.RecordSet.RRSIGRecords), 0)
 	assert.Equal(t, 1, mockDAO.ZoneCount())
 
+	assert.Equal(t, firstSerial+1, saved.RecordSet.SOARecord.Serial,
+		"restoring records must advance the SOA serial")
+	restoredSerial := saved.RecordSet.SOARecord.Serial
+
 	aCount := len(saved.RecordSet.ARecords)
 	aaaaCount := len(saved.RecordSet.AAAARecords)
 
@@ -1906,6 +1911,179 @@ func TestProcessZone_RestoresPublicAddressRecordsOnceConfigured(t *testing.T) {
 	assert.Len(t, saved.RecordSet.ARecords, aCount)
 	assert.Len(t, saved.RecordSet.AAAARecords, aaaaCount)
 	assert.Equal(t, 1, mockDAO.ZoneCount())
+	assert.Equal(t, restoredSerial, saved.RecordSet.SOARecord.Serial,
+		"a restart that restores nothing must keep the SOA serial")
+}
+
+// setupPublicAddressZoneTest configures DNSSEC with a mock key store and
+// restores the package state and public address macros when the test ends.
+func setupPublicAddressZoneTest(t *testing.T) {
+	t.Helper()
+	origConfig := Configuration
+	origKeyStore := KeyStore
+	origAdapter := XKMSAdapter
+	origIPv4 := macros["PUBLIC_IPv4"]
+	origIPv6 := macros["PUBLIC_IPv6"]
+	t.Cleanup(func() {
+		Configuration = origConfig
+		KeyStore = origKeyStore
+		XKMSAdapter = origAdapter
+		macros["PUBLIC_IPv4"] = origIPv4
+		macros["PUBLIC_IPv6"] = origIPv6
+	})
+
+	Configuration = &Config{
+		Logger: logging.DefaultLogger(),
+		DNSSEC: &DNSSECConfig{
+			Enabled: true,
+			DefaultKey: &common.KeyConfig{
+				KeyAlgorithm: "ECDSA",
+				ECCConfig:    &common.ECCConfig{Curve: "P-256"},
+			},
+			SignatureExpiry: "30d",
+			NSECMode:        "nsec",
+		},
+	}
+	KeyStore = NewMockKeyStore()
+	XKMSAdapter = nil
+}
+
+// publicAddressWWWTemplate returns a fresh zone template whose www A and
+// AAAA records use the public address macros.
+func publicAddressWWWTemplate() entities.Zone {
+	return entities.Zone{
+		Name:     "newzone.com.",
+		TenantID: "test-tenant",
+		TTL:      3600,
+		RecordSet: entities.RecordSet{
+			SOARecord: entities.SOARecord{
+				Name:  "newzone.com.",
+				MName: "ns1.newzone.com.",
+				RName: "hostmaster.newzone.com.",
+			},
+			ARecords: []*entities.ARecord{
+				{Name: "www", Value: "${PUBLIC_IPv4}", TTL: 3600},
+				{Name: "app", Value: "192.0.2.10", TTL: 3600},
+			},
+			AAAARecords: []*entities.AAAARecord{
+				{Name: "www", Value: "${PUBLIC_IPv6}", TTL: 3600},
+			},
+		},
+	}
+}
+
+func countAddressRecords(zone *entities.Zone, name string) (a, aaaa int) {
+	for _, r := range zone.RecordSet.ARecords {
+		if r != nil && r.Name == name {
+			a++
+		}
+	}
+	for _, r := range zone.RecordSet.AAAARecords {
+		if r != nil && r.Name == name {
+			aaaa++
+		}
+	}
+	return a, aaaa
+}
+
+func TestProcessZone_DeletedPublicAddressRecordNotRestored(t *testing.T) {
+	setupPublicAddressZoneTest(t)
+	ctx := context.Background()
+	mockDAO := mocks.NewMockZoneDAO()
+
+	// First boot with public addresses configured saves A www.
+	macros["PUBLIC_IPv4"] = "192.0.2.20"
+	macros["PUBLIC_IPv6"] = "2001:db8::20"
+	require.NoError(t, processZone(publicAddressWWWTemplate(), mockDAO, "public"))
+
+	saved, err := mockDAO.GetByName(ctx, "newzone.com.")
+	require.NoError(t, err)
+	require.NotNil(t, saved)
+	a, _ := countAddressRecords(saved, "www")
+	require.Equal(t, 1, a)
+
+	// The operator deletes A www.
+	kept := make([]*entities.ARecord, 0, len(saved.RecordSet.ARecords))
+	for _, r := range saved.RecordSet.ARecords {
+		if r.Name != "www" {
+			kept = append(kept, r)
+		}
+	}
+	saved.RecordSet.ARecords = kept
+	require.NoError(t, mockDAO.Save(ctx, saved))
+
+	// A restart with the same addresses leaves it deleted.
+	require.NoError(t, processZone(publicAddressWWWTemplate(), mockDAO, "public"))
+	saved, err = mockDAO.GetByName(ctx, "newzone.com.")
+	require.NoError(t, err)
+	require.NotNil(t, saved)
+	a, _ = countAddressRecords(saved, "www")
+	assert.Equal(t, 0, a, "operator-deleted A www restored")
+}
+
+func TestProcessZone_CNAMEReplacementNotShadowed(t *testing.T) {
+	ctx := context.Background()
+
+	t.Run("replaced after first boot", func(t *testing.T) {
+		setupPublicAddressZoneTest(t)
+		mockDAO := mocks.NewMockZoneDAO()
+		macros["PUBLIC_IPv4"] = "192.0.2.20"
+		macros["PUBLIC_IPv6"] = "2001:db8::20"
+		require.NoError(t, processZone(publicAddressWWWTemplate(), mockDAO, "public"))
+
+		saved, err := mockDAO.GetByName(ctx, "newzone.com.")
+		require.NoError(t, err)
+		require.NotNil(t, saved)
+
+		// The operator replaces www's address records with a CNAME.
+		kept := make([]*entities.ARecord, 0, len(saved.RecordSet.ARecords))
+		for _, r := range saved.RecordSet.ARecords {
+			if r.Name != "www" {
+				kept = append(kept, r)
+			}
+		}
+		saved.RecordSet.ARecords = kept
+		saved.RecordSet.AAAARecords = nil
+		saved.RecordSet.CNAMERecords = append(saved.RecordSet.CNAMERecords,
+			&entities.CNAMERecord{Name: "www", Value: "app.newzone.com.", TTL: 3600})
+		require.NoError(t, mockDAO.Save(ctx, saved))
+
+		require.NoError(t, processZone(publicAddressWWWTemplate(), mockDAO, "public"))
+		saved, err = mockDAO.GetByName(ctx, "newzone.com.")
+		require.NoError(t, err)
+		require.NotNil(t, saved)
+		a, aaaa := countAddressRecords(saved, "www")
+		assert.Equal(t, 0, a, "A www added beside the CNAME")
+		assert.Equal(t, 0, aaaa, "AAAA www added beside the CNAME")
+		require.Len(t, saved.RecordSet.CNAMERecords, 1)
+		assert.Equal(t, "www", saved.RecordSet.CNAMERecords[0].Name)
+	})
+
+	t.Run("added while the record was pending", func(t *testing.T) {
+		setupPublicAddressZoneTest(t)
+		mockDAO := mocks.NewMockZoneDAO()
+		macros["PUBLIC_IPv4"] = ""
+		macros["PUBLIC_IPv6"] = ""
+		require.NoError(t, processZone(publicAddressWWWTemplate(), mockDAO, "public"))
+
+		saved, err := mockDAO.GetByName(ctx, "newzone.com.")
+		require.NoError(t, err)
+		require.NotNil(t, saved)
+		saved.RecordSet.CNAMERecords = append(saved.RecordSet.CNAMERecords,
+			&entities.CNAMERecord{Name: "www", Value: "app.newzone.com.", TTL: 3600})
+		require.NoError(t, mockDAO.Save(ctx, saved))
+
+		macros["PUBLIC_IPv4"] = "192.0.2.20"
+		macros["PUBLIC_IPv6"] = "2001:db8::20"
+		require.NoError(t, processZone(publicAddressWWWTemplate(), mockDAO, "public"))
+		saved, err = mockDAO.GetByName(ctx, "newzone.com.")
+		require.NoError(t, err)
+		require.NotNil(t, saved)
+		a, aaaa := countAddressRecords(saved, "www")
+		assert.Equal(t, 0, a, "A www added beside the CNAME")
+		assert.Equal(t, 0, aaaa, "AAAA www added beside the CNAME")
+		require.Len(t, saved.RecordSet.CNAMERecords, 1)
+	})
 }
 
 func TestProcessZone_FailureNamesTheZone(t *testing.T) {
