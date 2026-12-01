@@ -610,7 +610,7 @@ describe('EABCredentialsPage', () => {
   // The View buttons stay enabled while a request is in flight, so an answer
   // for credential 5 arriving after the operator opened credential 6 must not
   // swap the panel (and the Mark used and delivery targets) back to 5.
-  function holdTwoCredentials(suffix: string, extra: Record<string, Answer> = {}): () => void {
+  function holdTwoCredentials(suffix: string, extra: Record<string, Answer> = {}, method?: string): () => void {
     const six = { ...credential, id: 6, keyId: 'kid-six' };
     stubControlPlane(
       routes({
@@ -629,7 +629,8 @@ describe('EABCredentialsPage', () => {
       'fetch',
       vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
         const url = input instanceof Request ? input.url : String(input);
-        if (new URL(url, 'http://localhost').pathname.endsWith(suffix)) await held;
+        const verb = (init?.method ?? (input instanceof Request ? input.method : 'GET')).toUpperCase();
+        if (new URL(url, 'http://localhost').pathname.endsWith(suffix) && (!method || verb === method)) await held;
         return answer(input, init);
       }),
     );
@@ -728,5 +729,47 @@ describe('EABCredentialsPage', () => {
     expect(detail).toContain('ACTIVE');
     expect(detail).not.toContain('REVOKED');
     expect((screen.getByRole('button', { name: 'Mark used' }) as HTMLButtonElement).disabled).toBe(false);
+  });
+
+  const DELETED_FIVE = { 'DELETE /api/v1/eab/credentials/5': ok({ status: { success: true, message: 'deleted' } }) };
+
+  it('keeps the credential opened last when an earlier Delete answers late', async () => {
+    vi.spyOn(window, 'confirm').mockReturnValue(true);
+    const release = holdTwoCredentials('/credentials/5', DELETED_FIVE, 'DELETE');
+    renderPage();
+
+    await screen.findByText('kid-six');
+    await waitEnabled('View kid-five');
+    await click('View kid-five');
+    await waitFor(() => expect(screen.getByTestId('eab-detail').textContent).toContain('kid-five'));
+    await waitEnabled('Delete kid-five');
+    await click('Delete kid-five');
+    await click('View kid-six');
+    await waitFor(() => expect(screen.getByTestId('eab-detail').textContent).toContain('kid-six'));
+
+    await releaseLate(release);
+    await screen.findByText(/^Credential deleted/);
+    const detail = screen.getByTestId('eab-detail').textContent;
+    expect(detail).toContain('kid-six');
+    expect(detail).not.toContain('kid-five');
+  });
+
+  it('closes the deleted credential when it is opened while its Delete is pending', async () => {
+    vi.spyOn(window, 'confirm').mockReturnValue(true);
+    const release = holdTwoCredentials('/credentials/5', DELETED_FIVE, 'DELETE');
+    renderPage();
+
+    await screen.findByText('kid-six');
+    await waitEnabled('View kid-six');
+    await click('View kid-six');
+    await waitFor(() => expect(screen.getByTestId('eab-detail').textContent).toContain('kid-six'));
+    await waitEnabled('Delete kid-five');
+    await click('Delete kid-five');
+    await click('View kid-five');
+    await waitFor(() => expect(screen.getByTestId('eab-detail').textContent).toContain('kid-five'));
+
+    await releaseLate(release);
+    await screen.findByText(/^Credential deleted/);
+    expect(screen.queryByTestId('eab-detail')?.textContent ?? '').not.toContain('kid-five');
   });
 });
