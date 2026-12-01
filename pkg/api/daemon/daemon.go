@@ -1486,14 +1486,19 @@ func New(config *Config, opts ...DaemonOption) (*Daemon, error) {
 			// IAM resolves to the inviter's user id: the platform-local
 			// user store has no record of the unclaimed /init admin or
 			// of an IAM-only system administrator (#2362).
-			var inviters inviterResolver
+			// The invitation service resolves in the caller's own tenant
+			// (a workspace administrator may exist only there); the
+			// tenant server's initial-admin path stays on the system tenant.
+			var inviters, callerInviters inviterResolver
 			if iamService != nil {
-				inviters = newIAMInviterResolver(restiam.NewQuicBaaSIAMAdapter(iamService.Client()), config.PlatformTenantID)
+				iamClient := restiam.NewQuicBaaSIAMAdapter(iamService.Client())
+				inviters = newIAMInviterResolver(iamClient, config.PlatformTenantID)
+				callerInviters = newCallerTenantInviterResolver(iamClient, config.PlatformTenantID)
 			}
 			// The REST invitation routes record an email-subject login
 			// session's IAM user id as inviter and revoker the same way.
-			if inviters != nil && daemon.invitationGRPCService != nil {
-				daemon.invitationGRPCService.SetInviterResolver(inviters)
+			if callerInviters != nil && daemon.invitationGRPCService != nil {
+				daemon.invitationGRPCService.SetInviterResolver(callerInviters)
 			}
 			// The owner-invitation path reaches the tenant server through
 			// its own narrow capability; InvitationServicer stays unwidened.

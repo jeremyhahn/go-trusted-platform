@@ -198,10 +198,11 @@ export class InvitationService extends BaseService {
    * @returns The operation status and the accepted invitation
    */
   async accept(request: AcceptInvitationRequest): Promise<ApiResponse<AcceptInvitationResponse>> {
-    return this.client.post<AcceptInvitationResponse>(
+    const response = await this.client.post<AcceptInvitationResponse>(
       this.buildUrl(`/accept`),
       { token: request.token, userId: request.userId }
     );
+    return withInvitationStatus(response);
   }
 
   /**
