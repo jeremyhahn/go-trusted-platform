@@ -128,4 +128,19 @@ describe("PXE page device actions", () => {
       expect(button.getAttribute("title")).toBe("not-configured: pxe");
     }
   });
+
+  it("links each device MAC to its detail page", async () => {
+    render(<PXEBootPage />);
+    const links = await screen.findAllByRole("link", { name: MAC });
+    for (const link of links) {
+      expect(link.getAttribute("href")).toBe(`/networking/pxe/devices/${MAC}`);
+    }
+    const allDevicesRow = links
+      .map((link) => link.closest("tr"))
+      .find(
+        (row) =>
+          row !== null && within(row).queryByRole("button", { name: `Authorize ${MAC}` }) !== null,
+      );
+    expect(allDevicesRow).toBeDefined();
+  });
 });
