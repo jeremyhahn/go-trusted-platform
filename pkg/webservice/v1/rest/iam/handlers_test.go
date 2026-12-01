@@ -2487,23 +2487,61 @@ func TestGetGroup_GRPCError(t *testing.T) {
 
 func TestGetGroup_MembersError(t *testing.T) {
 	t.Parallel()
-	iamClient := &mockIAMClient{
-		getGroupFn: func(ctx context.Context, tenantID, groupID string) (*iamsdk.Group, error) {
-			return &iamsdk.Group{ID: groupID, Name: "Engineering"}, nil
+	// A group the backend can read stays readable when its member list is
+	// not: the answer is 200 with the group's metadata, no members, and the
+	// reason the list is unavailable, so the detail page still renders
+	// (and its Delete control with it).
+	tests := []struct {
+		name       string
+		membersErr error
+		wantReason string
+	}{
+		{
+			name:       "not found",
+			membersErr: status.Error(codes.NotFound, "group members not found"),
+			wantReason: "group members not found",
 		},
-		listGroupMembersFn: func(ctx context.Context, tenantID, groupID string) (*iamsdk.ListMembersResponse, error) {
-			return nil, status.Error(codes.NotFound, "group members not found")
+		{
+			name:       "unimplemented",
+			membersErr: status.Error(codes.Unimplemented, "IAM.Group/ListMembers is not served"),
+			wantReason: "IAM.Group/ListMembers is not served",
 		},
 	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			iamClient := &mockIAMClient{
+				getGroupFn: func(ctx context.Context, tenantID, groupID string) (*iamsdk.Group, error) {
+					return &iamsdk.Group{ID: groupID, Name: "Engineering"}, nil
+				},
+				listGroupMembersFn: func(ctx context.Context, tenantID, groupID string) (*iamsdk.ListMembersResponse, error) {
+					return nil, tc.membersErr
+				},
+			}
 
-	handlers, writer := newTestHandlers(iamClient, &mockPEPClient{})
+			handlers, writer := newTestHandlers(iamClient, &mockPEPClient{})
 
-	req := createRequestWithVars(http.MethodGet, "/api/v1/iam/tenants/tenant-1/groups/engineering", nil, map[string]string{"tenant": "tenant-1", "id": "engineering"})
-	rec := httptest.NewRecorder()
+			req := createRequestWithVars(http.MethodGet, "/api/v1/iam/tenants/tenant-1/groups/engineering", nil, map[string]string{"tenant": "tenant-1", "id": "engineering"})
+			rec := httptest.NewRecorder()
 
-	handlers.GetGroup(rec, req)
+			handlers.GetGroup(rec, req)
 
-	assert.Equal(t, http.StatusNotFound, writer.lastStatus)
+			require.Equal(t, http.StatusOK, writer.lastStatus)
+			body, err := json.Marshal(writer.lastPayload)
+			require.NoError(t, err)
+			var got struct {
+				ID                 string   `json:"id"`
+				Name               string   `json:"name"`
+				Members            []string `json:"members"`
+				MembersUnavailable string   `json:"members_unavailable"`
+			}
+			require.NoError(t, json.Unmarshal(body, &got))
+			assert.Equal(t, "engineering", got.ID)
+			assert.Equal(t, "Engineering", got.Name)
+			assert.Empty(t, got.Members)
+			assert.Equal(t, tc.wantReason, got.MembersUnavailable)
+		})
+	}
 }
 
 func TestUpdateGroup_MissingTenantID(t *testing.T) {

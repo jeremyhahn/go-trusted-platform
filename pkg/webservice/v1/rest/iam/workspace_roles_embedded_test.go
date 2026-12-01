@@ -5,15 +5,19 @@ package iam_test
 import (
 	"context"
 	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"slices"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/gorilla/mux"
 	iamsdk "github.com/jeremyhahn/go-quicbaas/sdk/go/client/iam"
 	sdkerrors "github.com/jeremyhahn/go-quicbaas/sdk/go/errors"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/logging"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/storage/quicbaas"
+	"github.com/jeremyhahn/go-trusted-platform/pkg/webservice/v1/response"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/webservice/v1/rest/iam"
 )
 
@@ -117,5 +121,46 @@ func TestWorkspaceRoleResolverRefusesAnIncompleteEmbeddedListing(t *testing.T) {
 	}
 	if roles != nil {
 		t.Fatalf("an incomplete listing must grant no roles, got %v", roles)
+	}
+}
+
+// Over the embedded SDK a readable group stays readable: GET group answers
+// 200 with the group's metadata even when the backend cannot list its
+// members, and says why in members_unavailable (Codex round 9 P1 on #2521).
+func TestEmbeddedGetGroupAnswersTheGroupWhenMembersAreUnavailable(t *testing.T) {
+	const tenantID = "groups-e2e"
+	adapter := newEmbeddedIAMAdapter(t, tenantID, 0)
+	group, err := adapter.CreateGroup(context.Background(), tenantID, &iamsdk.CreateGroupRequest{
+		ID:   "engineering",
+		Name: "engineering",
+	})
+	if err != nil {
+		t.Fatalf("CreateGroup: %v", err)
+	}
+
+	handlers := iam.NewIAMHandlers(logging.DefaultLogger(), adapter, nil, response.NewResponseWriter(logging.DefaultLogger(), nil))
+	req := httptest.NewRequest(http.MethodGet, "/api/v1/iam/tenants/"+tenantID+"/groups/"+group.ID, nil)
+	req.Header.Set("Accept", "application/json")
+	req = mux.SetURLVars(req, map[string]string{"tenant": tenantID, "id": group.ID})
+	rec := httptest.NewRecorder()
+
+	handlers.GetGroup(rec, req)
+
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected 200 for a readable group, got %d: %s", rec.Code, rec.Body.String())
+	}
+	body := rec.Body.String()
+	if !strings.Contains(body, `"engineering"`) {
+		t.Fatalf("expected the group in the answer, got %s", body)
+	}
+	if _, err := adapter.ListGroupMembers(context.Background(), tenantID, group.ID); err == nil {
+		// The pinned SDK serves ListMembers: the answer carries no reason.
+		if strings.Contains(body, `"members_unavailable"`) {
+			t.Fatalf("members are listable, yet the answer says unavailable: %s", body)
+		}
+		return
+	}
+	if !strings.Contains(body, `"members_unavailable":"`) {
+		t.Fatalf("expected members_unavailable in the answer, got %s", body)
 	}
 }
