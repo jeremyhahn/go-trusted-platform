@@ -142,7 +142,9 @@ def body(log, name):
 
 
 # V
-check(SRC.startswith("# code-review-template: v5.14.1 "), "V1 line 1 is v5.14.1")
+# v5.14.2: line 1 moves on; V1 accepts v5.14.1 or a later version.
+check(re.match(r"# code-review-template: v5\.(14\.([1-9]|\d\d+)|(1[5-9]|[2-9]\d)\.\d+) ", SRC) is not None,
+      "V1 line 1 is v5.14.1 or later")
 head = SRC.split("\njobs:\n", 1)[0]
 check('\n# v5.14.1 (2026-12-01, owner order: "Require merge queue" on every main' in head,
       "V2 the header has the v5.14.1 entry")

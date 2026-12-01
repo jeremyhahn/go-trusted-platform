@@ -113,11 +113,14 @@ def equal(a, b):
 
 
 class Expr:
-    def __init__(self, text, ctx, status):
+    def __init__(self, text, ctx, status, failed=None):
         self.t = tokenize(text)
         self.i = 0
         self.ctx = ctx
         self.status = status
+        # v5.14.2: failure() is true when a needed job failed (failed=True)
+        # or, when that is not given, when the step status is false.
+        self.failed = failed
         self.used_status = False
 
     def peek(self):
@@ -203,6 +206,9 @@ class Expr:
         if n == "success":
             self.used_status = True
             return self.status
+        if n == "failure":
+            self.used_status = True
+            return (not self.status) if self.failed is None else bool(self.failed)
         if n == "contains":
             hay, needle = args
             if isinstance(hay, list):
@@ -213,10 +219,10 @@ class Expr:
         raise ValueError(f"no function {name}")
 
 
-def evaluate(text, ctx, status=True):
+def evaluate(text, ctx, status=True, failed=None):
     text = text.strip()
     m = re.fullmatch(r"\$\{\{(.*)\}\}", text, re.S)
-    e = Expr(m.group(1) if m else text, ctx, status)
+    e = Expr(m.group(1) if m else text, ctx, status, failed)
     return e.run(), e.used_status
 
 
@@ -391,6 +397,33 @@ def main():
     check(not bad, f"J a draft starts no review job; a ready PR runs scope, review and the gate ({bad[:3]})")
     bad = live_problems(src)
     check(not bad, f"L the live draft checks stop a draft and pass a ready PR ({bad[:3]})")
+
+    # S. Status functions (v5.14.2): every status function the template
+    # uses is one the evaluator knows, and every `if:` evaluates.
+    used = sorted(set(re.findall(r"\b(always|success|failure|cancelled)\(\)", src)))
+    missing = []
+    for fn in used:
+        try:
+            evaluate(f"${{{{ {fn}() }}}}", {})
+        except ValueError as e:
+            missing.append(f"{fn}: {e}")
+    check(not missing, f"S1 the evaluator knows every status function the template uses ({used}; {missing})")
+    ctx = context("synchronize", False, ["code-review", "task:ready"])
+    bad = []
+    for cond in re.findall(r"\n\s+if: (\$\{\{.*?\}\}|[^\n]+)", src, re.S):
+        try:
+            evaluate(cond, ctx)
+        except ValueError as e:
+            if "no function" in str(e):
+                bad.append(f"{cond[:60]!r}: {e}")
+        except Exception:
+            pass
+    check(not bad, f"S2 no `if:` in the template names a function the evaluator lacks ({bad[:3]})")
+    check(evaluate("${{ failure() }}", {}, failed=True)[0] is True
+          and evaluate("${{ failure() }}", {}, status=False)[0] is True
+          and evaluate("${{ failure() }}", {})[0] is False
+          and evaluate("${{ failure() }}", {}, status=False, failed=False)[0] is False,
+          "S3 failure() is true when a needed job failed or the status is false")
 
     # N. Negative controls.
     clause = "github.event.pull_request.draft != true\n      && "

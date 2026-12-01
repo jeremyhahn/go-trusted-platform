@@ -58,6 +58,10 @@ NON_CODE = re.search(r"\n  NON_CODE_PATHS: '([^']*)'\n", _ENV).group(1)
 ROW_BRANCH = re.search(r"\n  ROW_BRANCH: '([^']*)'\n", _ENV).group(1)
 TRUSTED_AUTHORS = re.search(r"\n  TRUSTED_AUTHORS: '([^']*)'\n", _ENV).group(1)
 TRUSTED_PR = re.search(r"\n  TRUSTED_PR: '([^']*)'\n", _ENV).group(1)
+# v5.14.2: the review attempt reader (CODEX_ATTEMPT_JQ) that the handoff, the
+# gates and the queue job run; "" in a workflow before v5.14.2.
+_AJ = re.search(r"\n  CODEX_ATTEMPT_JQ: \|\n((?:    [^\n]*\n|\n)+?)(?=  \S|\S)", _ENV)
+ATTEMPT_JQ = "".join(l[4:] + "\n" for l in _AJ.group(1).split("\n")) if _AJ else ""
 FAILS = []
 HEAD = "a" * 40
 OLD = "c" * 40
@@ -186,7 +190,7 @@ def run(script, rts):
         (bin_dir / "curl").chmod(0o755)
         log = tmp / "requests.log"
         log.write_text("")
-        env = {"PATH": f"{bin_dir}:/usr/bin:/bin", "HOME": str(tmp), "FAKE_LOG": str(log),
+        env = {"PATH": f"{bin_dir}:/usr/bin:/bin", "HOME": str(tmp), "FAKE_LOG": str(log), "CODEX_ATTEMPT_JQ": ATTEMPT_JQ,
                "FAKE_ROUTES": json.dumps(rts), "FAKE_BASE": API, "REPO_API": API,
                "PR_NUM": "7", "EVENT_SHA": HEAD, "GITHUB_RUN_ID": "9000", "GH_API_TOKEN": "<REDACTED>"}
         out = subprocess.run(["bash", "-c", script], cwd=tmp, env=env,
@@ -232,6 +236,9 @@ def gate_routes(reviews, twin_status=None, twin_where="in_progress"):
          json.dumps({"workflow_runs": [{"id": i, "display_title": t} for i in listed["queued"]]})],
         ["GET /actions/workflows/5/runs?*status=in_progress*", 200,
          json.dumps({"workflow_runs": [{"id": i, "display_title": t} for i in listed["in_progress"]]})],
+        # v5.14.2: the approved gate's attempt read (every status) finds no other run;
+        # code-review-v5142-tests.py runs that reader.
+        [f"GET /actions/workflows/5/runs?head_sha={HEAD}&per_page=100", 200, json.dumps({"total_count": 0, "workflow_runs": []})],
         ["GET /actions/runs/*/jobs?*", 200, json.dumps({"jobs": [
             {"name": "scope", "status": "completed"},
             {"name": "Codex review", "status": twin_status or "completed"}]})],
@@ -255,7 +262,7 @@ def run_gate(script, rts, no_review, docs, review_result="skipped"):
         (bin_dir / "sleep").chmod(0o755)
         log = tmp / "requests.log"
         log.write_text("")
-        env = {"PATH": f"{bin_dir}:/usr/bin:/bin", "HOME": str(tmp), "FAKE_LOG": str(log),
+        env = {"PATH": f"{bin_dir}:/usr/bin:/bin", "HOME": str(tmp), "FAKE_LOG": str(log), "CODEX_ATTEMPT_JQ": ATTEMPT_JQ,
                "FAKE_ROUTES": json.dumps(rts), "FAKE_BASE": API,
                "FORGE": "github", "REVIEWER": REVIEWER, "REPO_API": API, "PR_NUM": "7",
                "EVENT_SHA": HEAD, "BASE_SHA": BASE, "BASE_REF": "main", "GITHUB_RUN_ID": "77",
@@ -312,7 +319,7 @@ def run_handoff(script, rts, poll="0", wait="30"):
         (bin_dir / "curl").chmod(0o755)
         log = tmp / "requests.log"
         log.write_text("")
-        env = {"PATH": f"{bin_dir}:/usr/bin:/bin", "HOME": str(tmp), "FAKE_LOG": str(log),
+        env = {"PATH": f"{bin_dir}:/usr/bin:/bin", "HOME": str(tmp), "FAKE_LOG": str(log), "CODEX_ATTEMPT_JQ": ATTEMPT_JQ,
                "FAKE_STATE": str(tmp / "state"), "FAKE_ROUTES": json.dumps(rts), "FAKE_BASE": API,
                "FORGE": "github", "REPO_API": API, "PR_NUM": "7", "EVENT_SHA": HEAD, "BASE_REF": "main",
                "GITHUB_RUN_ID": "77", "GH_API_TOKEN": "<REDACTED>",
