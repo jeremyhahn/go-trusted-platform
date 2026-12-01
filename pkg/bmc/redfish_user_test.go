@@ -790,6 +790,28 @@ func TestRedfishUM_SetUserEnabled_PatchesEnabledOnly(t *testing.T) {
 	}
 }
 
+// Slot 0 is not an account: SetUserEnabled refuses it before any request
+// reaches the BMC, so a caller sees an invalid-slot error, not a 404.
+func TestRedfishUM_SetUserEnabled_SlotZeroRefused(t *testing.T) {
+	bmc := newFakeBMC(t)
+	defer bmc.close()
+	um, _ := NewRedfishUserManager(bmc.cfg(), nil)
+	defer um.Close()
+
+	for _, enabled := range []bool{true, false} {
+		err := um.SetUserEnabled(context.Background(), 0, enabled)
+		var invalid ErrRedfishInvalidSlot
+		if !errors.As(err, &invalid) {
+			t.Fatalf("SetUserEnabled(0, %v) = %v, want ErrRedfishInvalidSlot", enabled, err)
+		}
+	}
+	bmc.mu.Lock()
+	defer bmc.mu.Unlock()
+	if len(bmc.requests) != 0 {
+		t.Errorf("BMC saw %d requests, want 0: %v", len(bmc.requests), bmc.requests)
+	}
+}
+
 func TestRedfishUM_SetUserPrivilege_NoAccessDisables(t *testing.T) {
 	bmc := newFakeBMC(t)
 	defer bmc.close()

@@ -1477,6 +1477,24 @@ func TestBMCEnableUser_SlotOverflow(t *testing.T) {
 	}
 }
 
+// Slot 0 is not an account: EnableUser and DisableUser refuse it as
+// InvalidArgument before the BMC service is called.
+func TestBMCEnableDisableUser_SlotZeroRefused(t *testing.T) {
+	fake := &fakeBMCService{}
+	svc := newTestService(fake, nil)
+	_, err := svc.EnableUser(context.Background(), &platformv1.BMCEnableUserRequest{ProfileId: 1, Slot: 0})
+	if got := statusCode(err); got != codes.InvalidArgument {
+		t.Errorf("EnableUser code = %v, want InvalidArgument", got)
+	}
+	_, err = svc.DisableUser(context.Background(), &platformv1.BMCDisableUserRequest{ProfileId: 1, Slot: 0})
+	if got := statusCode(err); got != codes.InvalidArgument {
+		t.Errorf("DisableUser code = %v, want InvalidArgument", got)
+	}
+	if fake.enabledCalls != 0 {
+		t.Errorf("service called %d times, want 0", fake.enabledCalls)
+	}
+}
+
 func TestBMCDisableUser_InvalidProfileID(t *testing.T) {
 	fake := &fakeBMCService{}
 	svc := newTestService(fake, nil)
