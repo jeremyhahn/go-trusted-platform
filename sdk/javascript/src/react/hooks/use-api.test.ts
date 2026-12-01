@@ -456,6 +456,74 @@ describe('useApi', () => {
       await flush();
       expect(result.current.data).toBe(2);
     });
+
+    it('keeps the newest request when an older one finishes last', async () => {
+      const da = deferred<ApiResponse<string>>();
+      const db = deferred<ApiResponse<string>>();
+      const fetcher = (id: string): Promise<ApiResponse<string>> => (id === 'a' ? da.promise : db.promise);
+      const { result, rerender } = renderHook(
+        (id: string) => useApi(() => fetcher(id), [id]),
+        'a' as string
+      );
+      await flush();
+      rerender('b');
+      await flush();
+
+      db.resolve(ok('item-b'));
+      await flush();
+      da.resolve(ok('item-a'));
+      await flush();
+      expect(result.current.data).toBe('item-b');
+      expect(result.current.isFetching).toBe(false);
+    });
+
+    it('ignores an older request failing after the newer one succeeded', async () => {
+      const da = deferred<ApiResponse<string>>();
+      const db = deferred<ApiResponse<string>>();
+      const onError = vi.fn();
+      const fetcher = (id: string): Promise<ApiResponse<string>> => (id === 'a' ? da.promise : db.promise);
+      const { result, rerender } = renderHook(
+        (id: string) => useApi(() => fetcher(id), [id], { onError }),
+        'a' as string
+      );
+      await flush();
+      rerender('b');
+      await flush();
+
+      db.resolve(ok('item-b'));
+      await flush();
+      da.reject(new Error('stale failure'));
+      await flush();
+      expect(result.current.error).toBeUndefined();
+      expect(result.current.data).toBe('item-b');
+      expect(result.current.isFetching).toBe(false);
+      expect(onError).not.toHaveBeenCalled();
+    });
+
+    it('keeps the second refetch answer when the first refetch answers last', async () => {
+      const d1 = deferred<ApiResponse<string>>();
+      const d2 = deferred<ApiResponse<string>>();
+      let call = 0;
+      const fetcher = (): Promise<ApiResponse<string>> => {
+        call += 1;
+        if (call === 1) {
+          return Promise.resolve(ok('initial'));
+        }
+        return call === 2 ? d1.promise : d2.promise;
+      };
+      const { result } = renderHook(() => useApi(fetcher, []), undefined);
+      await flush();
+
+      void result.current.refetch();
+      void result.current.refetch();
+      await flush();
+      d2.resolve(ok('second'));
+      await flush();
+      d1.resolve(ok('first'));
+      await flush();
+      expect(result.current.data).toBe('second');
+      expect(result.current.isFetching).toBe(false);
+    });
   });
 
   describe('refetch', () => {
@@ -605,6 +673,59 @@ describe('useApi', () => {
       unmount();
       await vi.advanceTimersByTimeAsync(1000);
       expect(fetcher).toHaveBeenCalledTimes(1);
+    });
+
+    it('keeps a poll answer that takes longer than the interval', async () => {
+      const calls: ReturnType<typeof deferred<ApiResponse<string>>>[] = [];
+      const fetcher = vi.fn(() => {
+        const d = deferred<ApiResponse<string>>();
+        calls.push(d);
+        return d.promise;
+      });
+      const { result } = renderHook(
+        () => useApi(fetcher, [], { refetchInterval: 100 }),
+        undefined
+      );
+      calls[0]?.resolve(ok('first'));
+      await flush();
+      expect(result.current.data).toBe('first');
+
+      // Start a poll, then let several intervals pass while it is pending.
+      await vi.advanceTimersByTimeAsync(100);
+      await vi.advanceTimersByTimeAsync(350);
+      expect(fetcher).toHaveBeenCalledTimes(2);
+
+      calls[1]?.resolve(ok('slow'));
+      await flush();
+      expect(result.current.data).toBe('slow');
+      expect(result.current.isFetching).toBe(false);
+    });
+
+    it('keeps a poll error that takes longer than the interval', async () => {
+      const calls: ReturnType<typeof deferred<ApiResponse<string>>>[] = [];
+      const fetcher = vi.fn(() => {
+        const d = deferred<ApiResponse<string>>();
+        calls.push(d);
+        return d.promise;
+      });
+      const { result } = renderHook(
+        () => useApi(fetcher, [], { refetchInterval: 100 }),
+        undefined
+      );
+      calls[0]?.resolve(ok('first'));
+      await flush();
+
+      await vi.advanceTimersByTimeAsync(100);
+      await vi.advanceTimersByTimeAsync(350);
+      expect(fetcher).toHaveBeenCalledTimes(2);
+
+      calls[1]?.resolve({
+        error: { code: 'E', message: 'slow boom' },
+        success: false,
+      } as unknown as ApiResponse<string>);
+      await flush();
+      expect(result.current.error).toBeDefined();
+      expect(result.current.isFetching).toBe(false);
     });
   });
 });

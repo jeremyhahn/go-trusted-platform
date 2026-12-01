@@ -563,6 +563,7 @@ POST /api/v1/sdn/flows
 POST /api/v1/sdn/gateway/ipam/allocations
 POST /api/v1/sdn/gateway/ipam/pools
 POST /api/v1/sdn/policies
+POST /api/v1/sdn/policies/create
 POST /api/v1/sdn/vlans
 POST /api/v1/sdn/zones
 POST /api/v1/switches/{switch}/ports/{port}/disable
@@ -574,6 +575,7 @@ POST /api/v1/tenants/{id}/barrier/init
 POST /api/v1/tenants/{id}/barrier/seal
 POST /api/v1/tenants/{id}/barrier/unseal
 POST /api/v1/tenants/{id}/dek/rotate
+POST /api/v1/tenants/{id}/initial-admin-invitation
 POST /api/v1/tenants/{id}/quota-check
 POST /api/v1/tenants/{id}/resume
 POST /api/v1/tenants/{id}/suspend

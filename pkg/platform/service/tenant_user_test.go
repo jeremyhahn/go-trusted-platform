@@ -1017,8 +1017,8 @@ func TestTenantUserService_RegisterInvitedUser_NoRole(t *testing.T) {
 	mockTenantManager.AssertExpectations(t)
 }
 
-// TestTenantUserService_RegisterInvitedUser_AcceptFails verifies error handling when
-// invitation accept fails (non-critical - user should still be saved)
+// TestTenantUserService_RegisterInvitedUser_AcceptFails verifies that an
+// invitation acceptance failure fails the registration and keeps the saved user
 func TestTenantUserService_RegisterInvitedUser_AcceptFails(t *testing.T) {
 	logger := newTestLogger()
 	mockUserService := new(MockUserServicer)
@@ -1057,18 +1057,17 @@ func TestTenantUserService_RegisterInvitedUser_AcceptFails(t *testing.T) {
 	// User save succeeds
 	mockUserService.On("Save", ctx, mock.AnythingOfType("*entities.User")).Return(nil)
 
-	// Accept invitation fails - but this is non-critical, user registration should succeed
+	// Accept invitation fails: the registration fails and the saved user is kept
 	acceptErr := errors.New("database error during accept")
 	mockInvitationService.On("Accept", ctx, invitationToken, mock.AnythingOfType("uint64")).Return(acceptErr)
 
 	// Execute
 	result, err := service.RegisterInvitedUser(ctx, user, invitationToken)
 
-	// Verify - registration succeeds even if invitation accept fails
-	require.NoError(t, err)
-	require.NotNil(t, result)
-	require.NotNil(t, result.User)
-	assert.Equal(t, tenantID, result.User.TenantID)
+	// Verify - an acceptance failure fails the registration and keeps the saved user
+	require.ErrorIs(t, err, acceptErr)
+	assert.Nil(t, result)
+	mockUserService.AssertNotCalled(t, "Delete", mock.Anything, mock.Anything)
 
 	mockUserService.AssertExpectations(t)
 	mockInvitationService.AssertExpectations(t)
@@ -1525,6 +1524,376 @@ func TestTenantUserService_Workspace_RefusesAPrincipalWithNoWorkspace(t *testing
 		assert.Equal(t, "workspace-gone", notFound.ID)
 		assert.Empty(t, workspace)
 	})
+}
+
+// TestTenantUserService_Workspace_RefusesAnUnfinishedRedemption covers a
+// user saved by an invitation redemption whose Accept never completed: a
+// passkey login must not land it in the invited tenant until its
+// originating invitation is accepted.
+func TestTenantUserService_Workspace_RefusesAnUnfinishedRedemption(t *testing.T) {
+	ctx := context.Background()
+	const email = "ann@example.com"
+
+	build := func(invitationID uint64) (TenantUserServicer, *MockInvitationServicer, *MockTenantManager) {
+		users := new(MockUserServicer)
+		invitations := new(MockInvitationServicer)
+		tenants := new(MockTenantManager)
+		service := NewTenantUserService(&TenantUserServiceConfig{
+			Logger:            newTestLogger(),
+			UserService:       users,
+			InvitationService: invitations,
+			TenantManager:     tenants,
+		})
+		users.On("GetByEmail", ctx, email).Return(&entities.User{
+			ID: 7, Email: email, TenantID: "workspace-ann", InvitationID: invitationID,
+		}, nil)
+		// Stubbed so a refusal that wrongly reaches GetTenant fails by
+		// assertion rather than by an unexpected mock call.
+		tenants.On("GetTenant", ctx, "workspace-ann").
+			Return(&tenant.TenantEntity{ID: "workspace-ann", Name: "workspace-ann"}, nil).Maybe()
+		return service, invitations, tenants
+	}
+
+	for _, status := range []entities.InvitationStatus{
+		entities.InvitationStatusPending,
+		entities.InvitationStatusRevoked,
+		entities.InvitationStatusExpired,
+	} {
+		t.Run("invitation "+string(status), func(t *testing.T) {
+			service, invitations, tenants := build(42)
+			invitations.On("GetByID", ctx, uint64(42)).
+				Return(&entities.Invitation{ID: 42, Status: status}, nil)
+
+			workspace, err := service.Workspace(ctx, email)
+
+			var unfinished ErrRedemptionUnfinished
+			require.ErrorAs(t, err, &unfinished)
+			assert.Equal(t, uint64(42), unfinished.InvitationID)
+			assert.Equal(t, status, unfinished.Status)
+			assert.Empty(t, workspace)
+			tenants.AssertNotCalled(t, "GetTenant", mock.Anything, mock.Anything)
+		})
+	}
+
+	t.Run("invitation lookup fails", func(t *testing.T) {
+		service, invitations, tenants := build(42)
+		invitations.On("GetByID", ctx, uint64(42)).Return(nil, errors.New("datastore down"))
+
+		workspace, err := service.Workspace(ctx, email)
+
+		var unfinished ErrRedemptionUnfinished
+		require.ErrorAs(t, err, &unfinished)
+		assert.Empty(t, unfinished.Status)
+		assert.Empty(t, workspace)
+		tenants.AssertNotCalled(t, "GetTenant", mock.Anything, mock.Anything)
+	})
+
+	t.Run("invitation accepted", func(t *testing.T) {
+		service, invitations, tenants := build(42)
+		invitations.On("GetByID", ctx, uint64(42)).
+			Return(&entities.Invitation{ID: 42, Status: entities.InvitationStatusAccepted}, nil)
+
+		workspace, err := service.Workspace(ctx, email)
+
+		require.NoError(t, err)
+		assert.Equal(t, "workspace-ann", workspace)
+		tenants.AssertCalled(t, "GetTenant", ctx, "workspace-ann")
+		invitations.AssertExpectations(t)
+	})
+
+	t.Run("no originating invitation", func(t *testing.T) {
+		service, invitations, tenants := build(0)
+
+		workspace, err := service.Workspace(ctx, email)
+
+		require.NoError(t, err)
+		assert.Equal(t, "workspace-ann", workspace)
+		tenants.AssertCalled(t, "GetTenant", ctx, "workspace-ann")
+		invitations.AssertNotCalled(t, "GetByID", mock.Anything, mock.Anything)
+	})
+}
+
+// TestTenantUserService_ResumeRedemption: an invitation Accept that failed
+// after the passkey ceremony resumes on a login with the same credential, and
+// only then: every other case resumes nothing and leaves Workspace's refusal
+// in force (owner ruling Q2 (b), #2490).
+func TestTenantUserService_ResumeRedemption(t *testing.T) {
+	ctx := context.Background()
+	const (
+		email      = "ann@example.com"
+		credential = "cred-2490"
+		token      = "invite-token-2490"
+	)
+	pending := func() *entities.Invitation {
+		return &entities.Invitation{
+			ID: 42, Token: token, Email: email, TenantID: "workspace-ann",
+			Status: entities.InvitationStatusPending, ExpiresAt: time.Now().Add(time.Hour),
+		}
+	}
+	savedUser := func() *entities.User {
+		return &entities.User{
+			ID: 7, Email: email, TenantID: "workspace-ann",
+			InvitationID: 42, InvitationCredentialID: credential,
+		}
+	}
+
+	tests := []struct {
+		name       string
+		email      string
+		credential string
+		user       func() *entities.User
+		userErr    error
+		invitation func() *entities.Invitation
+		invErr     error
+		acceptErr  error
+		wantAccept bool
+		wantErr    bool
+	}{
+		{name: "same credential resumes", email: email, credential: credential, user: savedUser, invitation: pending, wantAccept: true},
+		{name: "other credential", email: email, credential: "cred-other", user: savedUser, invitation: pending},
+		{name: "empty credential", email: email, credential: "", user: savedUser, invitation: pending},
+		{name: "empty email", email: "", credential: credential, user: savedUser, invitation: pending},
+		{name: "no recorded credential", email: email, credential: credential, user: func() *entities.User {
+			u := savedUser()
+			u.InvitationCredentialID = ""
+			return u
+		}, invitation: pending},
+		{name: "no originating invitation", email: email, credential: credential, user: func() *entities.User {
+			u := savedUser()
+			u.InvitationID = 0
+			return u
+		}, invitation: pending},
+		{name: "user lookup fails", email: email, credential: credential, userErr: errors.New("datastore down"), invitation: pending},
+		{name: "invitation revoked", email: email, credential: credential, user: savedUser, invitation: func() *entities.Invitation {
+			inv := pending()
+			inv.Status = entities.InvitationStatusRevoked
+			return inv
+		}},
+		{name: "invitation accepted", email: email, credential: credential, user: savedUser, invitation: func() *entities.Invitation {
+			inv := pending()
+			inv.Status = entities.InvitationStatusAccepted
+			return inv
+		}},
+		{name: "invitation expired", email: email, credential: credential, user: savedUser, invitation: func() *entities.Invitation {
+			inv := pending()
+			inv.ExpiresAt = time.Now().Add(-time.Hour)
+			return inv
+		}},
+		{name: "invitation unreadable", email: email, credential: credential, user: savedUser, invErr: errors.New("datastore down")},
+		{name: "invitation email mismatch", email: email, credential: credential, user: savedUser, invitation: func() *entities.Invitation {
+			inv := pending()
+			inv.Email = "bob@example.com"
+			return inv
+		}},
+		{name: "invitation tenant mismatch", email: email, credential: credential, user: savedUser, invitation: func() *entities.Invitation {
+			inv := pending()
+			inv.TenantID = "workspace-other"
+			return inv
+		}},
+		{name: "accept fails", email: email, credential: credential, user: savedUser, invitation: pending,
+			acceptErr: errors.New("accept failed"), wantAccept: true, wantErr: true},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			users := new(MockUserServicer)
+			invitations := new(MockInvitationServicer)
+			service := NewTenantUserService(&TenantUserServiceConfig{
+				Logger:            newTestLogger(),
+				UserService:       users,
+				InvitationService: invitations,
+				TenantManager:     new(MockTenantManager),
+			}).(*TenantUserService)
+			var user *entities.User
+			if tc.user != nil {
+				user = tc.user()
+			}
+			users.On("GetByEmail", ctx, tc.email).Return(user, tc.userErr).Maybe()
+			users.On("Save", ctx, mock.Anything).Return(nil).Maybe()
+			var inv *entities.Invitation
+			if tc.invitation != nil {
+				inv = tc.invitation()
+			}
+			invitations.On("GetByID", ctx, uint64(42)).Return(inv, tc.invErr).Maybe()
+			invitations.On("Accept", ctx, token, uint64(7)).Return(tc.acceptErr).Maybe()
+
+			err := service.ResumeRedemption(ctx, tc.email, tc.credential)
+
+			if tc.wantErr {
+				require.Error(t, err)
+			} else {
+				require.NoError(t, err)
+			}
+			if !tc.wantAccept {
+				invitations.AssertNotCalled(t, "Accept", mock.Anything, mock.Anything, mock.Anything)
+				users.AssertNotCalled(t, "Save", mock.Anything, mock.Anything)
+				return
+			}
+			invitations.AssertCalled(t, "Accept", ctx, token, uint64(7))
+			if tc.wantErr {
+				users.AssertNotCalled(t, "Save", mock.Anything, mock.Anything)
+				return
+			}
+			// A resumed Accept writes no user record (#2490).
+			users.AssertNotCalled(t, "Save", mock.Anything, mock.Anything)
+		})
+	}
+
+	t.Run("a redemption in progress refuses", func(t *testing.T) {
+		users := new(MockUserServicer)
+		invitations := new(MockInvitationServicer)
+		service := NewTenantUserService(&TenantUserServiceConfig{
+			Logger:            newTestLogger(),
+			UserService:       users,
+			InvitationService: invitations,
+			TenantManager:     new(MockTenantManager),
+		}).(*TenantUserService)
+		release, ok := service.claimRedemption(email)
+		require.True(t, ok)
+		defer release()
+
+		err := service.ResumeRedemption(ctx, email, credential)
+
+		var busy ErrInvitationRedemptionInProgress
+		require.ErrorAs(t, err, &busy)
+		invitations.AssertNotCalled(t, "Accept", mock.Anything, mock.Anything, mock.Anything)
+	})
+}
+
+// TestTenantUserService_ResumeRedemption_MirrorsIAMFirst covers a user record
+// retained after the IAM mirror failed (or the process stopped between the
+// save and the mirror): InvitationCredentialID is set, yet the IAM user may
+// not exist. The resumed redemption must retry the mirror with the
+// invitation's roles before Accept, and fail closed when the mirror errors.
+func TestTenantUserService_ResumeRedemption_MirrorsIAMFirst(t *testing.T) {
+	ctx := context.Background()
+	const (
+		email      = "ann@example.com"
+		credential = "cred-2490"
+		token      = "invite-token-2490"
+		tenantID   = "workspace-ann"
+		role       = "tenant-admin"
+	)
+	newInvitation := func() *entities.Invitation {
+		return &entities.Invitation{
+			ID: 42, Token: token, Email: email, TenantID: tenantID, Role: role,
+			Status: entities.InvitationStatusPending, ExpiresAt: time.Now().Add(time.Hour),
+		}
+	}
+	newUser := func() *entities.User {
+		return &entities.User{
+			ID: 7, Email: email, TenantID: tenantID,
+			InvitationID: 42, InvitationCredentialID: credential,
+		}
+	}
+
+	for _, tc := range []struct {
+		name      string
+		mirrorErr error
+	}{
+		{name: "mirror succeeds then accept"},
+		{name: "mirror fails closed", mirrorErr: errors.New("iam down")},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			users := new(MockUserServicer)
+			invitations := new(MockInvitationServicer)
+			mirror := &fakeIAMMirror{failFor: map[string]error{}}
+			if tc.mirrorErr != nil {
+				mirror.failFor[email] = tc.mirrorErr
+			}
+			service := NewTenantUserService(&TenantUserServiceConfig{
+				Logger:            newTestLogger(),
+				UserService:       users,
+				InvitationService: invitations,
+				TenantManager:     new(MockTenantManager),
+				IAMMirror:         mirror,
+			}).(*TenantUserService)
+			user := newUser()
+			inv := newInvitation()
+			wantRoles := invitedMirrorRoles(newUser(), role)
+			users.On("GetByEmail", ctx, email).Return(user, nil)
+			users.On("Save", ctx, mock.Anything).Return(nil).Maybe()
+			invitations.On("GetByID", ctx, uint64(42)).Return(inv, nil)
+			mirroredBeforeAccept := false
+			invitations.On("Accept", ctx, token, uint64(7)).Run(func(mock.Arguments) {
+				mirror.mu.Lock()
+				defer mirror.mu.Unlock()
+				mirroredBeforeAccept = len(mirror.calls) == 1
+			}).Return(nil).Maybe()
+
+			err := service.ResumeRedemption(ctx, email, credential)
+
+			require.Len(t, mirror.calls, 1)
+			require.Equal(t, mirroredUser{TenantID: tenantID, Email: email, Roles: wantRoles}, mirror.calls[0])
+			if tc.mirrorErr != nil {
+				var mirrorErr ErrIAMMirrorFailed
+				require.ErrorAs(t, err, &mirrorErr)
+				invitations.AssertNotCalled(t, "Accept", mock.Anything, mock.Anything, mock.Anything)
+				users.AssertNotCalled(t, "Save", mock.Anything, mock.Anything)
+				users.AssertNotCalled(t, "Delete", mock.Anything, mock.Anything)
+				return
+			}
+			require.NoError(t, err)
+			require.True(t, mirroredBeforeAccept, "IAM mirror must run before Accept")
+			invitations.AssertCalled(t, "Accept", ctx, token, uint64(7))
+		})
+	}
+}
+
+// TestTenantUserService_ResumeRedemption_OwnershipTransferDuringResumeKeepsOneOwner
+// runs a TransferOwnership inside the resumed Accept: the resume must not
+// write back the snapshot it read before Accept and restore the invitee's
+// ownership, which would leave two owners (#2490).
+func TestTenantUserService_ResumeRedemption_OwnershipTransferDuringResumeKeepsOneOwner(t *testing.T) {
+	ctx := context.Background()
+	const (
+		email      = "ann@example.com"
+		credential = "cred-2490"
+		token      = "invite-token-2490"
+		tenantID   = "workspace-ann"
+	)
+	stored := map[uint64]entities.User{
+		7: {ID: 7, Email: email, TenantID: tenantID, IsTenantOwner: true, InvitationID: 42, InvitationCredentialID: credential},
+		8: {ID: 8, Email: "bob@example.com", TenantID: tenantID},
+	}
+	read := func(id uint64) *entities.User { u := stored[id]; return &u }
+
+	users := new(MockUserServicer)
+	invitations := new(MockInvitationServicer)
+	service := NewTenantUserService(&TenantUserServiceConfig{
+		Logger:            newTestLogger(),
+		UserService:       users,
+		InvitationService: invitations,
+		TenantManager:     new(MockTenantManager),
+	}).(*TenantUserService)
+	users.On("GetByEmail", ctx, email).Return(read(7), nil)
+	users.On("Get", ctx, uint64(7)).Return(read(7), nil)
+	users.On("Get", ctx, uint64(8)).Return(read(8), nil)
+	users.On("Save", ctx, mock.Anything).Run(func(a mock.Arguments) {
+		u := a.Get(1).(*entities.User)
+		stored[u.ID] = *u
+	}).Return(nil)
+	invitations.On("GetByID", ctx, uint64(42)).Return(&entities.Invitation{
+		ID: 42, Token: token, Email: email, TenantID: tenantID,
+		Status: entities.InvitationStatusPending, ExpiresAt: time.Now().Add(time.Hour),
+	}, nil)
+	// TransferOwnership takes no redemption claim, so it can run inside the
+	// resume window.
+	invitations.On("Accept", ctx, token, uint64(7)).Run(func(mock.Arguments) {
+		require.NoError(t, service.TransferOwnership(ctx, 7, 8))
+	}).Return(nil)
+
+	require.NoError(t, service.ResumeRedemption(ctx, email, credential))
+
+	assert.False(t, stored[7].IsTenantOwner)
+	assert.True(t, stored[8].IsTenantOwner)
+	owners := 0
+	for _, u := range stored {
+		if u.IsTenantOwner {
+			owners++
+		}
+	}
+	assert.Equal(t, 1, owners)
 }
 
 // TestTenantUserService_IsTenantOwner_Success verifies successful owner check

@@ -1,7 +1,7 @@
 /**
  * QuicBaaS Services Index
  *
- * Exports all 28 QuicBaaS service classes for the Trusted Platform SDK.
+ * Exports all 27 QuicBaaS service classes for the Trusted Platform SDK.
  */
 
 // =============================================================================
@@ -9,7 +9,6 @@
 // =============================================================================
 
 export { KVService } from './kv-service.js';
-export { BatchService } from './batch-service.js';
 export { TransactionService } from './transaction-service.js';
 export { QueryService } from './query-service.js';
 export { TimeSeriesService } from './timeseries-service.js';
