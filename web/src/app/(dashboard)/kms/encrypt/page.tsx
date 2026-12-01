@@ -119,8 +119,18 @@ export default function KMSCryptoToolsPage() {
     undefined,
   );
   const shownDataKey = dataKeyResult?.keyId === kekName.trim() ? dataKeyResult : undefined;
+  // The digest and the version listing keep the inputs they were computed
+  // for, so an edit hides them, a refusal clears them and a late answer for
+  // old inputs is never shown under new ones.
+  const [hashResult, setHashResult] = React.useState<{ inputs: string; digest: string } | undefined>(undefined);
+  const hashInputs = [hashAlgorithm, hashData].join("\u0000");
+  const shownHash = hashResult?.inputs === hashInputs ? hashResult : undefined;
+  const [versionsResult, setVersionsResult] = React.useState<
+    { keyId: string; versions: NonNullable<typeof versions.data>["versions"] } | undefined
+  >(undefined);
   const shownWrapped = wrappedResult?.keyId === wrappingKeyName.trim() ? wrappedResult : undefined;
   const [versionsKey, setVersionsKey] = React.useState("");
+  const shownVersions = versionsResult?.keyId === versionsKey.trim() ? versionsResult : undefined;
 
   const run = async <T,>(title: string, call: () => Promise<T>): Promise<T | undefined> => {
     try {
@@ -131,8 +141,14 @@ export default function KMSCryptoToolsPage() {
     }
   };
 
-  const onHash = () =>
-    run("Hash failed", () => hash.mutateAsync({ data: textToBase64(hashData), algorithm: hashAlgorithm }));
+  const onHash = async () => {
+    const inputs = hashInputs;
+    setHashResult(undefined);
+    const resp = await run("Hash failed", () =>
+      hash.mutateAsync({ data: textToBase64(hashData), algorithm: hashAlgorithm }),
+    );
+    if (resp) setHashResult({ inputs, digest: resp.hash });
+  };
 
   const onRandom = () =>
     run("Random failed", () => random.mutateAsync({ numBytes: Number(numBytes) || 0 }));
@@ -171,8 +187,12 @@ export default function KMSCryptoToolsPage() {
     if (resp) setWrappedResult({ keyId, wrappedKey: resp.wrappedKey });
   };
 
-  const onVersions = () =>
-    run("Key versions failed", () => versions.mutateAsync({ keyId: versionsKey.trim() }));
+  const onVersions = async () => {
+    const keyId = versionsKey.trim();
+    setVersionsResult(undefined);
+    const resp = await run("Key versions failed", () => versions.mutateAsync({ keyId }));
+    if (resp) setVersionsResult({ keyId, versions: resp.versions });
+  };
 
   return (
     <div className="space-y-6">
@@ -245,9 +265,9 @@ export default function KMSCryptoToolsPage() {
               Hash
             </Button>
           </Gated>
-          {hash.data && (
+          {shownHash && (
             <code data-testid="hash-digest" className="block text-xs break-all">
-              {base64ToHex(hash.data.hash)}
+              {base64ToHex(shownHash.digest)}
             </code>
           )}
         </CardContent>
@@ -407,9 +427,9 @@ export default function KMSCryptoToolsPage() {
               List Versions
             </Button>
           </Gated>
-          {versions.data && (
+          {shownVersions && (
             <div data-testid="key-versions">
-              {versions.data.versions.length === 0 ? (
+              {shownVersions.versions.length === 0 ? (
                 <p data-testid="key-versions-empty" className="text-sm text-muted-foreground">
                   No versions
                 </p>
@@ -424,7 +444,7 @@ export default function KMSCryptoToolsPage() {
                     </TableRow>
                   </TableHeader>
                   <TableBody>
-                    {versions.data.versions.map((v) => (
+                    {shownVersions.versions.map((v) => (
                       <TableRow key={v.version} data-testid="key-version-row">
                         <TableCell>{v.version}</TableCell>
                         <TableCell>{v.status}</TableCell>
