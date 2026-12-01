@@ -250,7 +250,7 @@ func TestRegisterInvitedUser_MirrorFailureKeepsUserWhenTheReReadFails(t *testing
 	userService.AssertNotCalled(t, "Delete", mock.Anything, mock.Anything)
 }
 
-func TestRegisterInvitedUser_MirrorFailureDeletesItsOwnUser(t *testing.T) {
+func TestRegisterInvitedUser_MirrorFailureKeepsItsOwnUser(t *testing.T) {
 	invitation, err := entities.NewInvitation(
 		"tenant-a", "member@example.test", "viewer", 999, 7*24*time.Hour, time.Now())
 	require.NoError(t, err)
@@ -264,10 +264,91 @@ func TestRegisterInvitedUser_MirrorFailureDeletesItsOwnUser(t *testing.T) {
 
 	_, err = svc.RegisterInvitedUser(context.Background(), user, invitation.Token)
 
+	// The store has no conditional delete, so even a record this call
+	// saved is kept: another service may commit the same user between any
+	// ownership check and the Delete (#2081 Codex round 19). The pending
+	// invitation lets a retry complete the redemption over the kept user.
 	var mirrorFailed ErrIAMMirrorFailed
 	require.ErrorAs(t, err, &mirrorFailed)
-	userService.AssertNumberOfCalls(t, "Delete", 1)
-	userService.AssertCalled(t, "Delete", mock.Anything, user.ID)
+	userService.AssertNotCalled(t, "Delete", mock.Anything, mock.Anything)
+	assert.Equal(t, entities.InvitationStatusPending, invitation.Status)
+}
+
+// TestRegisterInvitedUser_MirrorFailureKeepsUserAnotherServiceCommitsAfterTheCheck
+// lets a second service save and accept the same user after the failed
+// redemption has re-read the invitation and its saved record (both still its
+// own). The failed redemption must still not delete the user (#2081 Codex
+// round 19).
+func TestRegisterInvitedUser_MirrorFailureKeepsUserAnotherServiceCommitsAfterTheCheck(t *testing.T) {
+	ctx := context.Background()
+	invitation, err := entities.NewInvitation(
+		"tenant-a", "member@example.test", "viewer", 999, 7*24*time.Hour, time.Now())
+	require.NoError(t, err)
+
+	userService := new(MockUserServicer)
+	invitationService := new(MockInvitationServicer)
+	tenantManager := new(MockTenantManager)
+	stored := &entities.User{}
+	// savedByA is what the store held when A's redemption re-read its user.
+	savedByA := &entities.User{}
+	saves := 0
+	userService.On("GetByEmail", mock.Anything, invitation.Email).
+		Return(nil, ErrUserNotFound{Email: invitation.Email})
+	userService.On("Save", mock.Anything, mock.AnythingOfType("*entities.User")).
+		Run(func(args mock.Arguments) {
+			u := args.Get(1).(*entities.User)
+			*stored = *u
+			saves++
+			if saves == 1 {
+				*savedByA = *u
+			}
+		}).Return(nil)
+	invitationService.On("GetByToken", mock.Anything, invitation.Token).Return(invitation, nil)
+	invitationService.On("Accept", mock.Anything, invitation.Token, mock.AnythingOfType("uint64")).
+		Run(func(mock.Arguments) { invitation.Status = entities.InvitationStatusAccepted }).Return(nil)
+	tenantManager.On("GetTenant", mock.Anything, invitation.TenantID).
+		Return(&tenant.TenantEntity{ID: invitation.TenantID, Name: invitation.TenantID}, nil)
+
+	mirror := &racingIAMMirror{failErr: context.DeadlineExceeded, onFirst: func() {}}
+	newService := func() TenantUserServicer {
+		return NewTenantUserService(&TenantUserServiceConfig{
+			Logger:            newTestLogger(),
+			UserService:       userService,
+			InvitationService: invitationService,
+			TenantManager:     tenantManager,
+			TokenIssuer:       new(MockTokenIssuer),
+			IAMMirror:         mirror,
+		})
+	}
+	svcA, svcB := newService(), newService()
+
+	var resultB *RegisterResult
+	var errB error
+	committed := false
+	commitB := func() {
+		if committed {
+			return
+		}
+		committed = true
+		resultB, errB = svcB.RegisterInvitedUser(ctx, newTestUser(invitation.Email), invitation.Token)
+	}
+	// A's re-read of its saved user still sees its own record; B commits
+	// right after it, before any Delete A could issue.
+	userService.On("Get", mock.Anything, mock.AnythingOfType("uint64")).
+		Run(func(mock.Arguments) { commitB() }).Return(savedByA, nil)
+	userService.On("Delete", mock.Anything, mock.Anything).Return(nil)
+
+	_, err = svcA.RegisterInvitedUser(ctx, newTestUser(invitation.Email), invitation.Token)
+	// Without a re-read, B commits after A has returned.
+	commitB()
+
+	var mirrorFailed ErrIAMMirrorFailed
+	require.ErrorAs(t, err, &mirrorFailed)
+	require.NoError(t, errB)
+	require.NotNil(t, resultB)
+	userService.AssertNotCalled(t, "Delete", mock.Anything, mock.Anything)
+	assert.Equal(t, resultB.User.ID, stored.ID, "the store still holds B's user")
+	assert.Equal(t, entities.InvitationStatusAccepted, invitation.Status)
 }
 
 func TestIAMMirrorRoles(t *testing.T) {
