@@ -83,6 +83,7 @@ type ZoneFlowManager struct {
 	portZoneMap    map[string]zone.Zone      // portID → current zone (access ports)
 	portClassMap   map[string]zone.PortClass // portID → current class (trunk ports)
 	portVLANMap    map[string]uint16         // portID → access or native VLAN
+	droppedPorts   map[string]bool           // portID → a block or hold drop is (or may be) installed
 }
 
 // NewZoneFlowManager constructs a ZoneFlowManager from the supplied config.
@@ -128,6 +129,7 @@ func NewZoneFlowManager(cfg ZoneFlowManagerConfig) (*ZoneFlowManager, error) {
 		portZoneMap:    make(map[string]zone.Zone),
 		portClassMap:   make(map[string]zone.PortClass),
 		portVLANMap:    make(map[string]uint16),
+		droppedPorts:   make(map[string]bool),
 	}, nil
 }
 
@@ -325,26 +327,34 @@ func (m *ZoneFlowManager) rollbackZoneMove(ctx context.Context, portID, ofPort s
 	return m.blockPort(portID, ofPort, errs)
 }
 
-// blockPort is the last step of a failed rollback: the port's rules are
-// not known to be in place, so it gets a drop-all that outranks every
-// other rule (fail closed) and is recorded as quarantined. The next
-// apply's DeleteFlowsByPort removes the drop-all. Callers hold m.mu.
 // holdPortDown sets the port admin-down before its rules are deleted, so it
 // never forwards without enforcement rules while they are replaced. A
-// failure returns before anything is deleted (#1694 Codex P1).
+// failure returns before anything is deleted (#1694 Codex P1). A port that
+// was already dropping (blocked, or a hold a failed release left) keeps its
+// drop when the port-down fails (#2541 Codex P1).
 func (m *ZoneFlowManager) holdPortDown(ctx context.Context, portID, ofPort string) error {
 	// admin_state=down alone does not stop the datapath forwarding, so the
 	// hold is a top-priority in_port drop, barrier-confirmed by
 	// InstallFlows before any rule of the port is deleted (#1694 Codex P1).
 	// The per-port delete keeps it; releasePort removes it.
+	wasDropped := m.droppedPorts[portID]
 	if err := m.flowController.InstallFlows(m.bridgeName, []zoneflows.FlowRule{portHoldRule(ofPort)}); err != nil {
 		return &WrappedError{Msg: "zone flow manager: install port hold drop before replacing its rules", Err: err}
 	}
+	m.droppedPorts[portID] = true
 	if err := m.portController.SetPortState(ctx, portID, ovs.PortStateDown); err != nil {
-		// Nothing was deleted yet: lift the hold so the port keeps its
-		// current rules. If that fails too it stays held (fail closed).
+		// Nothing was deleted yet. The hold has the block's table, priority
+		// and match, so it replaced any block or earlier hold: a port that
+		// was already dropping stays held (fail closed). Otherwise lift the
+		// hold so the port keeps its current rules; if that fails too it
+		// stays held.
+		if wasDropped {
+			return &WrappedError{Msg: "zone flow manager: set port down before replacing its rules (port stays dropped)", Err: err}
+		}
 		if derr := m.flowController.DeleteHoldFlow(m.bridgeName, ofPort); derr != nil {
 			err = errors.Join(err, derr)
+		} else {
+			delete(m.droppedPorts, portID)
 		}
 		return &WrappedError{Msg: "zone flow manager: set port down before replacing its rules", Err: err}
 	}
@@ -364,10 +374,17 @@ func (m *ZoneFlowManager) releasePort(ctx context.Context, portID, ofPort string
 	if err := m.flowController.DeleteHoldFlow(m.bridgeName, ofPort); err != nil {
 		return &WrappedError{Msg: "zone flow manager: remove port hold drop after installing its rules", Err: err}
 	}
+	delete(m.droppedPorts, portID)
 	return nil
 }
 
+// blockPort is the last step of a failed rollback: the port's rules are
+// not known to be in place, so it gets a drop-all that outranks every
+// other rule (fail closed) and is recorded as quarantined. The next
+// apply's DeleteFlowsByPort removes the drop-all. Callers hold m.mu.
 func (m *ZoneFlowManager) blockPort(portID, ofPort string, errs []error) error {
+	// A failed install may still have left the drop (or the hold) in place.
+	m.droppedPorts[portID] = true
 	if err := m.flowController.InstallFlows(m.bridgeName, []zoneflows.FlowRule{portBlockRule(ofPort)}); err != nil {
 		errs = append(errs, &WrappedError{Msg: "zone flow manager: block port after failed rollback", Err: err})
 	}
@@ -570,6 +587,7 @@ func (m *ZoneFlowManager) RemoveFlows(portID string) error {
 		return &WrappedError{Msg: "zone flow manager: remove flows", Err: err}
 	}
 
+	delete(m.droppedPorts, portID)
 	delete(m.portZoneMap, portID)
 	delete(m.portClassMap, portID)
 	delete(m.portVLANMap, portID)
