@@ -9,7 +9,7 @@
  */
 
 import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { EABService } from '../eab-service.js';
+import { EABService, InvalidEABProfileIdError } from '../eab-service.js';
 import type { ApiClient } from '../../client/api-client.js';
 
 function createMockApiClient(): ApiClient {
@@ -42,7 +42,7 @@ describe('EABService wire shapes', () => {
   });
 
   it('names every list filter after the query key the handler reads', async () => {
-    await service.list({ profileId: 7, tenantId: 'acme', status: 'ACTIVE', page: 2, pageSize: 25 });
+    await service.list({ profileId: '7', tenantId: 'acme', status: 'ACTIVE', page: 2, pageSize: 25 });
 
     const url = sentUrl(mockClient.get);
     expect(url.pathname).toBe('/v1/eab/credentials');
@@ -167,5 +167,20 @@ describe('EABService wire shapes', () => {
     await expect(service.create({ profileId: 'abc', tenantId: 'acme' })).rejects.toThrow();
 
     expect(mockClient.post).not.toHaveBeenCalled();
+  });
+
+  // A uint64 above 2^53 has no exact JavaScript number: 9007199254740993
+  // would go out as 9007199254740992 and filter on another profile.
+  it('filters the list on a uint64 profile ID as its exact decimal string', async () => {
+    await service.list({ profileId: '9007199254740993' });
+
+    expect(sentUrl(mockClient.get).searchParams.get('profile_id')).toBe('9007199254740993');
+  });
+
+  it('refuses a list profile filter outside the uint64 range and sends nothing', async () => {
+    await expect(service.list({ profileId: '18446744073709551616' })).rejects.toThrow(InvalidEABProfileIdError);
+    await expect(service.list({ profileId: 'abc' })).rejects.toThrow(InvalidEABProfileIdError);
+
+    expect(mockClient.get).not.toHaveBeenCalled();
   });
 });
