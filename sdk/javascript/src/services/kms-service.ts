@@ -101,6 +101,30 @@ interface WireKeyVersion {
   created_at?: string;
   disabled_at?: string;
 }
+
+/**
+ * The server writes a key version's algorithm and status with the Go KMS
+ * SDK's String() spellings; these tables map them into the SDK's types.
+ * A spelling not listed (including the server's 'UNKNOWN') maps to 'UNSPECIFIED'.
+ */
+const WIRE_KEY_ALGORITHM: ReadonlyMap<string, KMSKeyAlgorithm> = new Map<string, KMSKeyAlgorithm>([
+  ['AES-256-GCM', 'AES_256'],
+  ['RSA-2048', 'RSA_2048'],
+  ['RSA-4096', 'RSA_4096'],
+  ['ECDSA-P256', 'ECDSA_P256'],
+  ['ECDSA-P384', 'ECDSA_P384'],
+  ['ED25519', 'ED25519'],
+  ['CHACHA20-POLY1305', 'CHACHA20_POLY1305'],
+]);
+
+const WIRE_KEY_STATUS: ReadonlyMap<string, KeyStatus> = new Map<string, KeyStatus>([
+  ['ENABLED', 'ENABLED'],
+  ['DISABLED', 'DISABLED'],
+  ['PENDING_DELETION', 'PENDING_DELETION'],
+  ['DELETED', 'DELETED'],
+  ['ROTATING', 'ROTATING'],
+  ['COMPROMISED', 'COMPROMISED'],
+]);
 interface WireListKeyVersionsResponse {
   versions?: WireKeyVersion[];
 }
@@ -341,8 +365,8 @@ export class KMSService extends BaseService {
         const disabledAt = epochSeconds(v.disabled_at);
         return {
           version: v.version ?? 0,
-          status: (v.status ?? '') as KeyStatus,
-          algorithm: (v.algorithm ?? '') as KMSKeyAlgorithm,
+          status: WIRE_KEY_STATUS.get(v.status ?? '') ?? 'UNSPECIFIED',
+          algorithm: WIRE_KEY_ALGORITHM.get(v.algorithm ?? '') ?? 'UNSPECIFIED',
           createdAt: epochSeconds(v.created_at),
           ...(disabledAt > 0 && { disabledAt }),
         };

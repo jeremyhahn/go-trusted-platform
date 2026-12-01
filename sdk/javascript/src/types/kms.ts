@@ -59,7 +59,10 @@ export type KeyStatus =
   | 'DISABLED'
   | 'PENDING_DELETION'
   | 'DESTROYED'
-  | 'PENDING_IMPORT';
+  | 'PENDING_IMPORT'
+  | 'DELETED'
+  | 'ROTATING'
+  | 'COMPROMISED';
 
 /**
  * Key export format
