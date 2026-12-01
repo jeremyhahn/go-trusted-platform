@@ -224,6 +224,9 @@ export default function EABCredentialsPage() {
     try {
       await revoke.mutateAsync(c.id);
       toast({ title: "Credential revoked", variant: "success" });
+      // The open panel shows the revocation, so Mark used cannot overwrite
+      // it; another credential opened while the request was in flight stays.
+      setDetail((d) => (d?.id === c.id ? { ...d, status: "REVOKED" } : d));
       list.refetch?.();
     } catch (err) {
       fail("RevokeCredential failed", err);
