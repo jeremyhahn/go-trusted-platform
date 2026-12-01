@@ -129,4 +129,34 @@ describe("AppDetailClient Save", () => {
       expect.objectContaining({ title: "Application updated" }),
     );
   });
+
+  // The real-server E2E requires UpdateApp to persist; a server that refuses
+  // the operation is covered here: the page shows the refusal and keeps the
+  // old name.
+  it("shows the refusal and keeps the old name when UpdateApp is refused", async () => {
+    iam.updateApp.mockResolvedValueOnce({
+      success: false,
+      error: { code: "UNIMPLEMENTED", message: "app update not supported", status: 501 },
+    } as unknown as Awaited<ReturnType<typeof iam.updateApp>>);
+    render(<AppDetailClient />);
+    await screen.findByText("old-name");
+
+    fireEvent.change(screen.getByLabelText("Application name"), {
+      target: { value: "new-name" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Save" }));
+
+    await waitFor(() =>
+      expect(toastResult.toast).toHaveBeenCalledWith(
+        expect.objectContaining({
+          title: "Failed to update application",
+          variant: "destructive",
+        }),
+      ),
+    );
+    expect(toastResult.toast).not.toHaveBeenCalledWith(
+      expect.objectContaining({ title: "Application updated" }),
+    );
+    expect(screen.getByText("old-name")).toBeTruthy();
+  });
 });
