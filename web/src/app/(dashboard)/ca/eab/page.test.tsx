@@ -75,6 +75,12 @@ async function click(name: string) {
   });
 }
 
+function rowOf(keyId: string): HTMLElement {
+  const row = screen.getByText(keyId).closest('tr');
+  if (!row) throw new Error(`no table row for ${keyId}`);
+  return row;
+}
+
 async function waitEnabled(name: string) {
   await waitFor(() =>
     expect(screen.getByRole('button', { name }).getAttribute('data-capability-enabled')).toBe('true'),
@@ -185,40 +191,56 @@ describe('EABCredentialsPage', () => {
     expect((await screen.findByTestId('eab-detail')).textContent).toContain('kid-five');
   });
 
-  it('revokes a credential after the confirm', async () => {
+  it('revokes a credential after the confirm and shows the status the list answers on refetch', async () => {
     vi.spyOn(window, 'confirm').mockReturnValue(true);
-    const sent = stubControlPlane(
-      routes({ 'POST /api/v1/eab/credentials/5/revoke': ok({ status: { success: true, message: 'revoked' } }) }),
-    );
+    const answers = routes({
+      'POST /api/v1/eab/credentials/5/revoke': ok({ status: { success: true, message: 'revoked' } }),
+    });
+    const sent = stubControlPlane(answers);
     renderPage();
 
     await screen.findByText('kid-five');
     await waitEnabled('Revoke kid-five');
+    expect(rowOf('kid-five').textContent).toContain('ACTIVE');
+    // From here on the server's list carries the revoked status.
+    answers[LIST_PATH] = ok({
+      credentials: [{ ...credential, status: 'EAB_CREDENTIAL_STATUS_REVOKED' }],
+      pagination: { page: 1, pageSize: 50, totalItems: 1, totalPages: 1 },
+    });
     await click('Revoke kid-five');
 
     await waitFor(() =>
       expect(sent.some((r) => r.method === 'POST' && r.path === '/api/v1/eab/credentials/5/revoke')).toBe(true),
     );
     expect(window.confirm).toHaveBeenCalled();
+    expect((await screen.findByText(/^Credential revoked/)).getAttribute('data-variant')).toBe('success');
+    await waitFor(() => expect(rowOf('kid-five').textContent).toContain('REVOKED'));
+    expect((screen.getByRole('button', { name: 'Revoke kid-five' }) as HTMLButtonElement).disabled).toBe(true);
   });
 
   it('deletes a credential after the confirm, and sends nothing when cancelled', async () => {
     const confirm = vi.spyOn(window, 'confirm').mockReturnValue(false);
-    const sent = stubControlPlane(
-      routes({ 'DELETE /api/v1/eab/credentials/5': ok({ status: { success: true, message: 'deleted' } }) }),
-    );
+    const answers = routes({
+      'DELETE /api/v1/eab/credentials/5': ok({ status: { success: true, message: 'deleted' } }),
+    });
+    const sent = stubControlPlane(answers);
     renderPage();
 
     await screen.findByText('kid-five');
     await waitEnabled('Delete kid-five');
     await click('Delete kid-five');
     expect(sent.some((r) => r.method === 'DELETE')).toBe(false);
+    expect(screen.getByText('kid-five')).toBeTruthy();
 
+    // From here on the server's list no longer carries the deleted credential.
+    answers[LIST_PATH] = ok({ credentials: [], pagination: { page: 1, pageSize: 50, totalItems: 0, totalPages: 0 } });
     confirm.mockReturnValue(true);
     await click('Delete kid-five');
     await waitFor(() =>
       expect(sent.some((r) => r.method === 'DELETE' && r.path === '/api/v1/eab/credentials/5')).toBe(true),
     );
+    await waitFor(() => expect(screen.queryByText('kid-five')).toBeNull());
+    expect(screen.queryByRole('button', { name: 'Delete kid-five' })).toBeNull();
   });
 
   it("shows the server's reason when Create is refused", async () => {
@@ -657,5 +679,54 @@ describe('EABCredentialsPage', () => {
     expect(detail).toContain('kid-six');
     expect(detail).not.toContain('kid-five');
     expect(detail).not.toContain('USED');
+  });
+
+  it('revoking the open credential shows REVOKED in its detail and disables Mark used', async () => {
+    vi.spyOn(window, 'confirm').mockReturnValue(true);
+    stubControlPlane(
+      routes({
+        'GET /api/v1/eab/credentials/5': ok({ credential }),
+        'POST /api/v1/eab/credentials/5/revoke': ok({ status: { success: true, message: 'revoked' } }),
+      }),
+    );
+    renderPage();
+
+    await screen.findByText('kid-five');
+    await waitEnabled('View kid-five');
+    await click('View kid-five');
+    await waitFor(() => expect(screen.getByTestId('eab-detail').textContent).toContain('ACTIVE'));
+    await waitEnabled('Mark used');
+    expect((screen.getByRole('button', { name: 'Mark used' }) as HTMLButtonElement).disabled).toBe(false);
+
+    await waitEnabled('Revoke kid-five');
+    await click('Revoke kid-five');
+    await screen.findByText(/^Credential revoked/);
+    await waitFor(() => expect(screen.getByTestId('eab-detail').textContent).toContain('REVOKED'));
+    expect((screen.getByRole('button', { name: 'Mark used' }) as HTMLButtonElement).disabled).toBe(true);
+  });
+
+  it('keeps the credential opened last when an earlier Revoke answers late', async () => {
+    vi.spyOn(window, 'confirm').mockReturnValue(true);
+    const release = holdTwoCredentials('/credentials/5/revoke', {
+      'POST /api/v1/eab/credentials/5/revoke': ok({ status: { success: true, message: 'revoked' } }),
+    });
+    renderPage();
+
+    await screen.findByText('kid-six');
+    await waitEnabled('View kid-five');
+    await click('View kid-five');
+    await waitFor(() => expect(screen.getByTestId('eab-detail').textContent).toContain('kid-five'));
+    await waitEnabled('Revoke kid-five');
+    await click('Revoke kid-five');
+    await click('View kid-six');
+    await waitFor(() => expect(screen.getByTestId('eab-detail').textContent).toContain('kid-six'));
+
+    await releaseLate(release);
+    await screen.findByText(/^Credential revoked/);
+    const detail = screen.getByTestId('eab-detail').textContent;
+    expect(detail).toContain('kid-six');
+    expect(detail).toContain('ACTIVE');
+    expect(detail).not.toContain('REVOKED');
+    expect((screen.getByRole('button', { name: 'Mark used' }) as HTMLButtonElement).disabled).toBe(false);
   });
 });

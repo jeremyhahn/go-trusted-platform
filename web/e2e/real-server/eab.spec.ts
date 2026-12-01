@@ -261,13 +261,39 @@ test.describe('EAB credentials', () => {
       if (await assertGate(sdk, revoke, REVOKE_OP)) {
         const revoked = apiResponse(adminPage, 'POST', new RegExp(`^/api/v1/eab/credentials/${id}/revoke$`));
         await revoke.click();
-        await revoked;
+        const revokeResp = await revoked;
+        if (!revokeResp.ok()) {
+          // A refusal is shown to the operator and nothing else is asserted.
+          const text = await refusalText(revokeResp);
+          await expect(adminPage.getByText(/RevokeCredential failed/).first()).toBeVisible();
+          if (text) await expect(adminPage.getByText(text).first()).toBeVisible();
+          return;
+        }
+        expect(revokeResp.ok(), 'RevokeCredential answers ok').toBe(true);
+        // The server persisted the revocation, and the refreshed row shows it.
+        const afterRevoke = await sdk.eab.get(id);
+        expect(afterRevoke.success, 'GetCredential reads the revoked credential back').toBe(true);
+        expect(String((afterRevoke.data?.credential as { status?: unknown } | undefined)?.status ?? '')).toMatch(
+          /REVOKED$/,
+        );
+        await expect(adminPage.getByRole('row').filter({ hasText: keyId })).toContainText('REVOKED');
       }
       const del = adminPage.getByRole('button', { name: `Delete ${keyId}` });
       if (await assertGate(sdk, del, DELETE_OP)) {
         const deleted = apiResponse(adminPage, 'DELETE', new RegExp(`^/api/v1/eab/credentials/${id}$`));
         await del.click();
-        await deleted;
+        const deleteResp = await deleted;
+        if (!deleteResp.ok()) {
+          const text = await refusalText(deleteResp);
+          await expect(adminPage.getByText(/DeleteCredential failed/).first()).toBeVisible();
+          if (text) await expect(adminPage.getByText(text).first()).toBeVisible();
+          return;
+        }
+        expect(deleteResp.ok(), 'DeleteCredential answers ok').toBe(true);
+        // The server no longer has the credential, and its row is gone.
+        const afterDelete = await sdk.eab.get(id);
+        expect(afterDelete.success, 'GetCredential of a deleted credential fails').toBe(false);
+        await expect(adminPage.getByRole('button', { name: `Delete ${keyId}` })).toHaveCount(0);
       }
     }
   });
