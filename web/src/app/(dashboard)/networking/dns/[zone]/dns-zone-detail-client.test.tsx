@@ -36,7 +36,8 @@ const SIGN_PATH = 'POST /api/v1/dns/zones/example.com/sign';
 const RECORDS_OP = 'GET /api/v1/dns/zones/{zone}/records';
 const DNSSEC_OP = 'GET /api/v1/dns/zones/{zone}/dnssec';
 const SIGN_OP = 'POST /api/v1/dns/zones/{zone}/sign';
-const OPS = ['GET /api/v1/dns/zones/{zone}', RECORDS_OP, DNSSEC_OP, SIGN_OP];
+const ADD_RECORD_OP = 'POST /api/v1/dns/zones/{zone}/records';
+const OPS = ['GET /api/v1/dns/zones/{zone}', RECORDS_OP, DNSSEC_OP, SIGN_OP, ADD_RECORD_OP];
 
 function caps(off: string[] = []): Answer {
   const capabilities = OPS.map((op) =>
@@ -302,5 +303,26 @@ describe('DNSZoneDetailPage DNSSEC', () => {
     expect(sign.disabled).toBe(true);
     expect(sign.title).toBe('not-configured: dns');
     expect(sent.some((r) => `${r.method} ${r.path}` === DNSSEC_PATH)).toBe(false);
+  });
+});
+
+describe('DNSZoneDetailPage Add Record', () => {
+  it('offers Add Record when POST /dns/zones/{zone}/records is on', async () => {
+    stubControlPlane(routes());
+    renderPage();
+
+    const add = (await screen.findByRole('button', { name: 'Add Record' })) as HTMLButtonElement;
+    await waitFor(() => expect(add.getAttribute('data-capability-enabled')).toBe('true'));
+    expect(add.disabled).toBe(false);
+  });
+
+  it('withholds Add Record with the reason when POST /dns/zones/{zone}/records is off', async () => {
+    stubControlPlane({ ...routes(), [CAPS_PATH]: caps([ADD_RECORD_OP]) });
+    renderPage();
+
+    const add = (await screen.findByRole('button', { name: 'Add Record' })) as HTMLButtonElement;
+    await waitFor(() => expect(add.getAttribute('data-capability-enabled')).toBe('false'));
+    expect(add.disabled).toBe(true);
+    expect(add.title).toBe('not-configured: dns');
   });
 });
