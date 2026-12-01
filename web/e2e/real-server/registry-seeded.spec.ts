@@ -156,12 +156,16 @@ test.describe('Registry with a seeded image', () => {
     await adminPage.goto('/compute/registry');
     const res = await first;
     expect(res.ok(), `GET /api/v1/compute/images/status answered ${res.status()}`).toBe(true);
-    const body = (await res.json()) as { Version?: string; ReadOnly?: boolean; Components?: unknown[] | null };
+    type RegistryStatusPayload = { Version?: string; ReadOnly?: boolean; Components?: unknown[] | null };
+    // Success200 wraps the status in the response envelope under "payload".
+    const raw = (await res.json()) as { payload?: RegistryStatusPayload } & RegistryStatusPayload;
+    const status: RegistryStatusPayload = raw.payload ?? raw;
+    expect(status.Version, 'status payload has a Version').toBeTruthy();
 
     const card = adminPage.getByTestId('registry-status');
-    await expect(card).toContainText(body.Version || '—');
-    await expect(card).toContainText(body.ReadOnly ? 'Read-only' : 'Read-write');
-    await expect(card).toContainText(String(body.Components?.length ?? 0));
+    await expect(card).toContainText(status.Version!);
+    await expect(card).toContainText(status.ReadOnly ? 'Read-only' : 'Read-write');
+    await expect(card).toContainText(String(status.Components?.length ?? 0));
     await expect(card).not.toContainText('Failed to load status');
 
     const again = adminPage.waitForResponse(isStatusGet);
