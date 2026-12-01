@@ -127,6 +127,52 @@ describe('EABCredentialsPage', () => {
     expect(screen.getByRole('button', { name: 'Copy HMAC key' })).toBeTruthy();
   });
 
+  // Closing the dialog does not cancel the server call, and the HMAC key is
+  // returned only once: the dialog must stay open until the answer is shown.
+  it('keeps the Create dialog open while creation is pending and shows the HMAC key when it answers', async () => {
+    stubControlPlane(
+      routes({
+        [CREATE_PATH]: ok({
+          status: { success: true, message: 'created' },
+          credential: { ...credential, id: 6, keyId: 'kid-six', hmacKey: 'aG1hYy1rZXk' },
+        }),
+      }),
+    );
+    let release!: () => void;
+    const held = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const answer = globalThis.fetch;
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = input instanceof Request ? input.url : String(input);
+        const method = (input instanceof Request ? input.method : init?.method ?? 'GET').toUpperCase();
+        if (method === 'POST' && new URL(url, 'http://localhost').pathname === '/api/v1/eab/credentials') await held;
+        return answer(input, init);
+      }),
+    );
+    renderPage();
+
+    await waitEnabled('Create');
+    await click('Create');
+    fireEvent.change(screen.getByLabelText('Profile ID'), { target: { value: '7' } });
+    await waitEnabled('Create credential');
+    await click('Create credential');
+
+    await click('Cancel');
+    await act(async () => {
+      fireEvent.keyDown(screen.getByRole('dialog'), { key: 'Escape' });
+    });
+    expect(screen.getByRole('dialog')).toBeTruthy();
+    expect((screen.getByRole('button', { name: 'Cancel' }) as HTMLButtonElement).disabled).toBe(true);
+
+    await act(async () => {
+      release();
+    });
+    expect((await screen.findByTestId('eab-hmac-key')).textContent).toBe('aG1hYy1rZXk');
+  });
+
   it('opens a credential through GET /eab/credentials/{id}', async () => {
     const sent = stubControlPlane(routes({ 'GET /api/v1/eab/credentials/5': ok({ credential }) }));
     renderPage();
