@@ -16,6 +16,7 @@ package daemon
 import (
 	"context"
 	"crypto/x509"
+	"io"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
@@ -398,4 +399,120 @@ func TestTPMCommandLock_LDevIDNeverOverlaps(t *testing.T) {
 	}
 	require.NotEqual(t, quicwire.StatusOK, <-quicStatus)
 	require.Equal(t, int32(1), tpm.maxInflight.Load(), "TPM commands overlapped")
+}
+
+// newRESTLockServer builds the REST server and a gRPC TPM service over the
+// same TPM, as TestTPMCommandLock_RESTIdentityNeverOverlaps does.
+func newRESTLockServer(t *testing.T, tpm *overlapTPM) (*RESTServer, *TPMGRPCService) {
+	t.Helper()
+	logger := logging.NewLogger(0, nil)
+	grpcTPM := newTPMGRPCServiceWith(tpm)
+	config := DefaultConfig()
+	config.RESTListenAddr = "127.0.0.1:0"
+	service, err := NewService(config)
+	require.NoError(t, err)
+	server, err := NewRESTServer(config, service, slog.Default())
+	require.NoError(t, err)
+	server.SetTPM2Service(tpm)
+	idevid := NewIDevIDGRPCService(logger)
+	idevid.SetTPM2Service(tpm)
+	server.SetIDevIDService(idevid)
+	return server, grpcTPM
+}
+
+// A REST client that stalls mid-body must not hold the device's TPM lock:
+// another transport's TPM command completes while the body is in flight.
+func TestTPMCommandLock_RESTBodyStallDoesNotBlockTPM(t *testing.T) {
+	tpm := newOverlapTPM()
+	close(tpm.release)
+	server, grpcTPM := newRESTLockServer(t, tpm)
+
+	pr, pw := io.Pipe()
+	defer pw.CloseWithError(io.ErrUnexpectedEOF)
+	codeOut := make(chan int, 1)
+	go func() {
+		req := httptest.NewRequest(http.MethodPost, "/api/v1/tpm/idevid/generate", pr)
+		rec := httptest.NewRecorder()
+		server.router.ServeHTTP(rec, req)
+		codeOut <- rec.Code
+	}()
+
+	_, err := pw.Write([]byte(`{"algorithm":`))
+	require.NoError(t, err)
+
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	_, err = grpcTPM.GetRandom(ctx, &platformv1.GetRandomRequest{NumBytes: 8})
+	require.NoError(t, err, "a stalled REST body held the TPM lock")
+
+	pw.CloseWithError(io.ErrUnexpectedEOF)
+	select {
+	case code := <-codeOut:
+		require.Equal(t, http.StatusBadRequest, code)
+	case <-time.After(5 * time.Second):
+		t.Fatal("REST request never answered after the body closed")
+	}
+}
+
+// stallWriter is an http.ResponseWriter whose first Write signals writing
+// and then waits on unblock, standing in for a client that reads slowly.
+type stallWriter struct {
+	header  http.Header
+	code    int
+	writing chan struct{}
+	unblock chan struct{}
+	once    sync.Once
+}
+
+func (w *stallWriter) Header() http.Header { return w.header }
+
+func (w *stallWriter) WriteHeader(code int) { w.code = code }
+
+func (w *stallWriter) Write(p []byte) (int, error) {
+	w.once.Do(func() { close(w.writing) })
+	<-w.unblock
+	return len(p), nil
+}
+
+// A REST client that stalls reading the response must not hold the device's
+// TPM lock: another transport's TPM command completes while the answer is
+// being written.
+func TestTPMCommandLock_RESTResponseStallDoesNotBlockTPM(t *testing.T) {
+	tpm := newOverlapTPM()
+	close(tpm.release)
+	server, grpcTPM := newRESTLockServer(t, tpm)
+
+	w := &stallWriter{
+		header:  http.Header{},
+		writing: make(chan struct{}),
+		unblock: make(chan struct{}),
+	}
+	var unblockOnce sync.Once
+	unblock := func() { unblockOnce.Do(func() { close(w.unblock) }) }
+	defer unblock()
+
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		req := httptest.NewRequest(http.MethodGet, "/api/v1/tpm/iak/exists", nil)
+		server.router.ServeHTTP(w, req)
+	}()
+
+	select {
+	case <-w.writing:
+	case <-time.After(5 * time.Second):
+		t.Fatal("REST handler never wrote its response")
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	_, err := grpcTPM.GetRandom(ctx, &platformv1.GetRandomRequest{NumBytes: 8})
+	require.NoError(t, err, "a stalled REST response held the TPM lock")
+
+	unblock()
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("REST handler never returned after the writer unblocked")
+	}
 }
