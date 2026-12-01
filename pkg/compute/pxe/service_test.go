@@ -880,6 +880,26 @@ func TestService_GetEvents_Valid(t *testing.T) {
 	assert.NotEmpty(t, events) // Should have at least the registration event
 }
 
+// TestService_GetEvents_AfterQuarantineShowsTheTransition checks that
+// quarantine is recorded in the device's events, after the discovery event.
+func TestService_GetEvents_AfterQuarantineShowsTheTransition(t *testing.T) {
+	svc, _ := initializeTestService(t)
+	ctx := context.Background()
+
+	device, err := svc.RegisterDevice(ctx, "00:11:22:33:44:55", "port-1")
+	require.NoError(t, err)
+
+	require.NoError(t, svc.QuarantineDevice(ctx, device.ID, "security violation"))
+
+	events, err := svc.GetEvents(ctx, device.ID)
+	require.NoError(t, err)
+	require.GreaterOrEqual(t, len(events), 2)
+	last := events[len(events)-1]
+	require.NotNil(t, last)
+	assert.Equal(t, StateQuarantined, last.ToState)
+	assert.Equal(t, "security violation", last.Details["reason"])
+}
+
 func TestService_GetEvents_NotFound(t *testing.T) {
 	svc, _ := initializeTestService(t)
 	ctx := context.Background()
