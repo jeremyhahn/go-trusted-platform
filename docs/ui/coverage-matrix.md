@@ -668,7 +668,7 @@ Issue #1666, slice 1 of the UI epic #1665. One row per gRPC operation (`Service.
 | `TPMService.DeleteSRK` | `DELETE /srk` | `(dashboard)/tpm/keys/page.tsx`<br>`(dashboard)/tpm/status/page.tsx` (read-only) | - | - | partial |
 | `TPMService.CreateAK` | `POST /ak` | `(dashboard)/tpm/admin/page.tsx` | - | `real-server/tpm-admin.spec.ts` | covered |
 | `TPMService.GetAK` | `GET /ak` | `(dashboard)/tpm/credential/page.tsx` | - | `real-server/tpm-ops.spec.ts` | covered |
-| `TPMService.DeleteAK` | `DELETE /ak` | `(dashboard)/tpm/admin/page.tsx` | - | `real-server/tpm-admin.spec.ts` | covered |
+| `TPMService.DeleteAK` | `DELETE /ak` | - | - | - | not-UI: the TPM admin page offers no Delete AK control (it destroys the attestation key identity); available through the SDK only |
 | `TPMService.Seal` | `POST /seal` | `(dashboard)/tpm/seal/page.tsx` | - | `tpm-attestation.spec.ts` | covered |
 | `TPMService.Unseal` | `POST /unseal` | `(dashboard)/tpm/seal/page.tsx` | - | `tpm-attestation.spec.ts` | covered |
 | `TPMService.Quote` | `POST /quote` | `(dashboard)/tpm/quote/page.tsx` | - | - | partial |
@@ -763,10 +763,10 @@ Issue #1666, slice 1 of the UI epic #1665. One row per gRPC operation (`Service.
 | SDNService | 29 | 11 | 1 | 16 | 1 | 0 |
 | SwitchService | 5 | 5 | 0 | 0 | 0 | 0 |
 | TenantService | 19 | 4 | 4 | 11 | 0 | 0 |
-| TPMService | 31 | 17 | 7 | 7 | 0 | 0 |
+| TPMService | 31 | 22 | 7 | 1 | 1 | 0 |
 | VPNService | 8 | 8 | 0 | 0 | 0 | 0 |
 | VTPMService | 23 | 3 | 10 | 9 | 1 | 0 |
-| **Total** | **529** | **190** | **48** | **210** | **50** | **31** |
+| **Total** | **529** | **195** | **48** | **204** | **51** | **31** |
 
 ## Proposed slices
 
