@@ -127,14 +127,41 @@ func (s *FIDO2Signer) Sign(ctx context.Context, kind gwvpn.PersonFactorKind, non
 	if err != nil {
 		return nil, &ErrAuthenticator{Factor: kind, Cause: err}
 	}
-	var credential struct {
-		ID string `json:"id"`
-	}
-	if err := json.Unmarshal(assertion, &credential); err != nil {
+	credentialID, err := fido2CredentialID(assertion)
+	if err != nil {
 		return nil, &ErrInvalidAssertion{Factor: kind, Reason: err.Error()}
 	}
-	if credential.ID == "" {
-		return nil, &ErrInvalidAssertion{Factor: kind, Reason: "no credential id"}
+	return &gwvpn.PersonFactor{Kind: kind, CredentialID: credentialID, Assertion: assertion}, nil
+}
+
+// fido2CredentialID returns the credential id of a WebAuthn assertion,
+// derived from its rawId. The assertion's id must be the unpadded base64url
+// encoding of rawId, the same rule the login service applies: an id that
+// disagrees with rawId is refused rather than trusted.
+func fido2CredentialID(assertion []byte) (string, error) {
+	var credential struct {
+		ID    string `json:"id"`
+		RawID string `json:"rawId"`
 	}
-	return &gwvpn.PersonFactor{Kind: kind, CredentialID: credential.ID, Assertion: assertion}, nil
+	if err := json.Unmarshal(assertion, &credential); err != nil {
+		return "", errors.New("not a WebAuthn credential")
+	}
+	if credential.ID == "" {
+		return "", errors.New("no credential id")
+	}
+	if credential.RawID == "" {
+		return "", errors.New("no raw credential id")
+	}
+	raw, err := base64.RawURLEncoding.DecodeString(credential.RawID)
+	if err != nil || len(raw) == 0 {
+		return "", errors.New("raw credential id is not base64url")
+	}
+	derived := base64.RawURLEncoding.EncodeToString(raw)
+	if credential.RawID != derived {
+		return "", errors.New("raw credential id is not canonical base64url")
+	}
+	if credential.ID != derived {
+		return "", errors.New("credential id does not match its raw id")
+	}
+	return derived, nil
 }
