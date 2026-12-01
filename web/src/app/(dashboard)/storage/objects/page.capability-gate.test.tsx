@@ -71,6 +71,7 @@ const bucketCreateOp = "POST /api/v1/quicbaas/storage/buckets";
 const bucketDeleteOp = "DELETE /api/v1/quicbaas/storage/buckets/{name}";
 const objectsListOp = "GET /api/v1/quicbaas/storage/buckets/{name}/objects";
 const objectDeleteOp = "DELETE /api/v1/quicbaas/storage/buckets/{name}/objects/{object:.*}";
+const objectUploadOp = "POST /api/v1/quicbaas/storage/buckets/{name}/objects";
 const reason = "blocked: integration";
 
 function offOnly(off: string) {
@@ -112,6 +113,28 @@ async function renderPage() {
     });
     if (screen.queryByText("docs/readme.txt")) break;
   }
+}
+
+/** Renders the page with an empty bucket: waits for the empty-state text. */
+async function renderEmptyBucket() {
+  await act(async () => {
+    render(<ObjectStoragePage />);
+  });
+  for (let step = 0; step < 20; step++) {
+    await act(async () => {
+      await admin.listBuckets.mock.results.at(-1)?.value;
+      await store.listObjects.mock.results.at(-1)?.value;
+    });
+    if (screen.queryByText("No objects found in this bucket")) break;
+  }
+}
+
+/** Ticks the row's selection checkbox so the DataTable shows its bulk actions. */
+async function selectRow(key: string) {
+  const box = within(rowFor(key)).getByRole("checkbox", { name: /Select row/ });
+  await act(async () => {
+    fireEvent.click(box);
+  });
 }
 
 describe("ObjectStoragePage capability gate", () => {
@@ -192,6 +215,53 @@ describe("ObjectStoragePage capability gate", () => {
     expect(store.deleteObject).not.toHaveBeenCalled();
   });
 
+  it("withholds Upload Object while the object upload op is off", async () => {
+    offOnly(objectUploadOp);
+    await renderPage();
+
+    const upload = button(/Upload Object/);
+    expect(upload.disabled).toBe(true);
+    expect(upload.getAttribute("title")).toBe(reason);
+
+    await act(async () => {
+      fireEvent.click(upload);
+    });
+    expect(screen.queryByText("Upload a file to the selected bucket")).toBeNull();
+    expect(store.putObject).not.toHaveBeenCalled();
+  });
+
+  it("withholds Upload your first object while the object upload op is off", async () => {
+    offOnly(objectUploadOp);
+    store.listObjects.mockResolvedValue(ok({ objects: [] }));
+    await renderEmptyBucket();
+
+    const first = button(/Upload your first object/);
+    expect(first.disabled).toBe(true);
+    expect(first.getAttribute("title")).toBe(reason);
+
+    await act(async () => {
+      fireEvent.click(first);
+    });
+    expect(screen.queryByText("Upload a file to the selected bucket")).toBeNull();
+    expect(store.putObject).not.toHaveBeenCalled();
+  });
+
+  it("withholds bulk Delete selected while the object delete op is off", async () => {
+    offOnly(objectDeleteOp);
+    await renderPage();
+    await selectRow("docs/readme.txt");
+
+    const bulk = button(/Delete selected/);
+    expect(bulk.disabled).toBe(true);
+    expect(bulk.getAttribute("title")).toBe(reason);
+
+    await act(async () => {
+      fireEvent.click(bulk);
+    });
+    expect(window.confirm).not.toHaveBeenCalled();
+    expect(store.deleteObject).not.toHaveBeenCalled();
+  });
+
   it("offers every control when the server does", async () => {
     await renderPage();
 
@@ -208,5 +278,10 @@ describe("ObjectStoragePage capability gate", () => {
     const del = within(rowFor("docs/readme.txt")).getByRole("menuitem", { name: /Delete/ }) as HTMLButtonElement;
     expect(del.disabled).toBe(false);
     expect(del.hasAttribute("title")).toBe(false);
+
+    await selectRow("docs/readme.txt");
+    const bulk = button(/Delete selected/);
+    expect(bulk.disabled).toBe(false);
+    expect(bulk.hasAttribute("title")).toBe(false);
   });
 });
