@@ -73,7 +73,8 @@ func ceremonyErrorToGRPC(err error) error {
 		return status.Error(codes.Unavailable, err.Error())
 	case errors.Is(err, ErrCeremonyOfficerRequired),
 		errors.Is(err, ErrCeremonyChallengeRequired),
-		errors.Is(err, ErrCeremonyCSRRequired):
+		errors.Is(err, ErrCeremonyCSRRequired),
+		errors.Is(err, ErrCeremonyInvalidInit):
 		return status.Error(codes.InvalidArgument, err.Error())
 	}
 	return status.Error(codes.Internal, err.Error())

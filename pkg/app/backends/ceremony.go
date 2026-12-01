@@ -81,6 +81,11 @@ type ErrInvalidCeremonyThreshold struct {
 	Spec string
 }
 
+// Is reports that a malformed threshold is an invalid Initialize request.
+func (e *ErrInvalidCeremonyThreshold) Is(target error) bool {
+	return target == daemon.ErrCeremonyInvalidInit
+}
+
 func (e *ErrInvalidCeremonyThreshold) Error() string {
 	return fmt.Sprintf("ceremony backend: threshold must be \"M-of-N\" with 2 <= M <= N: %q", e.Spec)
 }
@@ -93,6 +98,12 @@ func (e *ErrInvalidCeremonyThreshold) Error() string {
 type ErrCeremonyOfficerCount struct {
 	Want int
 	Got  int
+}
+
+// Is reports that an officer count other than N is an invalid Initialize
+// request.
+func (e *ErrCeremonyOfficerCount) Is(target error) bool {
+	return target == daemon.ErrCeremonyInvalidInit
 }
 
 func (e *ErrCeremonyOfficerCount) Error() string {

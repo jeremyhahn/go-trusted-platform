@@ -74,7 +74,8 @@ func ceremonyErrorToHTTP(err error) int {
 		return http.StatusServiceUnavailable
 	case errors.Is(err, ErrCeremonyOfficerRequired),
 		errors.Is(err, ErrCeremonyChallengeRequired),
-		errors.Is(err, ErrCeremonyCSRRequired):
+		errors.Is(err, ErrCeremonyCSRRequired),
+		errors.Is(err, ErrCeremonyInvalidInit):
 		return http.StatusBadRequest
 	}
 	return http.StatusInternalServerError
