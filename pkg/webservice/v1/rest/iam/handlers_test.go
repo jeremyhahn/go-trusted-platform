@@ -2492,7 +2492,7 @@ func TestGetGroup_MembersError(t *testing.T) {
 			return &iamsdk.Group{ID: groupID, Name: "Engineering"}, nil
 		},
 		listGroupMembersFn: func(ctx context.Context, tenantID, groupID string) (*iamsdk.ListMembersResponse, error) {
-			return nil, status.Error(codes.PermissionDenied, "cannot list members")
+			return nil, status.Error(codes.NotFound, "group members not found")
 		},
 	}
 
@@ -2503,7 +2503,7 @@ func TestGetGroup_MembersError(t *testing.T) {
 
 	handlers.GetGroup(rec, req)
 
-	assert.Equal(t, http.StatusForbidden, writer.lastStatus)
+	assert.Equal(t, http.StatusNotFound, writer.lastStatus)
 }
 
 func TestUpdateGroup_MissingTenantID(t *testing.T) {

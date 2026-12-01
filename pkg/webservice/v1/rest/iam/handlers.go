@@ -69,6 +69,7 @@ type IAMClient interface {
 	DeleteGroup(ctx context.Context, tenantID, groupID string) error
 	AddGroupMember(ctx context.Context, tenantID, groupID, userID string) error
 	RemoveGroupMember(ctx context.Context, tenantID, groupID, userID string) error
+	ListGroupMembers(ctx context.Context, tenantID, groupID string) (*iamsdk.ListMembersResponse, error)
 
 	// Role operations
 	CreateRole(ctx context.Context, tenantID string, req *iamsdk.CreateRoleRequest) (*iamsdk.Role, error)
@@ -757,7 +758,21 @@ func (h *IAMHandlers) GetGroup(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	h.respWriter.Success200(w, r, groupToResponse(group))
+	// The group record carries no members; the page's Remove rows come
+	// from the member list.
+	members, err := h.iamClient.ListGroupMembers(ctx, tenantID, groupID)
+	if err != nil {
+		h.handleError(w, r, err)
+		return
+	}
+
+	resp := groupToResponse(group)
+	if members != nil {
+		for _, m := range members.Members {
+			resp.Members = append(resp.Members, m.UserID)
+		}
+	}
+	h.respWriter.Success200(w, r, resp)
 }
 
 // UpdateGroup handles PUT /api/v1/iam/tenants/{tenant}/groups/{id}
