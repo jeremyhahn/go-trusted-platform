@@ -359,12 +359,19 @@ func TestPXEService_ConflictIsFailedPrecondition(t *testing.T) {
 			resp:   &platformv1.AuthorizePXEDeviceResponse{},
 			body:   `{"error":"invalid state transition from enrolled to authorized: device must be in authorizing"}`,
 		},
+		{
+			name:   "update state to a refused transition",
+			method: platformv1.PXEService_UpdateState_FullMethodName,
+			req:    &platformv1.UpdatePXEStateRequest{DeviceId: "dev-1", State: platformv1.ProvisioningState_PROVISIONING_STATE_AUTHORIZING},
+			resp:   &platformv1.UpdatePXEStateResponse{},
+			body:   `{"error":"invalid state transition from discovered to authorizing"}`,
+		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			a, _ := adapterAgainst(t, func(w http.ResponseWriter, r *http.Request) {
 				w.Header().Set("Content-Type", "application/json")
-				if r.Method != http.MethodPost {
+				if r.Method == http.MethodGet {
 					_, _ = io.WriteString(w, `{"status":"ok"}`)
 					return
 				}

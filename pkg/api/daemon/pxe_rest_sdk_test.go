@@ -110,6 +110,16 @@ func TestSDKREST_PXEMethodsRefuse(t *testing.T) {
 // to enrolled, as the CLI's real-service tests do.
 func newRESTAuthorizeService(t *testing.T) (computepxe.Service, string) {
 	t.Helper()
+	return newRESTPXEDevice(t,
+		computepxe.StateBooting, computepxe.StateInstalling, computepxe.StateInstallComplete,
+		computepxe.StateEnrolling, computepxe.StateEnrolled,
+	)
+}
+
+// newRESTPXEDevice is a PXE service with one registered device walked
+// through states.
+func newRESTPXEDevice(t *testing.T, states ...computepxe.ProvisioningState) (computepxe.Service, string) {
+	t.Helper()
 	ctx := context.Background()
 	plan, err := netplan.New(netplan.Environment{ID: 4}, zone.Defaults())
 	require.NoError(t, err)
@@ -121,10 +131,7 @@ func newRESTAuthorizeService(t *testing.T) (computepxe.Service, string) {
 	require.NoError(t, svc.Initialize(ctx, cfg))
 	dev, err := svc.RegisterDevice(ctx, "00:11:22:33:44:55", "port-1")
 	require.NoError(t, err)
-	for _, s := range []computepxe.ProvisioningState{
-		computepxe.StateBooting, computepxe.StateInstalling, computepxe.StateInstallComplete,
-		computepxe.StateEnrolling, computepxe.StateEnrolled,
-	} {
+	for _, s := range states {
 		require.NoError(t, svc.UpdateDeviceState(ctx, dev.ID, s, string(s)), "to %s", s)
 	}
 	return svc, dev.ID
@@ -157,4 +164,32 @@ func TestSDKREST_PXEAuthorizeEnrolledDevice(t *testing.T) {
 		&platformv1.AuthorizePXEDeviceRequest{DeviceId: id, TargetVlan: 20}, resp))
 	require.Equal(t, platformv1.ProvisioningState_PROVISIONING_STATE_AUTHORIZED, resp.GetDevice().GetState())
 	require.Equal(t, uint32(20), resp.GetDevice().GetTargetVlan())
+}
+
+// TestSDKREST_PXEAuthorizeNotEnrolledDevice: over REST, a device that has
+// not enrolled refuses both Authorize and the UpdateState to authorizing the
+// CLI falls back to with FailedPrecondition, as over gRPC (docs/SPEC.md
+// transport parity), and keeps its state.
+func TestSDKREST_PXEAuthorizeNotEnrolledDevice(t *testing.T) {
+	svc, id := newRESTPXEDevice(t, computepxe.StateBooting)
+	conn := connectPXEREST(t, NewPXEGRPCService(logging.DefaultLogger(), svc), "pxe:write")
+	ctx := context.Background()
+
+	err := conn.Invoke(ctx, platformv1.PXEService_Authorize_FullMethodName,
+		&platformv1.AuthorizePXEDeviceRequest{DeviceId: id, TargetVlan: 20},
+		&platformv1.AuthorizePXEDeviceResponse{})
+	require.Equal(t, codes.FailedPrecondition, status.Code(err), "authorize of a booting device: %v", err)
+
+	err = conn.Invoke(ctx, platformv1.PXEService_UpdateState_FullMethodName,
+		&platformv1.UpdatePXEStateRequest{
+			DeviceId: id,
+			State:    platformv1.ProvisioningState_PROVISIONING_STATE_AUTHORIZING,
+			Reason:   "authorize",
+		},
+		&platformv1.UpdatePXEStateResponse{})
+	require.Equal(t, codes.FailedPrecondition, status.Code(err), "booting to authorizing: %v", err)
+
+	dev, err := svc.GetDevice(ctx, id)
+	require.NoError(t, err)
+	require.Equal(t, computepxe.StateBooting, dev.State)
 }
