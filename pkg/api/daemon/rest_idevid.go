@@ -14,11 +14,13 @@
 package daemon
 
 import (
+	"bytes"
 	"crypto/x509"
 	"encoding/base64"
 	"encoding/json"
 	"encoding/pem"
 	"fmt"
+	"io"
 	"net/http"
 	"time"
 
@@ -204,24 +206,82 @@ type DeviceAttributesRESTResponse struct {
 // =============================================================================
 
 // registerIDevIDRoutes registers IDevID/IAK REST endpoints.
+// maxTPMLockedBodyBytes caps the request body a locked REST identity route
+// reads before it takes the TPM lock.
+const maxTPMLockedBodyBytes = 1 << 20
+
 // withTPMLock runs h under the device's shared TPM command lock, the one
 // gRPC, MCP and QUIC take, so a REST identity call never interleaves its
-// TPM commands with another transport's (#2563). A caller that gives up
-// while waiting gets 503. Without a TPM service h runs as is and answers
-// its own 503.
+// TPM commands with another transport's (#2563). The request body (capped
+// at 1 MiB) is read before the lock is taken and h's answer is buffered and
+// written after the lock is released, so a client that stalls sending its
+// body or reading the response never holds the device's TPM. A caller that
+// gives up while waiting gets 503. Without a TPM service h runs as is and
+// answers its own 503.
 func (s *RESTServer) withTPMLock(h http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		if s.tpm2Service == nil {
 			h(w, r)
 			return
 		}
+		if r.Body != nil {
+			buf, err := io.ReadAll(http.MaxBytesReader(w, r.Body, maxTPMLockedBodyBytes))
+			if err != nil {
+				s.writeError(w, http.StatusBadRequest, ErrInvalidRequestBody{Reason: err.Error()})
+				return
+			}
+			r.Body = io.NopCloser(bytes.NewReader(buf))
+		}
 		release, err := tpmlock.For(s.tpm2Service).Acquire(r.Context())
 		if err != nil {
 			s.writeError(w, http.StatusServiceUnavailable, err)
 			return
 		}
-		defer release()
-		h(w, r)
+		bw := &bufferedResponseWriter{header: http.Header{}}
+		func() {
+			defer release()
+			h(bw, r)
+		}()
+		bw.flushTo(w)
+	}
+}
+
+// bufferedResponseWriter holds a handler's answer so it can be written to
+// the client after the TPM lock is released.
+type bufferedResponseWriter struct {
+	header http.Header
+	status int
+	body   bytes.Buffer
+}
+
+func (b *bufferedResponseWriter) Header() http.Header { return b.header }
+
+func (b *bufferedResponseWriter) WriteHeader(status int) {
+	if b.status == 0 {
+		b.status = status
+	}
+}
+
+func (b *bufferedResponseWriter) Write(p []byte) (int, error) {
+	if b.status == 0 {
+		b.status = http.StatusOK
+	}
+	return b.body.Write(p)
+}
+
+// flushTo copies the buffered headers, status and body to w.
+func (b *bufferedResponseWriter) flushTo(w http.ResponseWriter) {
+	dst := w.Header()
+	for k, v := range b.header {
+		dst[k] = v
+	}
+	status := b.status
+	if status == 0 {
+		status = http.StatusOK
+	}
+	w.WriteHeader(status)
+	if b.body.Len() > 0 {
+		_, _ = w.Write(b.body.Bytes())
 	}
 }
 
