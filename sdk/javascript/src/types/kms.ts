@@ -420,7 +420,10 @@ export interface GenerateDataKeyRequest {
   algorithm?: KMSKeyAlgorithm;
   /** Key size in bits */
   keySize?: number;
-  /** Additional context (base64) */
+  /**
+   * Additional context (base64). A nonempty context is refused with
+   * UNSUPPORTED_CONTEXT until the server binds a data key to it.
+   */
   context?: string;
 }
 
@@ -436,7 +439,10 @@ export interface GenerateWrappedDataKeyRequest {
   keyAlgorithm?: KMSKeyAlgorithm;
   /** Key size in bits */
   keySize?: number;
-  /** Additional context (base64) */
+  /**
+   * Additional context (base64). A nonempty context is refused with
+   * UNSUPPORTED_CONTEXT until the server binds a data key to it.
+   */
   context?: string;
 }
 

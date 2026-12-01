@@ -181,6 +181,14 @@ function refusal<T>(code: string, message: string): ApiResponse<T> {
   return { success: false, error: { code, message } };
 }
 
+const UNSUPPORTED_CONTEXT = 'UNSUPPORTED_CONTEXT';
+const CONTEXT_REFUSAL = 'the server does not bind a data key to a context yet; leave context unset';
+
+/** A data-key context counts as set only when it is a nonempty string. */
+function hasContext(context: string | undefined): boolean {
+  return typeof context === 'string' && context.length > 0;
+}
+
 /** hmacHashRefusal refuses an HMAC hash the server would replace with SHA256. */
 function hmacHashRefusal<T>(hash?: HashAlgorithm): ApiResponse<T> | undefined {
   if (hash === undefined || HMAC_HASHES.has(hash)) {
@@ -533,15 +541,15 @@ export class KMSService extends BaseService {
    * @returns Plaintext and encrypted data key
    */
   async generateDataKey(request: GenerateDataKeyRequest): Promise<ApiResponse<GenerateDataKeyResponse>> {
+    if (hasContext(request.context)) {
+      return refusal(UNSUPPORTED_CONTEXT, CONTEXT_REFUSAL);
+    }
     const body: Record<string, unknown> = { key_id: request.keyId };
     if (request.algorithm !== undefined) {
       body.algorithm = request.algorithm;
     }
     if (request.keySize !== undefined) {
       body.key_size = request.keySize;
-    }
-    if (request.context !== undefined) {
-      body.context = request.context;
     }
     const resp = await this.client.post<WireGenerateDataKeyResponse>(this.buildUrl('/data-keys'), body);
     return mapAnswer(resp, (w) => ({
@@ -572,15 +580,15 @@ export class KMSService extends BaseService {
         },
       };
     }
+    if (hasContext(request.context)) {
+      return refusal(UNSUPPORTED_CONTEXT, CONTEXT_REFUSAL);
+    }
     const body: Record<string, unknown> = { wrapping_key_id: request.wrappingKeyId };
     if (request.keyAlgorithm !== undefined) {
       body.key_algorithm = request.keyAlgorithm;
     }
     if (request.keySize !== undefined) {
       body.key_size = request.keySize;
-    }
-    if (request.context !== undefined) {
-      body.context = request.context;
     }
     const resp = await this.client.post<WireGenerateWrappedDataKeyResponse>(
       this.buildUrl('/data-keys/wrapped'),
