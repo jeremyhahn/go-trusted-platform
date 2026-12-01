@@ -1,6 +1,7 @@
 'use client';
 
 import { useMemo, useState } from 'react';
+import Link from 'next/link';
 import { Plus, RefreshCw, HardDrive, Settings, AlertCircle, Loader2 } from 'lucide-react';
 import { formatDistanceToNow } from 'date-fns';
 import { Button } from '@/components/ui/button';
@@ -541,7 +542,12 @@ export default function PXEBootPage() {
                   {devices.slice(0, 5).map((device: PXEDeviceInfo) => (
                     <TableRow key={device.id}>
                       <TableCell className="font-mono text-sm">
-                        {device.macAddress}
+                        <Link
+                          href={`/networking/pxe/devices/${device.macAddress}`}
+                          className="hover:underline"
+                        >
+                          {device.macAddress}
+                        </Link>
                       </TableCell>
                       <TableCell>
                         <Badge
@@ -602,7 +608,12 @@ export default function PXEBootPage() {
                   devices.map((device: PXEDeviceInfo) => (
                     <TableRow key={device.id}>
                       <TableCell className="font-mono text-sm">
-                        {device.macAddress}
+                        <Link
+                          href={`/networking/pxe/devices/${device.macAddress}`}
+                          className="hover:underline"
+                        >
+                          {device.macAddress}
+                        </Link>
                       </TableCell>
                       <TableCell>
                         <Badge
