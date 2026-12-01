@@ -88,4 +88,22 @@ describe('useDNSRecords', () => {
     ).toEqual({ type: 'CNAME', name: 'api', value: 'www.example.test', ttl: 60 });
     expect(recordRow({ type: 'RECORD_TYPE_DS' } as DNSRecord)).toEqual({ type: 'DS', name: '', value: '', ttl: 0 });
   });
+
+  it('summarises an SRV record as priority weight port target', () => {
+    expect(
+      recordRow({
+        type: 'RECORD_TYPE_SRV',
+        srv: { name: '_sip._tcp', target: 'sip.example.test', port: 5060, priority: 10, weight: 20, ttl: 300 },
+      } as DNSRecord)
+    ).toEqual({ type: 'SRV', name: '_sip._tcp', value: '10 20 5060 sip.example.test', ttl: 300 });
+  });
+
+  it('summarises a CAA record as flags tag "value"', () => {
+    expect(
+      recordRow({
+        type: 'RECORD_TYPE_CAA',
+        caa: { name: '@', flags: 0, tag: 'issue', value: 'ca.example.test', ttl: 3600 },
+      } as DNSRecord)
+    ).toEqual({ type: 'CAA', name: '@', value: '0 issue "ca.example.test"', ttl: 3600 });
+  });
 });

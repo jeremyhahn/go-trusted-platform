@@ -48,8 +48,17 @@ describe('KMSService encrypt and decrypt paths', () => {
     await service.decrypt(request);
     expect(mockClient.post).toHaveBeenCalledTimes(1);
     expect(mockClient.post).toHaveBeenCalledWith('/v1/kms/decrypt/k1', {
-      keyId: 'k1',
       ciphertext: 'abc',
+    });
+  });
+
+  it('decrypt sends the key version as version, never keyVersion', async () => {
+    await service.decrypt({ keyId: 'k1', ciphertext: 'abc', context: 'Y3R4', keyVersion: 3 });
+    // The Go DecryptRequest reads ciphertext, context and version only.
+    expect(mockClient.post).toHaveBeenCalledWith('/v1/kms/decrypt/k1', {
+      ciphertext: 'abc',
+      context: 'Y3R4',
+      version: 3,
     });
   });
 

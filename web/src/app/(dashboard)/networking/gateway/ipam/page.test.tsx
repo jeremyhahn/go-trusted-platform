@@ -61,12 +61,33 @@ describe('GatewayIPAMPage', () => {
 
     routes[`GET ${PATH}`] = ok({ allocations: [A1, A2] });
     fireEvent.change(screen.getByLabelText('Pool ID'), { target: { value: 'pool-a' } });
+    fireEvent.change(screen.getByLabelText('Device ID'), { target: { value: 'dev-b' } });
     fireEvent.change(screen.getByLabelText('Hostname'), { target: { value: 'node-b' } });
     fireEvent.click(screen.getByRole('button', { name: 'Allocate' }));
 
     await waitFor(() => expect(toasts()).toContain('IP allocated: 10.0.0.11'));
-    expect(sent).toContainEqual({ method: 'POST', path: PATH, body: { poolId: 'pool-a', hostname: 'node-b' } });
+    expect(sent).toContainEqual({
+      method: 'POST',
+      path: PATH,
+      body: { poolId: 'pool-a', deviceId: 'dev-b', hostname: 'node-b' },
+    });
     expect(await screen.findByText('10.0.0.11')).toBeTruthy();
+  });
+
+  it('keeps Allocate disabled until a device ID is given', async () => {
+    const sent = stubControlPlane({ [`GET ${PATH}`]: ok({ allocations: [] }) });
+    render(withControlPlane(<GatewayIPAMPage />));
+
+    fireEvent.change(screen.getByLabelText('Pool ID'), { target: { value: 'pool-a' } });
+    const allocate = screen.getByRole('button', { name: 'Allocate' }) as HTMLButtonElement;
+    expect(allocate.disabled).toBe(true);
+    fireEvent.click(allocate);
+    expect(sent.some((r) => r.method === 'POST')).toBe(false);
+
+    fireEvent.change(screen.getByLabelText('Device ID'), { target: { value: '  ' } });
+    expect(allocate.disabled).toBe(true);
+    fireEvent.change(screen.getByLabelText('Device ID'), { target: { value: 'dev-a' } });
+    expect(allocate.disabled).toBe(false);
   });
 
   it('shows a refused allocate', async () => {
@@ -77,6 +98,7 @@ describe('GatewayIPAMPage', () => {
     render(withControlPlane(<GatewayIPAMPage />));
 
     fireEvent.change(screen.getByLabelText('Pool ID'), { target: { value: 'pool-z' } });
+    fireEvent.change(screen.getByLabelText('Device ID'), { target: { value: 'dev-z' } });
     fireEvent.click(screen.getByRole('button', { name: 'Allocate' }));
 
     const text = 'Allocation refused: HTTP 409: pool pool-z exhausted';

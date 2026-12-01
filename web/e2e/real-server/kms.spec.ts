@@ -40,8 +40,14 @@ test.describe('KMS page', () => {
     const keys = await keysRes;
 
     if (keys.ok()) {
-      const body = unwrapPayload<{ keys?: Array<{ name?: string; key_id?: string; id?: string }> }>(await keys.json());
-      const listed = (body.keys ?? []).map((k) => k.name ?? k.key_id ?? k.id ?? '').filter((n) => n !== '');
+      const body = unwrapPayload<{
+        keys?: Array<{ keyId?: string; key_id?: string; name?: string; id?: string }>;
+      }>(await keys.json());
+      // The page names a key by keyId (key_id on older payloads); a key with
+      // no readable name fails here instead of falling through to "No results.".
+      const names = (body.keys ?? []).map((k) => k.keyId ?? k.key_id ?? k.name ?? k.id ?? '');
+      expect(names.filter(Boolean).length).toBe((body.keys ?? []).length);
+      const listed = names;
       if (listed.length === 0) {
         await expect(adminPage.getByText('No results.', { exact: true })).toBeVisible();
       } else {
