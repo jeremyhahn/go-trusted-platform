@@ -255,6 +255,35 @@ func TestDeviceQuoteVerifier_DeadlinePassingDuringVerificationRecordsNothing(t *
 	assert.Nil(t, f.profiles.profiles[f.profile.ID].PCRBaseline, "an expired verification captures no baseline")
 }
 
+// A deadline that passes while the TOFU baseline is being committed still
+// refuses the delivery, but the baseline the store now holds keeps its
+// capture audit: the verdict is recorded (Codex round 4 P1).
+func TestDeviceQuoteVerifier_DeadlinePassingDuringBaselineCaptureStillRecordsAudit(t *testing.T) {
+	f := newQuoteFixture(t)
+	v := f.verifier(t)
+	deadline := time.Now().Add(time.Minute)
+	ctx, cancel := context.WithDeadline(context.Background(), deadline)
+	defer cancel()
+	calls := 0
+	v.now = func() time.Time {
+		calls++
+		// 1: the attestation time; 2: the check before the capture. Every
+		// later reading falls after the baseline was committed.
+		if calls <= 2 {
+			return f.now
+		}
+		return deadline.Add(time.Second)
+	}
+
+	_, err := v.Verify(ctx, itoa(f.device.ID), f.evidence(t, []byte("nonce-1"), goldenPCRs()))
+	require.Error(t, err)
+	assert.IsType(t, ErrAttestationFailed{}, err)
+	assert.ErrorIs(t, err, context.DeadlineExceeded)
+	require.NotNil(t, f.profiles.profiles[f.profile.ID].PCRBaseline, "the capture committed before the deadline passed")
+	require.Len(t, f.sink.verdicts, 1, "a committed TOFU baseline is always audited")
+	assert.True(t, f.sink.verdicts[0].BaselineCaptured)
+}
+
 // A profile store that cannot answer decides nothing: the verification
 // fails closed with the cause attached, and is never read as "no profile".
 func TestDeviceQuoteVerifier_ProfileLookupFailureFailsClosed(t *testing.T) {
