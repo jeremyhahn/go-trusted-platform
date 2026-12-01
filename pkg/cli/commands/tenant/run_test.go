@@ -40,6 +40,8 @@ type inProcTenantServer struct {
 	mu      sync.Mutex
 	tenants map[string]*platformv1.Tenant // by id
 	fail    error
+	// barrierStatus, when set, is the GetTenantBarrierStatus answer.
+	barrierStatus *platformv1.TenantBarrierStatus
 }
 
 func (s *inProcTenantServer) byName(name string) (*platformv1.Tenant, error) {
@@ -230,6 +232,12 @@ func (s *inProcTenantServer) SealTenantBarrier(_ context.Context, _ *platformv1.
 }
 
 func (s *inProcTenantServer) GetTenantBarrierStatus(_ context.Context, r *platformv1.GetTenantBarrierStatusRequest) (*platformv1.GetTenantBarrierStatusResponse, error) {
+	s.mu.Lock()
+	st := s.barrierStatus
+	s.mu.Unlock()
+	if st != nil {
+		return &platformv1.GetTenantBarrierStatusResponse{BarrierStatus: st}, s.barrierErr()
+	}
 	return &platformv1.GetTenantBarrierStatusResponse{BarrierStatus: &platformv1.TenantBarrierStatus{TenantId: r.GetTenantId(), Initialized: true}}, s.barrierErr()
 }
 
@@ -282,6 +290,36 @@ func TestRunCommands_InProcess(t *testing.T) {
 		require.NoError(t, runBarrierStatus(f, name))
 		require.NoError(t, runTenantDelete(f, name, true))
 	}
+}
+
+// Codex P2 on PR #2372 (round 28): barrier status carries the tenant's isolation, and a
+// prefix-isolated tenant (no barrier) is reported as such rather than as a sealed barrier.
+func TestRunBarrierStatus_PrefixIsolation(t *testing.T) {
+	srv, flags := startTenantServer(t)
+	srv.mu.Lock()
+	srv.barrierStatus = &platformv1.TenantBarrierStatus{Isolation: "prefix"}
+	srv.mu.Unlock()
+
+	for _, format := range []cli.OutputFormat{cli.OutputFormatTable, cli.OutputFormatJSON, cli.OutputFormatYAML} {
+		name := "prefix-" + string(format)
+		f := flags(format)
+		require.NoError(t, runTenantCreate(f, &createTenantOptions{Name: name, MaxVMs: 1}))
+		require.NoError(t, runBarrierStatus(f, name))
+	}
+
+	resp := barrierStatusResponse("t-1", "acme", &platformv1.TenantBarrierStatus{Isolation: "prefix"})
+	require.Equal(t, "prefix", resp.Isolation)
+	out, err := json.Marshal(resp)
+	require.NoError(t, err)
+	require.Contains(t, string(out), `"isolation":"prefix"`)
+
+	resp = barrierStatusResponse("t-2", "globex", &platformv1.TenantBarrierStatus{Initialized: true, Strategy: "shamir"})
+	require.Empty(t, resp.Isolation)
+	require.True(t, resp.Initialized)
+	require.Equal(t, "shamir", resp.Strategy)
+	out, err = json.Marshal(resp)
+	require.NoError(t, err)
+	require.NotContains(t, string(out), "isolation")
 }
 
 // TestRunCommands_UnknownTenant refuses every name-keyed verb for a tenant
