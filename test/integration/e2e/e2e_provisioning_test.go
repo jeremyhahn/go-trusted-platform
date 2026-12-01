@@ -138,27 +138,40 @@ func TestE2EDeviceProvisioning(t *testing.T) {
 		return
 	}
 
-	// Phase 2: Server Provisioning
-	t.Run("Phase2_ServerProvisioning", func(t *testing.T) {
-		testServerProvisioning(ctx, t, infra)
+	// Phases 2 to 5 each depend on the one before: a server boot or client
+	// enrollment marker that is not seen stops the run before Phase 4 moves
+	// the client onto the production bridge and VLAN.
+	failed := runDependentPhases(t.Run, []provisioningPhase{
+		{name: "Phase2_ServerProvisioning", run: func(t *testing.T) { testServerProvisioning(ctx, t, infra) }},
+		{name: "Phase3_ClientProvisioning", run: func(t *testing.T) { testClientProvisioning(ctx, t, infra) }},
+		{name: "Phase4_NetworkTransition", run: func(t *testing.T) { testNetworkTransition(ctx, t, infra) }},
+		{name: "Phase5_Verification", run: func(t *testing.T) { testVerification(ctx, t, infra) }},
 	})
-
-	// Phase 3: Client Provisioning and Enrollment
-	t.Run("Phase3_ClientProvisioning", func(t *testing.T) {
-		testClientProvisioning(ctx, t, infra)
-	})
-
-	// Phase 4: Network Transition
-	t.Run("Phase4_NetworkTransition", func(t *testing.T) {
-		testNetworkTransition(ctx, t, infra)
-	})
-
-	// Phase 5: Verification
-	t.Run("Phase5_Verification", func(t *testing.T) {
-		testVerification(ctx, t, infra)
-	})
+	if failed != "" {
+		t.Fatalf("%s failed; the phases after it depend on it and did not run", failed)
+	}
 
 	infra.Logger.Info("E2E device provisioning test completed successfully")
+}
+
+// provisioningPhase is one phase of the provisioning run that the phases
+// after it depend on.
+type provisioningPhase struct {
+	name string
+	run  func(t *testing.T)
+}
+
+// runDependentPhases runs phases in order through run (t.Run in the test)
+// and stops at the first one that fails, so no later phase acts on a state
+// that was never verified. It returns the failed phase's name, or "" when
+// every phase passed.
+func runDependentPhases(run func(name string, f func(t *testing.T)) bool, phases []provisioningPhase) string {
+	for _, p := range phases {
+		if !run(p.name, p.run) {
+			return p.name
+		}
+	}
+	return ""
 }
 
 // testInfrastructureValidation validates the test infrastructure

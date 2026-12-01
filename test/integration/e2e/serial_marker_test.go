@@ -49,6 +49,54 @@ func TestWaitForSerialMarker_FailsWhenMarkerNeverAppears(t *testing.T) {
 	require.ErrorContains(t, err, "services ready")
 }
 
+// TestRunDependentPhases_MissingEnrollMarkerStopsNetworkTransition: when
+// the client's serial log never shows the enrollment marker, Phase 3 fails
+// and neither the production network transition (Phase 4) nor the
+// verification after it runs.
+func TestRunDependentPhases_MissingEnrollMarkerStopsNetworkTransition(t *testing.T) {
+	clientLog := filepath.Join(t.TempDir(), "serial.log")
+	require.NoError(t, os.WriteFile(clientLog, []byte("booting client\n"), 0o600))
+
+	var ran []string
+	results := map[string]func() bool{
+		"Phase2_ServerProvisioning": func() bool { return true },
+		"Phase3_ClientProvisioning": func() bool {
+			return waitForSerialMarker(context.Background(), clientLog, "client enrolled",
+				50*time.Millisecond, 10*time.Millisecond) == nil
+		},
+		"Phase4_NetworkTransition": func() bool { return true },
+		"Phase5_Verification":      func() bool { return true },
+	}
+	var phases []provisioningPhase
+	for _, name := range []string{"Phase2_ServerProvisioning", "Phase3_ClientProvisioning",
+		"Phase4_NetworkTransition", "Phase5_Verification"} {
+		phases = append(phases, provisioningPhase{name: name, run: func(*testing.T) { ran = append(ran, name) }})
+	}
+	// The fake runner stands in for t.Run: it records the phase and reports
+	// the phase's real outcome, here the marker check for Phase 3.
+	run := func(name string, f func(*testing.T)) bool {
+		f(nil)
+		return results[name]()
+	}
+
+	failed := runDependentPhases(run, phases)
+	require.Equal(t, "Phase3_ClientProvisioning", failed)
+	require.Equal(t, []string{"Phase2_ServerProvisioning", "Phase3_ClientProvisioning"}, ran,
+		"no phase after the failed enrollment may run")
+}
+
+// TestRunDependentPhases_AllPass runs every phase in order and reports none.
+func TestRunDependentPhases_AllPass(t *testing.T) {
+	var ran []string
+	var phases []provisioningPhase
+	for _, name := range []string{"a", "b", "c"} {
+		phases = append(phases, provisioningPhase{name: name, run: func(*testing.T) { ran = append(ran, name) }})
+	}
+	failed := runDependentPhases(func(_ string, f func(*testing.T)) bool { f(nil); return true }, phases)
+	require.Empty(t, failed)
+	require.Equal(t, []string{"a", "b", "c"}, ran)
+}
+
 func TestWaitForSerialMarker_FailsWhenLogNeverWritten(t *testing.T) {
 	logPath := filepath.Join(t.TempDir(), "serial.log")
 
