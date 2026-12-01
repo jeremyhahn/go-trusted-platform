@@ -468,6 +468,11 @@ func (s *Service) register(
 	}
 	id := util.NewID([]byte(zoneName))
 
+	// Register validated ip with net.ParseIP; an address without an IPv4
+	// form is IPv6 and is written as AAAA, which the A parser would drop.
+	parsedIP := net.ParseIP(ip)
+	isIPv6 := parsedIP != nil && parsedIP.To4() == nil
+
 	// Check if zoneName matches one of the server's configured zones
 	matchesInternalZone := s.params.Config.InternalServer != nil &&
 		zoneName == s.params.Config.InternalServer.Zone.Name
@@ -483,10 +488,17 @@ func (s *Service) register(
 			return nil, ErrZoneNotFound
 		}
 
-		zone.AddARecord(&entities.ARecord{
-			Name:  hostname,
-			Value: ip,
-			TTL:   s.params.Config.RecordTTL()})
+		if isIPv6 {
+			zone.AddAAAARecord(&entities.AAAARecord{
+				Name:  hostname,
+				Value: ip,
+				TTL:   s.params.Config.RecordTTL()})
+		} else {
+			zone.AddARecord(&entities.ARecord{
+				Name:  hostname,
+				Value: ip,
+				TTL:   s.params.Config.RecordTTL()})
+		}
 
 	} else {
 
@@ -516,23 +528,6 @@ func (s *Service) register(
 					MinimumTTL: 3600,
 					TTL:        s.params.Config.RecordTTL(),
 				},
-				ARecords: []*entities.ARecord{
-					{
-						Name:  "@",
-						Value: ip,
-						TTL:   s.params.Config.RecordTTL(),
-					},
-					{
-						Name:  "ns1",
-						Value: ip,
-						TTL:   s.params.Config.RecordTTL(),
-					},
-					{
-						Name:  hostname,
-						Value: ip,
-						TTL:   s.params.Config.RecordTTL(),
-					},
-				},
 				NSRecords: []*entities.NSRecord{
 					{
 						Name:  "ns1",
@@ -541,6 +536,25 @@ func (s *Service) register(
 					},
 				},
 			},
+		}
+		// The apex, the name server and the host all point at ip.
+		for _, name := range []string{"@", "ns1", hostname} {
+			if isIPv6 {
+				zone.RecordSet.AAAARecords = append(zone.RecordSet.AAAARecords,
+					&entities.AAAARecord{Name: name, Value: ip, TTL: s.params.Config.RecordTTL()})
+			} else {
+				zone.RecordSet.ARecords = append(zone.RecordSet.ARecords,
+					&entities.ARecord{Name: name, Value: ip, TTL: s.params.Config.RecordTTL()})
+			}
+		}
+	}
+
+	// Sign before saving, as Save does, so a registration into a signed
+	// zone leaves no stale RRSIG or denial records behind. Save itself is
+	// not called: its tenant check refuses the server's own zones.
+	if s.dnssecSvc != nil && s.dnssecSvc.IsEnabled() {
+		if err := s.dnssecSvc.SignZone(zone); err != nil {
+			return nil, &WrappedError{Msg: "failed to sign zone", Err: err}
 		}
 	}
 

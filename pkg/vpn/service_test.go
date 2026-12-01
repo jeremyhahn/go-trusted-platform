@@ -175,7 +175,7 @@ func TestListPeers_FiltersByTenantAndSorts(t *testing.T) {
 		require.NoError(t, err)
 	}
 
-	all, err := svc.ListPeers(ctx, "")
+	all, err := svc.ListAllPeers(ctx)
 	require.NoError(t, err)
 	require.Len(t, all, 3)
 	assert.Equal(t, []string{"a/9", "b/1", "b/2"}, []string{all[0].key(), all[1].key(), all[2].key()})
@@ -188,9 +188,40 @@ func TestListPeers_FiltersByTenantAndSorts(t *testing.T) {
 func TestListPeers_ReportsStoreFailures(t *testing.T) {
 	svc, storage := newTestService(t)
 	storage.ListError = errors.New("raft unavailable")
-	_, err := svc.ListPeers(context.Background(), "")
+	_, err := svc.ListAllPeers(context.Background())
 	var unavailable *ErrStoreUnavailable
 	require.True(t, errors.As(err, &unavailable), "got %v", err)
+}
+
+// An empty tenant is a missing tenant, never "every tenant": the tenant-scoped
+// lists refuse it before reading the store.
+func TestListPeers_RefusesAnEmptyTenant(t *testing.T) {
+	svc, storage := newTestService(t)
+	ctx := context.Background()
+	// A store read would fail with ErrStoreUnavailable, so ErrInvalidArgument
+	// proves the store was never read.
+	storage.ListError = errors.New("the store must not be read")
+
+	lists := map[string]func() error{
+		"ListPeers": func() error {
+			_, err := svc.ListPeers(ctx, "")
+			return err
+		},
+		"ListPosturePolicies": func() error {
+			_, err := svc.ListPosturePolicies(ctx, "")
+			return err
+		},
+	}
+	for name, list := range lists {
+		t.Run(name, func(t *testing.T) {
+			err := list()
+			var unavailable *ErrStoreUnavailable
+			assert.False(t, errors.As(err, &unavailable), "the store was read: %v", err)
+			var invalid *ErrInvalidArgument
+			require.True(t, errors.As(err, &invalid), "got %v", err)
+			assert.Equal(t, "tenant_id", invalid.Field)
+		})
+	}
 }
 
 func TestRevokePeer_RemovesTheEnrolment(t *testing.T) {
@@ -200,7 +231,7 @@ func TestRevokePeer_RemovesTheEnrolment(t *testing.T) {
 	require.NoError(t, err)
 
 	require.NoError(t, svc.RevokePeer(ctx, "t", "d"))
-	peers, err := svc.ListPeers(ctx, "")
+	peers, err := svc.ListAllPeers(ctx)
 	require.NoError(t, err)
 	assert.Empty(t, peers)
 }
@@ -236,7 +267,7 @@ func TestGetPosturePolicy_RefusesUnknownAndMalformed(t *testing.T) {
 func TestListPosturePolicies_ReportsStoreFailures(t *testing.T) {
 	svc, storage := newTestService(t)
 	storage.ListError = errors.New("raft unavailable")
-	_, err := svc.ListPosturePolicies(context.Background(), "")
+	_, err := svc.ListAllPosturePolicies(context.Background())
 	var unavailable *ErrStoreUnavailable
 	require.True(t, errors.As(err, &unavailable), "got %v", err)
 }
@@ -345,6 +376,24 @@ func TestRecordGatewayLease_RoundTripsThroughDesiredVPN(t *testing.T) {
 	section, err := svc.DesiredVPN(ctx, "gw-1")
 	require.NoError(t, err)
 	assert.Equal(t, []gwstate.DesiredVPNLease{record}, section.Leases)
+}
+
+func TestRecordGatewayLease_KeepsTheClientDeadline(t *testing.T) {
+	svc, _ := newTestService(t)
+	svc.leases.now = func() time.Time { return testNow }
+	ctx := context.Background()
+	want := testLease("t", "lease-1")
+	record := desiredLease(&want)
+	record.ClientExpiresAt = record.ExpiresAt.Add(-30 * time.Minute)
+
+	require.NoError(t, svc.RecordGatewayLease(ctx, "gw-1", &record))
+
+	section, err := svc.DesiredVPN(ctx, "gw-1")
+	require.NoError(t, err)
+	require.Len(t, section.Leases, 1)
+	assert.True(t, section.Leases[0].ClientExpiresAt.Equal(record.ClientExpiresAt),
+		"the client deadline survives the control-plane record: got %v, want %v",
+		section.Leases[0].ClientExpiresAt, record.ClientExpiresAt)
 }
 
 func TestRecordGatewayLease_Refusals(t *testing.T) {
