@@ -1,4 +1,3 @@
-#!/usr/bin/env python3
 """code-review-v51213-tests.py -- the regression tests for code-review.yml
 v5.12.13: a pull request is reviewed once, when it is ready for merge, never
 as a draft.
@@ -194,6 +193,10 @@ class Expr:
 
     def call(self, name, args):
         n = name.lower()
+        # v5.13.0: the codex job's `if:` reads !cancelled(); no simulated run is cancelled.
+        if n == "cancelled":
+            self.used_status = True
+            return False
         if n == "always":
             self.used_status = True
             return True
@@ -232,7 +235,7 @@ def context(action, draft, labels, label=None, server=GH, agent=""):
     if label is not None:
         event["label"] = {"name": label}
     return {"github": {"server_url": server, "repository": REPO, "event": event},
-            "needs": {"scope": {"outputs": {"skip": "false"}}, "review": {"outputs": {"agent": agent}}}}
+            "needs": {"scope": {"outputs": {"skip": "false", "code": "true", "row": "true"}}, "review": {"outputs": {"agent": agent}}}}
 
 
 def jobs_of(src):
@@ -245,16 +248,33 @@ def jobs_of(src):
     return out
 
 
-def simulate(jobs, ctx):
+# v5.13.0: the fold view (code-review-v5130-tests.py). On GitHub, for a head
+# in this repository, the codex job carries the supersede, scope and gate
+# steps; fold_ran maps its steps onto those jobs.
+def _load_v5130():
+    import importlib.util
+    spec = importlib.util.spec_from_file_location("code_review_v5130", HERE / "code-review-v5130-tests.py")
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+V5130 = _load_v5130()
+
+
+def simulate(jobs, ctx, src=None):
     ran = {}
     for jid, cond, needs in jobs:
         ok_needs = all(ran.get(n, False) for n in needs)
         if cond is None:
             ran[jid] = ok_needs
-            continue
-        v, used = evaluate(cond, ctx, status=ok_needs)
-        ran[jid] = truthy(v) and (used or ok_needs)
-    return ran
+        else:
+            v, used = evaluate(cond, ctx, status=ok_needs)
+            ran[jid] = truthy(v) and (used or ok_needs)
+        # v5.13.0: needs.<job>.result, which the Gitea review `if:` reads.
+        V5130.with_results(ctx, jid, ran[jid])
+    # v5.13.0: the folded steps stand for the jobs they replace.
+    return V5130.fold_ran(WORKFLOW.read_text() if src is None else src, ctx, ran, evaluate, truthy)[0]
 
 
 def top_conjuncts(cond):
@@ -286,17 +306,17 @@ def job_problems(src):
     for server in (GH, GITEA):
         for action in EVENTS:
             label = "code-review" if action == "labeled" else None
-            ran = simulate(jobs, context(action, True, ("code-review", "task:ready"), label, server, "opencode"))
+            ran = simulate(jobs, context(action, True, ("code-review", "task:ready"), label, server, "opencode"), src)
             for j in ("scope", "review", "review-opencode"):
                 if ran.get(j):
                     bad.append(f"a draft's {action} on {server} runs {j}")
     for action, label in (("ready_for_review", None), ("synchronize", None), ("labeled", "code-review")):
-        ran = simulate(jobs, context(action, False, ("code-review", "task:ready"), label))
+        ran = simulate(jobs, context(action, False, ("code-review", "task:ready"), label), src)
         for j in ("scope", "review", "gate"):
             if not ran.get(j):
                 bad.append(f"a ready PR's {action} does not run {j}")
     ran = simulate(jobs, context("labeled", False, ("code-review", "task:ready", "agent:opencode"),
-                                 "agent:opencode", GITEA, "opencode"))
+                                 "agent:opencode", GITEA, "opencode"), src)
     if not ran.get("review-opencode"):
         bad.append("a ready PR's labeled agent:opencode on Gitea does not run review-opencode")
     return bad
@@ -376,7 +396,10 @@ def main():
     clause = "github.event.pull_request.draft != true\n      && "
     for j in ("scope", "review", "review-opencode"):
         text = job(src, j)
-        mutated = src.replace(text, text.replace(clause, "", 1), 1)
+        # v5.13.0: the codex job's name expression has the clause too; the
+        # mutation is in the job's `if:`.
+        head, sep, rest = text.partition("\n    if: ")
+        mutated = src.replace(text, head + sep + rest.replace(clause, "", 1), 1)
         check(mutated != src and job_problems(mutated), f"N1 {j} without its draft clause fails J")
     for n, (j, before, after, _) in enumerate(SITES, 1):
         text = job(src, j)

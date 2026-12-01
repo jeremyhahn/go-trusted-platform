@@ -1,4 +1,24 @@
-# ci-template: v1.62 pool overflow + v1.61 main push group per commit + v1.60 runner selection + v1.35.1 + v1.42 hermetic gate + v1.51 reviewed + v1.52 fork check + preflight self-hosted runs-on (#2387) + v1.53 main group, gate and vars mask + v1.53 LAN mask script + v1.60 runner-selection events (customized)
+# ci-template: v1.64 merge queue and hosted default + v1.63 main-only runner labels + v1.62 pool overflow + v1.61 main push group per commit + v1.60 runner selection + v1.35.1 + v1.42 hermetic gate + v1.51 reviewed + v1.52 fork check + v1.53 main group, gate and vars mask + v1.53 LAN mask script + v1.60 runner-selection events (customized)
+#
+# v1.64 merge queue and hosted default (handbook PR 155, 129788e), with
+# v1.63 main-only runner labels (handbook PR 147, 1bc7de4), adopted
+# ci.yml-only; every CUSTOMIZE below is kept. (a) A merge_group trigger
+# (checks_requested): a queue run is the full tier on the queue ref
+# (CI_FULL_TIER true, docs_only false, no PR labels), its concurrency group
+# is the queue ref, and CI Gate keeps always() under merge_group. Every job
+# whose if: reads `github.event_name != 'pull_request'` (image, web,
+# web-e2e, integration-image, integration, fips) runs on a queue ref as on
+# a push to main; soak stays nightly. (b) Hosted by default: preflight runs
+# on ubuntu-latest on every event (the #2387 self-hosted runs-on and
+# CI_PREFLIGHT_RUNS_ON are withdrawn), and the runner selection outputs the
+# hosted default unless the repository variable CI_RUNNER_POOL is
+# `balanced`. With `balanced` the v1.60 selection runs as before, this
+# repository's event allow-list (DS-10475) included, so a merge_group run
+# is hosted there too; v1.63 adds the main-only labels on a push to main
+# when CI_MAIN_RUNNER_LABEL and CI_MAIN_RUNNER_LABEL_DOCKER are both set
+# and valid. image keeps its bigdisk-docker oversize waiver (ruling 999).
+# The v1.63 and v1.64 changes to `Runner labels (ruling 633)` are not taken:
+# that step is not adopted here (v1.38, below).
 #
 # v1.60 runner-selection events: preflight and the runner selection go
 # self-hosted only on a push to refs/heads/main or a pull request from this
@@ -256,6 +276,12 @@ on:
     # on the label event, so a label never re-runs the PR tier on the same
     # commit. pkg/arch/citiers_test.go holds the list.
     types: [opened, synchronize, reopened, ready_for_review]
+  # v1.64: the merge queue. GitHub creates a run for each queue entry on its
+  # gh-readonly-queue/main/* ref; CI Gate on that commit is what the queue
+  # waits for. merge_group takes no branch filter here: the ruleset that
+  # requires the queue is on main only.
+  merge_group:
+    types: [checks_requested]
   workflow_dispatch:
   # v1.23: main's full tier nightly as well as after every merge, and the
   # soak (ruling 135: ci.yml is the one scheduler; nightly.yml and batch.yml
@@ -289,6 +315,9 @@ on:
 # v1.61: each push to main has its own group, `main-push-{sha}`, so no main
 # push cancels another main push run; a main dispatch keeps `main-{event}`.
 # pkg/arch/citiers_test.go holds the policy.
+# v1.64: a merge_group run falls to the last branch, github.ref, which is its
+# queue ref (gh-readonly-queue/main/pr-<n>-<sha>): one group per queue entry,
+# so no queue run cancels another; the queue itself removes entries.
 concurrency:
   group: ${{ github.workflow }}-${{ github.event_name == 'schedule' && format('schedule-{0}', github.repository) || github.ref == 'refs/heads/main' && github.event_name == 'push' && format('main-push-{0}', github.sha) || github.ref == 'refs/heads/main' && format('main-{0}', github.event_name) || github.ref }}
   cancel-in-progress: true
@@ -370,12 +399,15 @@ jobs:
   # xkmsctl and xkey depend only on sdk/go) are further steps in this job.
   # A source check with grep, not a stage: it runs on the runner's shell.
   # v1.23: a lint-class check, so it stays on the PR tier.
-  # Self-hosted only on a push to main or a same-repository pull request.
+  # v1.64: hosted (ubuntu-latest) on every event.
   # CUSTOMIZE: this repository has no go-objstore seam and no import, so
   # OBJSTORE_SEAMS is empty and any import fails.
   preflight:
     name: Preflight [changed files, schedule guard, architecture gates]
-    runs-on: ${{ github.server_url == 'https://github.com' && ((github.event_name == 'push' && github.ref == 'refs/heads/main') || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository)) && fromJSON(vars.CI_PREFLIGHT_RUNS_ON || '["self-hosted","linux","x64","bigdisk"]') || 'ubuntu-latest' }}   # v1.60
+    # v1.64 (owner direction 12-01): ubuntu-latest on every event; the
+    # v1.49, v1.52 and v1.60 self-hosted placements and CI_PREFLIGHT_RUNS_ON
+    # are withdrawn. Off github.com it was already the ubuntu-latest label.
+    runs-on: ubuntu-latest   # v1.64
     # v1.26: a draft PR runs no CI; every job that needs this one skips with it.
     if: ${{ !github.event.pull_request.draft }}
     timeout-minutes: 10       # v1.34: the three jobs had 5 each
@@ -404,6 +436,14 @@ jobs:
       # v1.60: the less-used pool, hosted (CI_HOSTED_SHARE) or self-hosted
       # (CI_SELF_HOSTED_BIGDISK, CI_SELF_HOSTED_BIGDISK_DOCKER); forks and
       # events the self-hosted runners refuse stay hosted.
+      # v1.63 (Tenant Agent order, 2026-11-28 02:48Z): on a push to
+      # refs/heads/main with CI_MAIN_RUNNER_LABEL and
+      # CI_MAIN_RUNNER_LABEL_DOCKER both set and valid, it makes no call and
+      # outputs [self-hosted, linux, x64, <each label>] with a ::notice.
+      # Unset or empty is v1.62; an invalid value is v1.62 with a ::warning.
+      # v1.64 (owner direction 12-01): the hosted default for every event,
+      # with a ::notice, unless the repository variable CI_RUNNER_POOL is
+      # `balanced`; then the selection below, unchanged.
       - name: Balanced runner pool (ruling 1137)
       # CUSTOMIZE (#2128, DS-10475, not in the template): a fork's pull
       # request, and every event but a push to refs/heads/main or a pull
@@ -424,6 +464,9 @@ jobs:
           C2: ${{ vars.CI_SELF_HOSTED_BIGDISK_DOCKER }}
           PRIVATE: ${{ github.event.repository.private }}
           WAIT_LIMIT: 600
+          POOL: ${{ vars.CI_RUNNER_POOL }}                    # v1.64
+          ML: ${{ vars.CI_MAIN_RUNNER_LABEL }}                # v1.63
+          MLD: ${{ vars.CI_MAIN_RUNNER_LABEL_DOCKER }}        # v1.63
         run: |
           set -uo pipefail
           HOSTED='"ubuntu-latest"'
@@ -450,6 +493,13 @@ jobs:
             emit "$HOSTED" "$HOSTED"
             exit 0
           fi
+          # v1.64 (owner direction 12-01): hosted unless CI_RUNNER_POOL is
+          # `balanced`; then the v1.63 selection below, unchanged.
+          if [ "${POOL:-}" != balanced ]; then
+            echo "::notice::runner selection: every job of this run takes the GitHub-hosted default, ubuntu-latest (ci-template v1.64; CI_RUNNER_POOL=balanced restores the self-hosted balance)"
+            emit "$HOSTED" "$HOSTED"
+            exit 0
+          fi
           # v1.52: a fork's pull request (a deleted fork too, whose head
           # repository reads empty) runs every job on GitHub-hosted runners.
           # CUSTOMIZE (DS-10475, not in the template): the case is an
@@ -470,6 +520,29 @@ jobs:
             *)
               hosted_only "the '$EVENT' event is neither a push to refs/heads/main nor a pull request from this repository" ;;
           esac
+          # v1.63: a push to main takes the main-only runner units when both
+          # CI_MAIN_RUNNER_LABEL (ML) and CI_MAIN_RUNNER_LABEL_DOCKER (MLD)
+          # are set and valid: no count and no API call. Either unset or
+          # empty: the v1.62 balance below, silently; an invalid value: the
+          # same, with a ::warning naming it. No other event reads them.
+          if [ "$EVENT:$REF" = push:refs/heads/main ]; then
+            mainok=1
+            for v in "CI_MAIN_RUNNER_LABEL=$ML" "CI_MAIN_RUNNER_LABEL_DOCKER=$MLD"; do
+              val=${v#*=}
+              if [ -z "$val" ]; then
+                mainok=0
+              elif ! [[ "$val" =~ ^[a-z0-9][a-z0-9-]{0,38}$ ]]; then
+                mainok=0
+                shown=$(printf '%s' "$val" | tr -c 'A-Za-z0-9._-' '?' | cut -c1-60)
+                echo "::warning::runner selection: ${v%%=*}='$shown' is not a runner label (^[a-z0-9][a-z0-9-]{0,38}\$); this push to main does not use the main-only runners and balances as in v1.62 (ci-template v1.63)"
+              fi
+            done
+            if [ "$mainok" = 1 ]; then
+              echo "::notice::runner selection: a push to main with CI_MAIN_RUNNER_LABEL=$ML and CI_MAIN_RUNNER_LABEL_DOCKER=$MLD set; this run's jobs run on the main-only runners, which no pull request job can take, and no count is made (ci-template v1.63)"
+              emit "$(selfhosted "$ML")" "$(selfhosted "$MLD")"
+              exit 0
+            fi
+          fi
           # whole <value>: a whole number above 0, at most 6 digits.
           whole() { [[ "$1" =~ ^[0-9]{1,6}$ ]] && [ "$((10#$1))" -gt 0 ]; }
           whole "$C1" || hosted "CI_SELF_HOSTED_BIGDISK='$C1' is unset, 0 or not a whole number, so no bigdisk job can be placed (the Infra Department sets it)"
@@ -745,12 +818,22 @@ jobs:
             echo "$hits"; exit 1
           fi
           echo "OK: no go-objstore import outside the storage seam"
-      - name: The code-review template's v5.12.10 to v5.12.13 tests
+      # code-review v5.14.0 adoption: the suites the handbook's docs-ci runs
+      # at 129788e, v5.12.10 to v5.13.0 (v5.12.10 and v5.12.13 load
+      # code-review-v5130-tests.py, v5.12.17 loads v5.12.14's). Not here:
+      # code-review-v5140-tests.py, which the handbook's CI does not run yet.
+      - name: The code-review template's v5.12.10 to v5.13.0 tests
         run: |
           python3 -I testdata/code-review-v51210-tests.py .github/workflows/code-review.yml
           python3 -I testdata/code-review-v51211-tests.py .github/workflows/code-review.yml
           python3 -I testdata/code-review-v51212-tests.py .github/workflows/code-review.yml
           python3 -I testdata/code-review-v51213-tests.py .github/workflows/code-review.yml
+          python3 -I testdata/code-review-v51214-tests.py .github/workflows/code-review.yml
+          python3 -I testdata/code-review-v51215-tests.py .github/workflows/code-review.yml
+          python3 -I testdata/code-review-v51216-tests.py .github/workflows/code-review.yml
+          python3 -I testdata/code-review-v51217-tests.py .github/workflows/code-review.yml
+          python3 -I testdata/code-review-v51218-tests.py .github/workflows/code-review.yml
+          python3 -I testdata/code-review-v5130-tests.py .github/workflows/code-review.yml
 
   # v1.30 (fix 1, parallel jobs; fix 5, gosec on the PR tier): the
   # lint-class stages, moved from the image job, in a job of their own that
@@ -2746,7 +2829,9 @@ jobs:
     # skipped gate, and a run that is not cancelled still fails closed on any
     # need that failed. A pull request keeps always(): a skipped required
     # check counts as passed, so a cancelled PR run must post a failing gate.
-    if: ${{ (startsWith(github.event_name, 'pull_request') && always() || !cancelled()) && (github.event_name != 'schedule' || needs.preflight.outputs.verdict != 'busy') }}
+    # v1.64: a merge_group run keeps always() as a pull request does: the
+    # queue must read a failing gate, never a skip, from a cancelled run.
+    if: ${{ ((startsWith(github.event_name, 'pull_request') || github.event_name == 'merge_group') && always() || !cancelled()) && (github.event_name != 'schedule' || needs.preflight.outputs.verdict != 'busy') }}
     needs: [preflight, lint, image, lint-gates, sdkjs, race, web, web-e2e, integration-image, integration, soak, fips, signatures]   # v1.34, v1.30 lint, v1.35 signatures, v1.42 no vuln
     steps:
       - name: Verify every job succeeded

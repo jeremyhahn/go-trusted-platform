@@ -48,11 +48,13 @@ const (
 	ciWorkflowFile = ".github/workflows/ci.yml"
 	ciGateJobID    = "ci-gate"
 	// ciGateIf runs the gate after every job, failed or skipped (v1.53): on a
-	// pull request always(), so a cancelled PR run still posts a red gate;
-	// off pull_request !cancelled(), so a main run a newer main push cancels
-	// posts no gate at all. Never on a schedule run the schedule guard found
-	// busy (v1.29.3): that run posts `skipped`, never a green nightly.
-	ciGateIf = "${{ (startsWith(github.event_name, 'pull_request') && always() || !cancelled()) && (github.event_name != 'schedule' || needs.preflight.outputs.verdict != 'busy') }}"
+	// pull request and, since ci-template v1.64, on a merge queue entry
+	// (merge_group) always(), so a cancelled PR or queue run still posts a red
+	// gate and the queue never reads a skip as a pass; off those events
+	// !cancelled(), so a main run a newer main push cancels posts no gate at
+	// all. Never on a schedule run the schedule guard found busy (v1.29.3):
+	// that run posts `skipped`, never a green nightly.
+	ciGateIf = "${{ ((startsWith(github.event_name, 'pull_request') || github.event_name == 'merge_group') && always() || !cancelled()) && (github.event_name != 'schedule' || needs.preflight.outputs.verdict != 'busy') }}"
 
 	// scheduleGuardJobID is the job that, on a schedule run, reads whether a
 	// main push run is in flight and sets `verdict` (v1.29.3, ruling
@@ -622,8 +624,10 @@ func ciTierFindings(wf ciWorkflow) []error {
 		c, gated := checked[j.ID]
 		guarded := scheduleGuardedIf[j.If]
 		// preflight (changes and the guard) cannot carry the guard; on bigdiskRoute,
-		// and only on it, a schedule run never reaches the pool.
-		routed := (j.ID == changesJobID || j.ID == scheduleGuardJobID) && (j.RunsOn == bigdiskRoute || j.RunsOn == selectionPreflight)
+		// and only on it, a schedule run never reaches the pool. ci-template
+		// v1.64 runs preflight on ubuntu-latest on every event, so its v1.60
+		// placement (withdrawnPreflightRunsOn) is no longer an exemption.
+		routed := (j.ID == changesJobID || j.ID == scheduleGuardJobID) && j.RunsOn == bigdiskRoute
 		if strings.Contains(j.RunsOn, bigdiskLabel) && !guarded && !routed {
 			fail(j.Line, "a bigdisk job's if: carries the schedule guard `("+scheduleGuardExpr+")`: without it a schedule run fills the runner while main is busy")
 		}
@@ -760,6 +764,32 @@ func TestCIGateRequiresTheHostedJobs(t *testing.T) {
 			t.Errorf("%s: ci-gate has no %s check line for it", tc.job, tc.tier)
 		}
 	}
+}
+
+// TestCIWorkflowRunsOnTheMergeQueue pins ci-template v1.64's merge queue
+// trigger on the real ci.yml: `merge_group` with types [checks_requested] and
+// no branch filter (the main ruleset scopes the queue), so each queue entry
+// gets a run whose CI Gate the queue waits for. The workflow keeps its
+// pull_request and push triggers; the concurrency group (supersededGroup)
+// keys a queue run by its gh-readonly-queue ref, one group per entry.
+func TestCIWorkflowRunsOnTheMergeQueue(t *testing.T) {
+	wf := loadCIWorkflow(t, repoRoot(t), ciWorkflowFile)
+	triggers := workflowTriggers(wf.Doc)
+	for _, event := range []string{"push", "pull_request", "merge_group"} {
+		require.Contains(t, triggers, event, "ci.yml's on: has no %s trigger", event)
+	}
+	on := mappingValue(wf.Doc, "on")
+	require.NotNil(t, on)
+	mg := mappingValue(on, "merge_group")
+	require.NotNil(t, mg, "ci.yml's on.merge_group is not a mapping")
+	types := mappingValue(mg, "types")
+	require.NotNil(t, types, "on.merge_group has no types")
+	var got []string
+	for _, n := range types.Content {
+		got = append(got, n.Value)
+	}
+	require.Equal(t, []string{"checks_requested"}, got, "on.merge_group types")
+	require.Nil(t, mappingValue(mg, "branches"), "on.merge_group carries a branch filter; the ruleset scopes the queue")
 }
 
 // TestPullRequestWorkflowsCancelSupersededRuns holds every workflow a
@@ -1173,6 +1203,7 @@ func TestCITierFindingsRejectEachInconsistency(t *testing.T) {
 		{"a full-tier job without the draft guard", "    if: " + fullTierIf + "\n    needs: lint", "    if: ${{ " + fullTierExpr + " }}\n    needs: lint", "race: if: "},
 		{"a gate that does not always run", "if: " + ciGateIf, `if: success()`, `if: is "success()"`},
 		{"a gate that runs on a busy schedule", "if: " + ciGateIf, `if: always()`, `if: is "always()"`},
+		{"a merge queue gate that skips on cancel (v1.53, before v1.64)", "if: " + ciGateIf, "if: ${{ (startsWith(github.event_name, 'pull_request') && always() || !cancelled()) && (github.event_name != 'schedule' || needs.preflight.outputs.verdict != 'busy') }}", `if: is "${{ (startsWith(github.event_name, 'pull_request') && always() || !cancelled())`},
 		{"a pull request gate that skips on cancel", "if: " + ciGateIf, "if: ${{ !cancelled() && (github.event_name != 'schedule' || needs.preflight.outputs.verdict != 'busy') }}", `if: is "${{ !cancelled() && (github.event_name != 'schedule' || needs.preflight.outputs.verdict != 'busy') }}"`},
 		{"a bigdisk job without the schedule guard", "    if: " + prTierGuardedIf + "\n    needs: [preflight]", "    if: " + prTierIf + "\n    needs: [preflight]", "image: a bigdisk job's if: carries the schedule guard"},
 		{"a bigdisk job whose guard drifted", "needs.preflight.outputs.verdict == 'run') }}\n    needs: [preflight]", "needs.preflight.outputs.verdict != 'busy') }}\n    needs: [preflight]", "image: if: "},
