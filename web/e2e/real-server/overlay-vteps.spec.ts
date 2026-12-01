@@ -6,9 +6,10 @@ import { unwrapPayload } from './fixtures/wire';
  *
  * The page reads every OverlayService view (status, VTEPs, VNIs, tunnels,
  * remote MACs) and gates Delete VNI / Forget MAC on GET /api/v1/capabilities.
- * The test daemon has no overlay controller, so the overlay routes answer
- * 503 and the capabilities list the writes as not configured; with a
- * controller the same assertions hold for a 200. No spec here clicks a
+ * The test daemon runs a loopback overlay controller (platformd.test.yaml
+ * `sdn.overlay`), so the overlay routes answer 200 with one VTEP (this node)
+ * and no VNI, tunnel or MAC. The refusal branches remain for a daemon
+ * without a controller, where the routes answer 503. No spec here clicks a
  * confirm button: the daemon is shared by every spec, so nothing is deleted.
  */
 
@@ -32,6 +33,12 @@ async function refusalText(r: ApiResponse): Promise<string> {
   expect(status, `${r.url()} must be a served route`).not.toBe(404);
   expect(status, `${r.url()} must be a served route`).not.toBe(405);
   expect(status, `${r.url()} without an overlay controller`).toBe(503);
+  return errorText(r);
+}
+
+/** The message of a server JSON error envelope; fails when it has none. */
+async function errorText(r: Pick<ApiResponse, 'status' | 'url' | 'json'>): Promise<string> {
+  const status = r.status();
   const body = (await r.json()) as { error?: unknown; message?: unknown };
   const err = body.error;
   const text =
@@ -89,6 +96,53 @@ test.describe('Overlay VTEPs (real server)', () => {
         await expect(cell, path).toContainText(text);
       }
     }
+  });
+
+  test('the VTEP detail and tunnel stats routes answer from the overlay controller', async ({ adminPage }) => {
+    const [res] = await Promise.all([ownGet(adminPage, '/api/v1/overlay/vteps'), adminPage.goto(PAGE)]);
+    expect(res.status(), 'the harness configures an overlay controller').toBe(200);
+    const { vteps = [] } = unwrapPayload<{ vteps?: Array<{ nodeId: string; ip: string }> }>(await res.json());
+    expect(vteps.length, 'the controller registers this node as its VTEP').toBeGreaterThan(0);
+    const local = vteps[0];
+
+    // GetVTEP: the registered route answers the local node and refuses an
+    // unknown one with its own NotFound (the 503 catch-all cannot).
+    const found = await adminPage.request.get(`/api/v1/overlay/vteps/${encodeURIComponent(local.nodeId)}`);
+    expect(found.status(), 'GET /api/v1/overlay/vteps/{nodeId}').toBe(200);
+    const { vtep } = unwrapPayload<{ vtep?: { nodeId?: string } }>(await found.json());
+    expect(vtep?.nodeId).toBe(local.nodeId);
+
+    const missing = await adminPage.request.get('/api/v1/overlay/vteps/e2e-no-such-node');
+    expect(missing.status(), 'an unknown node id').toBe(404);
+    expect(await errorText(missing)).toContain('VTEP not found');
+
+    // GetTunnelStats: the daemon adds no tunnel, so the registered route
+    // answers its handler's NotFound for the local VTEP address.
+    const stats = await adminPage.request.get(
+      `/api/v1/overlay/tunnels/stats?remote_vtep=${encodeURIComponent(local.ip)}&vni=1`,
+    );
+    expect(stats.status(), 'GET /api/v1/overlay/tunnels/stats').toBe(404);
+    expect(await errorText(stats)).toContain('tunnel not found');
+
+    // The row's Details button opens the VTEP dialog from GET .../vteps/{nodeId}.
+    const detail = ownGet(adminPage, `/api/v1/overlay/vteps/${local.nodeId}`);
+    const [detailRes] = await Promise.all([
+      detail,
+      adminPage
+        .getByTestId('vteps-table')
+        .getByRole('button', { name: `Details ${local.nodeId}`, exact: true })
+        .click(),
+    ]);
+    expect(detailRes.status()).toBe(200);
+    const dialog = adminPage.getByRole('dialog');
+    await expect(dialog.getByRole('heading', { name: `VTEP ${local.nodeId}` })).toBeVisible();
+    await expect(dialog).toContainText(local.ip);
+    await adminPage.keyboard.press('Escape');
+    await expect(dialog).toHaveCount(0);
+
+    // No tunnel row, so no Stats button: the daemon adds no tunnel (no API
+    // seeds one). The Stats dialog is covered by vteps/page.test.tsx.
+    await expect(adminPage.getByTestId('tunnels-table').getByRole('button', { name: /^Stats / })).toHaveCount(0);
   });
 
   test('delete and forget follow the server capability and send nothing', async ({ adminPage }) => {
