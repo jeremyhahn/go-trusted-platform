@@ -162,6 +162,14 @@ falls back to auto-detection ([cli.md](cli.md) §3).
 The only persistent state is the LUKS2 header itself: keyslots and tokens. The
 platform stores nothing about the volume.
 
+Keyslot mutations take a per-volume lock: an in-process lock, then an
+exclusive `flock` on a lock file in `/run/platform/luks-locks` (created
+`0700`; `WithLUKSLockDir` overrides it). The file is named by the hex SHA-256
+of the resolved volume key, so `/dev/disk/by-uuid` aliases share one lock and
+two backends in separate processes serialize. The lock file is never the
+device itself: go-luks2 flocks the device non-blocking on every call. The
+files are empty and live on tmpfs; nothing in them persists.
+
 ---
 
 ## 6. Wiring as shipped

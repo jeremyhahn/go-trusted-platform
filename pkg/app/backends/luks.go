@@ -15,12 +15,17 @@ package backends
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strconv"
 	"sync"
+	"syscall"
+	"time"
 
 	"github.com/jeremyhahn/go-luks2/pkg/luks2"
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/xkms/fido2"
@@ -139,7 +144,17 @@ type LUKSBackend struct {
 	// is not atomic without it.
 	locksMu sync.Mutex
 	locks   map[string]chan struct{}
+
+	// lockDir holds one lock file per volume; lockDevice flocks it so
+	// backends in other processes serialize with this one.
+	lockDir string
 }
+
+// defaultLUKSLockDir is the directory of per-volume keyslot lock files.
+const defaultLUKSLockDir = "/run/platform/luks-locks"
+
+// luksLockFileRetry is how often lockDevice retries a busy volume lock file.
+const luksLockFileRetry = 10 * time.Millisecond
 
 // luksVolumeKey names the volume device refers to, so aliases such as
 // /dev/disk/by-uuid links share one lock: symlinks are resolved and the path
@@ -159,6 +174,11 @@ func luksVolumeKey(device string) string {
 // lockDevice takes the backend's lock on the volume device refers to and
 // returns its release. A caller whose context ends while waiting gets
 // ctx.Err(), a nil release, and holds nothing, so it mutates nothing.
+//
+// The lock has two layers: an in-process channel per volume key, then an
+// exclusive flock on the volume's lock file in b.lockDir (see
+// lockVolumeFile), so two backends in separate processes serialize too. The
+// release drops the flock, closes the file, then frees the channel.
 func (b *LUKSBackend) lockDevice(ctx context.Context, device string) (func(), error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
@@ -180,12 +200,59 @@ func (b *LUKSBackend) lockDevice(ctx context.Context, device string) (func(), er
 	case <-ctx.Done():
 		return nil, ctx.Err()
 	}
-	release := func() { <-ch }
+	freeChannel := func() { <-ch }
 	if err := ctx.Err(); err != nil {
-		release()
+		freeChannel()
 		return nil, err
 	}
+
+	f, err := b.lockVolumeFile(ctx, key)
+	if err != nil {
+		freeChannel()
+		return nil, err
+	}
+	release := func() {
+		_ = syscall.Flock(int(f.Fd()), syscall.LOCK_UN)
+		_ = f.Close()
+		freeChannel()
+	}
 	return release, nil
+}
+
+// lockVolumeFile takes an exclusive flock on the per-volume lock file in
+// b.lockDir, so backends in other processes serialize with this one. The
+// file is named by the SHA-256 of the volume key, never the device itself:
+// go-luks2 flocks the device LOCK_NB on every call and would fail inside our
+// critical section. It retries until the lock is free or ctx ends; on any
+// error the file is closed and nothing is held.
+func (b *LUKSBackend) lockVolumeFile(ctx context.Context, key string) (*os.File, error) {
+	if err := os.MkdirAll(b.lockDir, 0o700); err != nil {
+		return nil, fmt.Errorf("luks: create lock directory: %w", err)
+	}
+	sum := sha256.Sum256([]byte(key))
+	path := filepath.Join(b.lockDir, hex.EncodeToString(sum[:])+".lock")
+	f, err := os.OpenFile(path, os.O_RDWR|os.O_CREATE, 0o600)
+	if err != nil {
+		return nil, fmt.Errorf("luks: open volume lock file: %w", err)
+	}
+	ticker := time.NewTicker(luksLockFileRetry)
+	defer ticker.Stop()
+	for {
+		err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB)
+		if err == nil {
+			return f, nil
+		}
+		if !errors.Is(err, syscall.EWOULDBLOCK) && !errors.Is(err, syscall.EINTR) {
+			_ = f.Close()
+			return nil, fmt.Errorf("luks: lock volume lock file: %w", err)
+		}
+		select {
+		case <-ctx.Done():
+			_ = f.Close()
+			return nil, ctx.Err()
+		case <-ticker.C:
+		}
+	}
 }
 
 // luksKDFCost is a fixed keyslot KDF cost (see LUKSBackend.kdfCost): the
@@ -240,6 +307,13 @@ func WithLUKSTPMHandler(h LUKSTPMHandler) LUKSBackendOption {
 	return func(b *LUKSBackend) { b.tpm = h }
 }
 
+// WithLUKSLockDir sets the directory of per-volume keyslot lock files
+// (default /run/platform/luks-locks). Every backend that mutates the same
+// volumes must use the same directory.
+func WithLUKSLockDir(dir string) LUKSBackendOption {
+	return func(b *LUKSBackend) { b.lockDir = dir }
+}
+
 // WithDefaultLUKSHandlers attempts to build default FIDO2 and TPM handlers
 // from the host environment. Failures are non-fatal — when a handler can't
 // be constructed the backend is left unwired and the corresponding Enroll
@@ -269,7 +343,7 @@ func NewLUKSBackend(logger *logging.Logger, opts ...LUKSBackendOption) *LUKSBack
 	if logger == nil {
 		logger = logging.DefaultLogger()
 	}
-	b := &LUKSBackend{logger: logger}
+	b := &LUKSBackend{logger: logger, lockDir: defaultLUKSLockDir}
 	for _, opt := range opts {
 		opt(b)
 	}

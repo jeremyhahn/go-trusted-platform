@@ -18,6 +18,8 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"os"
+	"path/filepath"
 	"reflect"
 	"strconv"
 	"testing"
@@ -45,6 +47,9 @@ func newTestLUKSBackend(opts ...LUKSBackendOption) *LUKSBackend {
 		argon2Time:     1,
 		argon2Memory:   1024,
 		argon2Parallel: 1,
+	}
+	if b.lockDir == defaultLUKSLockDir {
+		b.lockDir = filepath.Join(os.TempDir(), "gtp-luks-test-locks")
 	}
 	return b
 }
