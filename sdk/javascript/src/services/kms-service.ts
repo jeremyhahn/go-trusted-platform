@@ -284,15 +284,22 @@ export class KMSService extends BaseService {
    * Decrypt ciphertext
    *
    * Calls the served route POST /v1/kms/decrypt/{name}; the key name is the
-   * path segment and the request body is sent unchanged.
+   * path segment. The body carries only the fields the server's
+   * DecryptRequest reads: ciphertext, context and version (keyVersion is
+   * sent as version; keyId is never sent in the body).
    *
    * @param request - Decryption request
    * @returns Plaintext
    */
   async decrypt(request: DecryptRequest): Promise<ApiResponse<DecryptResponse>> {
+    const body = {
+      ciphertext: request.ciphertext,
+      ...(request.context !== undefined ? { context: request.context } : {}),
+      ...(request.keyVersion !== undefined ? { version: request.keyVersion } : {}),
+    };
     return this.client.post<DecryptResponse>(
       this.buildUrl(`/decrypt/${this.encodePathSegment(request.keyId)}`),
-      request
+      body
     );
   }
 

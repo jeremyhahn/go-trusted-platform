@@ -29,8 +29,10 @@ export function shortRecordType(type: string): string {
 
 /**
  * One row per record: the short type, and name/value/ttl of the first set
- * field among a, aaaa, cname, mx, ns, txt (an MX value is
- * `${priority} ${value}`); other types give name "", value "" and ttl 0.
+ * field among a, aaaa, cname, mx, srv, caa, ns, txt (an MX value is
+ * `${priority} ${value}`, an SRV value `${priority} ${weight} ${port} ${target}`,
+ * a CAA value `${flags} ${tag} "${value}"`); other types give name "",
+ * value "" and ttl 0.
  */
 export function recordRow(record: DNSRecord): DNSRecordRow {
   const type = shortRecordType(String(record.type));
@@ -41,6 +43,14 @@ export function recordRow(record: DNSRecord): DNSRecordRow {
   if (record.mx) {
     const { name, value, priority, ttl } = record.mx;
     return { type, name: name ?? "", value: `${priority} ${value}`, ttl: ttl ?? 0 };
+  }
+  if (record.srv) {
+    const { name, priority, weight, port, target, ttl } = record.srv;
+    return { type, name: name ?? "", value: `${priority} ${weight} ${port} ${target}`, ttl: ttl ?? 0 };
+  }
+  if (record.caa) {
+    const { name, flags, tag, value, ttl } = record.caa;
+    return { type, name: name ?? "", value: `${flags} ${tag} "${value}"`, ttl: ttl ?? 0 };
   }
   const rest = record.ns ?? record.txt;
   if (rest) {

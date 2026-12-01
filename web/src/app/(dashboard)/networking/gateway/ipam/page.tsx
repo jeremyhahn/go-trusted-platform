@@ -39,6 +39,7 @@ export default function GatewayIPAMPage() {
   const [poolInput, setPoolInput] = React.useState('');
   const [poolId, setPoolId] = React.useState('');
   const [allocPool, setAllocPool] = React.useState('');
+  const [allocDevice, setAllocDevice] = React.useState('');
   const [allocHost, setAllocHost] = React.useState('');
   const [busy, setBusy] = React.useState(false);
   const [confirmIP, setConfirmIP] = React.useState<string | null>(null);
@@ -52,7 +53,10 @@ export default function GatewayIPAMPage() {
     setBusy(true);
     try {
       const host = allocHost.trim();
-      const a = await ipam.allocate({ poolId: allocPool.trim(), ...(host ? { hostname: host } : {}) });
+      const a = await ipam.allocate({
+        poolId: allocPool.trim(),
+        deviceId: allocDevice.trim(),
+        ...(host ? { hostname: host } : {}) });
       toast({ title: 'IP allocated', description: a?.ip ?? 'allocated' });
     } catch (err) {
       toast({ title: 'Allocation refused', description: message(err), variant: 'destructive' });
@@ -112,11 +116,15 @@ export default function GatewayIPAMPage() {
           <Input id="alloc-pool" value={allocPool} onChange={(e) => setAllocPool(e.target.value)} />
         </div>
         <div className="space-y-1">
+          <Label htmlFor="alloc-device">Device ID</Label>
+          <Input id="alloc-device" value={allocDevice} onChange={(e) => setAllocDevice(e.target.value)} />
+        </div>
+        <div className="space-y-1">
           <Label htmlFor="alloc-host">Hostname</Label>
           <Input id="alloc-host" value={allocHost} onChange={(e) => setAllocHost(e.target.value)} />
         </div>
         <Gated op="POST /api/v1/gateway/ipam/allocations">
-          <Button type="submit" disabled={busy || !allocPool.trim()}>
+          <Button type="submit" disabled={busy || !allocPool.trim() || !allocDevice.trim()}>
             Allocate
           </Button>
         </Gated>

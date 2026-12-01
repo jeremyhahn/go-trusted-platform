@@ -487,7 +487,7 @@ func (s *SDNService) GetPort(ctx context.Context, req *platformv1.GetPortRequest
 		return nil, status.Error(codes.InvalidArgument, "port_id is required")
 	}
 
-	portName, _, found := s.findPortName(req.GetPortId())
+	portName, found := s.resolvePortName(ctx, req.GetBridgeId(), req.GetPortId())
 	if !found {
 		return nil, status.Error(codes.NotFound, "port not found")
 	}
