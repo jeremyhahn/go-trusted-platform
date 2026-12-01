@@ -23,6 +23,8 @@ import (
 
 	"github.com/stretchr/testify/require"
 
+	"github.com/jeremyhahn/go-trusted-platform/pkg/compute/pxe"
+	"github.com/jeremyhahn/go-trusted-platform/pkg/ipxe"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/sdn/netplan"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/sdn/policy"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/sdn/policy/zoneflows"
@@ -271,4 +273,81 @@ func TestSharedZoneFlowManagerServiceScopedPairDeniesOtherTraffic(t *testing.T) 
 	}
 	require.Positive(t, dnsPermits, "DNS to storage must be permitted")
 	require.Positive(t, drops, "other traffic to storage must be dropped at %d", deny)
+}
+
+// TestSharedZoneFlowManagerProvisioningFollowsPXEConfig proves the
+// provisioning allowlists come from the PXE service configuration (Codex
+// round 3, #2541): a configured bind host, HTTP port and DNS server replace
+// the defaults, and an empty configuration keeps them.
+func TestSharedZoneFlowManagerProvisioningFollowsPXEConfig(t *testing.T) {
+	zones := zone.Defaults()
+	plan, err := netplan.New(netplan.Environment{ID: 4}, zones)
+	require.NoError(t, err)
+	prov, ok := plan.Zone(zone.ZoneProvisioning)
+	require.True(t, ok)
+
+	// permits maps each IPv4 provisioning permit "proto,tp_dst" to its
+	// destinations.
+	permits := func(t *testing.T, pxeCfg *pxe.ServiceConfig) map[string][]string {
+		t.Helper()
+		rec := &recordingOVSPort{}
+		zfm, err := newSharedZoneFlowManagerWithPXE(policy.ZoneFlowManagerConfig{
+			BridgeName:     "br-fabric",
+			FlowController: rec,
+			PortController: rec,
+			Plan:           plan,
+			Zones:          zones,
+		}, pxeCfg)
+		require.NoError(t, err)
+		require.NoError(t, zfm.ApplyZoneFlows(context.Background(), "tap0", zone.ZoneProvisioning))
+		got := map[string][]string{}
+		for _, r := range rec.rules {
+			fields := strings.Split(r.Match, ",")
+			if r.Actions == "drop" || r.Priority <= 900 || !slices.Contains(fields, "dl_type=0x0800") {
+				continue
+			}
+			var proto, port, dst string
+			for _, f := range fields {
+				switch {
+				case strings.HasPrefix(f, "nw_proto="):
+					proto = f
+				case strings.HasPrefix(f, "tp_dst="):
+					port = f
+				case strings.HasPrefix(f, "nw_dst="):
+					dst = f
+				}
+			}
+			if proto != "" && port != "" && dst != "" {
+				got[proto+","+port] = append(got[proto+","+port], dst)
+			}
+		}
+		return got
+	}
+
+	t.Run("configured services replace the defaults", func(t *testing.T) {
+		got := permits(t, &pxe.ServiceConfig{
+			IPXEConfig:   &ipxe.ServerConfig{BindHost: "10.9.0.5", HTTPPort: 9090},
+			DNSServerIPs: []net.IP{net.ParseIP("10.9.0.6")},
+		})
+		require.Equal(t, []string{"nw_dst=10.9.0.5"}, got["nw_proto=6,tp_dst=9090"])
+		require.Equal(t, []string{"nw_dst=10.9.0.5"}, got["nw_proto=17,tp_dst=69"])
+		require.Equal(t, []string{"nw_dst=10.9.0.6"}, got["nw_proto=17,tp_dst=53"])
+		require.NotContains(t, got, "nw_proto=6,tp_dst=8080")
+		require.NotContains(t, got, "nw_proto=6,tp_dst=8081")
+		for _, dsts := range got {
+			require.NotContains(t, dsts, "nw_dst="+prov.Gateway.String())
+			require.NotContains(t, dsts, "nw_dst="+netplan.HostServices4.String())
+		}
+	})
+
+	t.Run("an empty configuration keeps the defaults", func(t *testing.T) {
+		for _, pxeCfg := range []*pxe.ServiceConfig{nil, {}, {IPXEConfig: &ipxe.ServerConfig{}}} {
+			got := permits(t, pxeCfg)
+			gateway := "nw_dst=" + prov.Gateway.String()
+			require.Equal(t, []string{gateway}, got["nw_proto=6,tp_dst=8080"])
+			require.Equal(t, []string{gateway}, got["nw_proto=6,tp_dst=8081"])
+			require.Equal(t, []string{gateway}, got["nw_proto=6,tp_dst=10809"])
+			require.Equal(t, []string{"nw_dst=" + netplan.HostServices4.String()}, got["nw_proto=17,tp_dst=53"])
+		}
+	})
 }
