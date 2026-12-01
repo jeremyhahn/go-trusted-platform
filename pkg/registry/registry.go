@@ -467,56 +467,19 @@ var signatureAnnotations = map[string]struct{}{
 // no decryption is performed today; encrypted images surface
 // ErrEncryptionNotConfigured.
 func (r *Registry) Pull(ctx context.Context, ref string, opts PullOptions) (*Image, error) {
-	if err := r.checkState(); err != nil {
+	release, err := r.beginPull(ctx, ref, "Pull")
+	if err != nil {
 		return nil, err
 	}
-	if err := ctx.Err(); err != nil {
-		return nil, err
-	}
-	if err := validateImageRef(ref); err != nil {
-		return nil, err
-	}
-	if r.storage == nil {
-		return nil, ErrStorageNotConfigured{Op: "Pull"}
-	}
-
-	select {
-	case r.pullSemaphore <- struct{}{}:
-		defer func() { <-r.pullSemaphore }()
-	case <-ctx.Done():
-		return nil, ctx.Err()
-	}
-	if err := ctx.Err(); err != nil {
-		return nil, err
-	}
+	defer release()
 
 	r.logger.Debug("pulling image", "ref", ref, "platform", opts.Platform)
 
-	manifest, err := r.storage.GetManifest(ctx, ref)
+	img, err := r.readManifestAndConfig(ctx, ref)
 	if err != nil {
-		// Surface the public ErrImageNotFound at the registry boundary
-		// so callers don't need to know about the storage-layer
-		// ErrManifestNotFound, which is an internal type. Other
-		// storage errors (transport, validation) pass through.
-		var notFound ErrManifestNotFound
-		if errors.As(err, &notFound) {
-			return nil, ErrImageNotFound{Reference: ref}
-		}
 		return nil, err
 	}
-	if manifest == nil {
-		return nil, ErrImageNotFound{Reference: ref}
-	}
-
-	img := &Image{Manifest: manifest}
-
-	if manifest.Config.Digest != "" {
-		data, err := r.storage.GetBlob(ctx, manifest.Config.Digest)
-		if err != nil {
-			return nil, err
-		}
-		img.Config = data
-	}
+	manifest := img.Manifest
 
 	encrypted := manifest.Annotations != nil &&
 		manifest.Annotations[ManifestAnnotationEncrypted] == "true"
@@ -548,6 +511,80 @@ func (r *Registry) Pull(ctx context.Context, ref string, opts PullOptions) (*Ima
 			return nil, err
 		}
 		img.Layers = append(img.Layers, *layer)
+	}
+	return img, nil
+}
+
+// PullMetadata reads an image's manifest and config blob only. Layers is nil:
+// no layer blob is read or decrypted, so inspecting a large image does not load
+// its content into memory. It needs no encryptor, since the manifest and the
+// config are stored in the clear.
+func (r *Registry) PullMetadata(ctx context.Context, ref string) (*Image, error) {
+	release, err := r.beginPull(ctx, ref, "PullMetadata")
+	if err != nil {
+		return nil, err
+	}
+	defer release()
+
+	r.logger.Debug("pulling image metadata", "ref", ref)
+
+	return r.readManifestAndConfig(ctx, ref)
+}
+
+// beginPull runs the checks shared by Pull and PullMetadata and takes a pull
+// semaphore slot; the caller must call the returned release when done.
+func (r *Registry) beginPull(ctx context.Context, ref, op string) (func(), error) {
+	if err := r.checkState(); err != nil {
+		return nil, err
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	if err := validateImageRef(ref); err != nil {
+		return nil, err
+	}
+	if r.storage == nil {
+		return nil, ErrStorageNotConfigured{Op: op}
+	}
+
+	select {
+	case r.pullSemaphore <- struct{}{}:
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
+	release := func() { <-r.pullSemaphore }
+	if err := ctx.Err(); err != nil {
+		release()
+		return nil, err
+	}
+	return release, nil
+}
+
+// readManifestAndConfig reads the manifest for ref and its config blob.
+func (r *Registry) readManifestAndConfig(ctx context.Context, ref string) (*Image, error) {
+	manifest, err := r.storage.GetManifest(ctx, ref)
+	if err != nil {
+		// Surface the public ErrImageNotFound at the registry boundary
+		// so callers don't need to know about the storage-layer
+		// ErrManifestNotFound, which is an internal type. Other
+		// storage errors (transport, validation) pass through.
+		var notFound ErrManifestNotFound
+		if errors.As(err, &notFound) {
+			return nil, ErrImageNotFound{Reference: ref}
+		}
+		return nil, err
+	}
+	if manifest == nil {
+		return nil, ErrImageNotFound{Reference: ref}
+	}
+
+	img := &Image{Manifest: manifest}
+	if manifest.Config.Digest != "" {
+		data, err := r.storage.GetBlob(ctx, manifest.Config.Digest)
+		if err != nil {
+			return nil, err
+		}
+		img.Config = data
 	}
 	return img, nil
 }
