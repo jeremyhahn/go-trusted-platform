@@ -183,6 +183,27 @@ func keyRef(attrs *xkmssdk.KeyAttributes, err error) *KeyRef {
 // resetting that cache, so the handle is checked with a live read. Only
 // TPM_RC_HANDLE establishes that the key is gone; any other live-read error
 // is a device fault and is returned, wrapped with the key name.
+// ResidentKey checks with a live read that the key the SDK cached as attrs is
+// still in the TPM: after a TPM2_Clear the cached attributes remain while
+// the key is gone. A nil key, or a live read failing with TPM_RC_HANDLE,
+// gives codes.NotFound ("<name> not found in the TPM"); any other read
+// failure is a device error and is returned wrapped, never as NotFound.
+// Every transport answers an identity read through this one rule.
+func ResidentKey(tpm interface {
+	KeyAttributes(xkmssdk.TPMHandle) (*xkmssdk.KeyAttributes, error)
+}, name string, attrs *xkmssdk.KeyAttributes) error {
+	if attrs == nil || attrs.TPMAttributes == nil {
+		return status.Error(codes.NotFound, name+" not found in the TPM")
+	}
+	if _, err := tpm.KeyAttributes(attrs.TPMAttributes.Handle); err != nil {
+		if errors.Is(err, tpm2.TPMRCHandle) {
+			return status.Error(codes.NotFound, name+" not found in the TPM")
+		}
+		return fmt.Errorf("tpmattrs: checking the %s is resident: %w", name, err)
+	}
+	return nil
+}
+
 func residentKeyRef(tpm PlatformReader, name string, attrs *xkmssdk.KeyAttributes, err error) (*KeyRef, error) {
 	ref := keyRef(attrs, err)
 	if ref == nil {

@@ -493,6 +493,10 @@ func (h *TPM2Handler) handleGetEK(ctx context.Context, payload []byte) *quicwire
 	if err != nil {
 		return h.tpmErrorResponse(err)
 	}
+	// A TPM2_Clear leaves the SDK's cached EK: check it is still resident.
+	if err := tpmattrs.ResidentKey(h.tpm, "EK", ekAttrs); err != nil {
+		return h.tpmErrorResponse(err)
+	}
 
 	return h.encodeResponse(&TPM2KeyResponse{
 		Handle:    uint32(ekAttrs.TPMAttributes.Handle),
@@ -717,6 +721,10 @@ func (h *TPM2Handler) handleDeleteSRK(ctx context.Context, payload []byte) *quic
 func (h *TPM2Handler) handleGetIAK(ctx context.Context, payload []byte) *quicwire.Response {
 	iakAttrs, err := h.tpm.IAKAttributes()
 	if err != nil {
+		return h.tpmErrorResponse(err)
+	}
+	// A TPM2_Clear leaves the SDK's cached IAK: check it is still resident.
+	if err := tpmattrs.ResidentKey(h.tpm, "IAK", iakAttrs); err != nil {
 		return h.tpmErrorResponse(err)
 	}
 

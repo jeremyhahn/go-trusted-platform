@@ -3132,6 +3132,11 @@ func (p *MCPServiceProvider) TPMGetEK(ctx context.Context) (interface{}, error) 
 	if err != nil {
 		return nil, mapTPMError(err)
 	}
+	// The SDK keeps the EK attributes cached after a TPM2_Clear; answer
+	// NotFound as gRPC GetEK does. Unmapped so the status code survives.
+	if err := tpmattrs.ResidentKey(p.tpm2Service, "EK", ekAttrs); err != nil {
+		return nil, err
+	}
 
 	return map[string]interface{}{
 		"handle":     uint32(ekAttrs.TPMAttributes.Handle),
