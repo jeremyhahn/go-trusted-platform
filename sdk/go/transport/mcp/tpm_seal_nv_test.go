@@ -49,7 +49,7 @@ func TestTPMSealNVMethodsAreRouted(t *testing.T) {
 
 func TestInvoke_TPMSeal_SendsTheToolArguments(t *testing.T) {
 	var calls []toolCall
-	adapter := provisioningTestServer(t, map[string]interface{}{
+	adapter := provisioningTLSTestServer(t, map[string]interface{}{
 		"platform_tpm_seal": map[string]interface{}{"sealed_data": base64.StdEncoding.EncodeToString([]byte("blob"))},
 	}, &calls)
 
@@ -88,7 +88,7 @@ func TestInvoke_TPMSeal_RefusesAnotherParent(t *testing.T) {
 	for name, req := range cases {
 		t.Run(name, func(t *testing.T) {
 			var calls []toolCall
-			adapter := provisioningTestServer(t, map[string]interface{}{}, &calls)
+			adapter := provisioningTLSTestServer(t, map[string]interface{}{}, &calls)
 			err := adapter.Connection().Invoke(context.Background(), platformv1.TPMService_Seal_FullMethodName,
 				req, &platformv1.SealResponse{})
 			if status.Code(err) != codes.InvalidArgument {
@@ -110,7 +110,7 @@ func TestInvoke_TPMUnseal_RefusesAnotherParent(t *testing.T) {
 	for name, req := range cases {
 		t.Run(name, func(t *testing.T) {
 			var calls []toolCall
-			adapter := provisioningTestServer(t, map[string]interface{}{}, &calls)
+			adapter := provisioningTLSTestServer(t, map[string]interface{}{}, &calls)
 			err := adapter.Connection().Invoke(context.Background(), platformv1.TPMService_Unseal_FullMethodName,
 				req, &platformv1.UnsealResponse{})
 			if status.Code(err) != codes.InvalidArgument {
@@ -125,7 +125,7 @@ func TestInvoke_TPMUnseal_RefusesAnotherParent(t *testing.T) {
 
 func TestInvoke_TPMUnseal_CarriesTheData(t *testing.T) {
 	var calls []toolCall
-	adapter := provisioningTestServer(t, map[string]interface{}{
+	adapter := provisioningTLSTestServer(t, map[string]interface{}{
 		"platform_tpm_unseal": map[string]interface{}{"data": base64.StdEncoding.EncodeToString([]byte("secret"))},
 	}, &calls)
 
@@ -152,7 +152,7 @@ func TestInvoke_TPMUnseal_CarriesTheData(t *testing.T) {
 
 func TestInvoke_TPMReadNVRAM_CarriesTheData(t *testing.T) {
 	var calls []toolCall
-	adapter := provisioningTestServer(t, map[string]interface{}{
+	adapter := provisioningTLSTestServer(t, map[string]interface{}{
 		"platform_tpm_nv_read": map[string]interface{}{
 			"index": 0x01500000,
 			"data":  base64.StdEncoding.EncodeToString([]byte("abcd")),
@@ -196,7 +196,7 @@ func TestInvoke_TPMReadNVRAM_CapsTheSize(t *testing.T) {
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
 			var calls []toolCall
-			adapter := provisioningTestServer(t, map[string]interface{}{
+			adapter := provisioningTLSTestServer(t, map[string]interface{}{
 				"platform_tpm_nv_read": map[string]interface{}{
 					"index": 0x01500000,
 					"data":  base64.StdEncoding.EncodeToString([]byte("abcd")),
@@ -240,7 +240,7 @@ func TestInvoke_TPMReadNVRAM_CapsTheSize(t *testing.T) {
 
 func TestInvoke_TPMWriteNVRAM_CarriesTheStatus(t *testing.T) {
 	var calls []toolCall
-	adapter := provisioningTestServer(t, map[string]interface{}{
+	adapter := provisioningTLSTestServer(t, map[string]interface{}{
 		"platform_tpm_nv_write": map[string]interface{}{"success": true, "message": "wrote 4 bytes"},
 	}, &calls)
 
@@ -264,7 +264,7 @@ func TestInvoke_TPMWriteNVRAM_CarriesTheStatus(t *testing.T) {
 
 func TestInvoke_TPMUndefineNVRAM_SendsTheOwnerAuth(t *testing.T) {
 	var calls []toolCall
-	adapter := provisioningTestServer(t, map[string]interface{}{
+	adapter := provisioningTLSTestServer(t, map[string]interface{}{
 		"platform_tpm_nv_delete": map[string]interface{}{"success": true, "message": "undefined"},
 	}, &calls)
 
@@ -337,7 +337,7 @@ func TestTPMSealNVFieldUnsupported_Message(t *testing.T) {
 // server, so the domain wrappers send their own defaults (#2156 Codex).
 func tpmSealNVWrapperClient(t *testing.T, results map[string]interface{}, calls *[]toolCall) *tpmsvc.Client {
 	t.Helper()
-	client, err := tpmsvc.NewClient(provisioningTestServer(t, results, calls))
+	client, err := tpmsvc.NewClient(provisioningTLSTestServer(t, results, calls))
 	if err != nil {
 		t.Fatalf("NewClient: %v", err)
 	}
@@ -412,7 +412,7 @@ func TestTPMSealNV_SealAndUnsealRefuseOtherParentChoices(t *testing.T) {
 	for name, tc := range cases {
 		t.Run("seal "+name, func(t *testing.T) {
 			var calls []toolCall
-			adapter := provisioningTestServer(t, map[string]interface{}{}, &calls)
+			adapter := provisioningTLSTestServer(t, map[string]interface{}{}, &calls)
 			err := adapter.Connection().Invoke(context.Background(), platformv1.TPMService_Seal_FullMethodName,
 				&platformv1.SealRequest{Data: []byte("secret"), ParentHandle: tc.handle, ParentPassword: tc.pw, PcrBank: tc.bank},
 				&platformv1.SealResponse{})
@@ -425,7 +425,7 @@ func TestTPMSealNV_SealAndUnsealRefuseOtherParentChoices(t *testing.T) {
 		})
 		t.Run("unseal "+name, func(t *testing.T) {
 			var calls []toolCall
-			adapter := provisioningTestServer(t, map[string]interface{}{}, &calls)
+			adapter := provisioningTLSTestServer(t, map[string]interface{}{}, &calls)
 			err := adapter.Connection().Invoke(context.Background(), platformv1.TPMService_Unseal_FullMethodName,
 				&platformv1.UnsealRequest{Cn: "k", ParentHandle: tc.handle, ParentPassword: tc.pw, PcrBank: tc.bank},
 				&platformv1.UnsealResponse{})
@@ -448,7 +448,7 @@ func TestTPMSealNV_SealAndUnsealRefuseEveryExplicitParentHandle(t *testing.T) {
 		name := fmt.Sprintf("0x%08x", handle)
 		t.Run("seal "+name, func(t *testing.T) {
 			var calls []toolCall
-			adapter := provisioningTestServer(t, map[string]interface{}{}, &calls)
+			adapter := provisioningTLSTestServer(t, map[string]interface{}{}, &calls)
 			err := adapter.Connection().Invoke(context.Background(), platformv1.TPMService_Seal_FullMethodName,
 				&platformv1.SealRequest{Data: []byte("secret"), ParentHandle: handle, PcrBank: platformv1.PCRBank_PCR_BANK_SHA256},
 				&platformv1.SealResponse{})
@@ -461,7 +461,7 @@ func TestTPMSealNV_SealAndUnsealRefuseEveryExplicitParentHandle(t *testing.T) {
 		})
 		t.Run("unseal "+name, func(t *testing.T) {
 			var calls []toolCall
-			adapter := provisioningTestServer(t, map[string]interface{}{}, &calls)
+			adapter := provisioningTLSTestServer(t, map[string]interface{}{}, &calls)
 			err := adapter.Connection().Invoke(context.Background(), platformv1.TPMService_Unseal_FullMethodName,
 				&platformv1.UnsealRequest{Cn: "k", ParentHandle: handle, PcrBank: platformv1.PCRBank_PCR_BANK_SHA256},
 				&platformv1.UnsealResponse{})
@@ -502,7 +502,7 @@ func TestTPMSealNV_UndefineNVRAMDomainSendsTheOwnerAuth(t *testing.T) {
 
 	// A request that sets the index password itself is still refused.
 	calls = nil
-	err := provisioningTestServer(t, map[string]interface{}{}, &calls).Connection().Invoke(context.Background(),
+	err := provisioningTLSTestServer(t, map[string]interface{}{}, &calls).Connection().Invoke(context.Background(),
 		platformv1.TPMService_UndefineNVRAM_FullMethodName,
 		&platformv1.UndefineNVRAMRequest{Index: 0x01500000, Password: "idx"}, &platformv1.UndefineNVRAMResponse{})
 	if status.Code(err) != codes.InvalidArgument {
