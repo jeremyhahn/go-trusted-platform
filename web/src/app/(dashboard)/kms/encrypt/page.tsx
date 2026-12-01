@@ -110,6 +110,16 @@ export default function KMSCryptoToolsPage() {
   const shownVerdict = verdict !== undefined && verdict.inputs === hmacInputs ? verdict.valid : undefined;
   const [kekName, setKekName] = React.useState("");
   const [wrappingKeyName, setWrappingKeyName] = React.useState("");
+  // Generated keys keep the key name they were generated under: a new
+  // attempt or a refusal drops them, and an edit of the name hides them.
+  const [dataKeyResult, setDataKeyResult] = React.useState<
+    { keyId: string; plaintextKey: string; encryptedKey: string } | undefined
+  >(undefined);
+  const [wrappedResult, setWrappedResult] = React.useState<{ keyId: string; wrappedKey: string } | undefined>(
+    undefined,
+  );
+  const shownDataKey = dataKeyResult?.keyId === kekName.trim() ? dataKeyResult : undefined;
+  const shownWrapped = wrappedResult?.keyId === wrappingKeyName.trim() ? wrappedResult : undefined;
   const [versionsKey, setVersionsKey] = React.useState("");
 
   const run = async <T,>(title: string, call: () => Promise<T>): Promise<T | undefined> => {
@@ -147,13 +157,19 @@ export default function KMSCryptoToolsPage() {
     setVerdict(resp ? { valid: resp.valid, inputs } : undefined);
   };
 
-  const onDataKey = () =>
-    run("Data key failed", () => dataKey.mutateAsync({ keyId: kekName.trim() }));
+  const onDataKey = async () => {
+    const keyId = kekName.trim();
+    setDataKeyResult(undefined);
+    const resp = await run("Data key failed", () => dataKey.mutateAsync({ keyId }));
+    if (resp) setDataKeyResult({ keyId, plaintextKey: resp.plaintextKey, encryptedKey: resp.encryptedKey });
+  };
 
-  const onWrapped = () =>
-    run("Wrapped data key failed", () =>
-      wrapped.mutateAsync({ wrappingKeyId: wrappingKeyName.trim() }),
-    );
+  const onWrapped = async () => {
+    const keyId = wrappingKeyName.trim();
+    setWrappedResult(undefined);
+    const resp = await run("Wrapped data key failed", () => wrapped.mutateAsync({ wrappingKeyId: keyId }));
+    if (resp) setWrappedResult({ keyId, wrappedKey: resp.wrappedKey });
+  };
 
   const onVersions = () =>
     run("Key versions failed", () => versions.mutateAsync({ keyId: versionsKey.trim() }));
@@ -328,18 +344,18 @@ export default function KMSCryptoToolsPage() {
               Generate Data Key
             </Button>
           </Gated>
-          {dataKey.data && (
+          {shownDataKey && (
             <div className="space-y-2">
               <div className="space-y-1">
                 <p className="text-sm font-medium">Plaintext key (base64)</p>
                 <code data-testid="data-key-plaintext" className="block text-xs break-all">
-                  {dataKey.data.plaintextKey}
+                  {shownDataKey.plaintextKey}
                 </code>
               </div>
               <div className="space-y-1">
                 <p className="text-sm font-medium">Encrypted key (base64)</p>
                 <code data-testid="data-key-encrypted" className="block text-xs break-all">
-                  {dataKey.data.encryptedKey}
+                  {shownDataKey.encryptedKey}
                 </code>
               </div>
             </div>
@@ -367,9 +383,9 @@ export default function KMSCryptoToolsPage() {
               Generate Wrapped Key
             </Button>
           </Gated>
-          {wrapped.data && (
+          {shownWrapped && (
             <code data-testid="wrapped-key" className="block text-xs break-all">
-              {wrapped.data.wrappedKey}
+              {shownWrapped.wrappedKey}
             </code>
           )}
         </CardContent>
