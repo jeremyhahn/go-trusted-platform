@@ -30,7 +30,7 @@ Key capabilities include:
 
 These are designed but not yet implemented. They are documented here so the design is discoverable, not because the code ships today:
 
-- **DHT Network** (roadmap) - Decentralized operations with cryptocurrency and content sharing. The design lives in [docs/dht/](docs/dht/); there is no `pkg/dht`. The only P2P code today is libp2p peer discovery in `pkg/sdn/gateway/p2p/`, compiled only under the `platform_p2p` build tag.
+- **P2P control plane** (roadmap) - The control plane run across attested nodes of many operators, so a tenant enrols and manages devices without running a server. The design lives in [docs/p2p/](docs/p2p/); there is no code for it. The only P2P code today is libp2p peer discovery in `pkg/sdn/gateway/p2p/`, compiled only under the `platform_p2p` build tag and removed when the directory backend lands.
 - **Firmware Support** (roadmap) - AVR, Raspberry Pi, and Android with secure OTA updates. See [docs/firmware/](docs/firmware/) and [ROADMAP.md](ROADMAP.md); it is at Phase 0 - Planned. There is no `pkg/firmware`.
 
 For what is complete and what remains, see [ROADMAP.md](ROADMAP.md).

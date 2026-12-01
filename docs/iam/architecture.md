@@ -586,14 +586,15 @@ Per-request authorization (~2-5us typical):
 
 ## Platform Modes
 
-go-trusted-platform supports two mutually exclusive operational modes:
+Local mode is the only mode with code. Hybrid and P2P modes are design only ([P2P control plane](../p2p/modes.md)):
 
 | Mode | Description | IAM Architecture |
 |------|-------------|------------------|
 | **Local** | Isolated/enterprise deployments | Server/Client (this document) |
-| **P2P** | Distributed/global deployments | Distributed IAM (see `docs/dht/`) |
+| **Hybrid** | The tenant's own cluster, joined to the P2P network (design only) | This document; certificates from the network's threshold CA |
+| **P2P** | The control plane in a cell hosted by network nodes (design only) | The same re-exported IAM, run in the tenant's cell |
 
-This document covers **Local mode** IAM architecture. For P2P mode IAM, see the DHT documentation.
+This document covers **Local mode** IAM architecture. For the P2P design, see [docs/p2p/](../p2p/README.md).
 
 ## Local Control Plane IAM (Local Mode)
 
@@ -722,14 +723,21 @@ iam:
 
 ## P2P Network IAM (P2P Mode)
 
-P2P mode uses a fully distributed IAM architecture with no centralized server. Key differences:
+Design only; nothing here is built. In P2P mode the tenant's IAM is the same
+IAM this document describes, re-exported through the go-quicbaas SDK, running
+in the tenant's cell rather than on a cluster the tenant runs. Key differences:
 
-- **CA**: FROST threshold signatures (33% threshold) instead of local CA
-- **Identity**: IDevID issued by distributed FROST CA pools
-- **Authorization**: Distributed policy via DHT + reputation system
-- **OIDC**: Distributed OIDC provider
+- **CA**: the go-xkms threshold CA, re-exported through the go-quicbaas SDK;
+  the platform still has no CA of its own
+- **Identity**: device identities issued by that CA through the same ACME
+  challenges, each certificate counted only under a co-signed trust-log
+  checkpoint
+- **Authorization**: the same single RBAC decision point, in the cell;
+  destructive commands also carry the administrator's hardware-key signature
+- **Roles of nodes**: granted by attested capability and governance vote; the
+  score is computed from the trust log, not reported by a node
 
-For complete P2P mode IAM architecture, see:
-- `docs/dht/05-certificate-authority.md` - FROST CA design
-- `docs/dht/03-security-trust.md` - Trust model
-- `docs/dht/09-defense-reputation.md` - Reputation system
+For the design, see:
+- [P2P control plane](../p2p/README.md) - ownership, seams, open questions
+- [Modes](../p2p/modes.md) - Local, Hybrid and P2P
+- [Account to provisioned device](../p2p/claims.md) - claims, signed configuration and commands

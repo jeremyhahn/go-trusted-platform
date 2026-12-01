@@ -3,7 +3,7 @@
 > **Status: REFERENCE** · Last verified: 2026-10-13
 > Deployment topologies, node roles and sizing; [../daemon/](../daemon/) and [../bootstrap/](../bootstrap/) are normative.
 
-This document defines how to physically deploy the go-trusted-platform across different scales and environments. It complements the existing architecture docs which describe the platform's design (see [reference.md](reference.md), [reference-network.md](reference-network.md), [daemon/architecture.md](../daemon/architecture.md), and [dht/architecture.md](../dht/architecture.md)).
+This document defines how to physically deploy the go-trusted-platform across different scales and environments. It complements the existing architecture docs which describe the platform's design (see [reference.md](reference.md), [reference-network.md](reference-network.md), [daemon/architecture.md](../daemon/architecture.md), and [p2p/modes.md](../p2p/modes.md)).
 
 This guide covers:
 - Topology patterns for different deployment sizes
@@ -808,7 +808,7 @@ Hardware TPM availability determines the security tier of a deployment. Map tier
 - [Reference Architecture](reference.md) - IoT reference use case and system requirements
 - [Reference Network Architecture](reference-network.md) - VLAN design and network segmentation
 - [Binary Separation](../daemon/architecture.md) - Three-binary architecture and privilege model
-- [Platform Modes](../dht/architecture.md) - Local, P2P, and Hosted control plane modes
+- [Platform Modes](../p2p/modes.md) - Local, Hybrid and P2P modes; the hosted control plane is a separate mode
 - [Bootstrap Overview](../bootstrap/architecture.md) - Trust bootstrap strategies
 - [PXE Bootstrap](../bootstrap/user.md) - Automated network bootstrap
 - [Manual Nodes](../bootstrap/user.md) - Manual node enrollment

@@ -172,7 +172,7 @@ check reporting healthy against a 50 ms deadline (issue #221).
 Note the exact scope. A checker that never returns is reported correctly with or
 without this rule: it never sends a result, so the deadline is the only ready
 case. What the rule protects against is the **degrading** component — one slow
-enough to blow its budget, which is reported healthy on a coin flip once it
+enough to blow its budget, which is reported healthy by chance once it
 finally answers. That is the more common failure in a fleet and the harder one
 to notice.
 
