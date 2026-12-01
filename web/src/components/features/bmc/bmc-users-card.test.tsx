@@ -109,33 +109,48 @@ describe('BMCUsersCard', () => {
     expect((screen.getByLabelText('Password') as HTMLInputElement).type).toBe('password');
   });
 
-  it('refuses a channel outside 1-15 and sends no request', async () => {
+  it('creates users on channel 1 only and edits them there', async () => {
+    // ListUsers reads channel 1, so a user created on another channel could
+    // not be listed or edited: the form has no channel input.
+    const withNew = ok([
+      { slot: 2, username: 'admin', enabled: true, privilege: 4, channel: 1 },
+      { slot: 5, username: 'new', enabled: true, privilege: 2, channel: 1 },
+    ]);
     const sent = stubControlPlane({
       [CAPS_PATH]: caps(),
-      [`GET ${USERS_PATH}`]: users,
-      [`POST ${USERS_PATH}`]: ok({ slot: 5, username: 'new', enabled: true, privilege: 2, channel: 15 }),
+      [`GET ${USERS_PATH}`]: withNew,
+      [`POST ${USERS_PATH}`]: ok({ slot: 5, username: 'new', enabled: true, privilege: 2, channel: 1 }),
+      [`PUT ${USERS_PATH}/5/privilege`]: ok({ status: 'ok' }),
     });
     renderCard();
-    await row(2);
+    const created = await row(5);
+
+    expect(screen.queryByLabelText('Channel')).toBeNull();
+    expect(screen.getByRole('columnheader', { name: 'Channel' })).toBeDefined();
+    expect(created.getByTestId('bmc-user-5-channel').textContent).toBe('1');
 
     fireEvent.change(screen.getByLabelText('Slot'), { target: { value: '5' } });
     fireEvent.change(screen.getByLabelText('Username'), { target: { value: 'new' } });
     fireEvent.change(screen.getByLabelText('Password'), { target: { value: newUserSecret } });
-    const addUser = () => screen.getByRole('button', { name: 'Add user' }) as HTMLButtonElement;
+    await click(await enabledButton(screen, 'Add user'));
+    await waitFor(() =>
+      expect(sent).toContainEqual({
+        method: 'POST',
+        path: USERS_PATH,
+        body: { slot: 5, username: 'new', enabled: true, privilege: 'user', channel: 1, password: newUserSecret },
+      }),
+    );
 
-    for (const bad of ['17', '0', '1x', '1.5']) {
-      fireEvent.change(screen.getByLabelText('Channel'), { target: { value: bad } });
-      expect(addUser().disabled).toBe(true);
-      expect(screen.getByTestId('bmc-user-channel-error').textContent).toBe(
-        'Channel must be a whole number from 1 to 15.',
-      );
-      fireEvent.click(addUser());
-    }
-    expect(sent.some((r) => r.method === 'POST' && r.path === USERS_PATH)).toBe(false);
-
-    fireEvent.change(screen.getByLabelText('Channel'), { target: { value: '15' } });
-    expect(addUser().disabled).toBe(false);
-    expect(screen.queryByTestId('bmc-user-channel-error')).toBeNull();
+    const again = await row(5);
+    fireEvent.change(again.getByLabelText('Privilege for slot 5'), { target: { value: 'no-access' } });
+    await click(await enabledButton(again, 'Set privilege'));
+    await waitFor(() =>
+      expect(sent).toContainEqual({
+        method: 'PUT',
+        path: `${USERS_PATH}/5/privilege`,
+        body: { privilege: 'no-access', channel: 1 },
+      }),
+    );
   });
 
   it('refuses a slot that is not a whole number', async () => {
