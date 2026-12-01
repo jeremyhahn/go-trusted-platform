@@ -82,8 +82,12 @@ const coveredRows2 = [
   `| \`ComputeService.AttestContainer\` | \`POST /containers/{id}/attest\` | ${containerPage} | - | ${containersSpec} | covered |`,
 ]
 
+const vmDetailSpecPath = path.resolve(process.cwd(), 'e2e/real-server/compute-vm-detail.spec.ts')
+const containersSpecPath = path.resolve(process.cwd(), 'e2e/real-server/compute-containers.spec.ts')
+
 function readSpec(name: string): string {
-  return fs.readFileSync(path.resolve(process.cwd(), 'e2e', 'real-server', name), 'utf8')
+  const file = name === 'compute-vm-detail.spec.ts' ? vmDetailSpecPath : containersSpecPath
+  return fs.readFileSync(file, 'utf8')
 }
 
 describe('coverage matrix: ComputeService (2/2)', () => {
@@ -108,7 +112,7 @@ describe('coverage matrix: ComputeService (2/2)', () => {
   })
 
   it('names the container detail page file', () => {
-    const page = 'src/app/(dashboard)/compute/containers/[id]/page.tsx'
-    expect(fs.existsSync(path.resolve(process.cwd(), page)), page).toBe(true)
+    const page = path.resolve(process.cwd(), 'src/app/(dashboard)/compute/containers/[id]/page.tsx')
+    expect(fs.existsSync(page), 'src/app/(dashboard)/compute/containers/[id]/page.tsx').toBe(true)
   })
 })
