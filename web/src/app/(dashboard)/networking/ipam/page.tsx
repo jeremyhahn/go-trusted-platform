@@ -202,6 +202,13 @@ export default function IPAMPage() {
     void Promise.resolve().then(() => fetchPools(zoneFilter || undefined));
   }, [fetchPools, zoneFilter, capsLoading, listCap.enabled]);
 
+  // Every refetch after a mutation, and Retry/Refresh, goes through here so a
+  // withheld list op is never called (the reason card stays in place).
+  const refreshPools = React.useCallback(() => {
+    if (capsLoading || !listCap.enabled) return;
+    void fetchPools(zoneFilter || undefined);
+  }, [capsLoading, listCap.enabled, fetchPools, zoneFilter]);
+
   const fetchAllocations = React.useCallback(async (pool: IPAMPoolResponse) => {
     setAllocationsPool(pool);
     setAllocationsLoading(true);
@@ -307,7 +314,7 @@ export default function IPAMPage() {
         toast({ title: 'Pool created', variant: 'success' });
       }
       setFormOpen(false);
-      void fetchPools(zoneFilter || undefined);
+      refreshPools();
     } catch (err) {
       toast({
         title: editTarget ? 'Failed to update pool' : 'Failed to create pool',
@@ -317,7 +324,7 @@ export default function IPAMPage() {
     } finally {
       setSubmitting(false);
     }
-  }, [form, editTarget, fetchPools, zoneFilter, toast]);
+  }, [form, editTarget, refreshPools, toast]);
 
   const openDeleteConfirm = React.useCallback((pool: IPAMPoolResponse) => {
     setDeleteTarget(pool);
@@ -341,13 +348,13 @@ export default function IPAMPage() {
       toast({ title: 'Pool deleted', variant: 'success' });
       setDeleteConfirmOpen(false);
       setDeleteTarget(null);
-      void fetchPools(zoneFilter || undefined);
+      refreshPools();
     } catch (err) {
       setDeleteError(err instanceof Error ? err.message : 'Unknown error');
     } finally {
       setDeleting(false);
     }
-  }, [deleteTarget, fetchPools, zoneFilter, toast]);
+  }, [deleteTarget, refreshPools, toast]);
 
   const columns: ColumnDef<IPAMPoolResponse>[] = React.useMemo(
     () => [
@@ -497,7 +504,7 @@ export default function IPAMPage() {
                 variant="outline"
                 size="sm"
                 className="ml-4"
-                onClick={() => void fetchPools(zoneFilter || undefined)}
+                onClick={refreshPools}
               >
                 Retry
               </Button>
@@ -537,7 +544,7 @@ export default function IPAMPage() {
               variant="outline"
               size="icon"
               aria-label="Refresh"
-              onClick={() => void fetchPools(zoneFilter || undefined)}
+              onClick={refreshPools}
               disabled={loading && !listOff}
             >
               <RefreshCw className={`h-4 w-4 ${loading && !listOff ? 'animate-spin' : ''}`} />
