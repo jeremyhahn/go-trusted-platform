@@ -70,7 +70,7 @@ type Detail =
   | { id: string; loading: false; policy?: SDNPolicy; error?: string };
 
 export default function SDNPoliciesPage() {
-  const { policies, isLoading, error, notConfigured, refetch, get, apply, remove } = useSDNPolicies();
+  const { policies, isLoading, error, notConfigured, refetch, get, create, remove } = useSDNPolicies();
 
   const [applyOpen, setApplyOpen] = React.useState(false);
   const [form, setForm] = React.useState<ApplyFormState>(emptyApplyForm());
@@ -93,14 +93,9 @@ export default function SDNPoliciesPage() {
     const id = form.policyId.trim();
     const exists = `Policy ${id} already exists. Replacing it from this form would remove its enforcement rules; delete it first or edit it through the API.`;
     // ApplyPolicy replaces the whole config, and this form carries no rules
-    // or targets: refuse unless the policy is proved absent. An unavailable
-    // list proves nothing, so refuse while it is loading or refused.
-    if (isLoading || error) {
-      setApplyError(
-        `The policy list is unavailable, so ${id} cannot be checked; refresh the list and apply again.`
-      );
-      return;
-    }
+    // or targets, so the form never applies: it posts to the create-only
+    // route, which the server refuses atomically with HTTP 409 when the id
+    // exists. The cached list only short-cuts the refusal it already shows.
     if (policies.some((p) => p.id === id)) {
       setApplyError(exists);
       return;
@@ -108,21 +103,8 @@ export default function SDNPoliciesPage() {
     setApplying(true);
     setApplyError(null);
     try {
-      // The cached list may be stale: apply only when a fresh one-policy
-      // read is refused with HTTP 404.
-      try {
-        await get(id);
-        setApplyError(exists);
-        return;
-      } catch (err) {
-        const m = err instanceof Error ? err.message : String(err);
-        if (!m.startsWith('HTTP 404')) {
-          setApplyError(m);
-          return;
-        }
-      }
       const priority = Number.parseInt(form.priority, 10);
-      await apply({
+      await create({
         policyId: id,
         config: {
           name: form.name.trim(),
@@ -133,11 +115,12 @@ export default function SDNPoliciesPage() {
       });
       setApplyOpen(false);
     } catch (err) {
-      setApplyError(err instanceof Error ? err.message : String(err));
+      const m = err instanceof Error ? err.message : String(err);
+      setApplyError(m.startsWith('HTTP 409') ? exists : m);
     } finally {
       setApplying(false);
     }
-  }, [form, apply, get, policies, isLoading, error]);
+  }, [form, create, policies]);
 
   const openDetail = React.useCallback(
     async (policy: SDNPolicy) => {
