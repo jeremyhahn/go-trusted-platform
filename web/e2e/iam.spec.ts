@@ -4347,7 +4347,7 @@ test.describe('IAM Management', () => {
       await expect(loadingSpinner).toBeVisible({ timeout: 2000 });
     });
 
-    test('should show toast when rotate secret is clicked', async ({ page }) => {
+    test('rotates the client secret after the confirmation and shows it once', async ({ page }) => {
       const apps = [
         createMockOAuthApp({
           clientId: 'rotate-app',
@@ -4363,14 +4363,78 @@ test.describe('IAM Management', () => {
       // Wait for app to load
       await expect(page.getByText('Rotate Secret App')).toBeVisible();
 
+      // Accept the confirmation the page raises before it rotates
+      let dialogMessage = '';
+      page.once('dialog', (dialog) => {
+        dialogMessage = dialog.message();
+        void dialog.accept();
+      });
+
+      // Click on actions menu
+      await page.getByRole('row', { name: /Rotate Secret App/i }).getByRole('button').last().click();
+
+      const rotated = page.waitForResponse(
+        (r) => r.url().includes('/apps/rotate-app/rotate') && r.request().method() === 'POST'
+      );
+
+      // Click rotate secret
+      await page.getByRole('menuitem', { name: /rotate secret/i }).click();
+
+      const response = await rotated;
+      const { clientSecret } = (await response.json()) as { clientSecret: string };
+      expect(dialogMessage).toContain('Rotate Secret App');
+      expect(clientSecret).toBeTruthy();
+
+      // The new secret is shown once, with the success toast
+      await expect(page.getByText('New client secret for Rotate Secret App')).toBeVisible();
+      await expect(page.getByText(clientSecret)).toBeVisible();
+      await expect(page.getByText('Client secret rotated').first()).toBeVisible();
+
+      // Dismiss hides the secret for good
+      await page.getByRole('button', { name: 'Dismiss' }).click();
+      await expect(page.getByText(clientSecret)).toHaveCount(0);
+      await expect(page.getByText('New client secret for Rotate Secret App')).toHaveCount(0);
+    });
+
+    test('does not rotate when the confirmation is dismissed', async ({ page }) => {
+      const apps = [
+        createMockOAuthApp({
+          clientId: 'rotate-app',
+          name: 'Rotate Secret App',
+        }),
+      ];
+
+      await mockOAuthAppsApi(page, { initialApps: apps });
+      await mockTenantApi(page);
+
+      await page.goto('/iam/apps');
+
+      // Wait for app to load
+      await expect(page.getByText('Rotate Secret App')).toBeVisible();
+
+      let rotatePosts = 0;
+      page.on('request', (request) => {
+        if (request.method() === 'POST' && request.url().includes('/rotate')) {
+          rotatePosts += 1;
+        }
+      });
+
+      let dialogSeen = false;
+      page.once('dialog', (dialog) => {
+        dialogSeen = true;
+        void dialog.dismiss();
+      });
+
       // Click on actions menu
       await page.getByRole('row', { name: /Rotate Secret App/i }).getByRole('button').last().click();
 
       // Click rotate secret
       await page.getByRole('menuitem', { name: /rotate secret/i }).click();
 
-      // Should show coming soon toast (as per the page implementation)
-      await expect(page.getByText(/feature coming soon|coming soon/i).first()).toBeVisible();
+      // The confirmation was raised and dismissed; nothing was posted
+      await expect.poll(() => dialogSeen).toBe(true);
+      expect(rotatePosts).toBe(0);
+      await expect(page.getByText(/New client secret/i)).toHaveCount(0);
     });
 
     test('should display client ID truncated in table', async ({ page }) => {
