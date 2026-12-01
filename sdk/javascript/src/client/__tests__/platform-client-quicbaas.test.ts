@@ -1,7 +1,7 @@
 /**
  * Unit tests for PlatformClient QuicBaaS services integration
  *
- * Tests that all 28 QuicBaaS services are properly initialized and accessible.
+ * Tests that all 27 QuicBaaS services are properly initialized and accessible.
  *
  * A note on names, because this file got them wrong once and nothing caught it
  * for as long as the suite ran in no CI stage (issue #211): the SERVICE CLASSES
@@ -25,7 +25,6 @@ import type {
 // Import service classes for instanceof checks
 import {
   KVService,
-  BatchService,
   TransactionService,
   QueryService,
   TimeSeriesService,
@@ -76,9 +75,9 @@ describe('PlatformClient QuicBaaS Integration', () => {
       expect(client.kv).toBeInstanceOf(KVService);
     });
 
-    it('should initialize BatchService', () => {
-      expect(client.batch).toBeDefined();
-      expect(client.batch).toBeInstanceOf(BatchService);
+    it('has no batch service', () => {
+      // No server route serves /v1/quicbaas/batch/* (#248).
+      expect('batch' in client).toBe(false);
     });
 
     it('should initialize TransactionService', () => {
@@ -241,15 +240,14 @@ describe('PlatformClient QuicBaaS Integration', () => {
   // =========================================================================
 
   describe('Service count verification', () => {
-    it('should have exactly 28 QuicBaaS services initialized', () => {
-      // Twenty-four of these read as the plain capability name and four carry
+    it('should have exactly 27 QuicBaaS services initialized', () => {
+      // Twenty-three of these read as the plain capability name and four carry
       // a `quicBaaS` prefix. That inconsistency is the client's public surface
       // today, and this list is the record of it — see the note at the top of
       // the file.
       const quicBaaSServices = [
-        // Core Data Services (6)
+        // Core Data Services (5)
         client.kv,
-        client.batch,
         client.transaction,
         client.query,
         client.quicBaaSTimeSeries,
@@ -283,7 +281,7 @@ describe('PlatformClient QuicBaaS Integration', () => {
       ];
 
       // Verify count
-      expect(quicBaaSServices).toHaveLength(28);
+      expect(quicBaaSServices).toHaveLength(27);
 
       // Verify all services are defined
       quicBaaSServices.forEach((service) => {
@@ -379,12 +377,6 @@ describe('PlatformClient QuicBaaS Integration', () => {
       expect(typeof client.embedding.generateOpenAI).toBe('function');
       expect(typeof client.embedding.generateCohere).toBe('function');
       expect(typeof client.embedding.generateOllama).toBe('function');
-    });
-
-    it('should have Batch service methods', () => {
-      expect(typeof client.batch.batchGet).toBe('function');
-      expect(typeof client.batch.batchPut).toBe('function');
-      expect(typeof client.batch.batchDelete).toBe('function');
     });
 
     it('should have Transaction service methods', () => {

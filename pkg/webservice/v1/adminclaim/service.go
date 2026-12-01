@@ -95,7 +95,6 @@ import (
 	quicbaasstore "github.com/jeremyhahn/go-trusted-platform/pkg/storage/quicbaas"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/store/datastore"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/store/datastore/entities"
-	"github.com/jeremyhahn/go-trusted-platform/pkg/store/datastore/kvstore"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/util"
 )
 
@@ -531,7 +530,6 @@ type replacedFactor struct {
 func (s *Service) recordClaim(ctx context.Context, history claimHistory, credentialID string) {
 	if history.known && len(history.revoked) == 0 {
 		s.logger.Info("adminclaim: system admin claimed",
-			"credential_id", credentialID,
 			"tenant_id", s.tenantID)
 		return
 	}
@@ -660,12 +658,7 @@ func isNotFoundError(err error) bool {
 	if errors.Is(err, datastore.ErrRecordNotFound) {
 		return true
 	}
-	var kvNotFound kvstore.ErrNotFound
-	if errors.As(err, &kvNotFound) {
-		return true
-	}
-	var kvNotFoundByIndex kvstore.ErrNotFoundByIndex
-	if errors.As(err, &kvNotFoundByIndex) {
+	if quicbaassdk.IsDAONotFound(err) {
 		return true
 	}
 	var storeNotFound quicbaasstore.ErrNotFound

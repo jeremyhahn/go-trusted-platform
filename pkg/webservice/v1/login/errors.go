@@ -13,7 +13,16 @@
 
 package login
 
-import quicbaas "github.com/jeremyhahn/go-quicbaas/sdk/go"
+import (
+	"errors"
+
+	quicbaas "github.com/jeremyhahn/go-quicbaas/sdk/go"
+)
+
+// errLoginRefused is the only answer a caller gets when the backbone refuses
+// a login ceremony. The backbone's own error is logged server-side; its text
+// can name a factor or a credential and is never written to the response.
+var errLoginRefused = errors.New("login refused")
 
 // UnavailableError reports that no unified login client is wired. The
 // driver fails closed with it rather than falling back to a locally
@@ -170,6 +179,25 @@ func (e *NoWorkspaceError) Error() string {
 // Unwrap exposes the resolver's failure to errors.Is / errors.As.
 func (e *NoWorkspaceError) Unwrap() error {
 	return e.Cause
+}
+
+// InactiveAccountError reports that the principal authenticated but its
+// account in the workspace its session lands in is suspended, locked,
+// disabled or being deleted, so no session is issued there (#2150).
+type InactiveAccountError struct {
+	// TenantID is the workspace the session was to land in.
+	TenantID string
+
+	// Subject is the principal the backbone authenticated.
+	Subject string
+
+	// Lifecycle is the account lifecycle IAM reported.
+	Lifecycle string
+}
+
+// Error implements error.
+func (e *InactiveAccountError) Error() string {
+	return "login: the account of " + e.Subject + " in workspace " + e.TenantID + " is " + e.Lifecycle
 }
 
 // WorkspaceRolesError reports that the roles of an authenticated principal

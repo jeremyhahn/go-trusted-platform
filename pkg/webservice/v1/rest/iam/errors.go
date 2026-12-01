@@ -13,7 +13,12 @@
 
 package iam
 
-import "fmt"
+import (
+	"fmt"
+
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
+)
 
 // ErrMissingTenantID is returned when tenant ID is required but not provided
 type ErrMissingTenantID struct{}
@@ -134,6 +139,27 @@ func (e ErrAppNotFound) Error() string {
 	return fmt.Sprintf("application not found: tenant=%s, app=%s", e.TenantID, e.AppID)
 }
 
+// ErrAppOperationUnsupported is returned when the pinned IAM service does not
+// implement an app verb (the embedded transport dispatches only App
+// Register/Get/List/Delete). It answers codes.Unimplemented (HTTP 501) and is
+// never a success.
+type ErrAppOperationUnsupported struct {
+	Op  string
+	Err error
+}
+
+func (e ErrAppOperationUnsupported) Error() string {
+	return fmt.Sprintf("%s is not implemented by the pinned IAM service: %v", e.Op, e.Err)
+}
+
+// Unwrap returns the upstream error.
+func (e ErrAppOperationUnsupported) Unwrap() error { return e.Err }
+
+// GRPCStatus answers codes.Unimplemented.
+func (e ErrAppOperationUnsupported) GRPCStatus() *status.Status {
+	return status.New(codes.Unimplemented, e.Error())
+}
+
 // ErrInvalidPolicySpec is returned when policy spec is invalid
 type ErrInvalidPolicySpec struct {
 	Reason string
@@ -174,6 +200,30 @@ type ErrMirrorClientMissing struct{}
 
 func (e ErrMirrorClientMissing) Error() string {
 	return "rest/iam: user mirror has no IAM client"
+}
+
+// ErrMirrorUsernameTaken is returned when the IAM username a mirror derives
+// already belongs to a user with another email in the tenant.
+type ErrMirrorUsernameTaken struct {
+	TenantID, Username, Email string
+}
+
+func (e ErrMirrorUsernameTaken) Error() string {
+	return fmt.Sprintf("rest/iam: IAM username %q in tenant %s belongs to a user other than %s",
+		e.Username, e.TenantID, e.Email)
+}
+
+// ErrMirrorRoleNotHeld reports an existing IAM identity that lacks a role an
+// invitation grants. The pinned embedded IAM backend dispatches no
+// User/AssignRole, so the mirror refuses before any IAM write instead of
+// assigning the role.
+type ErrMirrorRoleNotHeld struct {
+	TenantID, Email, Role string
+}
+
+func (e ErrMirrorRoleNotHeld) Error() string {
+	return fmt.Sprintf("rest/iam: IAM user %s in tenant %s does not hold role %q and the embedded IAM cannot assign it",
+		e.Email, e.TenantID, e.Role)
 }
 
 // ErrRoleResolverClientMissing is returned when a workspace role resolver is
@@ -218,6 +268,15 @@ func (e ErrPEPClientMissing) Error() string {
 	return "rest/iam: no policy enforcement point is wired to check permissions"
 }
 
+// ErrTokenVerifierMissing is returned when a token verification reaches a
+// router built without a TokenVerifier: the route answers 503 rather than
+// a verdict.
+type ErrTokenVerifierMissing struct{}
+
+func (e ErrTokenVerifierMissing) Error() string {
+	return "rest/iam: no token verifier is wired to verify tokens"
+}
+
 // ErrRoleClientMissing is returned when role references are resolved without
 // an IAM role client to read the tenant's roles through.
 type ErrRoleClientMissing struct{}
@@ -240,6 +299,39 @@ func (e ErrRoleListFailed) Error() string {
 func (e ErrRoleListFailed) Unwrap() error {
 	return e.Err
 }
+
+// ErrWorkspaceUserListingIncomplete is returned when a workspace user is
+// looked up by listing the tenant's users, no listed user matched, and the
+// listing may have stopped short of the whole tenant (a full page came back
+// without a next page, or the reported total exceeds the users seen). The
+// caller must refuse rather than answer "no roles". Listed is the number of
+// users the listing returned.
+type ErrWorkspaceUserListingIncomplete struct {
+	TenantID string
+	Listed   int
+}
+
+func (e ErrWorkspaceUserListingIncomplete) Error() string {
+	return fmt.Sprintf("rest/iam: the user listing of tenant %s may be incomplete after %d users; the workspace user was not found in it", e.TenantID, e.Listed)
+}
+
+// ErrWorkspaceAccountInactive is returned by the workspace role resolver for
+// an account whose IAM lifecycle (suspended, locked, disabled or deleting)
+// refuses it: such an account holds no roles in the workspace.
+type ErrWorkspaceAccountInactive struct {
+	TenantID  string
+	Subject   string
+	Lifecycle string
+}
+
+// Error implements error.
+func (e ErrWorkspaceAccountInactive) Error() string {
+	return "rest/iam: the account " + e.Subject + " in tenant " + e.TenantID + " is " + e.Lifecycle + " and holds no roles"
+}
+
+// InactiveLifecycle names the refused lifecycle, so a caller can recognise
+// the refusal without importing this package.
+func (e ErrWorkspaceAccountInactive) InactiveLifecycle() string { return e.Lifecycle }
 
 // ErrIAMClientMissing is returned when a user's roles are set without an IAM
 // client to read and change them through.

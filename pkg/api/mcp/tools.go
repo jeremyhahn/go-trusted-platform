@@ -599,8 +599,9 @@ func (r *ToolRegistry) registerDeviceTools() {
 		InputSchema: map[string]interface{}{
 			"type": "object",
 			"properties": map[string]interface{}{
-				"device_id": map[string]interface{}{"type": "string", "description": "Device ID"},
-				"evidence":  map[string]interface{}{"type": "string", "description": "Base64-encoded attestation evidence"},
+				"device_id":    map[string]interface{}{"type": "string", "description": "Device ID"},
+				"evidence":     map[string]interface{}{"type": "string", "description": "Base64-encoded attestation evidence"},
+				"challenge_id": map[string]interface{}{"type": "string", "description": "Challenge ID from device_attest_challenge; the evidence nonce must be that challenge's nonce"},
 			},
 			"required": []string{"device_id", "evidence"},
 		},
@@ -1802,6 +1803,8 @@ func (r *ToolRegistry) ExecuteTool(ctx context.Context, name string, args map[st
 		return r.executeTenantRotateDEK(ctx, args)
 	case "tenant_get_dek_status":
 		return r.executeTenantGetDEKStatus(ctx, args)
+	case "tenant_create_initial_admin_invitation":
+		return r.executeTenantCreateInitialAdminInvitation(ctx, args)
 
 	// Per-Tenant Barrier Operations (cryptographic barrier lifecycle)
 	case "platform_tenant_barrier_init":

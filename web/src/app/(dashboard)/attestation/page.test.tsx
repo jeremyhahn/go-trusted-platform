@@ -1,4 +1,4 @@
-import { cleanup, render, screen } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import AttestationPage from "./page";
@@ -22,7 +22,53 @@ vi.mock("@/hooks", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/hooks")>()),
   useAttestation: () => service,
   useToast: () => ({ toast: vi.fn() }),
+  // The server's capabilities listing: every op enabled except those in capsOff.
+  useCapabilities: () => ({
+    loading: false,
+    error: undefined,
+    capability: (op: string) =>
+      capsOff.includes(op)
+        ? offReason === undefined
+          ? { enabled: false }
+          : { enabled: false, reason: offReason }
+        : { enabled: true },
+    reload: () => {},
+  }),
 }));
+
+// The row menu renders each action as a plain button carrying its disabled
+// state and title: opening the Radix dropdown under jsdom takes longer than
+// the test timeout on this page. DataTableRowActions passes both to its item.
+vi.mock("@/components/ui/data-table-row-actions", () => ({
+  DataTableRowActions: ({
+    row,
+    actions = [],
+  }: {
+    row: unknown;
+    actions?: { label: string; onClick: (row: unknown) => void; disabled?: boolean; title?: string }[];
+  }) => (
+    <div>
+      {actions.map((a) => (
+        <button
+          key={a.label}
+          type="button"
+          data-testid={`row-action-${a.label}`}
+          disabled={a.disabled}
+          title={a.title}
+          onClick={() => a.onClick(row)}
+        >
+          {a.label}
+        </button>
+      ))}
+    </div>
+  ),
+}));
+
+const BUILD_OP = "POST /api/v1/attestation/manifests/build";
+const OFF_REASON = "not-configured: attestation";
+let capsOff: string[] = [];
+// The reason an off op carries; undefined leaves Capability.reason out.
+let offReason: string | undefined = OFF_REASON;
 
 // The two manifests the issue measured: no host section, no signature.
 const unsignedManifests = {
@@ -108,5 +154,164 @@ describe("AttestationPage verdict summary", () => {
 
     const problems = await screen.findByTestId("attestation-fleet-problems");
     expect(problems.textContent).toContain("Attestation reporting is not configured on this node");
+  });
+});
+
+describe("AttestationPage links", () => {
+  beforeEach(() => {
+    service.listManifests.mockResolvedValue(unsignedManifests);
+    service.listDeviceReports.mockResolvedValue(reports());
+  });
+
+  afterEach(() => {
+    cleanup();
+    vi.clearAllMocks();
+  });
+
+  it("links to the caller policy and device verdicts pages", async () => {
+    render(<AttestationPage />);
+
+    expect(screen.getByRole("link", { name: "Caller policy" }).getAttribute("href")).toBe(
+      "/attestation/callers"
+    );
+    expect(screen.getByRole("link", { name: "Device verdicts" }).getAttribute("href")).toBe(
+      "/attestation/verdicts"
+    );
+    expect(screen.getByTestId("attestation-link-callers")).toBeTruthy();
+    expect(screen.getByTestId("attestation-link-verdicts")).toBeTruthy();
+    await screen.findAllByText("Unsigned");
+  });
+
+  it("links to the collect attestation page", async () => {
+    render(<AttestationPage />);
+
+    expect(screen.getByRole("link", { name: "Collect attestation" }).getAttribute("href")).toBe(
+      "/attestation/collect"
+    );
+    expect(screen.getByTestId("attestation-link-collect")).toBeTruthy();
+    await screen.findAllByText("Unsigned");
+  });
+});
+
+// #2038: the "Request New Attestation" row action builds a manifest through
+// BuildManifest, so it waits for the server to offer the op and still asks
+// for a confirm before it sends anything.
+describe("AttestationPage Request New Attestation gate", () => {
+  beforeEach(() => {
+    service.listManifests.mockResolvedValue(unsignedManifests);
+    service.listDeviceReports.mockResolvedValue(reports());
+    service.buildManifest.mockResolvedValue({ data: {}, success: true });
+  });
+
+  afterEach(() => {
+    cleanup();
+    vi.clearAllMocks();
+    vi.unstubAllGlobals();
+    capsOff = [];
+    offReason = OFF_REASON;
+  });
+
+  async function openRequestItem() {
+    await screen.findAllByText("Unsigned");
+    return screen.getAllByTestId("row-action-Request New Attestation")[0] as HTMLButtonElement;
+  }
+
+  it("disables the action with the server's reason when BuildManifest is off", async () => {
+    capsOff = [BUILD_OP];
+    const confirm = vi.fn(() => true);
+    vi.stubGlobal("confirm", confirm);
+    render(<AttestationPage />);
+
+    const item = await openRequestItem();
+    expect(item.disabled).toBe(true);
+    expect(item.getAttribute("title")).toBe(OFF_REASON);
+
+    fireEvent.click(item);
+    expect(confirm).not.toHaveBeenCalled();
+    expect(service.buildManifest).not.toHaveBeenCalled();
+  });
+
+  // Capability.reason is optional: an op that is off with no reason, or an
+  // empty one, must still hold the action and send no build POST.
+  it.each([
+    ["omitted", undefined],
+    ["empty", ""],
+  ])("disables the action when BuildManifest is off with the reason %s", async (_name, reason) => {
+    capsOff = [BUILD_OP];
+    offReason = reason;
+    const confirm = vi.fn(() => true);
+    vi.stubGlobal("confirm", confirm);
+    render(<AttestationPage />);
+
+    const item = await openRequestItem();
+    expect(item.disabled).toBe(true);
+    expect(item.getAttribute("title")).toBe("Building manifests is not available on this server");
+
+    fireEvent.click(item);
+    expect(confirm).not.toHaveBeenCalled();
+    expect(service.buildManifest).not.toHaveBeenCalled();
+  });
+
+  it("sends nothing when the confirm is cancelled", async () => {
+    const confirm = vi.fn(() => false);
+    vi.stubGlobal("confirm", confirm);
+    render(<AttestationPage />);
+
+    const item = await openRequestItem();
+    expect(item.disabled).toBe(false);
+    fireEvent.click(item);
+
+    expect(confirm).toHaveBeenCalledTimes(1);
+    expect(service.buildManifest).not.toHaveBeenCalled();
+  });
+
+  it("builds a manifest after the confirm when BuildManifest is on", async () => {
+    const confirm = vi.fn(() => true);
+    vi.stubGlobal("confirm", confirm);
+    render(<AttestationPage />);
+
+    const item = await openRequestItem();
+    fireEvent.click(item);
+
+    expect(confirm).toHaveBeenCalledTimes(1);
+    await vi.waitFor(() =>
+      expect(service.buildManifest).toHaveBeenCalledWith(
+        expect.objectContaining({ config: { hostId: "lab-node-1" } })
+      )
+    );
+  });
+});
+
+// #2038: the overview lists host manifests through ListManifests only when
+// the server offers the op; when it is off the list is not read, the
+// server's reason stands in for the table and no row action is offered.
+describe("AttestationPage ListManifests gate", () => {
+  beforeEach(() => {
+    service.listManifests.mockResolvedValue(unsignedManifests);
+    service.listDeviceReports.mockResolvedValue(reports());
+  });
+
+  afterEach(() => {
+    cleanup();
+    vi.clearAllMocks();
+    capsOff = [];
+  });
+
+  it("does not read the list and shows the server's reason when ListManifests is off", async () => {
+    capsOff = ["GET /api/v1/attestation/manifests"];
+    render(<AttestationPage />);
+
+    const card = await screen.findByTestId("attestation-manifests-not-enabled");
+    expect(card.textContent).toContain(OFF_REASON);
+    expect(service.listManifests).not.toHaveBeenCalled();
+    expect(screen.queryByTestId("row-action-Request New Attestation")).toBeNull();
+  });
+
+  it("reads the list when ListManifests is on", async () => {
+    render(<AttestationPage />);
+
+    expect(await screen.findAllByText("Unsigned")).toHaveLength(2);
+    expect(service.listManifests).toHaveBeenCalled();
+    expect(screen.queryByTestId("attestation-manifests-not-enabled")).toBeNull();
   });
 });
