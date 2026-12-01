@@ -2,7 +2,7 @@
 // fetched when their GET op is off, Create Pool follows POST, each row's
 // Edit follows PUT, View Allocations follows the allocations GET and
 // Delete follows DELETE.
-import { cleanup, fireEvent, render, screen, within } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import type { ReactNode } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -131,6 +131,25 @@ describe('IPAMPage capability gate', () => {
     expect(refresh.disabled).toBe(true);
     expect(refresh.getAttribute('title')).toBe(reason);
     expect(refresh.getAttribute('data-capability-op')).toBe(listOp);
+  });
+
+  it('creates a pool without refetching the list while the list op is off', async () => {
+    offOnly(listOp);
+    render(<IPAMPage />);
+
+    await screen.findByTestId('ipam-not-enabled');
+    fireEvent.click(button('Create Pool'));
+    const dialog = await screen.findByRole('dialog');
+    fireEvent.change(within(dialog).getByLabelText(/Name/), { target: { value: 'lab' } });
+    fireEvent.change(within(dialog).getByLabelText(/CIDR/), { target: { value: '192.0.2.0/24' } });
+    fireEvent.click(button('Create Pool', dialog));
+
+    await waitFor(() =>
+      expect(toast).toHaveBeenCalledWith(expect.objectContaining({ title: 'Pool created' })),
+    );
+    await new Promise((r) => setTimeout(r, 20));
+    expect(methods()).toEqual(['POST']);
+    expect(screen.getByTestId('ipam-not-enabled')).toBeTruthy();
   });
 
   it('withholds Create Pool with the server reason', async () => {
