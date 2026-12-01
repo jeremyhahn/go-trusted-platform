@@ -383,6 +383,9 @@ func (m *redfishUserManager) SetUserPrivilege(ctx context.Context, slot, _ uint8
 // SetUserEnabled PATCHes only the account's Enabled field; RoleId and
 // Password are left as they were.
 func (m *redfishUserManager) SetUserEnabled(ctx context.Context, slot uint8, enabled bool) error {
+	if slot == 0 {
+		return ErrRedfishInvalidSlot{Slot: slot}
+	}
 	body := redfishAccountPatch{Enabled: &enabled}
 	_, err := m.transport.doJSON(ctx, "PATCH", accountPath(slot), body, nil)
 	return err

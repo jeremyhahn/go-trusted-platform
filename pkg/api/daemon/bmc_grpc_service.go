@@ -718,6 +718,9 @@ func (s *BMCGRPCService) setUserEnabled(ctx context.Context, op string, profileI
 	if err != nil {
 		return status.Error(codes.InvalidArgument, err.Error())
 	}
+	if slot == 0 {
+		return status.Error(codes.InvalidArgument, ErrInvalidSlot{Slot: 0}.Error())
+	}
 	if err := s.service.SetUserEnabled(ctx, profileID, slot, enabled); err != nil {
 		return s.toGRPCError(op, err)
 	}

@@ -248,6 +248,16 @@ func (e ErrRedfishSlotNotHonored) Error() string {
 	return fmt.Sprintf("bmc: the Redfish service created the account as %d, not the requested slot %d; it was removed", e.Assigned, e.Requested)
 }
 
+// ErrRedfishInvalidSlot is returned when a Redfish account operation names
+// slot 0, which no Redfish account uses.
+type ErrRedfishInvalidSlot struct {
+	Slot uint8
+}
+
+func (e ErrRedfishInvalidSlot) Error() string {
+	return fmt.Sprintf("bmc: invalid Redfish account slot %d", e.Slot)
+}
+
 // ErrInvalidBootDevice indicates an unrecognized boot device value.
 type ErrInvalidBootDevice struct {
 	Device string
