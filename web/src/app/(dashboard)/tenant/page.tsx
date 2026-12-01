@@ -25,6 +25,8 @@ import { useAuth } from "@/contexts/AuthContext";
 import { useTenant, useIAM, useApi, useToast } from "@/hooks";
 import type { Tenant, TenantSettings } from "@/types/tenant";
 import { TenantDirectoryCard } from "@/components/features/tenant/tenant-directory-card";
+import type { Invitation } from "trusted-platform-sdk";
+import { InitialAdminInvitationForm } from "@/components/features/tenant/initial-admin-invitation-form";
 
 // Extended tenant type for UI with computed settings
 interface UITenant extends Tenant {
@@ -99,6 +101,19 @@ export default function TenantPage() {
   const { toast } = useToast();
   const tenantService = useTenant();
   const iam = useIAM();
+
+  // #301: the server decides who may invite a tenant's first owner (the
+  // system tenant only); a refusal is thrown so the form shows it.
+  const createOwnerInvitation = React.useCallback(
+    async (targetTenantId: string, email: string): Promise<Invitation> => {
+      const response = await tenantService.createInitialAdminInvitation(targetTenantId, email);
+      if (!response.success || !response.data) {
+        throw new Error(response.error?.message || "Could not create the owner invitation");
+      }
+      return response.data.invitation;
+    },
+    [tenantService],
+  );
 
   // Fetch tenant data using SDK
   const {
@@ -364,6 +379,23 @@ export default function TenantPage() {
               </CardContent>
             </Card>
           </div>
+
+          <Card>
+            <CardHeader>
+              <CardTitle className="flex items-center gap-2">
+                <Mail className="h-5 w-5" />
+                Tenant owner invitation
+              </CardTitle>
+              <CardDescription>
+                Invite the first owner of another tenant. Only the system tenant
+                can invite another tenant&apos;s first owner; the server refuses
+                anyone else.
+              </CardDescription>
+            </CardHeader>
+            <CardContent>
+              <InitialAdminInvitationForm onSubmit={createOwnerInvitation} />
+            </CardContent>
+          </Card>
 
           <Card>
             <CardHeader>

@@ -765,8 +765,8 @@ Issue #1666, slice 1 of the UI epic #1665. One row per gRPC operation (`Service.
 | TenantService | 19 | 4 | 4 | 11 | 0 | 0 |
 | TPMService | 31 | 31 | 0 | 0 | 0 | 0 |
 | VPNService | 8 | 8 | 0 | 0 | 0 | 0 |
-| VTPMService | 23 | 3 | 10 | 9 | 1 | 0 |
-| **Total** | **529** | **315** | **30** | **102** | **51** | **31** |
+| VTPMService | 23 | 8 | 9 | 5 | 1 | 0 |
+| **Total** | **529** | **320** | **29** | **98** | **51** | **31** |
 
 ## Proposed slices
 
