@@ -22,6 +22,10 @@ import { Badge } from '@/components/ui/badge';
 import { useDNS, useMutation, useToast } from '@/hooks';
 import { toRecordType } from "@/utils/dns-record-type";
 import type { DNSRecord } from '@/types/infrastructure';
+import { Gated } from '@/components/features/capabilities/gated';
+
+const UPDATE_RECORD_OP = 'PUT /api/v1/dns/zones/{zone}/records';
+const DELETE_RECORD_OP = 'DELETE /api/v1/dns/zones/{zone}/records/{type}/{name}';
 
 interface DNSRecordTableProps {
   zoneName: string;
@@ -78,6 +82,9 @@ export function DNSRecordTable({
   );
 
   const handleDelete = (record: DNSRecord) => {
+    if (!window.confirm(`Delete ${record.type} record ${record.name}?`)) {
+      return;
+    }
     deleteMutation.mutate({ type: record.type, name: record.name });
   };
 
@@ -121,6 +128,7 @@ export function DNSRecordTable({
                       <Button
                         variant="ghost"
                         size="icon"
+                        aria-label={`Actions for ${record.name}`}
                         disabled={deleteMutation.isLoading}
                       >
                         <MoreHorizontal className="h-4 w-4" />
@@ -130,18 +138,22 @@ export function DNSRecordTable({
                       <DropdownMenuLabel>Actions</DropdownMenuLabel>
                       <DropdownMenuSeparator />
                       {onEdit && (
-                        <DropdownMenuItem onClick={() => onEdit(record)}>
-                          <Edit className="mr-2 h-4 w-4" />
-                          Edit
-                        </DropdownMenuItem>
+                        <Gated op={UPDATE_RECORD_OP}>
+                          <DropdownMenuItem onSelect={() => onEdit(record)}>
+                            <Edit className="mr-2 h-4 w-4" />
+                            Edit
+                          </DropdownMenuItem>
+                        </Gated>
                       )}
-                      <DropdownMenuItem
-                        onClick={() => handleDelete(record)}
-                        className="text-destructive"
-                      >
-                        <Trash2 className="mr-2 h-4 w-4" />
-                        Delete
-                      </DropdownMenuItem>
+                      <Gated op={DELETE_RECORD_OP}>
+                        <DropdownMenuItem
+                          onSelect={() => handleDelete(record)}
+                          className="text-destructive"
+                        >
+                          <Trash2 className="mr-2 h-4 w-4" />
+                          Delete
+                        </DropdownMenuItem>
+                      </Gated>
                     </DropdownMenuContent>
                   </DropdownMenu>
                 </TableCell>
