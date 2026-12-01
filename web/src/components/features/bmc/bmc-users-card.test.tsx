@@ -208,7 +208,9 @@ describe('BMCUsersCard', () => {
     expect(await screen.findByText('Privilege set: slot 2 operator')).toBeDefined();
   });
 
-  it('asks before a privilege change re-enables a disabled user', async () => {
+  it('keeps Set privilege off for a disabled user', async () => {
+    // SetUserPrivilege (IPMI Set User Access) never enables an account, so
+    // the card offers no level but no-access on a disabled user.
     const sent = stubControlPlane({
       [CAPS_PATH]: caps(),
       [`GET ${USERS_PATH}`]: users,
@@ -216,31 +218,15 @@ describe('BMCUsersCard', () => {
     });
     renderCard();
 
-    // Cancel sends nothing.
-    let ops = await row(3);
-    fireEvent.change(ops.getByLabelText('Privilege for slot 3'), { target: { value: 'administrator' } });
-    await click(await enabledButton(ops, 'Set privilege'));
-    await screen.findByText('Enable user ops?');
+    const ops = await row(3);
+    fireEvent.change(ops.getByLabelText('Privilege for slot 3'), { target: { value: 'operator' } });
+    const button = ops.getByRole('button', { name: 'Set privilege' }) as HTMLButtonElement;
+    await waitFor(() => expect(button.getAttribute('data-capability-enabled')).toBe('true'));
+    expect(button.disabled).toBe(true);
+    expect(button.title).toBe('The account is disabled; this card cannot enable it');
+    await click(button);
+    expect(screen.queryByRole('dialog')).toBeNull();
     expect(sent.some((r) => r.method === 'PUT')).toBe(false);
-    await click(screen.getByRole('button', { name: 'Cancel' }));
-    await waitFor(() => expect(screen.queryByText('Enable user ops?')).toBeNull());
-    expect(sent.some((r) => r.method === 'PUT')).toBe(false);
-
-    // Confirming sends the write.
-    ops = await row(3);
-    await click(await enabledButton(ops, 'Set privilege'));
-    await screen.findByText('Enable user ops?');
-    expect(sent.some((r) => r.method === 'PUT')).toBe(false);
-    await click(screen.getByRole('button', { name: 'Enable and set privilege' }));
-
-    await waitFor(() =>
-      expect(sent).toContainEqual({
-        method: 'PUT',
-        path: `${USERS_PATH}/3/privilege`,
-        body: { privilege: 'administrator', channel: 1 },
-      }),
-    );
-    expect(await screen.findByText('Privilege set: slot 3 administrator')).toBeDefined();
   });
 
   it('sets no-access on a disabled user without the enable dialog', async () => {
