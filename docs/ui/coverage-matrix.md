@@ -24,16 +24,16 @@ Issue #1666, slice 1 of the UI epic #1665. One row per gRPC operation (`Service.
 | `AttestationService.GetManifest` | `GET /manifests/{id}` | `(dashboard)/attestation/[id]/page.tsx` | - | `tpm-attestation.spec.ts` | covered |
 | `AttestationService.BuildManifest` | `POST /manifests/build` | `(dashboard)/attestation/page.tsx` | - | `tpm-attestation.spec.ts` | covered |
 | `AttestationService.VerifyManifest` | `POST /manifests/verify` | `(dashboard)/attestation/[id]/page.tsx`<br>`(dashboard)/attestation/verify/page.tsx` | - | `real-server/attestation-verify.spec.ts` | covered |
-| `AttestationService.ListManifests` | `GET /manifests` | `(dashboard)/attestation/eventlogs/page.tsx`<br>`(dashboard)/attestation/manifests/page.tsx`<br>`(dashboard)/attestation/page.tsx` (+2) | - | `tpm-attestation.spec.ts` | covered |
+| `AttestationService.ListManifests` | `GET /manifests` | `(dashboard)/attestation/eventlogs/page.tsx`<br>`(dashboard)/attestation/manifests/page.tsx`<br>`(dashboard)/attestation/page.tsx` (+2) | - | `tpm-attestation.spec.ts`<br>`real-server/attestation-manifest-reads.spec.ts` | covered |
 | `AttestationService.DeleteManifest` | `DELETE /manifests/{id}` | `(dashboard)/attestation/manifests/page.tsx`<br>`(dashboard)/attestation/[id]/page.tsx` | - | `real-server/attestation-manifests.spec.ts` | covered |
 | `AttestationService.GetAttestationQuote` | `POST /quote` | `(dashboard)/attestation/quotes/page.tsx` | - | `real-server/attestation-quotes.spec.ts` | covered |
 | `AttestationService.VerifyAttestationQuote` | `POST /quote/verify` | `(dashboard)/attestation/quotes/page.tsx` | - | `real-server/attestation-quotes.spec.ts` | covered |
 | `AttestationService.CollectHostAttestation` | `POST /host` | `(dashboard)/attestation/collect/page.tsx` | - | `real-server/attestation-collect.spec.ts` | covered |
 | `AttestationService.CollectVMAttestation` | `POST /vm/{id}` | `(dashboard)/attestation/collect/page.tsx` | - | `real-server/attestation-collect.spec.ts` | covered |
 | `AttestationService.CollectContainerAttestation` | `POST /container/{id}` | `(dashboard)/attestation/collect/page.tsx` | - | `real-server/attestation-collect.spec.ts` | covered |
-| `AttestationService.GetDeviceReport` | - | `(dashboard)/devices/[id]/page.tsx` | - | `attest-cert-record.spec.ts`<br>`attestation-reports.spec.ts`<br>`devices.spec.ts` | covered |
-| `AttestationService.ListDeviceReports` | - | `(dashboard)/attestation/page.tsx`<br>`(dashboard)/devices/page.tsx` | - | `attestation-reports.spec.ts`<br>`dashboard.spec.ts`<br>`devices.spec.ts` (+1) | covered |
-| `AttestationService.RefreshDeviceReport` | - | `(dashboard)/devices/[id]/page.tsx`<br>`(dashboard)/devices/page.tsx` | - | `attest-cert-record.spec.ts`<br>`attestation-reports.spec.ts`<br>`dashboard.spec.ts` (+1) | covered |
+| `AttestationService.GetDeviceReport` | `GET /reports/{device_id}` | `(dashboard)/devices/[id]/page.tsx` | - | `attest-cert-record.spec.ts`<br>`attestation-reports.spec.ts`<br>`devices.spec.ts` | covered |
+| `AttestationService.ListDeviceReports` | `GET /reports` | `(dashboard)/attestation/page.tsx`<br>`(dashboard)/devices/page.tsx` | - | `attestation-reports.spec.ts`<br>`dashboard.spec.ts`<br>`devices.spec.ts` (+1) | covered |
+| `AttestationService.RefreshDeviceReport` | `POST /reports/{device_id}/refresh` | `(dashboard)/devices/[id]/page.tsx`<br>`(dashboard)/devices/page.tsx` | - | `attest-cert-record.spec.ts`<br>`attestation-reports.spec.ts`<br>`dashboard.spec.ts` (+1) | covered |
 | `AttestationService.DescribeCallerPolicy` | `GET /callers` | `(dashboard)/attestation/callers/page.tsx` | - | `real-server/attestation-callers.spec.ts` | covered |
 | `AttestationService.StreamDeviceVerdicts` | - | - | - | - | not-UI: streaming plumbing |
 | `AttestationService.PollDeviceVerdicts` | `GET /verdicts` | `(dashboard)/attestation/verdicts/page.tsx` | - | `real-server/attestation-verdicts.spec.ts` | covered |
@@ -52,21 +52,21 @@ Issue #1666, slice 1 of the UI epic #1665. One row per gRPC operation (`Service.
 
 | Operation | REST | Web page | platformctl | Playwright spec | Status |
 |---|---|---|---|---|---|
-| `BMCService.PowerOn` | `POST /bmc/{profileID:[0-9]+}/power` | `(dashboard)/devices/bmc/page.tsx` | - | `bmc.spec.ts` | covered |
-| `BMCService.PowerOff` | `POST /bmc/{profileID:[0-9]+}/power` | `(dashboard)/devices/bmc/page.tsx` | - | `bmc.spec.ts` | covered |
-| `BMCService.PowerReset` | `POST /bmc/{profileID:[0-9]+}/power` | `(dashboard)/devices/bmc/page.tsx` | - | `bmc.spec.ts` | covered |
-| `BMCService.PowerCycle` | `POST /bmc/{profileID:[0-9]+}/power` | `(dashboard)/devices/bmc/page.tsx` | - | `bmc.spec.ts` | covered |
-| `BMCService.PowerStatus` | `GET /bmc/{profileID:[0-9]+}/power` | `(dashboard)/devices/bmc/page.tsx` | - | `bmc.spec.ts` | covered |
-| `BMCService.SetBootDevice` | `POST /bmc/{profileID:[0-9]+}/boot-device` | `(dashboard)/devices/bmc/page.tsx` | - | `bmc.spec.ts` | covered |
-| `BMCService.GetBootDevice` | `GET /bmc/{profileID:[0-9]+}/boot-device` | `(dashboard)/devices/bmc/page.tsx` | - | `bmc.spec.ts` | covered |
-| `BMCService.MountISO` | `POST /bmc/{profileID:[0-9]+}/virtual-media` | `(dashboard)/devices/bmc/page.tsx` | - | `bmc.spec.ts` | covered |
-| `BMCService.UnmountISO` | `DELETE /bmc/{profileID:[0-9]+}/virtual-media` | `(dashboard)/devices/bmc/page.tsx` | - | `bmc.spec.ts` | covered |
-| `BMCService.VirtualMediaStatus` | `GET /bmc/{profileID:[0-9]+}/virtual-media` | `(dashboard)/devices/bmc/page.tsx` | - | `bmc.spec.ts` | covered |
-| `BMCService.GetSensors` | `GET /bmc/{profileID:[0-9]+}/sensors` | `(dashboard)/devices/bmc/page.tsx` | - | `bmc.spec.ts` | covered |
-| `BMCService.GetSystemInfo` | `GET /bmc/{profileID:[0-9]+}/system-info` | `(dashboard)/devices/bmc/page.tsx` | - | `bmc.spec.ts` | covered |
-| `BMCService.Provision` | `POST /bmc/{profileID:[0-9]+}/provision` | `(dashboard)/devices/bmc/page.tsx` | - | `bmc.spec.ts` | covered |
-| `BMCService.ProvisionStatus` | `GET /bmc/{profileID:[0-9]+}/provision` | `(dashboard)/devices/bmc/page.tsx` | - | `bmc.spec.ts` | covered |
-| `BMCService.GetWebCertificate` | `GET /bmc/{profileID:[0-9]+}/cert` | `(dashboard)/devices/bmc/page.tsx` | - | `bmc.spec.ts` | covered |
+| `BMCService.PowerOn` | `POST /bmc/{profileID:[0-9]+}/power` | `(dashboard)/devices/bmc/page.tsx` | - | `real-server/bmc.spec.ts` | covered |
+| `BMCService.PowerOff` | `POST /bmc/{profileID:[0-9]+}/power` | `(dashboard)/devices/bmc/page.tsx` | - | `real-server/bmc.spec.ts` | covered |
+| `BMCService.PowerReset` | `POST /bmc/{profileID:[0-9]+}/power` | `(dashboard)/devices/bmc/page.tsx` | - | `real-server/bmc.spec.ts` | covered |
+| `BMCService.PowerCycle` | `POST /bmc/{profileID:[0-9]+}/power` | `(dashboard)/devices/bmc/page.tsx` | - | `real-server/bmc.spec.ts` | covered |
+| `BMCService.PowerStatus` | `GET /bmc/{profileID:[0-9]+}/power` | `(dashboard)/devices/bmc/page.tsx` | - | `real-server/bmc.spec.ts` | covered |
+| `BMCService.SetBootDevice` | `POST /bmc/{profileID:[0-9]+}/boot-device` | `(dashboard)/devices/bmc/page.tsx` | - | `real-server/bmc.spec.ts` | covered |
+| `BMCService.GetBootDevice` | `GET /bmc/{profileID:[0-9]+}/boot-device` | `(dashboard)/devices/bmc/page.tsx` | - | `real-server/bmc.spec.ts` | covered |
+| `BMCService.MountISO` | `POST /bmc/{profileID:[0-9]+}/virtual-media` | `(dashboard)/devices/bmc/page.tsx` | - | `real-server/bmc.spec.ts` | covered |
+| `BMCService.UnmountISO` | `DELETE /bmc/{profileID:[0-9]+}/virtual-media` | `(dashboard)/devices/bmc/page.tsx` | - | `real-server/bmc.spec.ts` | covered |
+| `BMCService.VirtualMediaStatus` | `GET /bmc/{profileID:[0-9]+}/virtual-media` | `(dashboard)/devices/bmc/page.tsx` | - | `real-server/bmc.spec.ts` | covered |
+| `BMCService.GetSensors` | `GET /bmc/{profileID:[0-9]+}/sensors` | `(dashboard)/devices/bmc/page.tsx` | - | `real-server/bmc.spec.ts` | covered |
+| `BMCService.GetSystemInfo` | `GET /bmc/{profileID:[0-9]+}/system-info` | `(dashboard)/devices/bmc/page.tsx` | - | `real-server/bmc.spec.ts` | covered |
+| `BMCService.Provision` | `POST /bmc/{profileID:[0-9]+}/provision` | `(dashboard)/devices/bmc/page.tsx` | - | `real-server/bmc.spec.ts` | covered |
+| `BMCService.ProvisionStatus` | `GET /bmc/{profileID:[0-9]+}/provision` | `(dashboard)/devices/bmc/page.tsx` | - | `real-server/bmc.spec.ts` | covered |
+| `BMCService.GetWebCertificate` | `GET /bmc/{profileID:[0-9]+}/cert` | `(dashboard)/devices/bmc/page.tsx` | - | `real-server/bmc.spec.ts` | covered |
 | `BMCService.ReplaceWebCertificate` | `PUT /bmc/{profileID:[0-9]+}/cert` | - | - | - | missing |
 | `BMCService.EnrollBMC` | - | - | - | - | missing |
 | `BMCService.RestoreFactoryCert` | - | - | - | - | missing |
@@ -493,13 +493,13 @@ Issue #1666, slice 1 of the UI epic #1665. One row per gRPC operation (`Service.
 | Operation | REST | Web page | platformctl | Playwright spec | Status |
 |---|---|---|---|---|---|
 | `DNSService.CreateZone` | `POST /zones` | `(dashboard)/networking/dns/page.tsx` | - | `networking.spec.ts` | covered |
-| `DNSService.GetZone` | `GET /zones/{zone}` | `(dashboard)/networking/dns/[zone]/page.tsx` | - | - | partial |
+| `DNSService.GetZone` | `GET /zones/{zone}` | `(dashboard)/networking/dns/[zone]/page.tsx` | - | `real-server/dns.spec.ts` ("DNS zone and record writes") | covered |
 | `DNSService.UpdateZone` | `PUT /zones/{zone}` | `(dashboard)/networking/dns/[zone]/page.tsx`<br>`(dashboard)/networking/dns/page.tsx` (read-only) | - | - | partial |
 | `DNSService.DeleteZone` | `DELETE /zones/{zone}` | `(dashboard)/networking/dns/page.tsx` | - | `networking.spec.ts` | covered |
 | `DNSService.ListZones` | `GET /zones` | `(dashboard)/networking/dns/page.tsx` | - | `networking.spec.ts` | covered |
-| `DNSService.AddRecord` | `POST /zones/{zone}/records` | `(dashboard)/networking/dns/[zone]/page.tsx` | - | - | partial |
-| `DNSService.DeleteRecord` | `DELETE /zones/{zone}/records/{type}/{name}` | `(dashboard)/networking/dns/[zone]/page.tsx` | - | - | partial |
-| `DNSService.UpdateRecord` | `PUT /zones/{zone}/records` | `(dashboard)/networking/dns/[zone]/page.tsx` | - | - | partial |
+| `DNSService.AddRecord` | `POST /zones/{zone}/records` | `(dashboard)/networking/dns/[zone]/page.tsx` | - | `real-server/dns.spec.ts` ("DNS zone and record writes") | covered |
+| `DNSService.DeleteRecord` | `DELETE /zones/{zone}/records/{type}/{name}` | `(dashboard)/networking/dns/[zone]/page.tsx` | - | `real-server/dns.spec.ts` ("DNS zone and record writes") | covered |
+| `DNSService.UpdateRecord` | `PUT /zones/{zone}/records` | `(dashboard)/networking/dns/[zone]/page.tsx` | - | `real-server/dns.spec.ts` ("DNS zone and record writes") | covered |
 | `DNSService.ListRecords` | `GET /zones/{zone}/records` | `(dashboard)/networking/dns/[zone]/page.tsx` | - | `real-server/dns.spec.ts` | covered |
 | `DNSService.SignZone` | `POST /zones/{zone}/sign` | `(dashboard)/networking/dns/[zone]/page.tsx` | - | `real-server/dns.spec.ts` | covered |
 | `DNSService.GetDNSSECStatus` | `GET /zones/{zone}/dnssec` | `(dashboard)/networking/dns/[zone]/page.tsx` | - | `real-server/dns.spec.ts` | covered |
@@ -732,7 +732,7 @@ Issue #1666, slice 1 of the UI epic #1665. One row per gRPC operation (`Service.
 |---|---|---|---|---|---|---|
 | AttestationService | 16 | 15 | 0 | 0 | 1 | 0 |
 | BarrierService | 5 | 0 | 0 | 0 | 5 | 0 |
-| BMCService | 23 | 0 | 0 | 23 | 0 | 0 |
+| BMCService | 23 | 15 | 0 | 8 | 0 | 0 |
 | CAService | 13 | 7 | 0 | 6 | 0 | 0 |
 | CacheService | 4 | 0 | 0 | 0 | 0 | 4 |
 | CeremonyService | 7 | 0 | 0 | 7 | 0 | 0 |
@@ -754,7 +754,7 @@ Issue #1666, slice 1 of the UI epic #1665. One row per gRPC operation (`Service.
 | ObjectStorageService | 8 | 0 | 0 | 0 | 0 | 8 |
 | OverlayService | 10 | 10 | 0 | 0 | 0 | 0 |
 | PIVService | 8 | 0 | 0 | 0 | 8 | 0 |
-| DNSService | 13 | 3 | 5 | 5 | 0 | 0 |
+| DNSService | 13 | 12 | 1 | 0 | 0 | 0 |
 | ProvisioningGateway | 4 | 0 | 0 | 0 | 4 | 0 |
 | ProxyService | 14 | 14 | 0 | 0 | 0 | 0 |
 | PXEService | 15 | 3 | 1 | 11 | 0 | 0 |
@@ -766,14 +766,14 @@ Issue #1666, slice 1 of the UI epic #1665. One row per gRPC operation (`Service.
 | TPMService | 31 | 17 | 7 | 7 | 0 | 0 |
 | VPNService | 8 | 8 | 0 | 0 | 0 | 0 |
 | VTPMService | 23 | 3 | 10 | 9 | 1 | 0 |
-| **Total** | **529** | **224** | **47** | **177** | **50** | **31** |
+| **Total** | **529** | **248** | **43** | **157** | **50** | **31** |
 
 ## Proposed slices
 
 Each slice builds the missing pages and the missing specs for at most 15 operations of one area. `missing` rows need a page and a spec; `partial` rows need a spec, or the write added to an existing read-only page. Slices are listed in proto order; within an area, operations on the same resource stay together.
 
 1. **AttestationService: Manifest, AttestationQuote, HostAttestation, VMAttestation, ContainerAttestation, DeviceVerdicts**: 0 operations left: all 9 operations of #2038 are covered (DescribeCallerPolicy, GetAttestationQuote, VerifyAttestationQuote, CollectHostAttestation, CollectVMAttestation, CollectContainerAttestation, PollDeviceVerdicts, and VerifyManifest and DeleteManifest on manifests the real-server harness seeds into the attestation store).
-2. **BMCService (1/2): On, Off, Reset, Cycle, Status, BootDevice…**: 15 operations (15 missing, 0 partial): PowerOn, PowerOff, PowerReset, PowerCycle, PowerStatus, ProvisionStatus, SetBootDevice, GetBootDevice, MountISO, UnmountISO, VirtualMediaStatus, GetSensors, GetSystemInfo, Provision, GetWebCertificate.
+2. **BMCService (1/2): On, Off, Reset, Cycle, Status, BootDevice…**: 0 operations left: all 15 operations of #2039 are covered (PowerOn, PowerOff, PowerReset, PowerCycle, PowerStatus, ProvisionStatus, SetBootDevice, GetBootDevice, MountISO, UnmountISO, VirtualMediaStatus, GetSensors, GetSystemInfo, Provision, GetWebCertificate) by (dashboard)/devices/bmc/page.tsx through the SDK BMCService, visited by real-server/bmc.spec.ts.
 3. **BMCService (2/2): ReplaceWebCertificate, BMC, FactoryCert, User, UserPassword, UserPrivilege**: 8 operations (8 missing, 0 partial): ReplaceWebCertificate, EnrollBMC, RestoreFactoryCert, ListUsers, CreateUser, DeleteUser, SetUserPassword, SetUserPrivilege.
 4. **CAService: CAInfo, CA, CACertificate, CSR, Certificate**: 6 operations (6 missing, 0 partial): GetCAInfo, InitCA, InstallCACertificates, UninstallCACertificates, SignCSR, VerifyCertificate.
 5. **CeremonyService: Init, Status, Cert, Share, CSR**: 7 operations (7 missing, 0 partial): Init, Status, ClaimCertBegin, ClaimCertComplete, ClaimShareBegin, ClaimShareComplete, SignCSR.

@@ -5,8 +5,8 @@ import { SEEDED_MANIFESTS } from './fixtures/seed-manifests';
 
 /*
  * Manifest reads and the build row action against the real server (#2038,
- * UI epic #1665). The overview (/attestation), the manifests list and the
- * verify page read ListManifests only when the server's capabilities listing
+ * UI epic #1665). The overview (/attestation), the manifests list, the
+ * verify page and the event log page read ListManifests only when the server's capabilities listing
  * offers it; otherwise each shows its not-enabled card with the server's
  * reason and sends no list GET. The manifest detail reads GetManifest under
  * the same rule. The overview's Request New Attestation row action follows
@@ -63,6 +63,8 @@ const LIST_PAGES = [
   { path: '/attestation', card: 'attestation-manifests-not-enabled', text: SEEDED.hostId },
   { path: '/attestation/manifests', card: 'attestation-manifests-not-enabled', text: `Manifest ${SEEDED.hostId}` },
   { path: '/attestation/verify', card: 'attestation-verify-not-enabled', text: `Manifest ${SEEDED.hostId}` },
+  // The seeded manifest may carry no PCRs, so the event log page asserts its heading, not a row.
+  { path: '/attestation/eventlogs', card: 'attestation-eventlogs-not-enabled', text: 'TPM Event Logs' },
 ] as const;
 
 test.describe('Manifest reads and build gates (real server)', () => {
