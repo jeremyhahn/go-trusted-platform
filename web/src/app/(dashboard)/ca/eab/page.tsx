@@ -520,7 +520,15 @@ export default function EABCredentialsPage() {
         </Card>
       )}
 
-      <Dialog open={createOpen} onOpenChange={setCreateOpen}>
+      {/* Closing does not cancel CreateCredential and its HMAC key is returned
+          only once, so the dialog stays open until the answer is shown. */}
+      <Dialog
+        open={createOpen}
+        onOpenChange={(open) => {
+          if (!open && create.isLoading) return;
+          setCreateOpen(open);
+        }}
+      >
         <DialogContent>
           <DialogHeader>
             <DialogTitle>Create EAB credential</DialogTitle>
@@ -573,7 +581,7 @@ export default function EABCredentialsPage() {
             </div>
           )}
           <DialogFooter>
-            <Button variant="outline" onClick={() => setCreateOpen(false)}>
+            <Button variant="outline" onClick={() => setCreateOpen(false)} disabled={create.isLoading}>
               {created ? "Done" : "Cancel"}
             </Button>
             {!created && (
