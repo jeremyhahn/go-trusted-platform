@@ -8,7 +8,7 @@
  * its op is not offered (#2067).
  */
 
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 
 import { Gated } from '@/components/features/capabilities/gated';
 import { Button } from '@/components/ui/button';
@@ -57,13 +57,21 @@ export function TenantDirectoryCard({ pageSize = 50 }: { pageSize?: number } = {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
+  // Each read takes a generation; only the newest read may install its answer, so an
+  // older page answer that lands last never replaces the page shown now.
+  const loadGeneration = useRef(0);
+
   const load = useCallback(async () => {
     if (!listCap.enabled) {
       return;
     }
+    const generation = ++loadGeneration.current;
     try {
       // One page at a time: the server answers the page and the total.
       const res = await tenants.listTenants({ limit: pageSize, offset });
+      if (generation !== loadGeneration.current) {
+        return;
+      }
       if (res.success) {
         const page = (res.data?.tenants ?? []) as TenantRow[];
         const count = Number(res.data?.total ?? 0);
@@ -78,6 +86,9 @@ export function TenantDirectoryCard({ pageSize = 50 }: { pageSize?: number } = {
         setError(res.error?.message ?? 'request failed');
       }
     } catch (e) {
+      if (generation !== loadGeneration.current) {
+        return;
+      }
       setError(e instanceof Error ? e.message : 'request failed');
     }
   }, [tenants, listCap.enabled, pageSize, offset]);
