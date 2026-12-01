@@ -77,7 +77,7 @@ func TestConfigValidateAcceptsApprovedRoleDefaults(t *testing.T) {
 			Enabled: true,
 			Mode:    ModeServe,
 			Serve: &ServeConfig{
-				ListenNetworks: []string{"10.0.0.0/8"},
+				ListenNetworks: []string{"198.51.100.0/24"},
 			},
 		},
 		"disabled section is inert": {Enabled: false, Mode: "nonsense"},
@@ -167,35 +167,35 @@ func TestConfigValidateRejectsInvalidInput(t *testing.T) {
 		},
 		"local stratum out of range": {
 			config: &Config{Enabled: true, Mode: ModeServe, Serve: &ServeConfig{
-				ListenNetworks: []string{"10.0.0.0/8"},
+				ListenNetworks: []string{"198.51.100.0/24"},
 				LocalStratum:   99,
 			}},
 			want: ErrInvalidLocalStratum{Stratum: 99},
 		},
 		"NTS without a certificate": {
 			config: &Config{Enabled: true, Mode: ModeServe, Serve: &ServeConfig{
-				ListenNetworks: []string{"10.0.0.0/8"},
+				ListenNetworks: []string{"198.51.100.0/24"},
 				NTS:            &NTSConfig{Enabled: true, KeyURI: "kms://k"},
 			}},
 			want: ErrMissingNTSMaterial{Field: "serve.nts.cert-uri"},
 		},
 		"NTS without a key": {
 			config: &Config{Enabled: true, Mode: ModeServe, Serve: &ServeConfig{
-				ListenNetworks: []string{"10.0.0.0/8"},
+				ListenNetworks: []string{"198.51.100.0/24"},
 				NTS:            &NTSConfig{Enabled: true, CertURI: "kms://c"},
 			}},
 			want: ErrMissingNTSMaterial{Field: "serve.nts.key-uri"},
 		},
 		"NTS-KE port out of range": {
 			config: &Config{Enabled: true, Mode: ModeServe, Serve: &ServeConfig{
-				ListenNetworks: []string{"10.0.0.0/8"},
+				ListenNetworks: []string{"198.51.100.0/24"},
 				NTS:            &NTSConfig{Enabled: true, CertURI: "kms://c", KeyURI: "kms://k", Port: 70000},
 			}},
 			want: ErrInvalidNTSKEPort{Port: 70000},
 		},
 		"negative NTS-KE port": {
 			config: &Config{Enabled: true, Mode: ModeServe, Serve: &ServeConfig{
-				ListenNetworks: []string{"10.0.0.0/8"},
+				ListenNetworks: []string{"198.51.100.0/24"},
 				NTS:            &NTSConfig{Enabled: true, CertURI: "kms://c", KeyURI: "kms://k", Port: -1},
 			}},
 			want: ErrInvalidNTSKEPort{Port: -1},

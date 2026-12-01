@@ -83,6 +83,14 @@ var docsAddressFiles = []string{
 // literal in data inside an RFC 1918 block. A block's own network address
 // followed by its own prefix length names the block as a concept and is not
 // a finding.
+// isProse reports whether name is a prose document, where text may name a
+// private block by its own prefix to explain RFC 1918. Source, golden and
+// config fixtures never get the block exemption: a block there is a private
+// network in use.
+func isProse(name string) bool {
+	return strings.HasSuffix(name, ".md") || strings.HasSuffix(name, ".mmd")
+}
+
 func privateAddressFindings(name, data string) []string {
 	var findings []string
 	for i, line := range strings.Split(data, "\n") {
@@ -95,7 +103,7 @@ func privateAddressFindings(name, data string) []string {
 				if !block.Contains(addr) {
 					continue
 				}
-				if addr == block.Addr() && namesBlock(line[loc[1]:], block.Bits()) {
+				if isProse(name) && addr == block.Addr() && namesBlock(line[loc[1]:], block.Bits()) {
 					break
 				}
 				findings = append(findings, fmt.Sprintf("%s:%d: %s", name, i+1, addr))

@@ -239,7 +239,7 @@ Retrieves device profile using mTLS with IDevID.
     {
       "name": "allow-internal",
       "priority": 100,
-      "match": {"dst_network": "10.0.0.0/8"},
+      "match": {"dst_network": "198.18.0.0/15"},
       "action": "permit"
     }
   ],
