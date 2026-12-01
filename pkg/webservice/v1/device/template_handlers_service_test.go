@@ -146,6 +146,35 @@ func TestTemplateHandler_UpdateKeepsOmittedFields(t *testing.T) {
 	assert.Equal(t, "t-1", got.TenantID)
 }
 
+// TemplateRequest has no BMC field, so an update can never carry one: the
+// handler must keep the stored BMC config instead of writing nil over it.
+func TestTemplateHandler_UpdateKeepsStoredBMC(t *testing.T) {
+	h, templates, _ := newServiceTemplateHandler(t)
+	ctx := context.Background()
+
+	rec := serveTemplateRoute(h.CreateTemplate, http.MethodPost, "/device/templates", "/device/templates",
+		`{"id":7102,"tenant_id":"t-1","name":"bmc-workers","role":"worker"}`)
+	require.Equal(t, http.StatusCreated, rec.Code, rec.Body.String())
+
+	stored, err := templates.Get(ctx, 7102)
+	require.NoError(t, err)
+	stored.BMC = &entities.BMCConfig{Address: "10.0.0.5", Port: 443, Username: "admin", Protocol: entities.BMCProtocolRedfish}
+	require.NoError(t, templates.Update(ctx, stored))
+
+	rec = serveTemplateRoute(h.UpdateTemplate, http.MethodPut, "/device/templates/{id}", "/device/templates/7102",
+		`{"name":"bmc-workers-v2","role":"worker"}`)
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+
+	got, err := templates.Get(ctx, 7102)
+	require.NoError(t, err)
+	assert.Equal(t, "bmc-workers-v2", got.Name)
+	require.NotNil(t, got.BMC, "a name-only update keeps the stored BMC config")
+	assert.Equal(t, "10.0.0.5", got.BMC.Address)
+	assert.Equal(t, 443, got.BMC.Port)
+	assert.Equal(t, "admin", got.BMC.Username)
+	assert.Equal(t, entities.BMCProtocolRedfish, got.BMC.Protocol)
+}
+
 // TestTemplateHandler_TemplateRequestErrors covers the boundary failures of
 // the template routes: a malformed id or body is the caller's fault, an
 // unknown template is not found, and nothing answers 200.
