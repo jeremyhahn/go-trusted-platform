@@ -9,6 +9,7 @@ import (
 	"crypto/x509/pkix"
 	"encoding/binary"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"math/big"
 	"net"
@@ -19,6 +20,7 @@ import (
 	"time"
 
 	"github.com/google/go-tpm-tools/simulator"
+	"github.com/google/go-tpm/tpm2"
 	"github.com/google/go-tpm/tpm2/transport"
 	"github.com/stretchr/testify/require"
 
@@ -128,9 +130,31 @@ func (f *seededSWTPM) Stop() error {
 		}
 		_ = f.listener.Close()
 		f.connections.Wait()
-		f.stopErr = f.sim.Close()
+		persistErr := f.persistEKCertificate()
+		closeErr := f.sim.Close()
+		f.stopErr = errors.Join(persistErr, closeErr)
 	})
 	return f.stopErr
+}
+
+// persistEKCertificate reads the RSA EK certificate NV index back from the
+// simulator and writes it beside tpm2-00.permall, as swtpm persists its NV
+// writes in its state. A simulator with no certificate written persists
+// nothing.
+func (f *seededSWTPM) persistEKCertificate() error {
+	tpm := transport.FromReadWriter(f.sim)
+	nvIndex := tpm2.TPMHandle(EKAlgorithmRSA.NVIndex())
+	if _, err := (tpm2.NVReadPublic{NVIndex: nvIndex}).Execute(tpm); err != nil {
+		if isNVUndefinedError(err) {
+			return nil
+		}
+		return err
+	}
+	cert, err := NewEKCertInjector("", nil).readCertificate(tpm, EKAlgorithmRSA.NVIndex())
+	if err != nil {
+		return err
+	}
+	return os.WriteFile(filepath.Join(f.stateDir, seededEKCertFile), cert.Raw, 0600)
 }
 
 func (f *seededSWTPM) WaitForSocket(time.Duration) error { return nil }
