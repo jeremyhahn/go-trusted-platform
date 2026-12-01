@@ -194,7 +194,8 @@ export class EABService extends BaseService {
     // The list handler reads snake_case query keys (#2050); any other
     // spelling is ignored and the list comes back unfiltered.
     const filters: Record<string, string | number | boolean | undefined> = {
-      profile_id: request?.profileId,
+      // A uint64 profile ID travels as its exact decimal string.
+      profile_id: request?.profileId === undefined ? undefined : toEABProfileIdDigits(request.profileId),
       tenant_id: request?.tenantId,
       // eabStatusFilterFromQuery accepts the lowercase names (and the full
       // enum names); ACTIVE is a 400 "unknown status filter".

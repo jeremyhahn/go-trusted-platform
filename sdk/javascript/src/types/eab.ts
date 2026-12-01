@@ -103,8 +103,12 @@ export interface GetEABCredentialByKeyIdRequest {
  * List EAB credentials request
  */
 export interface ListEABCredentialsRequest {
-  /** Filter by profile ID */
-  profileId?: number;
+  /**
+   * Filter by profile ID, as the decimal string of a uint64: a JavaScript
+   * number cannot hold every uint64 exactly. A value outside the uint64
+   * range, or not all digits, is refused before any request is sent.
+   */
+  profileId?: string;
   /** Filter by tenant ID */
   tenantId?: string;
   /** Filter by status */
