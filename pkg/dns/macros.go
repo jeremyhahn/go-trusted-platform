@@ -18,6 +18,7 @@ import (
 	"fmt"
 	"os"
 	"regexp"
+	"slices"
 	"strings"
 
 	"github.com/jeremyhahn/go-trusted-platform/pkg/dns/entities"
@@ -145,6 +146,7 @@ func dropUnresolvedAddressRecords(zone *entities.Zone) {
 		}
 		if record.Value == "" {
 			log.Warningf("Zone %s: dropping A record %q, its address is not configured", zone.Name, record.Name)
+			addPendingAddressRecord(zone, pendingAddressKey("A", record.Name))
 			continue
 		}
 		aRecords = append(aRecords, record)
@@ -158,6 +160,7 @@ func dropUnresolvedAddressRecords(zone *entities.Zone) {
 		}
 		if record.Value == "" {
 			log.Warningf("Zone %s: dropping AAAA record %q, its address is not configured", zone.Name, record.Name)
+			addPendingAddressRecord(zone, pendingAddressKey("AAAA", record.Name))
 			continue
 		}
 		aaaaRecords = append(aaaaRecords, record)
@@ -165,18 +168,62 @@ func dropUnresolvedAddressRecords(zone *entities.Zone) {
 	zone.RecordSet.AAAARecords = aaaaRecords
 }
 
+// pendingAddressKey names a held-back address record in
+// Zone.PendingAddressRecords.
+func pendingAddressKey(recordType, name string) string {
+	return recordType + "/" + name
+}
+
+// addPendingAddressRecord records key in zone.PendingAddressRecords once.
+// It builds a fresh slice so a template sharing the backing array is never
+// rewritten.
+func addPendingAddressRecord(zone *entities.Zone, key string) {
+	if slices.Contains(zone.PendingAddressRecords, key) {
+		return
+	}
+	pending := make([]string, 0, len(zone.PendingAddressRecords)+1)
+	pending = append(pending, zone.PendingAddressRecords...)
+	zone.PendingAddressRecords = append(pending, key)
+}
+
+// removePendingAddressRecord drops key from zone.PendingAddressRecords.
+func removePendingAddressRecord(zone *entities.Zone, key string) {
+	pending := make([]string, 0, len(zone.PendingAddressRecords))
+	for _, k := range zone.PendingAddressRecords {
+		if k != key {
+			pending = append(pending, k)
+		}
+	}
+	if len(pending) == 0 {
+		pending = nil
+	}
+	zone.PendingAddressRecords = pending
+}
+
 // restorePublicAddressRecords appends to an existing zone the template's
 // public address records (A records whose value uses ${PUBLIC_IPv4}, AAAA
-// records whose value uses ${PUBLIC_IPv6}) that the stored zone lacks, for
-// example because a first boot with no public address dropped them. Records
-// already in the stored zone are never rewritten or removed, and a record
-// whose address is still not configured is skipped. It reports whether any
-// record was added.
+// records whose value uses ${PUBLIC_IPv6}) that a first boot with no public
+// address held back, as listed in existing.PendingAddressRecords. A record
+// the operator deleted is not pending and never comes back. Each pending
+// record whose address is now configured leaves the pending list: it is
+// restored, unless the name now has a CNAME (an address record beside it
+// would make the zone invalid) or already has a record of that type.
+// Records already in the stored zone are never rewritten or removed, and a
+// record whose address is still not configured stays pending. It reports
+// whether any record was added; the caller compares the pending list to
+// learn whether it changed.
 func restorePublicAddressRecords(existing *entities.Zone, template entities.Zone) bool {
-	if existing == nil {
+	if existing == nil || len(existing.PendingAddressRecords) == 0 {
 		return false
 	}
 	restored := false
+
+	hasCNAME := make(map[string]bool, len(existing.RecordSet.CNAMERecords))
+	for _, rec := range existing.RecordSet.CNAMERecords {
+		if rec != nil {
+			hasCNAME[rec.Name] = true
+		}
+	}
 
 	hasA := make(map[string]bool, len(existing.RecordSet.ARecords))
 	for _, rec := range existing.RecordSet.ARecords {
@@ -191,7 +238,18 @@ func restorePublicAddressRecords(existing *entities.Zone, template entities.Zone
 		r := *rec
 		r.Name = ExpandVar(r.Name)
 		r.Value = ExpandVar(r.Value)
-		if r.Value == "" || hasA[r.Name] {
+		key := pendingAddressKey("A", r.Name)
+		if r.Value == "" || !slices.Contains(existing.PendingAddressRecords, key) {
+			continue
+		}
+		// The record is no longer held back: it is restored now, or the
+		// operator has since given the name a CNAME or an A record.
+		removePendingAddressRecord(existing, key)
+		if hasCNAME[r.Name] {
+			log.Infof("Zone %s: not restoring A record %q, the name now has a CNAME", existing.Name, r.Name)
+			continue
+		}
+		if hasA[r.Name] {
 			continue
 		}
 		existing.RecordSet.ARecords = append(existing.RecordSet.ARecords, &r)
@@ -213,7 +271,16 @@ func restorePublicAddressRecords(existing *entities.Zone, template entities.Zone
 		r := *rec
 		r.Name = ExpandVar(r.Name)
 		r.Value = ExpandVar(r.Value)
-		if r.Value == "" || hasAAAA[r.Name] {
+		key := pendingAddressKey("AAAA", r.Name)
+		if r.Value == "" || !slices.Contains(existing.PendingAddressRecords, key) {
+			continue
+		}
+		removePendingAddressRecord(existing, key)
+		if hasCNAME[r.Name] {
+			log.Infof("Zone %s: not restoring AAAA record %q, the name now has a CNAME", existing.Name, r.Name)
+			continue
+		}
+		if hasAAAA[r.Name] {
 			continue
 		}
 		existing.RecordSet.AAAARecords = append(existing.RecordSet.AAAARecords, &r)
