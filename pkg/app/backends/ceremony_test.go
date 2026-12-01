@@ -23,6 +23,9 @@ import (
 
 	"github.com/jeremyhahn/go-trusted-platform/pkg/api/daemon"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/logging"
+	platformv1 "github.com/jeremyhahn/go-trusted-platform/sdk/go/gen"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 )
 
 // fakeQuicbaasClient routes BarrierCeremonyMgmt().Ceremony() to a fake
@@ -472,6 +475,53 @@ func TestCeremonyBackend_Initialize_RefusesOfficerCountOtherThanN(t *testing.T) 
 			}
 			if len(calls) != 0 {
 				t.Errorf("calls = %v, want none: an officer count other than N must be refused before any minting or ceremony call", calls)
+			}
+		})
+	}
+}
+
+// TestCeremonyBackend_Initialize_ValidationErrorsAreInvalidArgument drives
+// the real backend through the daemon's ceremony service and gRPC mapping: a
+// bad threshold and an officer count other than N must reach the client as
+// InvalidArgument, not Internal.
+func TestCeremonyBackend_Initialize_ValidationErrorsAreInvalidArgument(t *testing.T) {
+	officers := func(n int) []*platformv1.CeremonyInitOfficer {
+		out := make([]*platformv1.CeremonyInitOfficer, n)
+		for i := range out {
+			out[i] = &platformv1.CeremonyInitOfficer{Username: fmt.Sprintf("officer%d", i), CsrPem: fmt.Sprintf("csr-%d", i)}
+		}
+		return out
+	}
+	cases := []struct {
+		name      string
+		threshold string
+		officers  int
+	}{
+		{"quorum of one", "1-of-3", 3},
+		{"3-of-5 with two officers", "3-of-5", 2},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			var calls []string
+			ceremony := &fakeQRDBCeremony{
+				calls: &calls,
+				resp:  &quicbaassdk.QRDBCeremonyInitializeResponse{SPKIPin: "pin", State: "enrolling"},
+			}
+			issuer := &fakeAdminIssuer{calls: &calls, bundle: &AdminBundle{CertPEM: "CERT", KeyPEM: "KEY"}}
+			b := NewCeremonyBackend(logging.DefaultLogger(), &fakeQuicbaasClient{ceremony: ceremony}, issuer)
+
+			_, err := b.Initialize(context.Background(), &daemon.CeremonyInitRequest{SOPIN: "so", Threshold: tc.threshold, Officers: make([]daemon.CeremonyOfficer, tc.officers)})
+			if !errors.Is(err, daemon.ErrCeremonyInvalidInit) {
+				t.Errorf("backend error = %v, want one matching daemon.ErrCeremonyInvalidInit", err)
+			}
+
+			svc := daemon.NewCeremonyGRPCService(logging.DefaultLogger(), daemon.NewCeremonyService(logging.DefaultLogger(), b))
+			_, err = svc.Init(context.Background(), &platformv1.CeremonyInitRequest{SoPin: "so", Threshold: tc.threshold, Officers: officers(tc.officers)})
+			if st, _ := status.FromError(err); st.Code() != codes.InvalidArgument {
+				t.Errorf("gRPC status = %v (%v), want InvalidArgument", st.Code(), err)
+			}
+			if len(calls) != 0 {
+				t.Errorf("calls = %v, want none", calls)
 			}
 		})
 	}

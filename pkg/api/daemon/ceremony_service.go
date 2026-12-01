@@ -38,6 +38,12 @@ var ErrCeremonyChallengeRequired = errors.New("ceremony: nonce and signature are
 // ErrCeremonyCSRRequired indicates the CSR payload was missing.
 var ErrCeremonyCSRRequired = errors.New("ceremony: csr_pem is required")
 
+// ErrCeremonyInvalidInit is matched (errors.Is) by every backend error that
+// rejects an Initialize request as malformed, such as a bad M-of-N threshold
+// or an officer list that does not hold N officers. The transports map it to
+// InvalidArgument / HTTP 400.
+var ErrCeremonyInvalidInit = errors.New("ceremony: invalid initialize request")
+
 // ErrCeremonySignatureInvalid indicates the supplied challenge signature
 // could not be decoded.
 var ErrCeremonySignatureInvalid = errors.New("ceremony: signature is not valid base64")

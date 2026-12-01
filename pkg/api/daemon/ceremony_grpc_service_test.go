@@ -15,8 +15,14 @@ package daemon
 
 import (
 	"context"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"reflect"
+	"strings"
 	"testing"
+
+	"github.com/gorilla/mux"
 
 	"github.com/jeremyhahn/go-trusted-platform/pkg/logging"
 	platformv1 "github.com/jeremyhahn/go-trusted-platform/sdk/go/gen"
@@ -191,4 +197,37 @@ func TestCeremonyGRPC_InitRefusesAnIncompleteOfficer(t *testing.T) {
 			}
 		})
 	}
+}
+
+// TestCeremony_InitValidationErrorIsInvalidArgument pins that a backend
+// error matching ErrCeremonyInvalidInit (a bad threshold or officer count)
+// reaches a gRPC client as InvalidArgument and a REST client as 400, not as
+// Internal / 500.
+func TestCeremony_InitValidationErrorIsInvalidArgument(t *testing.T) {
+	newBackend := func() *fakeCeremonyBackend {
+		return &fakeCeremonyBackend{
+			initFn: func(context.Context, *CeremonyInitRequest) (*CeremonyInitResult, error) {
+				return nil, fmt.Errorf("threshold %q: %w", "1-of-3", ErrCeremonyInvalidInit)
+			},
+		}
+	}
+
+	t.Run("gRPC", func(t *testing.T) {
+		svc := newCeremonyGRPC(newBackend())
+		_, err := svc.Init(context.Background(), &platformv1.CeremonyInitRequest{SoPin: "x", Threshold: "1-of-3"})
+		if st, _ := status.FromError(err); st.Code() != codes.InvalidArgument {
+			t.Errorf("status = %v (%v), want InvalidArgument", st.Code(), err)
+		}
+	})
+
+	t.Run("REST", func(t *testing.T) {
+		router := mux.NewRouter()
+		newCeremonyRESTHandlers(NewCeremonyService(logging.DefaultLogger(), newBackend())).registerCeremonyRoutes(router)
+		req := httptest.NewRequest(http.MethodPost, "/ceremony/init", strings.NewReader(`{"so_pin":"x","threshold":"1-of-3"}`))
+		rec := httptest.NewRecorder()
+		router.ServeHTTP(rec, req)
+		if rec.Code != http.StatusBadRequest {
+			t.Errorf("HTTP status = %d (%s), want 400", rec.Code, rec.Body.String())
+		}
+	})
 }
