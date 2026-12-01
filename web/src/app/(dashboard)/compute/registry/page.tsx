@@ -183,6 +183,33 @@ export default function RegistryPage() {
     void listImages(filter, { limit: REGISTRY_IMAGE_PAGE, offset: nextOffset });
   };
 
+  // The Previous/Next row; an empty page past the first keeps it so the user
+  // can page back. Next stays off on a short page.
+  const pagination = (count: number) => (
+    <div className="flex gap-2 justify-end mt-2">
+      <Gated op={REGISTRY_OPS.list}>
+        <Button
+          variant="outline"
+          size="sm"
+          disabled={offset === 0}
+          onClick={() => showImages(Math.max(0, offset - REGISTRY_IMAGE_PAGE))}
+        >
+          Previous
+        </Button>
+      </Gated>
+      <Gated op={REGISTRY_OPS.list}>
+        <Button
+          variant="outline"
+          size="sm"
+          disabled={count < REGISTRY_IMAGE_PAGE}
+          onClick={() => showImages(offset + REGISTRY_IMAGE_PAGE)}
+        >
+          Next
+        </Button>
+      </Gated>
+    </div>
+  );
+
   const onFilter = (e: React.FormEvent) => {
     e.preventDefault();
     showImages(0);
@@ -302,9 +329,12 @@ export default function RegistryPage() {
               Failed to list images: {imagesError}
             </p>
           ) : images === null ? null : images.length === 0 ? (
-            <p className="text-sm text-muted-foreground py-8 text-center">
-              No images.
-            </p>
+            <>
+              <p className="text-sm text-muted-foreground py-8 text-center">
+                No images.
+              </p>
+              {offset > 0 ? pagination(0) : null}
+            </>
           ) : (
             <>
               <Table>
@@ -347,28 +377,7 @@ export default function RegistryPage() {
                   })}
                 </TableBody>
               </Table>
-              <div className="flex gap-2 justify-end mt-2">
-                <Gated op={REGISTRY_OPS.list}>
-                  <Button
-                    variant="outline"
-                    size="sm"
-                    disabled={offset === 0}
-                    onClick={() => showImages(Math.max(0, offset - REGISTRY_IMAGE_PAGE))}
-                  >
-                    Previous
-                  </Button>
-                </Gated>
-                <Gated op={REGISTRY_OPS.list}>
-                  <Button
-                    variant="outline"
-                    size="sm"
-                    disabled={images.length < REGISTRY_IMAGE_PAGE}
-                    onClick={() => showImages(offset + REGISTRY_IMAGE_PAGE)}
-                  >
-                    Next
-                  </Button>
-                </Gated>
-              </div>
+              {pagination(images.length)}
             </>
           )}
         </CardContent>

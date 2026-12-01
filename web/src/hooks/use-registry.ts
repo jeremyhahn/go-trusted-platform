@@ -128,17 +128,26 @@ export function useRegistry(options: UseRegistryOptions = {}): UseRegistryResult
     [registry]
   );
 
+  // Every image list read (the mount read and each listImages call) takes the
+  // next generation; only the newest read may set images, error or loading,
+  // so a slow older answer never replaces the list a newer request asked for.
+  const imagesGeneration = React.useRef(0);
+
   const listImages = React.useCallback(
     async (repository?: string, range: RegistryImageRange = {}) => {
+      const generation = ++imagesGeneration.current;
       setImagesLoading(true);
       setImagesError(null);
       try {
-        setImages(await readImages(repository, range));
+        const list = await readImages(repository, range);
+        if (generation === imagesGeneration.current) setImages(list);
       } catch (e: unknown) {
-        setImages(null);
-        setImagesError(e instanceof Error ? e.message : String(e));
+        if (generation === imagesGeneration.current) {
+          setImages(null);
+          setImagesError(e instanceof Error ? e.message : String(e));
+        }
       } finally {
-        setImagesLoading(false);
+        if (generation === imagesGeneration.current) setImagesLoading(false);
       }
     },
     [readImages]
@@ -248,21 +257,29 @@ export function useRegistry(options: UseRegistryOptions = {}): UseRegistryResult
   React.useEffect(() => {
     if (!imagesEnabled) return;
     let live = true;
-    readImages(undefined, { limit: REGISTRY_IMAGE_PAGE, offset: 0 }).then(
-      (list) => {
-        if (live) {
-          setImagesError(null);
-          setImages(list);
+    const generation = ++imagesGeneration.current;
+    const current = () => live && generation === imagesGeneration.current;
+    setImagesLoading(true);
+    readImages(undefined, { limit: REGISTRY_IMAGE_PAGE, offset: 0 })
+      .then(
+        (list) => {
+          if (current()) {
+            setImagesError(null);
+            setImages(list);
+          }
+        },
+        (e: unknown) => {
+          if (current()) {
+            setImages(null);
+            setImagesError(e instanceof Error ? e.message : String(e));
+          }
         }
-      },
-      (e: unknown) => {
-        if (live) {
-          setImages(null);
-          setImagesError(e instanceof Error ? e.message : String(e));
-        }
-      }
-    );
+      )
+      .finally(() => {
+        if (current()) setImagesLoading(false);
+      });
     return () => {
+      if (current()) setImagesLoading(false);
       live = false;
     };
   }, [imagesEnabled, readImages]);
