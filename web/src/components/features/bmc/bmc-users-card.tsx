@@ -46,6 +46,18 @@ export const BMC_DELETE_USER_OP = 'DELETE /api/v1/bmc/{profileID:[0-9]+}/users/{
 export const BMC_USER_PASSWORD_OP = 'PUT /api/v1/bmc/{profileID:[0-9]+}/users/{slot:[0-9]+}/password';
 export const BMC_USER_PRIVILEGE_OP = 'PUT /api/v1/bmc/{profileID:[0-9]+}/users/{slot:[0-9]+}/privilege';
 
+// IPMI channel numbers 1-15 are addressable; the server masks the channel to
+// its low four bits, so anything outside this range would land on another channel.
+const CHANNEL_MIN = 1;
+const CHANNEL_MAX = 15;
+
+// wholeNumber parses the whole trimmed text as a decimal integer, or NaN
+// ("1x" and "1.5" are refused, where parseInt would read 1).
+function wholeNumber(text: string): number {
+  const trimmed = text.trim();
+  return /^\d+$/.test(trimmed) ? Number(trimmed) : Number.NaN;
+}
+
 const SELECT_CLASS = 'h-9 rounded-md border border-input bg-transparent px-3 text-sm';
 
 export interface BMCUsersCardProps {
@@ -153,17 +165,15 @@ export function BMCUsersCard({ profileID }: BMCUsersCardProps) {
     }
   };
 
-  const slotNumber = Number.parseInt(slot, 10);
-  const channelNumber = Number.parseInt(channel, 10);
-  const createReady =
-    Number.isInteger(slotNumber) &&
-    slotNumber > 0 &&
-    Number.isInteger(channelNumber) &&
-    channelNumber >= 0 &&
-    username.trim() !== '' &&
-    password !== '';
+  const slotNumber = wholeNumber(slot);
+  const channelNumber = wholeNumber(channel);
+  const channelValid = channelNumber >= CHANNEL_MIN && channelNumber <= CHANNEL_MAX;
+  const createReady = slotNumber > 0 && channelValid && username.trim() !== '' && password !== '';
 
   const createUser = async () => {
+    if (!createReady) {
+      return;
+    }
     const secret = password;
     setPassword('');
     const name = username.trim();
@@ -369,6 +379,11 @@ export function BMCUsersCard({ profileID }: BMCUsersCardProps) {
                 value={channel}
                 onChange={(e) => setChannel(e.target.value)}
               />
+              {channel.trim() !== '' && !channelValid && (
+                <p data-testid="bmc-user-channel-error" className="text-xs text-destructive">
+                  Channel must be a whole number from {CHANNEL_MIN} to {CHANNEL_MAX}.
+                </p>
+              )}
             </div>
             <div className="flex items-center gap-2 pt-6">
               <Checkbox id="bmc-user-enabled" checked={enabled} onCheckedChange={(v) => setEnabled(v === true)} />
