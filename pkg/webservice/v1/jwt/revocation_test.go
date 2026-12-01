@@ -36,7 +36,6 @@ import (
 	qbstore "github.com/jeremyhahn/go-trusted-platform/pkg/storage/quicbaas"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/store/datastore"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/store/datastore/entities"
-	"github.com/jeremyhahn/go-trusted-platform/pkg/store/datastore/kvstore"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -331,14 +330,13 @@ func TestRevocation_UnreachableStoreFailsClosed(t *testing.T) {
 	require.ErrorIs(t, err, ErrRevocationUnavailable)
 }
 
-// The production blob DAOs answer a miss with their own ErrNotFound types,
-// not the bare datastore sentinel. A token that was never revoked must still
-// verify over either of them, and a revoked one must still be refused.
+// The production blob DAO answers a miss with its own ErrNotFound type, not
+// the bare datastore sentinel. A token that was never revoked must still
+// verify over it, and a revoked one must still be refused.
 func TestRevocation_ProductionDAOMissIsNotRevoked(t *testing.T) {
 	t.Parallel()
 	for name, miss := range map[string]error{
 		"quicbaas": qbstore.ErrNotFound{EntityType: "Blob", ID: 1},
-		"kvstore":  kvstore.ErrNotFound{EntityType: "Blob", ID: 1},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()

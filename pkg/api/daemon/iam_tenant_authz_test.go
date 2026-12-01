@@ -12,6 +12,7 @@ import (
 	"github.com/jeremyhahn/go-trusted-platform/pkg/api/quic"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/auth"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/util/peercred"
+	webiam "github.com/jeremyhahn/go-trusted-platform/pkg/webservice/v1/middleware/iam"
 	platformv1 "github.com/jeremyhahn/go-trusted-platform/sdk/go/gen"
 
 	"google.golang.org/grpc/codes"
@@ -73,6 +74,45 @@ func tokenCallerContext(tenantID string) context.Context {
 	return grpcapi.ContextWithAuthorizedContext(context.Background(), &platformtoken.AuthorizedContext{TenantID: tenantID})
 }
 
+// operatorContext is the Unix-socket operator: kernel-verified peer
+// credentials and no tenant binding.
+func operatorContext() context.Context {
+	return peercred.ContextWithUnixCredentials(context.Background(), peercred.UnixCredentials{UID: 0})
+}
+
+// tenantSession is a REST IAM session bound to one tenant.
+type tenantSession struct {
+	webiam.IAMSession
+	tenant string
+}
+
+func (s tenantSession) TenantID() string { return s.tenant }
+
+func TestUnboundCallerDenied(t *testing.T) {
+	srv := NewTenantGRPCServer()
+	srv.SetSystemTenant("system")
+	helpers := map[string]func(context.Context) error{
+		"authorizeIAMTenant": func(ctx context.Context) error { return authorizeIAMTenant(ctx, "tenant-a") },
+		"authorizeSystemCaller": func(ctx context.Context) error {
+			return authorizeSystemCaller(ctx, "system", "ListTenants")
+		},
+		"authorizeTenant":     func(ctx context.Context) error { return srv.authorizeTenant(ctx, "tenant-a") },
+		"authorizeTenantName": func(ctx context.Context) error { return srv.authorizeTenantName(ctx, "tenant-a") },
+	}
+	for name, check := range helpers {
+		t.Run(name+" denies a caller with no credentials", func(t *testing.T) {
+			if code := status.Code(check(context.Background())); code != codes.PermissionDenied {
+				t.Fatalf("code = %v, want PermissionDenied", code)
+			}
+		})
+		t.Run(name+" admits a peer-credential operator", func(t *testing.T) {
+			if err := check(operatorContext()); err != nil {
+				t.Fatalf("err = %v, want nil", err)
+			}
+		})
+	}
+}
+
 func TestCallerTenant(t *testing.T) {
 	tests := []struct {
 		name       string
@@ -99,8 +139,30 @@ func TestCallerTenant(t *testing.T) {
 			wantBound:  true,
 		},
 		{
-			name:      "unbound caller (Unix peer credentials or SkipIAMValidation)",
+			name:       "REST platform token",
+			ctx:        webiam.SetAuthorizedContext(context.Background(), &platformtoken.AuthorizedContext{TenantID: "tenant-r"}),
+			wantTenant: "tenant-r",
+			wantBound:  true,
+		},
+		{
+			name:       "REST IAM session",
+			ctx:        webiam.SetSessionInContext(context.Background(), tenantSession{tenant: "tenant-s"}),
+			wantTenant: "tenant-s",
+			wantBound:  true,
+		},
+		{
+			name:      "Unix peer credentials are not a tenant binding",
+			ctx:       operatorContext(),
+			wantBound: false,
+		},
+		{
+			name:      "unbound caller with no credentials",
 			ctx:       context.Background(),
+			wantBound: false,
+		},
+		{
+			name:      "nil REST token context is not a binding",
+			ctx:       webiam.SetAuthorizedContext(context.Background(), nil),
 			wantBound: false,
 		},
 		{
@@ -127,15 +189,15 @@ func TestAuthorizeIAMTenant(t *testing.T) {
 		}
 	})
 
-	t.Run("unbound caller is refused", func(t *testing.T) {
+	t.Run("unbound caller is denied", func(t *testing.T) {
 		err := authorizeIAMTenant(context.Background(), "tenant-a")
 		if status.Code(err) != codes.PermissionDenied {
 			t.Fatalf("code = %v, want PermissionDenied (err %v)", status.Code(err), err)
 		}
 	})
 
-	t.Run("Unix-socket operator is allowed", func(t *testing.T) {
-		if err := authorizeIAMTenant(unixOperatorContext(), "tenant-a"); err != nil {
+	t.Run("peer-credential operator is allowed", func(t *testing.T) {
+		if err := authorizeIAMTenant(operatorContext(), "tenant-a"); err != nil {
 			t.Fatalf("authorizeIAMTenant() = %v, want nil", err)
 		}
 	})
@@ -157,13 +219,13 @@ func TestAuthorizeIAMTenant(t *testing.T) {
 			t.Fatalf("code = %v, want PermissionDenied (err %v)", status.Code(err), err)
 		}
 	})
-}
 
-// unixOperatorContext is the context the Unix-socket gRPC server gives a
-// request: no tenant-bound identity, and the kernel-verified peer
-// credentials its interceptor attaches.
-func unixOperatorContext() context.Context {
-	return peercred.ContextWithUnixCredentials(context.Background(), peercred.UnixCredentials{PID: 1, UID: 0, GID: 0})
+	t.Run("tenant-less token with no requested tenant is refused", func(t *testing.T) {
+		err := authorizeIAMTenant(tokenCallerContext(""), "")
+		if status.Code(err) != codes.PermissionDenied {
+			t.Fatalf("code = %v, want PermissionDenied (err %v)", status.Code(err), err)
+		}
+	})
 }
 
 func TestAuthorizeSystemCaller_UnboundCaller(t *testing.T) {
@@ -175,7 +237,7 @@ func TestAuthorizeSystemCaller_UnboundCaller(t *testing.T) {
 	})
 
 	t.Run("Unix-socket operator is allowed", func(t *testing.T) {
-		if err := authorizeSystemCaller(unixOperatorContext(), "system", "CreateTenant"); err != nil {
+		if err := authorizeSystemCaller(operatorContext(), "system", "CreateTenant"); err != nil {
 			t.Fatalf("authorizeSystemCaller() = %v, want nil", err)
 		}
 	})
@@ -200,13 +262,13 @@ func TestTenantGRPCServer_UnboundCaller(t *testing.T) {
 	})
 
 	t.Run("Unix-socket operator is allowed by authorizeTenant", func(t *testing.T) {
-		if err := s.authorizeTenant(unixOperatorContext(), "tenant-a"); err != nil {
+		if err := s.authorizeTenant(operatorContext(), "tenant-a"); err != nil {
 			t.Fatalf("authorizeTenant() = %v, want nil", err)
 		}
 	})
 
 	t.Run("Unix-socket operator is allowed by authorizeTenantName", func(t *testing.T) {
-		if err := s.authorizeTenantName(unixOperatorContext(), "tenant-a"); err != nil {
+		if err := s.authorizeTenantName(operatorContext(), "tenant-a"); err != nil {
 			t.Fatalf("authorizeTenantName() = %v, want nil", err)
 		}
 	})
@@ -275,8 +337,8 @@ func TestIAMGRPCService_CrossTenantRPCsAreSystemOnly(t *testing.T) {
 		wantCode     codes.Code
 	}{
 		{name: "system tenant", systemTenant: "system", ctx: tokenCallerContext("system"), wantCode: codes.OK},
-		{name: "Unix-socket operator", systemTenant: "system", ctx: unixOperatorContext(), wantCode: codes.OK},
-		{name: "unbound caller", systemTenant: "system", ctx: context.Background(), wantCode: codes.PermissionDenied},
+		{name: "unix-socket operator", systemTenant: "system", ctx: operatorContext(), wantCode: codes.OK},
+		{name: "unbound caller without peer credentials", systemTenant: "system", ctx: context.Background(), wantCode: codes.PermissionDenied},
 		{name: "other tenant", systemTenant: "system", ctx: tokenCallerContext("tenant-a"), wantCode: codes.PermissionDenied},
 		{name: "unset system tenant", systemTenant: "", ctx: tokenCallerContext("system"), wantCode: codes.PermissionDenied},
 	}
@@ -295,7 +357,7 @@ func TestIAMGRPCService_CrossTenantRPCsAreSystemOnly(t *testing.T) {
 				t.Fatalf("ListTenants code = %v, want %v (err %v)", status.Code(err), tc.wantCode, err)
 			}
 
-			listed, err := svc.ListTenants(unixOperatorContext(), &platformv1.ListIAMTenantsRequest{})
+			listed, err := svc.ListTenants(operatorContext(), &platformv1.ListIAMTenantsRequest{})
 			if err != nil {
 				t.Fatalf("ListTenants as the Unix-socket operator: %v", err)
 			}

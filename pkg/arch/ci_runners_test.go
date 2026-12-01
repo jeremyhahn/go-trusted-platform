@@ -111,11 +111,11 @@ func runnerProblems(body []byte) []string {
 				problems = append(problems, where+" "+p)
 			}
 		case isSelectionRunsOn(j.runsOn.Value):
-			// v1.48: the preflight selection, hosted unless the hosted
-			// pool is full; its step keeps every event but a push to main
-			// and a same-repository pull request hosted (DS-10475).
-		case j.name == "preflight" && j.runsOn.Value == selectionPreflight:
-			// Its expression keeps fork pull requests and other events hosted.
+			// The preflight selection; its step keeps fork pull requests hosted.
+		case isPoolPreflight(j):
+			// ci-template v1.65: hosted unless CI_RUNNER_POOL is balanced, and
+			// then only a push to main or a same-repository pull request
+			// leaves the hosted runner, so no fork reaches it.
 		case strings.Contains(j.runsOn.Value, "${{"):
 			problems = append(problems, where+" runs on an expression, which can pick a self-hosted label: "+strconv.Quote(j.runsOn.Value))
 		case j.runsOn.Value != hostedRunner:
@@ -125,12 +125,19 @@ func runnerProblems(body []byte) []string {
 		}
 		// A self-hosted runner is persistent: fork pull requests must
 		// never reach it, so the job's if: carries the same-repository guard.
-		if j.runsOn != nil && (j.runsOn.Kind != yaml.ScalarNode || (j.runsOn.Value != hostedRunner && !isSelectionRunsOn(j.runsOn.Value) && (j.name != "preflight" || j.runsOn.Value != selectionPreflight))) &&
+		if j.runsOn != nil && (j.runsOn.Kind != yaml.ScalarNode || (j.runsOn.Value != hostedRunner && !isSelectionRunsOn(j.runsOn.Value) && !isPoolPreflight(j))) &&
 			!strings.Contains(j.cond, sameRepoExpr) {
 			problems = append(problems, where+": self-hosted runner without the fork guard")
 		}
 	}
 	return problems
+}
+
+// isPoolPreflight reports whether j is the preflight job on exactly the
+// ci-template v1.65 expression; on any other job, or any other expression,
+// the runner rule refuses it.
+func isPoolPreflight(j runnerJob) bool {
+	return j.name == "preflight" && j.runsOn != nil && j.runsOn.Kind == yaml.ScalarNode && j.runsOn.Value == poolPreflightRunsOn
 }
 
 // mapValue returns the value of key in the mapping n, or nil.
@@ -171,58 +178,52 @@ func TestCIRunsHostedFirst(t *testing.T) {
 	}
 }
 
-// TestWebE2EPlaywrightHostOverride pins the web-e2e job's Playwright host
-// override (DS-10151): ubuntu-latest is the 26.04 image, for which the pinned
-// Playwright has no chromium build, so the job installs and runs the 24.04 one.
-func TestWebE2EPlaywrightHostOverride(t *testing.T) {
-	var doc yaml.Node
-	if err := yaml.Unmarshal(readCI(t), &doc); err != nil || len(doc.Content) == 0 {
-		t.Fatalf("ci.yml does not parse: %s", errString(err))
-	}
-	job := mapValue(mapValue(doc.Content[0], "jobs"), "web-e2e")
-	if job == nil {
-		t.Fatal("ci.yml has no web-e2e job")
-	}
-	const key, want = "PLAYWRIGHT_HOST_PLATFORM_OVERRIDE", "ubuntu24.04-x64"
-	v := mapValue(mapValue(job, "env"), key)
-	if v == nil {
-		t.Fatalf("web-e2e env has no %s; want %q", key, want)
-	}
-	if v.Value != want {
-		t.Fatalf("web-e2e env %s = %q, want %q", key, v.Value, want)
-	}
-}
-
-// The v1.48 runner selection (ci-template v1.48, Tenant Agent rulings 1024
-// and 1031, #2128): the preflight step `Hosted or overflow runner (ruling
-// 1024)` decides once per run whether its jobs run on the GitHub-hosted
-// default or overflow to the self-hosted overflow runners, and every hosted
-// job reads that decision. Off github.com each job keeps its label.
+// The runner selection (ci-template v1.60): the preflight step `Balanced
+// runner pool (ruling 1137)` decides once per run whether its jobs run on the
+// GitHub-hosted default or the self-hosted pool, and every job that reads
+// the selection takes that decision. Off github.com each job keeps its label.
 const (
-	selectionStep   = "Hosted or overflow runner (ruling 1024)"
-	selectionRunner = "${{ github.server_url == 'https://github.com' && fromJSON(needs.preflight.outputs.runner) || 'ubuntu-latest' }}"
-	selectionDocker = "${{ github.server_url == 'https://github.com' && fromJSON(needs.preflight.outputs.runner_docker) || 'ubuntu-latest' }}"
-	selectionGate   = "${{ github.server_url == 'https://github.com' && fromJSON(needs.preflight.outputs.runner || '\"ubuntu-latest\"') || 'ubuntu-latest' }}"
-	// DS-10475: the step's `case "$EVENT" in` is an allow-list. A push
-	// counts only on refs/heads/main, a pull request only from this
-	// repository, and the `*)` arm sends every other event hosted.
+	selectionStep      = "Balanced runner pool (ruling 1137)"
+	selectionRunner    = "${{ github.server_url == 'https://github.com' && fromJSON(needs.preflight.outputs.runner) || 'ubuntu-latest' }}"
+	selectionDocker    = "${{ github.server_url == 'https://github.com' && fromJSON(needs.preflight.outputs.runner_docker) || 'ubuntu-latest' }}"
+	selectionGate      = "${{ github.server_url == 'https://github.com' && fromJSON(needs.preflight.outputs.runner || '\"ubuntu-latest\"') || 'ubuntu-latest' }}"
+	selectionForkGuard = `if [ "$HEAD_REPO" != "$REPO" ]; then`
+	// DS-10475: the event case is an allow-list; a push counts only on
+	// refs/heads/main and every other event takes the hosted default.
 	selectionEventCase   = "case \"$EVENT\" in\n"
-	selectionMainEvents  = "  push)\n"
 	selectionMainGuard   = `if [ "$REF" != refs/heads/main ]; then`
-	selectionForkEvents  = "  pull_request)\n"
-	selectionForkGuard   = `if [ "$HEAD_REPO" != "$REPO" ]; then`
 	selectionOtherEvents = "  *)\n    hosted_only "
-	selectionOverflowMsg = "the self-hosted overflow runners (bigdisk, bigdisk-docker)"
-	// selectionPreflight is preflight's runs-on: the bigdisk pool, or
-	// CI_PREFLIGHT_RUNS_ON, on a push to main or a same-repository pull
-	// request, the only events the self-hosted runners accept; hosted on
-	// every other event and off github.com.
-	selectionPreflight = `${{ github.server_url == 'https://github.com' && ((github.event_name == 'push' && github.ref == 'refs/heads/main') || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository)) && fromJSON(vars.CI_PREFLIGHT_RUNS_ON || '["self-hosted","linux","x64","bigdisk"]') || 'ubuntu-latest' }}`
+	// v1.66: a merge_group run reaches the balance only on its queue ref.
+	selectionQueueGuard = "refs/heads/gh-readonly-queue/*) ;;\n"
+	selectionTie        = `[ "$SQ" -le "$HQ" ] && pick=self`
+	// selectionPoolGate is ci-template v1.64's hosted default: unless the
+	// repository variable CI_RUNNER_POOL is `balanced` the step emits the
+	// hosted label for both outputs and exits, before the event case, the
+	// v1.63 main-only labels or any API call.
+	selectionPoolGate = `if [ "${POOL:-}" != balanced ]; then`
+	selectionPoolEnv  = "${{ vars.CI_RUNNER_POOL }}"
+	// withdrawnPreflightRunsOn is preflight's runs-on before ci-template
+	// v1.64 (v1.60, #2387): the bigdisk pool, or CI_PREFLIGHT_RUNS_ON, on a
+	// push to main or a same-repository pull request, whatever the pool.
+	// v1.65 reads it only under CI_RUNNER_POOL=balanced (poolPreflightRunsOn);
+	// the bare expression is kept here only so the mutation tests prove it
+	// is refused if it comes back.
+	// poolPreflightRunsOn is preflight's runs-on since ci-template v1.66
+	// (handbook #172): when CI_RUNNER_POOL is `balanced`, ubuntu-latest on a
+	// push to main with both main-only labels non-empty (v1.65 spliced the
+	// raw label in; v1.66 never reads the value), otherwise bigdisk or
+	// CI_PREFLIGHT_RUNS_ON for a push to main, a same-repository pull request
+	// and a merge_group run, ubuntu-latest for every other event and a fork
+	// pull request; without `balanced`, ubuntu-latest on every event, as in
+	// v1.64. Only preflight may carry it.
+	poolPreflightRunsOn      = `${{ vars.CI_RUNNER_POOL == 'balanced' && (github.server_url == 'https://github.com' && github.event_name == 'push' && github.ref == 'refs/heads/main' && vars.CI_MAIN_RUNNER_LABEL && vars.CI_MAIN_RUNNER_LABEL_DOCKER && 'ubuntu-latest' || github.server_url == 'https://github.com' && ((github.event_name == 'push' && github.ref == 'refs/heads/main') || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository) || github.event_name == 'merge_group') && fromJSON(vars.CI_PREFLIGHT_RUNS_ON || '["self-hosted","linux","x64","bigdisk"]') || 'ubuntu-latest') || 'ubuntu-latest' }}`
+	withdrawnPreflightRunsOn = `${{ github.server_url == 'https://github.com' && ((github.event_name == 'push' && github.ref == 'refs/heads/main') || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository)) && fromJSON(vars.CI_PREFLIGHT_RUNS_ON || '["self-hosted","linux","x64","bigdisk"]') || 'ubuntu-latest' }}`
 )
 
 // selectionEventArms are the arms of the selection step's event case, in
-// order: nothing but a push and a pull request may reach the API count.
-var selectionEventArms = []string{"push", "pull_request", "*"}
+// order: nothing but a push, a pull request and (ci-template v1.66) a
+// merge_group run on its queue ref may reach the API count.
+var selectionEventArms = []string{"push", "pull_request", "merge_group", "*"}
 
 // eventArms returns the patterns of the arms of the `case "$EVENT" in` block
 // of run, an arm being a line at the case's indent plus two that ends its
@@ -256,9 +257,12 @@ func eventArms(run string) []string {
 // selectionRunsOn is the runs-on every job of ci.yml carries under v1.48:
 // a job whose steps run Docker reads runner_docker, CI Gate reads runner with
 // the hosted fallback, the others read runner. preflight takes
-// selectionPreflight; image keeps its ruling 999 oversize waiver.
+// poolPreflightRunsOn (ci-template v1.65: hostedRunner on every event unless
+// CI_RUNNER_POOL is balanced; v1.64 had hostedRunner alone, v1.60 the
+// withdrawnPreflightRunsOn expression); image keeps its ruling 999 oversize
+// waiver.
 var selectionRunsOn = map[string]string{
-	"preflight":  selectionPreflight,
+	"preflight":  poolPreflightRunsOn,
 	"lint":       selectionDocker,
 	"image":      "bigdisk-docker",
 	"lint-gates": selectionRunner,
@@ -291,9 +295,9 @@ func selectionProblems(body []byte) []string {
 	root := doc.Content[0]
 	var problems []string
 	env := mapValue(root, "env")
-	for key, want := range map[string]string{"HOSTED_JOBS_PER_REPO": "12", "HOSTED_QUEUE_GRACE_SECONDS": "60"} {
-		if v := mapValue(env, key); v == nil || v.Value != want {
-			problems = append(problems, "env "+key+" is not "+want)
+	for _, key := range []string{"HOSTED_JOBS_PER_REPO", "HOSTED_QUEUE_GRACE_SECONDS"} {
+		if mapValue(env, key) != nil {
+			problems = append(problems, "env "+key+" is a v1.48 limit; the limits are repository variables")
 		}
 	}
 	jobs := mapValue(root, "jobs")
@@ -364,19 +368,21 @@ func selectionProblems(body []byte) []string {
 	if r := mapValue(first, "run"); r != nil {
 		run = r.Value
 	}
-	for _, want := range []string{
-		selectionEventCase + selectionMainEvents + "    " + selectionMainGuard,
-		selectionForkEvents + "    " + selectionForkGuard,
-		selectionOtherEvents,
-		selectionOverflowMsg,
-		`emit "$(overflow bigdisk)" "$(overflow bigdisk-docker)"`,
-	} {
+	for _, want := range []string{selectionEventCase, selectionMainGuard, selectionForkGuard, selectionOtherEvents, selectionQueueGuard, selectionTie, `emit "$(selfhosted bigdisk)" "$(selfhosted bigdisk-docker)"`} {
 		if !strings.Contains(run, want) {
 			problems = append(problems, "the selection step's run lacks "+strconv.Quote(want))
 		}
 	}
+	if v := mapValue(mapValue(first, "env"), "POOL"); v == nil || v.Value != selectionPoolEnv {
+		problems = append(problems, "the selection step's env POOL is not "+selectionPoolEnv+" (ci-template v1.64)")
+	}
+	if pool, event := strings.Index(run, selectionPoolGate), strings.Index(run, selectionEventCase); pool < 0 || event < 0 || pool > event {
+		problems = append(problems, "the selection step's run lacks "+strconv.Quote(selectionPoolGate)+" before its event case: unless CI_RUNNER_POOL is balanced every job is hosted (ci-template v1.64)")
+	} else if gate, _, _ := strings.Cut(run[pool:], "\nfi\n"); !strings.Contains(gate, `emit "$HOSTED" "$HOSTED"`) || !strings.Contains(gate, "exit 0") {
+		problems = append(problems, "the selection step's v1.64 hosted default does not emit the hosted label and exit")
+	}
 	if arms := eventArms(run); !slices.Equal(arms, selectionEventArms) {
-		problems = append(problems, fmt.Sprintf("the selection step's event case has the arms %q, want %q: only a push to refs/heads/main or a pull request from this repository may reach a self-hosted runner (DS-10475)", arms, selectionEventArms))
+		problems = append(problems, fmt.Sprintf("the selection step's event case has the arms %q, want %q: only a push to refs/heads/main, a pull request from this repository or a merge queue run may reach a self-hosted runner (DS-10475, v1.66)", arms, selectionEventArms))
 	}
 	return problems
 }
@@ -470,14 +476,34 @@ func TestSelectionProblems_Mutations(t *testing.T) {
 		{"a hosted job back on a plain label", func(b string) string { return replaceJobRunner(t, b, "race", hostedRunner) }, "job race runs on"},
 		{"a Docker job reading runner", func(b string) string { return replaceJobRunner(t, b, "integration", selectionRunner) }, "job integration runs on"},
 		{"the gate without its fallback", func(b string) string { return replaceJobRunner(t, b, "ci-gate", selectionRunner) }, "job ci-gate runs on"},
-		{"another limit", func(b string) string {
-			return strings.Replace(b, "HOSTED_JOBS_PER_REPO: 12", "HOSTED_JOBS_PER_REPO: 20", 1)
-		}, "env HOSTED_JOBS_PER_REPO is not 12"},
-		{"another grace", func(b string) string {
-			return strings.Replace(b, "HOSTED_QUEUE_GRACE_SECONDS: 60", "HOSTED_QUEUE_GRACE_SECONDS: 5", 1)
-		}, "env HOSTED_QUEUE_GRACE_SECONDS is not 60"},
+		{"a v1.48 limit put back", func(b string) string {
+			return strings.Replace(b, "\njobs:\n", "\n  HOSTED_JOBS_PER_REPO: 12\n\njobs:\n", 1)
+		}, "env HOSTED_JOBS_PER_REPO is a v1.48 limit"},
+		{"the event case dropped", func(b string) string {
+			return inSelectionStep(t, b, `case "$EVENT" in`, `case "$EVENT:$REF" in`)
+		}, "lacks"},
+		{"a tie back to hosted", func(b string) string { return strings.Replace(b, selectionTie, `[ "$SQ" -lt "$HQ" ] && pick=self`, 1) }, "lacks"},
 		{"the fork guard dropped", func(b string) string { return strings.Replace(b, selectionForkGuard, "if false; then", 1) }, "lacks"},
 		{"the step renamed", func(b string) string { return strings.Replace(b, "name: "+selectionStep, "name: Runner", 1) }, "first step"},
+		// ci-template v1.64: preflight hosted on every event, the hosted
+		// default unless CI_RUNNER_POOL is balanced.
+		{"preflight back on the v1.60 placement", func(b string) string {
+			return replaceJobRunner(t, b, "preflight", withdrawnPreflightRunsOn)
+		}, "job preflight runs on"},
+		// ci-template v1.65: the v1.64 literal again would put a balanced
+		// repository's preflight back in the hosted queue.
+		{"preflight back on the v1.64 literal", func(b string) string {
+			return replaceJobRunner(t, b, "preflight", hostedRunner)
+		}, "job preflight runs on"},
+		{"the hosted default dropped", func(b string) string {
+			return inSelectionStep(t, b, selectionPoolGate, "if false; then")
+		}, "before its event case"},
+		{"the hosted default that no longer exits", func(b string) string {
+			return inSelectionStep(t, b, "emit \"$HOSTED\" \"$HOSTED\"\n            exit 0\n          fi\n          # v1.52", "emit \"$HOSTED\" \"$HOSTED\"\n          fi\n          # v1.52")
+		}, "does not emit the hosted label and exit"},
+		{"POOL read from another variable", func(b string) string {
+			return inSelectionStep(t, b, "POOL: "+selectionPoolEnv, "POOL: ${{ vars.CI_RUNNER_POOL_X }}")
+		}, "env POOL is not"},
 		// DS-10475: no event but a push to main and a same-repository
 		// pull request may leave the hosted path.
 		{"the push/main condition dropped", func(b string) string {
@@ -492,6 +518,10 @@ func TestSelectionProblems_Mutations(t *testing.T) {
 		{"pull_request_target let through with the fork check", func(b string) string {
 			return inSelectionStep(t, b, "pull_request)\n", "pull_request|pull_request_target)\n")
 		}, "event case has the arms"},
+		// v1.66: a merge_group run off its queue ref stays hosted.
+		{"the merge_group queue-ref guard dropped", func(b string) string {
+			return inSelectionStep(t, b, "refs/heads/gh-readonly-queue/*) ;;\n", "refs/heads/gh-readonly-queue/* | *) ;;\n")
+		}, "lacks"},
 		{"the other events no longer hosted", func(b string) string {
 			return inSelectionStep(t, b, "*)\n              hosted_only ", "*)\n              : hosted_only ")
 		}, "lacks"},
@@ -533,7 +563,11 @@ func TestRunnerProblems_Mutations(t *testing.T) {
 		{"the event expression put back", func(b string) string {
 			return replaceJobRunner(t, b, "race", split+"  "+selfHostedWaiver+"oversize: measured 24.2 GB")
 		}, "job race runs on an expression"},
-		{"preflight's expression on another job", lint(selectionPreflight), "job lint runs on an expression"},
+		{"preflight's withdrawn expression on another job", lint(withdrawnPreflightRunsOn), "job lint runs on an expression"},
+		{"preflight's v1.65 expression on another job", lint(poolPreflightRunsOn), "job lint runs on an expression"},
+		{"preflight's withdrawn expression back on preflight", func(b string) string {
+			return replaceJobRunner(t, b, "preflight", withdrawnPreflightRunsOn)
+		}, "job preflight runs on an expression"},
 		{"the Gitea release arm put back", func(b string) string {
 			return replaceJobRunner(t, b, "web", `${{ github.server_url == 'https://github.com' && 'ubuntu-latest' || 'release' }}`)
 		}, "job web runs on an expression"},

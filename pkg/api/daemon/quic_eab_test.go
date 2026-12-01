@@ -156,7 +156,7 @@ func TestEABQUIC_MalformedPayloadInvalidRequest(t *testing.T) {
 
 func TestEABQUIC_CreateGetRoundTrip(t *testing.T) {
 	handler, _, _ := newEABQUICHandler(t, true)
-	ctx := quicTenantCaller("tenant-1", eabQUICScopes...)
+	ctx := operatorContext()
 
 	var createResp platformv1.CreateEABCredentialResponse
 	decodeEABOK(t, handler.HandleRequest(ctx, eabQUICRequest(t, quicwire.EABSubCreateCredential,
@@ -195,7 +195,7 @@ func TestEABQUIC_CreateGetRoundTrip(t *testing.T) {
 
 func TestEABQUIC_ListRoundTrip(t *testing.T) {
 	handler, svc, _ := newEABQUICHandler(t, true)
-	ctx := quicTenantCaller("t1", eabQUICScopes...)
+	ctx := operatorContext()
 	_, _ = svc.Generate(ctx, eab.GenerateParams{ProfileID: 1, TenantID: "t1"})
 	_, _ = svc.Generate(ctx, eab.GenerateParams{ProfileID: 1, TenantID: "t1"})
 	_, _ = svc.Generate(ctx, eab.GenerateParams{ProfileID: 2, TenantID: "t2"})
@@ -219,7 +219,7 @@ func TestEABQUIC_ListRoundTrip(t *testing.T) {
 
 func TestEABQUIC_ValidateRoundTrip(t *testing.T) {
 	handler, svc, _ := newEABQUICHandler(t, true)
-	ctx := context.Background()
+	ctx := operatorContext()
 	cred, _ := svc.Generate(ctx, eab.GenerateParams{ProfileID: 1, TenantID: "t"})
 
 	var validResp platformv1.ValidateEABCredentialResponse
@@ -254,7 +254,7 @@ func TestEABQUIC_ValidateRoundTrip(t *testing.T) {
 
 func TestEABQUIC_LifecycleRoundTrip(t *testing.T) {
 	handler, svc, _ := newEABQUICHandler(t, true)
-	ctx := context.Background()
+	ctx := operatorContext()
 	cred, _ := svc.Generate(ctx, eab.GenerateParams{ProfileID: 1, TenantID: "t"})
 
 	var usedResp platformv1.MarkEABCredentialUsedResponse
@@ -288,7 +288,7 @@ func TestEABQUIC_LifecycleRoundTrip(t *testing.T) {
 
 func TestEABQUIC_DeliveryRoundTrip(t *testing.T) {
 	handler, svc, del := newEABQUICHandler(t, true)
-	ctx := quicTenantCaller("t", eabQUICScopes...)
+	ctx := operatorContext()
 	cred, _ := svc.Generate(ctx, eab.GenerateParams{ProfileID: 1, TenantID: "t"})
 
 	var qrResp platformv1.GetEABCredentialQRCodeResponse
@@ -317,8 +317,7 @@ func TestEABQUIC_CleanupRoundTrip(t *testing.T) {
 	svc.cleanupCount = 3
 
 	var cleanupResp platformv1.CleanupExpiredEABCredentialsResponse
-	// Cleanup spans every tenant: the Unix-socket operator runs it.
-	decodeEABOK(t, handler.HandleRequest(unixOperatorContext(),
+	decodeEABOK(t, handler.HandleRequest(operatorContext(),
 		eabQUICRequest(t, quicwire.EABSubCleanupExpiredCredentials,
 			&platformv1.CleanupExpiredEABCredentialsRequest{})), &cleanupResp)
 	if cleanupResp.GetDeletedCount() != 3 {
@@ -330,7 +329,7 @@ func TestEABQUIC_CleanupRoundTrip(t *testing.T) {
 // the msgpack field-name codec both ways.
 func TestEABQUIC_TimestampRoundTrip(t *testing.T) {
 	handler, svc, _ := newEABQUICHandler(t, true)
-	ctx := quicTenantCaller("t", eabQUICScopes...)
+	ctx := operatorContext()
 	cred, _ := svc.Generate(ctx, eab.GenerateParams{
 		ProfileID: 1,
 		TenantID:  "t",

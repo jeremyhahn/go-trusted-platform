@@ -519,7 +519,7 @@ func (s *DNSServiceServer) Register(ctx context.Context, req *platformv1.Registe
 	zone, err := s.service.Register(ctx, req.GetFqdn(), req.GetIp())
 	if err != nil {
 		s.logger.Error("failed to register", slog.String("fqdn", req.GetFqdn()), slog.String("error", err.Error()))
-		return nil, status.Error(codes.Internal, err.Error())
+		return nil, registerStatus(err)
 	}
 
 	var protoZone *platformv1.Zone
@@ -813,6 +813,29 @@ func requireRecord(zone *entities.Zone, recordType platformv1.RecordType, name s
 		return status.Error(codes.NotFound, err.Error())
 	}
 	return status.Error(codes.InvalidArgument, err.Error())
+}
+
+// registerStatus maps a refusal from the DNS service's Register to its gRPC
+// code: a zone that already exists, a registration kind the configuration
+// disallows, or a malformed FQDN or IP. Anything else is Internal.
+func registerStatus(err error) error {
+	switch {
+	case errors.Is(err, dns.ErrZoneAlreadyExists):
+		return status.Error(codes.AlreadyExists, err.Error())
+	case errors.Is(err, dns.ErrRegistrationDisabled),
+		errors.Is(err, dns.ErrInternalRegistrationDisabled),
+		errors.Is(err, dns.ErrExternalRegistrationDisabled):
+		return status.Error(codes.FailedPrecondition, err.Error())
+	case errors.Is(err, dns.ErrInvalidIPAddress),
+		errors.Is(err, dns.ErrParsingDomainName),
+		errors.Is(err, dns.ErrInvalidPrivateIP),
+		errors.Is(err, dns.ErrInvalidPublicIP),
+		errors.Is(err, dns.ErrInvalidPrivateTLD),
+		errors.Is(err, dns.ErrInvalidPublicTLD):
+		return status.Error(codes.InvalidArgument, err.Error())
+	default:
+		return status.Error(codes.Internal, err.Error())
+	}
 }
 
 func (s *DNSServiceServer) deleteRecordFromZone(zone *entities.Zone, recordType platformv1.RecordType, name string) {

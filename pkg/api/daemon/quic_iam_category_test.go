@@ -150,8 +150,7 @@ func iamCategoryRequest(t *testing.T, sub byte, msg any) *quicwire.Request {
 
 func TestQUICIAMCategoryManagesIAMTenantRecords(t *testing.T) {
 	handler := newIAMCategoryHandler()
-	// Tenant records are system operations: the Unix-socket operator runs them.
-	ctx := unixOperatorContext()
+	ctx := operatorContext()
 
 	resp := handler.HandleRequest(ctx, iamCategoryRequest(t, quicwire.IAMSubTenantCreate,
 		&platformv1.CreateIAMTenantRequest{Id: "acme", Name: "Acme"}))
@@ -205,7 +204,7 @@ func TestQUICIAMCategoryManagesIAMTenantRecords(t *testing.T) {
 }
 
 func TestQUICIAMCategoryRejectsBadRequests(t *testing.T) {
-	ctx := context.Background()
+	ctx := operatorContext()
 
 	cases := []struct {
 		name    string
@@ -233,7 +232,7 @@ func TestQUICIAMCategoryRejectsBadRequests(t *testing.T) {
 
 func TestQUICIAMCategoryHandlerRejectsUnknownSub(t *testing.T) {
 	handler := newIAMCategoryHandler()
-	resp := handler.handleIAMCategory(context.Background(), &quicwire.Request{Opcode: quicwire.OpIAMCategory, Payload: []byte{0x7F}})
+	resp := handler.handleIAMCategory(operatorContext(), &quicwire.Request{Opcode: quicwire.OpIAMCategory, Payload: []byte{0x7F}})
 	if resp.Status != quicwire.StatusNotImplemented {
 		t.Fatalf("status = 0x%02x, want StatusNotImplemented", resp.Status)
 	}
@@ -243,7 +242,7 @@ func TestQUICIAMCategoryHandlerRejectsUnknownSub(t *testing.T) {
 // the QUIC caller: the IAM service, not the platform TenantService, judged it.
 func TestQUICIAMCategoryCreateRequiresID(t *testing.T) {
 	handler := newIAMCategoryHandler()
-	resp := handler.HandleRequest(context.Background(), iamCategoryRequest(t, quicwire.IAMSubTenantCreate,
+	resp := handler.HandleRequest(operatorContext(), iamCategoryRequest(t, quicwire.IAMSubTenantCreate,
 		&platformv1.CreateIAMTenantRequest{Name: "Acme"}))
 	if resp.Status != quicwire.StatusInvalidArgument {
 		t.Fatalf("status = 0x%02x, want InvalidArgument (payload %q)", resp.Status, resp.Payload)
@@ -269,7 +268,7 @@ func newIAMGroupCategoryHandler(t *testing.T) *QUICServiceHandler {
 
 func TestQUICIAMCategoryUpdatesGroup(t *testing.T) {
 	handler := newIAMGroupCategoryHandler(t)
-	resp := handler.HandleRequest(quicTenantCaller("acme"), iamCategoryRequest(t, quicwire.IAMSubGroupUpdate,
+	resp := handler.HandleRequest(operatorContext(), iamCategoryRequest(t, quicwire.IAMSubGroupUpdate,
 		&platformv1.UpdateIAMGroupRequest{TenantId: "acme", GroupId: "ops", Description: "on call, nights"}))
 	if resp.Status != quicwire.StatusOK {
 		t.Fatalf("status = 0x%02x, want OK (payload %q)", resp.Status, resp.Payload)
@@ -294,7 +293,7 @@ func TestQUICIAMCategoryGroupUpdateRejectsBadRequests(t *testing.T) {
 	handler := newIAMGroupCategoryHandler(t)
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			resp := handler.HandleRequest(quicTenantCaller("acme"), &quicwire.Request{Opcode: quicwire.OpIAMCategory, Payload: tc.payload})
+			resp := handler.HandleRequest(operatorContext(), &quicwire.Request{Opcode: quicwire.OpIAMCategory, Payload: tc.payload})
 			if resp.Status != tc.want {
 				t.Fatalf("status = 0x%02x, want 0x%02x (payload %q)", resp.Status, tc.want, resp.Payload)
 			}
@@ -302,7 +301,7 @@ func TestQUICIAMCategoryGroupUpdateRejectsBadRequests(t *testing.T) {
 	}
 
 	t.Run("unknown group", func(t *testing.T) {
-		resp := handler.HandleRequest(quicTenantCaller("acme"), iamCategoryRequest(t, quicwire.IAMSubGroupUpdate,
+		resp := handler.HandleRequest(operatorContext(), iamCategoryRequest(t, quicwire.IAMSubGroupUpdate,
 			&platformv1.UpdateIAMGroupRequest{TenantId: "acme", GroupId: "nobody", Name: "x"}))
 		if resp.Status != quicwire.StatusNotFound {
 			t.Fatalf("status = 0x%02x, want NotFound (payload %q)", resp.Status, resp.Payload)
@@ -330,7 +329,7 @@ func newIAMRoleCategoryHandler(t *testing.T) *QUICServiceHandler {
 
 func TestQUICIAMCategoryUpdatesRole(t *testing.T) {
 	handler := newIAMRoleCategoryHandler(t)
-	resp := handler.HandleRequest(quicTenantCaller("acme"), iamCategoryRequest(t, quicwire.IAMSubRoleUpdate,
+	resp := handler.HandleRequest(operatorContext(), iamCategoryRequest(t, quicwire.IAMSubRoleUpdate,
 		&platformv1.UpdateIAMRoleRequest{TenantId: "acme", RoleId: "reader", Description: "reads, audited"}))
 	if resp.Status != quicwire.StatusOK {
 		t.Fatalf("status = 0x%02x, want OK (payload %q)", resp.Status, resp.Payload)
@@ -348,7 +347,7 @@ func TestQUICIAMCategoryRoleUpdateRejectsBadRequests(t *testing.T) {
 	handler := newIAMRoleCategoryHandler(t)
 
 	t.Run("undecodable body", func(t *testing.T) {
-		resp := handler.HandleRequest(quicTenantCaller("acme"), &quicwire.Request{
+		resp := handler.HandleRequest(operatorContext(), &quicwire.Request{
 			Opcode: quicwire.OpIAMCategory, Payload: []byte{quicwire.IAMSubRoleUpdate, 0xC1},
 		})
 		if resp.Status != quicwire.StatusInvalidRequest {
@@ -357,7 +356,7 @@ func TestQUICIAMCategoryRoleUpdateRejectsBadRequests(t *testing.T) {
 	})
 
 	t.Run("unknown role", func(t *testing.T) {
-		resp := handler.HandleRequest(quicTenantCaller("acme"), iamCategoryRequest(t, quicwire.IAMSubRoleUpdate,
+		resp := handler.HandleRequest(operatorContext(), iamCategoryRequest(t, quicwire.IAMSubRoleUpdate,
 			&platformv1.UpdateIAMRoleRequest{TenantId: "acme", RoleId: "nobody", Name: "x"}))
 		if resp.Status != quicwire.StatusNotFound {
 			t.Fatalf("status = 0x%02x, want NotFound (payload %q)", resp.Status, resp.Payload)
@@ -402,7 +401,7 @@ func TestQUICIAMListsCarryPaginationAndTimestamp(t *testing.T) {
 	}
 	for name, tc := range cases {
 		t.Run(name, func(t *testing.T) {
-			resp := handler.HandleRequest(quicTenantCaller("acme"), iamDirectRequest(t, tc.opcode, tc.req))
+			resp := handler.HandleRequest(operatorContext(), iamDirectRequest(t, tc.opcode, tc.req))
 			if resp.Status != quicwire.StatusOK {
 				t.Fatalf("status = 0x%02x, want OK (payload %q)", resp.Status, resp.Payload)
 			}
@@ -433,7 +432,7 @@ func TestQUICIAMRejectsMissingIdentifiers(t *testing.T) {
 	}
 	for name, req := range cases {
 		t.Run(name, func(t *testing.T) {
-			resp := handler.HandleRequest(quicTenantCaller("acme"), req)
+			resp := handler.HandleRequest(operatorContext(), req)
 			if resp.Status != quicwire.StatusInvalidArgument {
 				t.Fatalf("status = 0x%02x, want InvalidArgument (payload %q)", resp.Status, resp.Payload)
 			}
@@ -447,7 +446,7 @@ func TestQUICIAMCheckPermissionAnswersVerdict(t *testing.T) {
 	handler := newTestQUICServiceHandler(logging.DefaultLogger())
 	handler.SetIAMGRPCService(wiredIAMGRPCService(newMemIAM()))
 
-	resp := handler.HandleRequest(quicTenantCaller("acme"), iamDirectRequest(t, quicwire.OpIAMCheckPermission,
+	resp := handler.HandleRequest(operatorContext(), iamDirectRequest(t, quicwire.OpIAMCheckPermission,
 		&platformv1.CheckIAMPermissionRequest{TenantId: "acme", SubjectId: "test-subject", Resource: "document://123", Action: "read"}))
 	if resp.Status != quicwire.StatusOK {
 		t.Fatalf("status = 0x%02x, want OK (payload %q)", resp.Status, resp.Payload)

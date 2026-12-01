@@ -18,7 +18,6 @@ package daemon
 import (
 	"context"
 	"net"
-	"net/http"
 	"testing"
 
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/platformtoken"
@@ -57,13 +56,6 @@ func asUnixOperator(ctx context.Context) context.Context {
 func unixOperatorGRPCOption() grpc.ServerOption {
 	return grpc.UnaryInterceptor(func(ctx context.Context, req interface{}, _ *grpc.UnaryServerInfo, handler grpc.UnaryHandler) (interface{}, error) {
 		return handler(asUnixOperator(ctx), req)
-	})
-}
-
-// unixOperatorHTTP serves every request of next as the Unix-socket operator.
-func unixOperatorHTTP(next http.Handler) http.Handler {
-	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		next.ServeHTTP(w, r.WithContext(asUnixOperator(r.Context())))
 	})
 }
 

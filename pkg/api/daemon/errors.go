@@ -1187,16 +1187,13 @@ func (e ErrIAMTenantForbidden) Error() string {
 	return fmt.Sprintf("IAM request names tenant %q: caller may not act on another tenant", e.Requested)
 }
 
-// ErrUnboundCaller is returned when an IAM or tenant request comes from a
-// caller with no tenant-bound identity that is not the kernel-verified
-// Unix-socket operator. Target names the method or tenant the request was
-// for.
-type ErrUnboundCaller struct {
-	Target string
-}
+// ErrUnboundCaller is returned when a tenant or IAM request comes from a
+// caller with no tenant-bound identity and no Unix peer credentials, such as a
+// caller of a daemon run with SkipIAMValidation.
+type ErrUnboundCaller struct{}
 
 func (e ErrUnboundCaller) Error() string {
-	return fmt.Sprintf("request for %q refused: caller has no tenant-bound identity and is not the Unix-socket operator", e.Target)
+	return "caller has no tenant binding and no peer credentials"
 }
 
 // ErrIAMRESTUnavailable is returned when the IAM REST routes cannot be
