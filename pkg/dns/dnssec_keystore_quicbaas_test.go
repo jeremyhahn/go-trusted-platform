@@ -272,6 +272,7 @@ func TestQuicBaaSKMSKeyStore_GetDNSKEYRefusesAnotherKeysMetadata(t *testing.T) {
 			_, err := store.GetDNSKEY(context.Background(), "b", "example.com.", KeyTypeKSK)
 
 			require.ErrorContains(t, err, "belongs to another key")
+			assert.True(t, errors.Is(err, ErrKeyMetadataMismatch))
 		})
 	}
 }

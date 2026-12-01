@@ -21,8 +21,10 @@ import (
 	"encoding/binary"
 	"encoding/json"
 	"encoding/pem"
+	"errors"
 	"fmt"
 	"io"
+	"strings"
 
 	quicbaas "github.com/jeremyhahn/go-quicbaas/sdk/go"
 	ddbcrypto "github.com/jeremyhahn/go-quicbaas/sdk/go/client/crypto"
@@ -230,7 +232,7 @@ func (s *QuicBaaSKMSKeyStore) GetSigner(ctx context.Context, tenantID, zoneName 
 	}
 
 	// Get the stored metadata to retrieve the public key
-	metadata, err := s.getKeyMetadata(ctx, keyID)
+	metadata, err := s.getKeyMetadata(ctx, tenantID, zoneName, keyType)
 	if err != nil {
 		return nil, &DNSSECError{
 			Op:   "GetSigner",
@@ -262,10 +264,8 @@ func (s *QuicBaaSKMSKeyStore) GetSigner(ctx context.Context, tenantID, zoneName 
 
 // GetDNSKEY retrieves the DNSKEY record for the specified tenant, zone, and key type.
 func (s *QuicBaaSKMSKeyStore) GetDNSKEY(ctx context.Context, tenantID, zoneName string, keyType KeyType) (*dns.DNSKEY, error) {
-	keyID := makeKeyID(tenantID, zoneName, keyType)
-
 	// Get key metadata
-	metadata, err := s.getKeyMetadata(ctx, keyID)
+	metadata, err := s.getKeyMetadata(ctx, tenantID, zoneName, keyType)
 	if err != nil {
 		return nil, &DNSSECError{
 			Op:   "GetDNSKEY",
@@ -323,6 +323,12 @@ func (s *QuicBaaSKMSKeyStore) DeleteKey(ctx context.Context, tenantID, zoneName 
 		}
 	}
 
+	// Leave a record that belongs to another key in place: its entity ID
+	// collides with this key's, and deleting it would break that key.
+	if _, err := s.getKeyMetadata(ctx, tenantID, zoneName, keyType); errors.Is(err, ErrKeyMetadataMismatch) {
+		return nil
+	}
+
 	// Delete the metadata from KV store
 	entityID := keyIDToEntityID(keyID)
 	_, err = s.client.KV().Delete(ctx, &service.DeleteRequest{
@@ -353,8 +359,8 @@ func keyIDToEntityID(keyID string) uint64 {
 }
 
 // getKeyMetadata retrieves the key metadata from KV store.
-func (s *QuicBaaSKMSKeyStore) getKeyMetadata(ctx context.Context, keyID string) (*dnssecKeyMetadata, error) {
-	entityID := keyIDToEntityID(keyID)
+func (s *QuicBaaSKMSKeyStore) getKeyMetadata(ctx context.Context, tenantID, zoneName string, keyType KeyType) (*dnssecKeyMetadata, error) {
+	entityID := keyIDToEntityID(makeKeyID(tenantID, zoneName, keyType))
 
 	resp, err := s.client.KV().Get(ctx, &service.GetRequest{
 		EntityType: dnssecKeyMetadataEntityType,
@@ -371,6 +377,17 @@ func (s *QuicBaaSKMSKeyStore) getKeyMetadata(ctx context.Context, keyID string) 
 	var metadata dnssecKeyMetadata
 	if err := json.Unmarshal(resp.Data, &metadata); err != nil {
 		return nil, &WrappedError{Msg: "failed to unmarshal metadata", Err: err}
+	}
+
+	// The entity ID is a truncated hash of a key ID that joins tenant and
+	// zone with "_", so the record found may be another key's.
+	if metadata.TenantID != tenantID || metadata.KeyType != keyType ||
+		strings.TrimSuffix(metadata.ZoneName, ".") != strings.TrimSuffix(zoneName, ".") {
+		return nil, &DetailError{
+			Err: ErrKeyMetadataMismatch,
+			Detail: fmt.Sprintf(" (stored tenant %q, zone %q, key type %q)",
+				metadata.TenantID, metadata.ZoneName, metadata.KeyType),
+		}
 	}
 
 	return &metadata, nil
