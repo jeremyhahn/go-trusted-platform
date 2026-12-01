@@ -131,15 +131,29 @@ func tpmKeysRefusePlaintextSecret(address, method string, arguments map[string]i
 	if !strings.HasPrefix(address, "http://") {
 		return nil
 	}
-	if _, ok := arguments["owner_password"]; !ok {
-		return nil
+	keys := []string{"owner_password"}
+	// The TPM tools also carry seal, NV and parent authorisations; other
+	// tools may use a "password" argument of their own, so those keys are
+	// refused for the TPM service only.
+	if strings.HasPrefix(method, "/"+platformv1.TPMService_ServiceDesc.ServiceName+"/") {
+		keys = append(keys, tpmPlaintextSecretKeys...)
 	}
-	return status.Error(codes.FailedPrecondition, platform.ErrInsecureTransport{
-		Protocol: platform.ProtocolMCP,
-		Target:   address,
-		Reason:   "owner_password requires https://",
-	}.Error()+" ("+method+")")
+	for _, key := range keys {
+		if _, ok := arguments[key]; !ok {
+			continue
+		}
+		return status.Error(codes.FailedPrecondition, platform.ErrInsecureTransport{
+			Protocol: platform.ProtocolMCP,
+			Target:   address,
+			Reason:   key + " requires https://",
+		}.Error()+" ("+method+")")
+	}
+	return nil
 }
+
+// tpmPlaintextSecretKeys are the TPM tool arguments, besides
+// owner_password, that carry an authorisation value.
+var tpmPlaintextSecretKeys = []string{"password", "parent_password", "auth_password", "nv_password"}
 
 // buildTPMKeysProvisionArgs sends the owner password only. The tool always
 // provisions the EK and the shared SRK, so a request without both create_ek
