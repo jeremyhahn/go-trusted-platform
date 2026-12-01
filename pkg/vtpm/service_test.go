@@ -2045,6 +2045,64 @@ func TestService_CloneTemplate_RefusesAPathHostname(t *testing.T) {
 	}
 }
 
+// TestCloneTemplate_PathElementsStayInsideTheirRoots covers the caller inputs
+// CloneTemplate joins into paths (CodeQL go/path-injection alerts 160-165):
+// a template ID or hostname that leaves its root is refused and no bundle
+// directory is created.
+func TestCloneTemplate_PathElementsStayInsideTheirRoots(t *testing.T) {
+	config := createTestConfig(t)
+	service, err := NewService(config, nil, nil)
+	if err != nil {
+		t.Fatalf("NewService failed: %v", err)
+	}
+	useSeededSWTPM(t, service)
+	writeSeededTemplate(t, config, "clone-source")
+
+	assertBundlesDirEmpty := func(t *testing.T) {
+		t.Helper()
+		entries, err := os.ReadDir(config.BundlesDir())
+		if err != nil && !os.IsNotExist(err) {
+			t.Fatalf("read bundles dir: %v", err)
+		}
+		if len(entries) != 0 {
+			t.Fatalf("bundles dir holds %d entries, want none", len(entries))
+		}
+	}
+
+	ctx := context.Background()
+	for _, id := range []string{"../escape", "a/../b"} {
+		_, err := service.CloneTemplate(ctx, &CloneOptions{TemplateID: id, Hostname: "host-1.example"})
+		var idErr ErrInvalidTemplateID
+		if !errors.As(err, &idErr) {
+			t.Fatalf("CloneTemplate(TemplateID %q) error = %v, want ErrInvalidTemplateID", id, err)
+		}
+		assertBundlesDirEmpty(t)
+	}
+
+	_, err = service.CloneTemplate(ctx, &CloneOptions{TemplateID: "clone-source", Hostname: "../evil"})
+	var cfgErr ErrInvalidConfig
+	if !errors.As(err, &cfgErr) {
+		t.Fatalf("CloneTemplate(Hostname ../evil) error = %v, want ErrInvalidConfig", err)
+	}
+	assertBundlesDirEmpty(t)
+}
+
+func TestConfinedPath(t *testing.T) {
+	root := t.TempDir()
+	for _, element := range []string{"", ".", "..", "a/b", "../x", filepath.Join(root, "abs")} {
+		if got, err := confinedPath(root, element); err == nil {
+			t.Errorf("confinedPath(%q) = %q, want an error", element, got)
+		}
+	}
+	got, err := confinedPath(root, "host-1.example")
+	if err != nil {
+		t.Fatalf("confinedPath(host-1.example) error = %v", err)
+	}
+	if want := filepath.Join(root, "host-1.example"); got != want {
+		t.Fatalf("confinedPath(host-1.example) = %q, want %q", got, want)
+	}
+}
+
 func TestService_CreateBundle_RefusesAPathHostname(t *testing.T) {
 	config := createTestConfig(t)
 	service, err := NewService(config, nil, &mockCA{})
