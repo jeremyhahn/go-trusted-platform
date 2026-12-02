@@ -40,10 +40,13 @@ import (
 type SDNService struct {
 	platformv1.UnimplementedSDNServiceServer
 
-	ovsClient      ovs.ClientInterface
-	netlinkManager *netlink.Manager
-	zoneSvc        gateway.ZoneService
-	mu             sync.RWMutex
+	ovsClient ovs.ClientInterface
+	// policyEngineBridge is the bridge the SDN policy engine manages; a
+	// flush there is refused. Empty when the engine is not running.
+	policyEngineBridge string
+	netlinkManager     *netlink.Manager
+	zoneSvc            gateway.ZoneService
+	mu                 sync.RWMutex
 	// policyMu is held for the whole of ApplyPolicy and DeletePolicy, from
 	// the snapshot of the prior record to the record write, so a policy's
 	// flows and its record change together; DeleteFlow holds it across its
@@ -124,6 +127,15 @@ type SDNServiceOption func(*SDNService)
 func WithOVSClient(client ovs.ClientInterface) SDNServiceOption {
 	return func(s *SDNService) {
 		s.ovsClient = client
+	}
+}
+
+// WithPolicyEngineBridge names the bridge the SDN policy engine
+// (pkg/sdn/policy) enforces on. Its port admission and zone matrix rules
+// carry cookie zero, so FlushFlows refuses that bridge outright.
+func WithPolicyEngineBridge(name string) SDNServiceOption {
+	return func(s *SDNService) {
+		s.policyEngineBridge = name
 	}
 }
 
@@ -733,6 +745,11 @@ func (s *SDNService) FlushFlows(ctx context.Context, req *platformv1.FlushFlowsR
 	defer s.policyMu.Unlock()
 	if policyID, owned := s.policyOwningBridge(bridgeName); owned {
 		return nil, status.Errorf(codes.FailedPrecondition, "bridge %s carries flows of policy %s: remove it with DeletePolicy", bridgeName, policyID)
+	}
+	// The policy engine's admission and zone rules carry cookie zero, so
+	// no cookie check below can tell them apart: refuse its bridge.
+	if s.policyEngineBridge != "" && bridgeName == s.policyEngineBridge {
+		return nil, status.Errorf(codes.FailedPrecondition, "bridge %s is managed by the SDN policy engine (port admission and zone rules); a flush would remove them without reconciliation", bridgeName)
 	}
 
 	client := s.getOVSClient()

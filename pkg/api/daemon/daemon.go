@@ -465,7 +465,13 @@ func New(config *Config, opts ...DaemonOption) (*Daemon, error) {
 	// gRPC/Unix zone RPCs remain available.
 	if config.OVSSocketPath != "" {
 		var sdnErr error
-		sdnService, sdnErr = NewSDNService(config.OVSSocketPath)
+		var sdnOpts []SDNServiceOption
+		// The same condition initSDNPolicy starts the policy engine on.
+		if a := config.App; a != nil && a.SDNConfig != nil && a.SDNConfig.Enabled &&
+			a.SDNConfig.OVS != nil && a.SDNConfig.OVS.Bridge != "" {
+			sdnOpts = append(sdnOpts, WithPolicyEngineBridge(a.SDNConfig.OVS.Bridge))
+		}
+		sdnService, sdnErr = NewSDNService(config.OVSSocketPath, sdnOpts...)
 		if sdnErr != nil {
 			logger.Warn("SDN service creation failed; falling back to zone-only stub", "error", sdnErr)
 			sdnService = &SDNService{}
