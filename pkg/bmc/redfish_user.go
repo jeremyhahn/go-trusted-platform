@@ -168,15 +168,16 @@ func (m *redfishUserManager) ListUsers(ctx context.Context) ([]User, error) {
 //
 // Some BMCs require all four fields (UserName, Password, RoleId,
 // Enabled) on creation; we always send them.
-func (m *redfishUserManager) CreateUser(ctx context.Context, u User, password *memguard.MemoryEnclave) error {
+func (m *redfishUserManager) CreateUser(ctx context.Context, u User, password *memguard.MemoryEnclave) (uint8, error) {
+	requested := u.Slot
 	if err := validateUsername(u.Username); err != nil {
-		return err
+		return 0, err
 	}
 	if password == nil || password.Size() == 0 {
-		return ErrInvalidConfig{Field: "password", Reason: "password is required"}
+		return 0, ErrInvalidConfig{Field: "password", Reason: "password is required"}
 	}
 	if !u.Privilege.IsValid() {
-		return ErrInvalidConfig{Field: "privilege", Reason: "unrecognized privilege level"}
+		return 0, ErrInvalidConfig{Field: "privilege", Reason: "unrecognized privilege level"}
 	}
 	role, ok := privilegeToRole[u.Privilege]
 	if !ok {
@@ -193,16 +194,19 @@ func (m *redfishUserManager) CreateUser(ctx context.Context, u User, password *m
 		switch {
 		case err == nil && acc.Username == "":
 			// A fixed-slot BMC's empty account: fill it in place.
-			return password.Open(func(pw []byte) error {
+			if err := password.Open(func(pw []byte) error {
 				name, pass := u.Username, string(pw)
 				body := redfishAccountPatch{UserName: &name, Password: &pass, RoleID: &role, Enabled: &enabled}
 				_, err := m.transport.doJSON(ctx, "PATCH", accountPath(u.Slot), body, nil)
 				return err
-			})
+			}); err != nil {
+				return 0, err
+			}
+			return u.Slot, nil
 		case err == nil:
-			return ErrSlotOccupied{Slot: u.Slot}
+			return 0, ErrSlotOccupied{Slot: u.Slot}
 		case status != http.StatusNotFound:
-			return err
+			return 0, err
 		}
 	}
 
@@ -229,11 +233,11 @@ func (m *redfishUserManager) CreateUser(ctx context.Context, u User, password *m
 		resp = r
 		return nil
 	}); err != nil {
-		return err
+		return 0, err
 	}
 	created, err := postedAccountURI(resp)
 	if err != nil {
-		return err
+		return 0, err
 	}
 
 	// From here on an account exists: any failed check removes it on a
@@ -272,7 +276,10 @@ func (m *redfishUserManager) CreateUser(ctx context.Context, u User, password *m
 		_, gerr := m.transport.doJSON(ctx, "GET", created, nil, &acc)
 		switch {
 		case gerr == nil && acc.Username == u.Username && assigned == u.Slot:
-			return enable(created)
+			if err := enable(created); err != nil {
+				return 0, err
+			}
+			return requested, nil
 		case gerr == nil && assigned == u.Slot:
 			gerr = fmt.Errorf("bmc: created Redfish account %s holds user %q, want %q", created, acc.Username, u.Username)
 		}
@@ -284,9 +291,9 @@ func (m *redfishUserManager) CreateUser(ctx context.Context, u User, password *m
 			failure = fmt.Errorf("bmc: checking the created Redfish account %q: %w", u.Username, gerr)
 		}
 		if derr != nil {
-			return fmt.Errorf("%w; removing %s: %v", failure, created, derr)
+			return 0, fmt.Errorf("%w; removing %s: %v", failure, created, derr)
 		}
-		return failure
+		return 0, failure
 	}
 
 	// The POST did not report the created URI: look the account up by name
@@ -315,24 +322,27 @@ func (m *redfishUserManager) CreateUser(ctx context.Context, u User, password *m
 			}
 			return nil
 		}); cerr != nil {
-			return fmt.Errorf("%w; removing the disabled account: %v", failure, cerr)
+			return 0, fmt.Errorf("%w; removing the disabled account: %v", failure, cerr)
 		}
-		return failure
+		return 0, failure
 	}
 	for _, found := range users {
 		if found.Username != u.Username {
 			continue
 		}
 		if anySlot || found.Slot == u.Slot {
-			return enable(accountPath(found.Slot))
+			if err := enable(accountPath(found.Slot)); err != nil {
+				return 0, err
+			}
+			return requested, nil
 		}
 		notHonored := ErrRedfishSlotNotHonored{Requested: u.Slot, Assigned: found.Slot}
 		if derr := cleanup(func(c context.Context) error { return m.DeleteUser(c, found.Slot) }); derr != nil {
-			return fmt.Errorf("%w; removing account %d: %v", notHonored, found.Slot, derr)
+			return 0, fmt.Errorf("%w; removing account %d: %v", notHonored, found.Slot, derr)
 		}
-		return notHonored
+		return 0, notHonored
 	}
-	return fmt.Errorf("bmc: the created Redfish account %q is not in the account list", u.Username)
+	return 0, fmt.Errorf("bmc: the created Redfish account %q is not in the account list", u.Username)
 }
 
 // redfishCleanupTimeout bounds the DELETE that removes an account a failed

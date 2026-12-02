@@ -81,7 +81,8 @@ func userProfileCalls() []profileCall {
 			return err
 		}},
 		{"CreateUser", func(ctx context.Context, s *Service, id uint64) error {
-			return s.CreateUser(ctx, id, User{Slot: 3, Username: "ops", Privilege: PrivilegeOperator}, "pw")
+			_, err := s.CreateUser(ctx, id, User{Slot: 3, Username: "ops", Privilege: PrivilegeOperator}, "pw")
+			return err
 		}},
 		{"DeleteUser", func(ctx context.Context, s *Service, id uint64) error { return s.DeleteUser(ctx, id, 3) }},
 		{"SetUserPassword", func(ctx context.Context, s *Service, id uint64) error {

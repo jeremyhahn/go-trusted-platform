@@ -155,7 +155,7 @@ type BMCServicer interface {
 	ReplaceWebCertificate(ctx context.Context, profileID uint64, certPEM, keyPEM []byte) error
 
 	ListUsers(ctx context.Context, profileID uint64) ([]bmc.User, error)
-	CreateUser(ctx context.Context, profileID uint64, user bmc.User, password string) error
+	CreateUser(ctx context.Context, profileID uint64, user bmc.User, password string) (uint8, error)
 	DeleteUser(ctx context.Context, profileID uint64, slot uint8) error
 	SetUserPassword(ctx context.Context, profileID uint64, slot uint8, password string) error
 	SetUserEnabled(ctx context.Context, profileID uint64, slot uint8, enabled bool) error
@@ -664,7 +664,7 @@ func (s *BMCGRPCService) CreateUser(ctx context.Context, req *platformv1.BMCCrea
 	if err != nil {
 		return nil, status.Error(codes.InvalidArgument, err.Error())
 	}
-	if err := s.service.CreateUser(ctx, req.GetProfileId(), domainUser, req.GetPassword()); err != nil {
+	if _, err := s.service.CreateUser(ctx, req.GetProfileId(), domainUser, req.GetPassword()); err != nil {
 		return nil, s.toGRPCError("create_user", err)
 	}
 	return &platformv1.BMCCreateUserResponse{Slot: uint32(domainUser.Slot)}, nil

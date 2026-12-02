@@ -156,7 +156,7 @@ type BMCServicer interface {
 
 	// User management.
 	ListUsers(ctx context.Context, profileID uint64) ([]bmcpkg.User, error)
-	CreateUser(ctx context.Context, profileID uint64, user bmcpkg.User, password string) error
+	CreateUser(ctx context.Context, profileID uint64, user bmcpkg.User, password string) (uint8, error)
 	DeleteUser(ctx context.Context, profileID uint64, slot uint8) error
 	SetUserPassword(ctx context.Context, profileID uint64, slot uint8, password string) error
 	SetUserEnabled(ctx context.Context, profileID uint64, slot uint8, enabled bool) error

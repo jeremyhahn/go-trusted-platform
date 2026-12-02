@@ -631,7 +631,7 @@ func (h *handler) CreateUser(w http.ResponseWriter, r *http.Request) {
 		Channel:   req.Channel,
 	}
 
-	if err := h.bmcService.CreateUser(r.Context(), profileID, user, req.Password); err != nil {
+	if _, err := h.bmcService.CreateUser(r.Context(), profileID, user, req.Password); err != nil {
 		h.writeBMCError(w, r, profileID, "create user", err)
 		return
 	}

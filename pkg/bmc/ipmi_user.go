@@ -212,34 +212,37 @@ func (m *ipmiUserManager) ListUsers(_ context.Context) ([]User, error) {
 // The sequence follows the IPMI-recommended order: Set User Name, then
 // Set User Password (set), then Set User Access. Most BMCs reject access
 // changes on a slot with no name, so name first is required.
-func (m *ipmiUserManager) CreateUser(_ context.Context, u User, password *memguard.MemoryEnclave) error {
+func (m *ipmiUserManager) CreateUser(_ context.Context, u User, password *memguard.MemoryEnclave) (uint8, error) {
 	if err := validateSlot(u.Slot); err != nil {
-		return err
+		return 0, err
 	}
 	if err := validateUsername(u.Username); err != nil {
-		return err
+		return 0, err
 	}
 	if !u.Privilege.IsValid() {
-		return ErrInvalidConfig{Field: "privilege", Reason: "unrecognized privilege level"}
+		return 0, ErrInvalidConfig{Field: "privilege", Reason: "unrecognized privilege level"}
 	}
 	// Refuse an oversized password before the first BMC write: a refusal
 	// after setUserName would leave a named slot without password or access.
 	if password != nil && password.Size() > ipmiMaxPasswordLen {
-		return ErrInvalidConfig{Field: "password", Reason: "password exceeds 20 bytes"}
+		return 0, ErrInvalidConfig{Field: "password", Reason: "password exceeds 20 bytes"}
 	}
 	if err := m.setUserName(u.Slot, u.Username); err != nil {
-		return err
+		return 0, err
 	}
 	if password != nil && password.Size() > 0 {
 		if err := m.setUserPassword(u.Slot, pwdOpSet, password); err != nil {
-			return err
+			return 0, err
 		}
 	}
 	channel := u.Channel
 	if channel == 0 {
 		channel = m.channel
 	}
-	return m.setUserAccess(u.Slot, channel, u.Privilege, u.Enabled)
+	if err := m.setUserAccess(u.Slot, channel, u.Privilege, u.Enabled); err != nil {
+		return 0, err
+	}
+	return u.Slot, nil
 }
 
 // SetUserPassword changes the password of an existing slot.

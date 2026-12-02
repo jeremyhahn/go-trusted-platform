@@ -57,9 +57,9 @@ func (f *fakeUserManager) ListUsers(context.Context) ([]bmc.User, error) {
 	return f.users, f.listErr
 }
 
-func (f *fakeUserManager) CreateUser(_ context.Context, u bmc.User, pw *memguard.MemoryEnclave) error {
+func (f *fakeUserManager) CreateUser(_ context.Context, u bmc.User, pw *memguard.MemoryEnclave) (uint8, error) {
 	if f.createErr != nil {
-		return f.createErr
+		return 0, f.createErr
 	}
 	f.created = &u
 	f.createdPass = string(pw.Bytes())
@@ -70,7 +70,7 @@ func (f *fakeUserManager) CreateUser(_ context.Context, u bmc.User, pw *memguard
 		stored.Slot = f.assignSlot
 	}
 	f.users = append(f.users, stored)
-	return nil
+	return stored.Slot, nil
 }
 
 func (f *fakeUserManager) SetUserPassword(_ context.Context, slot uint8, pw *memguard.MemoryEnclave) error {

@@ -45,10 +45,12 @@ type mockBMCService struct {
 	replaceWebCertFn    func(ctx context.Context, profileID uint64, certPEM, keyPEM []byte) error
 	listUsersFn         func(ctx context.Context, profileID uint64) ([]bmcpkg.User, error)
 	createUserFn        func(ctx context.Context, profileID uint64, user bmcpkg.User, password string) error
-	deleteUserFn        func(ctx context.Context, profileID uint64, slot uint8) error
-	setUserPasswordFn   func(ctx context.Context, profileID uint64, slot uint8, password string) error
-	setUserPrivilegeFn  func(ctx context.Context, profileID uint64, slot, channel uint8, privilege bmcpkg.Privilege) error
-	setUserEnabledFn    func(ctx context.Context, profileID uint64, slot uint8, enabled bool) error
+	// assignSlot is the slot the fake BMC gives a slot-0 create.
+	assignSlot         uint8
+	deleteUserFn       func(ctx context.Context, profileID uint64, slot uint8) error
+	setUserPasswordFn  func(ctx context.Context, profileID uint64, slot uint8, password string) error
+	setUserPrivilegeFn func(ctx context.Context, profileID uint64, slot, channel uint8, privilege bmcpkg.Privilege) error
+	setUserEnabledFn   func(ctx context.Context, profileID uint64, slot uint8, enabled bool) error
 }
 
 func (m *mockBMCService) SetUserEnabled(ctx context.Context, profileID uint64, slot uint8, enabled bool) error {
@@ -163,11 +165,16 @@ func (m *mockBMCService) ListUsers(ctx context.Context, profileID uint64) ([]bmc
 	return []bmcpkg.User{}, nil
 }
 
-func (m *mockBMCService) CreateUser(ctx context.Context, profileID uint64, user bmcpkg.User, password string) error {
+func (m *mockBMCService) CreateUser(ctx context.Context, profileID uint64, user bmcpkg.User, password string) (uint8, error) {
 	if m.createUserFn != nil {
-		return m.createUserFn(ctx, profileID, user, password)
+		if err := m.createUserFn(ctx, profileID, user, password); err != nil {
+			return 0, err
+		}
 	}
-	return nil
+	if user.Slot == 0 {
+		return m.assignSlot, nil
+	}
+	return user.Slot, nil
 }
 
 func (m *mockBMCService) DeleteUser(ctx context.Context, profileID uint64, slot uint8) error {

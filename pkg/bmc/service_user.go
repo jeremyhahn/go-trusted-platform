@@ -90,28 +90,31 @@ func (s *Service) ListUsers(ctx context.Context, profileID uint64) ([]User, erro
 // the occupancy check cannot see it: CreateUser refuses slot 1 on such a
 // profile with ErrConnectionAccount, since overwriting it would lock the
 // profile out (#2145).
-func (s *Service) CreateUser(ctx context.Context, profileID uint64, user User, password string) error {
+func (s *Service) CreateUser(ctx context.Context, profileID uint64, user User, password string) (uint8, error) {
 	mu := s.userLock(profileID)
 	mu.Lock()
 	defer mu.Unlock()
 
 	mgr, cfg, err := s.userManagerFor(ctx, profileID)
 	if err != nil {
-		return err
+		return 0, err
 	}
 	defer mgr.Close()
 
 	if cfg.Username == "" && user.Slot == 1 {
-		return ErrConnectionAccount{ProfileID: profileID, Slot: user.Slot}
+		return 0, ErrConnectionAccount{ProfileID: profileID, Slot: user.Slot}
 	}
 
-	users, err := mgr.ListUsers(ctx)
-	if err != nil {
-		return err
-	}
-	for _, u := range users {
-		if u.Slot == user.Slot && u.Username != "" {
-			return ErrSlotOccupied{ProfileID: profileID, Slot: user.Slot}
+	// Slot 0 leaves the choice to the BMC: there is no slot to check.
+	if user.Slot != 0 {
+		users, err := mgr.ListUsers(ctx)
+		if err != nil {
+			return 0, err
+		}
+		for _, u := range users {
+			if u.Slot == user.Slot && u.Username != "" {
+				return 0, ErrSlotOccupied{ProfileID: profileID, Slot: user.Slot}
+			}
 		}
 	}
 
