@@ -298,17 +298,25 @@ func (v *DeviceQuoteVerifier) Verify(ctx context.Context, deviceID string, evide
 	// baseline was committed: a permanent baseline always carries its
 	// capture audit, so that verdict is recorded on a context the expired
 	// deadline cannot cancel, and the delivery is still refused after it.
+	// That late verdict is recorded as a failure (not cryptographic): a
+	// passing verdict would reach the attestation observers for a delivery
+	// this call refuses.
+	const lateReason = "verification did not finish before its deadline"
 	late := v.pastDeadline(ctx)
 	if late != nil && !dv.BaselineCaptured {
-		return nil, ErrAttestationFailed{Reason: "verification did not finish before its deadline", Err: late}
+		return nil, ErrAttestationFailed{Reason: lateReason, Err: late}
+	}
+	if late != nil {
+		dv.Passed = false
+		dv.Cryptographic = false
+		dv.Reason = lateReason
+		v.record(context.WithoutCancel(ctx), dv)
+		return nil, ErrAttestationFailed{Reason: lateReason, Err: late}
 	}
 	if dv.BaselineCaptured {
 		v.record(context.WithoutCancel(ctx), dv)
 	} else {
 		v.record(ctx, dv)
-	}
-	if late != nil {
-		return nil, ErrAttestationFailed{Reason: "verification did not finish before its deadline", Err: late}
 	}
 
 	return result, nil

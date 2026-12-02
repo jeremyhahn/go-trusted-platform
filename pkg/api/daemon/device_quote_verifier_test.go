@@ -284,6 +284,37 @@ func TestDeviceQuoteVerifier_DeadlinePassingDuringBaselineCaptureStillRecordsAud
 	assert.True(t, f.sink.verdicts[0].BaselineCaptured)
 }
 
+// A TOFU capture that committed before the deadline but finished after it
+// keeps its capture audit, yet the verdict it records is a failure: a
+// passing verdict would reach the attestation observers for a delivery that
+// Verify refuses.
+func TestDeviceQuoteVerifier_LateBaselineCaptureRecordsFailedVerdict(t *testing.T) {
+	f := newQuoteFixture(t)
+	v := f.verifier(t)
+	deadline := time.Now().Add(time.Minute)
+	ctx, cancel := context.WithDeadline(context.Background(), deadline)
+	defer cancel()
+	calls := 0
+	v.now = func() time.Time {
+		calls++
+		if calls <= 2 {
+			return f.now
+		}
+		return deadline.Add(time.Second)
+	}
+
+	_, err := v.Verify(ctx, itoa(f.device.ID), f.evidence(t, []byte("nonce-1"), goldenPCRs()))
+	require.Error(t, err)
+	assert.IsType(t, ErrAttestationFailed{}, err)
+	require.Len(t, f.sink.verdicts, 1)
+	dv := f.sink.verdicts[0]
+	assert.True(t, dv.BaselineCaptured, "the committed baseline keeps its capture audit")
+	assert.False(t, dv.Passed, "a verification that missed its deadline never publishes a pass")
+	assert.False(t, dv.Cryptographic, "a missed deadline is not evidence of tampering")
+	assert.Equal(t, "verification did not finish before its deadline", dv.Reason)
+	require.NoError(t, dv.Validate())
+}
+
 // A profile store that cannot answer decides nothing: the verification
 // fails closed with the cause attached, and is never read as "no profile".
 func TestDeviceQuoteVerifier_ProfileLookupFailureFailsClosed(t *testing.T) {
