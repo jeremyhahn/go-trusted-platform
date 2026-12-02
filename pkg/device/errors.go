@@ -55,6 +55,20 @@ func (e ErrDeviceHasNoEKCert) Error() string {
 	return fmt.Sprintf("device: device %d has no EK certificate to derive an identity from; supply ek_serial or mac_address", e.DeviceID)
 }
 
+// ErrDeviceEKSerialMismatch indicates the caller supplied an EK serial that
+// contradicts the serial of the registered device's own EK certificate, so
+// binding them would store a serial and a certificate from different hardware.
+type ErrDeviceEKSerialMismatch struct {
+	DeviceID     uint64
+	DeviceSerial string
+	Requested    string
+}
+
+// Error returns the error message.
+func (e ErrDeviceEKSerialMismatch) Error() string {
+	return fmt.Sprintf("device: device %d has EK serial %s, not %s; unassign the profile before binding other hardware", e.DeviceID, e.DeviceSerial, e.Requested)
+}
+
 // ErrNoProfileForDevice indicates neither a profile bound to the device's EK
 // identity nor a profile whose match rules cover it exists.
 type ErrNoProfileForDevice struct {
