@@ -63,6 +63,17 @@ async function click(name: string) {
   });
 }
 
+function dialogButton(name: string): HTMLElement {
+  return within(screen.getByRole('dialog')).getByRole('button', { name });
+}
+
+async function typeInDialog(label: string, value: string) {
+  const dialog = within(await screen.findByRole('dialog', {}, { timeout: 5000 }));
+  await act(async () => {
+    fireEvent.change(dialog.getByLabelText(label), { target: { value } });
+  });
+}
+
 async function confirm(name: string) {
   const dialog = within(await screen.findByRole('dialog', {}, { timeout: 5000 }));
   await act(async () => {
@@ -90,9 +101,15 @@ describe('PXEBootPage device and service actions', () => {
     await renderLoaded();
 
     await click(`Authorize ${MAC}`);
+    await screen.findByText(`Authorize device ${MAC}?`, { exact: false }, { timeout: 5000 });
+    await typeInDialog('Target VLAN *', '0');
+    expect(dialogButton('Authorize').hasAttribute('disabled')).toBe(true);
+    await typeInDialog('Target VLAN *', '100');
+    await confirm('Authorize');
 
     await toastContains('Device authorized');
     expect(count(sent, 'POST', '/api/v1/pxe/devices/d1/authorize')).toBe(1);
+    expect(sent.find((r) => r.path === '/api/v1/pxe/devices/d1/authorize')?.body).toEqual({ targetVlan: 100 });
     await waitFor(() => expect(count(sent, 'GET', '/api/v1/pxe/devices')).toBe(2));
   });
 
@@ -109,10 +126,16 @@ describe('PXEBootPage device and service actions', () => {
     expect(count(sent, 'POST', '/api/v1/pxe/devices/d1/quarantine')).toBe(0);
 
     await click(`Quarantine ${MAC}`);
+    await screen.findByRole('dialog', {}, { timeout: 5000 });
+    expect(dialogButton('Quarantine').hasAttribute('disabled')).toBe(true);
+    await typeInDialog('Reason *', '  lost on the bench  ');
     await confirm('Quarantine');
 
     await toastContains('Device quarantined');
     expect(count(sent, 'POST', '/api/v1/pxe/devices/d1/quarantine')).toBe(1);
+    expect(sent.find((r) => r.path === '/api/v1/pxe/devices/d1/quarantine')?.body).toEqual({
+      reason: 'lost on the bench',
+    });
   });
 
   it('retries a device', async () => {
@@ -203,6 +226,9 @@ describe('PXEBootPage device and service actions', () => {
     await renderLoaded();
 
     await click(`Authorize ${MAC}`);
+    await screen.findByRole('dialog', {}, { timeout: 5000 });
+    await typeInDialog('Target VLAN *', '100');
+    await confirm('Authorize');
 
     await waitFor(() => {
       const destructive = screen
@@ -211,6 +237,7 @@ describe('PXEBootPage device and service actions', () => {
       expect(destructive.map((t) => t.textContent).join('\n')).toContain('pxe: device d1 is quarantined');
     });
     expect(count(sent, 'GET', '/api/v1/pxe/devices')).toBe(1);
+    await confirm('Cancel');
     expect(screen.getByRole('button', { name: `Authorize ${MAC}` })).toBeTruthy();
   });
 });
