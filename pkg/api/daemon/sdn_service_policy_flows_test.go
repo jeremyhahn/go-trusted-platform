@@ -172,6 +172,43 @@ func TestSDNService_FlushFlows_RefusesGatewayOwnedFlows(t *testing.T) {
 	}
 }
 
+// The SDN policy engine installs port admission and zone matrix rules with
+// cookie zero on its bridge: a flush there would remove them while the
+// engine keeps its port state, so FlushFlows refuses that bridge. Another
+// bridge with the same flows is flushed.
+func TestSDNService_FlushFlows_RefusesPolicyEngineBridge(t *testing.T) {
+	engineFlows := []*ovs.Flow{
+		{Cookie: "0x0", Table: 0, Priority: 100},
+		{Cookie: "0x0", Table: 1, Priority: 200},
+	}
+
+	t.Run("engine bridge", func(t *testing.T) {
+		svc, m := newPolicyFlowsService(t)
+		WithPolicyEngineBridge("br0")(svc)
+		m.OnListFlows(func(ctx context.Context, bridgeName string) ([]*ovs.Flow, error) {
+			return engineFlows, nil
+		})
+
+		_, err := svc.FlushFlows(context.Background(), &platformv1.FlushFlowsRequest{BridgeId: "br0"})
+		require.Error(t, err)
+		assert.Equal(t, codes.FailedPrecondition, status.Code(err))
+		assert.Contains(t, status.Convert(err).Message(), "policy engine")
+		assert.Zero(t, m.GetCallCount("DeleteAllFlows"))
+	})
+
+	t.Run("other bridge", func(t *testing.T) {
+		svc, m := newPolicyFlowsService(t)
+		WithPolicyEngineBridge("br-engine")(svc)
+		m.OnListFlows(func(ctx context.Context, bridgeName string) ([]*ovs.Flow, error) {
+			return engineFlows, nil
+		})
+
+		_, err := svc.FlushFlows(context.Background(), &platformv1.FlushFlowsRequest{BridgeId: "br0"})
+		require.NoError(t, err)
+		assert.Equal(t, 1, m.GetCallCount("DeleteAllFlows"))
+	})
+}
+
 func TestSDNServiceUnit_ListPoliciesTypeFilterAcceptsEnumName(t *testing.T) {
 	svc, _ := newPolicyFlowsService(t)
 	id := applyACLPolicy(t, svc)
