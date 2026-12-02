@@ -14,8 +14,8 @@ function renderVPN() {
   });
 }
 
-// The stub's sent list keeps only the pathname; the query is read from the
-// fetch mock's calls.
+// The stub's sent list records each request's query (entries with no query
+// carry no query key); lastQuery() reads the newest URL from the fetch mock.
 function sentUrls(): string[] {
   return vi.mocked(fetch).mock.calls.map(([input]) => (input instanceof Request ? input.url : String(input)));
 }
@@ -80,7 +80,7 @@ describe('useVPN', () => {
     });
     expect(lastQuery()).toBe('');
     expect(sent).toEqual([
-      { method: 'GET', path: '/api/v1/vpn/peers', body: undefined },
+      { method: 'GET', path: '/api/v1/vpn/peers', body: undefined, query: '?tenant_id=acme' },
       { method: 'GET', path: '/api/v1/vpn/peers', body: undefined },
     ]);
   });
@@ -93,7 +93,7 @@ describe('useVPN', () => {
       res = await result.current.revokePeer('acme', 'laptop 1');
     });
     expect(res?.success).toBe(true);
-    expect(sent).toEqual([{ method: 'DELETE', path: '/api/v1/vpn/peers/laptop%201', body: undefined }]);
+    expect(sent).toEqual([{ method: 'DELETE', path: '/api/v1/vpn/peers/laptop%201', body: undefined, query: '?tenant_id=acme' }]);
     expect(lastQuery()).toBe('?tenant_id=acme');
   });
 
@@ -109,7 +109,7 @@ describe('useVPN', () => {
     });
     expect(lastQuery()).toBe('');
     expect(sent).toEqual([
-      { method: 'GET', path: '/api/v1/vpn/status', body: undefined },
+      { method: 'GET', path: '/api/v1/vpn/status', body: undefined, query: '?gateway_id=gw-1' },
       { method: 'GET', path: '/api/v1/vpn/status', body: undefined },
     ]);
   });
@@ -126,7 +126,7 @@ describe('useVPN', () => {
       res = await result.current.getPosturePolicy('acme', 'corp');
     });
     expect(res?.data?.policy?.name).toBe('corp');
-    expect(sent).toEqual([{ method: 'GET', path: '/api/v1/vpn/posture-policies/corp', body: undefined }]);
+    expect(sent).toEqual([{ method: 'GET', path: '/api/v1/vpn/posture-policies/corp', body: undefined, query: '?tenant_id=acme' }]);
     expect(lastQuery()).toBe('?tenant_id=acme');
   });
 
@@ -167,7 +167,7 @@ describe('useVPN', () => {
       res = await result.current.deletePosturePolicy('acme', 'corp');
     });
     expect(res?.success).toBe(true);
-    expect(sent).toEqual([{ method: 'DELETE', path: '/api/v1/vpn/posture-policies/corp', body: undefined }]);
+    expect(sent).toEqual([{ method: 'DELETE', path: '/api/v1/vpn/posture-policies/corp', body: undefined, query: '?tenant_id=acme' }]);
     expect(lastQuery()).toBe('?tenant_id=acme');
   });
 
@@ -183,7 +183,7 @@ describe('useVPN', () => {
       res = await result.current.listPosturePolicies('acme');
     });
     expect(res?.data?.policies?.[0].name).toBe('corp');
-    expect(sent).toEqual([{ method: 'GET', path: '/api/v1/vpn/posture-policies', body: undefined }]);
+    expect(sent).toEqual([{ method: 'GET', path: '/api/v1/vpn/posture-policies', body: undefined, query: '?tenant_id=acme' }]);
     expect(lastQuery()).toBe('?tenant_id=acme');
   });
 });
