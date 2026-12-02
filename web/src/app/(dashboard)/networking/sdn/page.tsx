@@ -9,7 +9,7 @@
  * POST /api/v1/sdn/bridges capability (#2033).
  */
 
-import { useMemo, useState } from 'react';
+import { useMemo, useRef, useState } from 'react';
 import { Loader2, Plus, RefreshCw, Network as NetworkIcon } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
@@ -68,6 +68,7 @@ export default function SDNPage() {
   const [detailName, setDetailName] = useState<string | null>(null);
   const [detail, setDetail] = useState<SDNBridgeRow | null>(null);
   const [detailError, setDetailError] = useState<string | null>(null);
+  const detailRequest = useRef(0);
   // Delete asks first, then calls DeleteBridge and lists again.
   const [deleteName, setDeleteName] = useState<string | null>(null);
   const [deleteError, setDeleteError] = useState<string | null>(null);
@@ -115,12 +116,16 @@ export default function SDNPage() {
     refetchBridges();
   };
 
+  // Each open takes a new request number and a close invalidates it, so an
+  // answer for a dialog closed meanwhile never shows under another bridge.
   const openDetails = async (name: string) => {
+    const req = ++detailRequest.current;
     setDetailName(name);
     setDetail(null);
     setDetailError(null);
     try {
       const res = await sdn.getBridge(name);
+      if (req !== detailRequest.current) return;
       if (res?.error) {
         setDetailError(res.error.message);
         return;
@@ -132,8 +137,14 @@ export default function SDNPage() {
       }
       setDetail(readBridge(bridge));
     } catch (err) {
+      if (req !== detailRequest.current) return;
       setDetailError(err instanceof Error ? err.message : String(err));
     }
+  };
+
+  const closeDetails = () => {
+    detailRequest.current += 1;
+    setDetailName(null);
   };
 
   const openDelete = (name: string) => {
@@ -309,7 +320,7 @@ export default function SDNPage() {
         </DialogContent>
       </Dialog>
 
-      <Dialog open={detailName !== null} onOpenChange={(open) => !open && setDetailName(null)}>
+      <Dialog open={detailName !== null} onOpenChange={(open) => !open && closeDetails()}>
         <DialogContent>
           <DialogHeader>
             <DialogTitle>Bridge {detailName}</DialogTitle>
@@ -338,7 +349,7 @@ export default function SDNPage() {
             </div>
           )}
           <DialogFooter>
-            <Button variant="outline" onClick={() => setDetailName(null)}>Close</Button>
+            <Button variant="outline" onClick={() => closeDetails()}>Close</Button>
           </DialogFooter>
         </DialogContent>
       </Dialog>
