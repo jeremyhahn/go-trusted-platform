@@ -140,6 +140,31 @@ func TestBMCUsersSDKRoundTrip_CreateUser(t *testing.T) {
 	assert.Equal(t, "s3cret-Pass", gotPassword)
 }
 
+func TestBMCUsersSDKRoundTrip_CreateUserSlotZeroReturnsAssignedSlot(t *testing.T) {
+	var gotUser bmcpkg.User
+	svc := &mockBMCService{
+		assignSlot: 3,
+		createUserFn: func(_ context.Context, _ uint64, user bmcpkg.User, _ string) error {
+			gotUser = user
+			return nil
+		},
+	}
+	client := newBMCUsersSDKClient(t, svc)
+
+	resp, err := client.CreateUser(context.Background(), &platformv1.BMCCreateUserRequest{
+		ProfileId: 9,
+		User: &platformv1.BMCUser{
+			Username:  "operator1",
+			Enabled:   true,
+			Privilege: platformv1.BMCUserPrivilege_BMC_USER_PRIVILEGE_OPERATOR,
+		},
+		Password: "s3cret-Pass",
+	})
+	require.NoError(t, err)
+	assert.Equal(t, uint32(3), resp.GetSlot())
+	assert.Equal(t, uint8(0), gotUser.Slot)
+}
+
 func TestBMCUsersSDKRoundTrip_SetUserPrivilege(t *testing.T) {
 	var (
 		gotProfile    uint64
