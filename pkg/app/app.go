@@ -4541,6 +4541,11 @@ func TestConfigWithStorage(storage objectstorage.Client) (*App, error) {
 }
 
 func parsePublicIPs(_ Environment) (net.IP, net.IP, error) {
+	// One deadline bounds both requests, so startup never waits on the
+	// network longer than publicIPLookupTimeout (main CI run 46351504105).
+	ctx, cancel := context.WithTimeout(context.Background(), publicIPLookupTimeout)
+	defer cancel()
+
 	// Configure HTTP client with transport settings optimized for NAT environments
 	transport := &http.Transport{
 		// Disable HTTP keep-alive to avoid connection reuse issues through NAT
@@ -4549,40 +4554,49 @@ func parsePublicIPs(_ Environment) (net.IP, net.IP, error) {
 		MaxIdleConns:        0,
 		MaxIdleConnsPerHost: 0,
 	}
-	client := &http.Client{
-		Transport: transport,
-		Timeout:   30 * time.Second,
-	}
+	defer transport.CloseIdleConnections()
+	client := &http.Client{Transport: transport}
 
-	ipv4Resp, err := client.Get("https://api.ipify.org?format=json")
+	ipv4, err := lookupPublicIP(ctx, client, publicIPv4URL)
 	if err != nil {
 		return nil, nil, err
 	}
-	defer ipv4Resp.Body.Close()
-
-	var ipv4Data struct {
-		IP string `json:"ip"`
-	}
-	if err := json.NewDecoder(ipv4Resp.Body).Decode(&ipv4Data); err != nil {
-		return nil, nil, err
-	}
-	ipv4 := net.ParseIP(ipv4Data.IP)
-
-	ipv6Resp, err := client.Get("https://api64.ipify.org?format=json")
+	ipv6, err := lookupPublicIP(ctx, client, publicIPv6URL)
 	if err != nil {
 		return nil, nil, err
 	}
-	defer ipv6Resp.Body.Close()
-
-	var ipv6Data struct {
-		IP string `json:"ip"`
-	}
-	if err := json.NewDecoder(ipv6Resp.Body).Decode(&ipv6Data); err != nil {
-		return nil, nil, err
-	}
-	ipv6 := net.ParseIP(ipv6Data.IP)
-
 	return ipv4, ipv6, nil
+}
+
+// publicIPv4URL and publicIPv6URL are the public IP lookup endpoints;
+// variables so tests can point them at a local server.
+var (
+	publicIPv4URL = "https://api.ipify.org?format=json"
+	publicIPv6URL = "https://api64.ipify.org?format=json"
+)
+
+// publicIPLookupTimeout bounds the whole public IP lookup (both requests).
+var publicIPLookupTimeout = 5 * time.Second
+
+// lookupPublicIP fetches one {"ip": "..."} answer from url under ctx.
+func lookupPublicIP(ctx context.Context, client *http.Client, url string) (net.IP, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
+	if err != nil {
+		return nil, err
+	}
+	resp, err := client.Do(req)
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+
+	var data struct {
+		IP string `json:"ip"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&data); err != nil {
+		return nil, err
+	}
+	return net.ParseIP(data.IP), nil
 }
 
 // DNSResolverForService returns a net.Resolver using the service-level override

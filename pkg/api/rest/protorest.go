@@ -89,6 +89,15 @@ func protoRPCPrepared[Svc any, Req any, PReq interface {
 	*Req
 	proto.Message
 }, Resp proto.Message](out protoResponder, service func() (Svc, error), prepare func(http.ResponseWriter, PReq), rpc func(Svc, context.Context, PReq) (Resp, error)) http.HandlerFunc {
+	return protoRPCStatus(out, service, prepare, http.StatusOK, rpc)
+}
+
+// protoRPCStatus is protoRPCPrepared with the HTTP status written on success:
+// a create-only route answers 201 where every other route answers 200.
+func protoRPCStatus[Svc any, Req any, PReq interface {
+	*Req
+	proto.Message
+}, Resp proto.Message](out protoResponder, service func() (Svc, error), prepare func(http.ResponseWriter, PReq), success int, rpc func(Svc, context.Context, PReq) (Resp, error)) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		svc, err := service()
 		if err != nil {
@@ -116,7 +125,7 @@ func protoRPCPrepared[Svc any, Req any, PReq interface {
 			out.writeStatusError(w, err)
 			return
 		}
-		out.writeProto(w, http.StatusOK, resp)
+		out.writeProto(w, success, resp)
 	}
 }
 
