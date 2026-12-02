@@ -56,11 +56,44 @@ describe("NewEABCredentialPage", () => {
 
     await waitFor(() => expect(create.mutateAsync).toHaveBeenCalledTimes(1));
     expect(create.mutateAsync).toHaveBeenCalledWith({
-      profileId: 3,
+      profileId: "3",
       tenantId: "t1",
       expiresInSeconds: 86400,
     });
   });
+
+  it("sends a profile ID above 2^53 as the exact decimal string", async () => {
+    create.mutateAsync.mockResolvedValue({ credential: { keyId: "k", hmacKey: "h" } });
+    render(<NewEABCredentialPage />);
+    fill("Profile ID", "9007199254740993");
+    fill("Tenant ID", "t1");
+    await submit();
+
+    await waitFor(() => expect(create.mutateAsync).toHaveBeenCalledTimes(1));
+    expect(create.mutateAsync).toHaveBeenCalledWith({
+      profileId: "9007199254740993",
+      tenantId: "t1",
+    });
+  });
+
+  it.each(["abc", "0", "012", "-3", "1.5"])(
+    "refuses profile ID %s with a destructive toast and sends nothing",
+    async (value) => {
+      render(<NewEABCredentialPage />);
+      fill("Profile ID", value);
+      fill("Tenant ID", "t1");
+      await act(async () => {
+        fireEvent.submit(screen.getByRole("button", { name: "Create credential" }).closest("form")!);
+      });
+
+      await waitFor(() =>
+        expect(toastResult.toast).toHaveBeenCalledWith(
+          expect.objectContaining({ variant: "destructive" }),
+        ),
+      );
+      expect(create.mutateAsync).not.toHaveBeenCalled();
+    },
+  );
 
   it("omits expiresInSeconds when the expiry is left empty", async () => {
     create.mutateAsync.mockResolvedValue({ credential: { keyId: "k", hmacKey: "h" } });
@@ -71,7 +104,7 @@ describe("NewEABCredentialPage", () => {
 
     await waitFor(() => expect(create.mutateAsync).toHaveBeenCalledTimes(1));
     const arg = create.mutateAsync.mock.calls[0][0] as Record<string, unknown>;
-    expect(arg).toEqual({ profileId: 3, tenantId: "t1" });
+    expect(arg).toEqual({ profileId: "3", tenantId: "t1" });
     expect("expiresInSeconds" in arg).toBe(false);
   });
 

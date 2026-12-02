@@ -67,4 +67,24 @@ describe('EABService decimal credential ids', () => {
     await service.getEnrollmentURL(ID);
     expect(url('get')).toBe(`/v1/eab/credentials/${ID}/url`);
   });
+
+  function postedBody(): Record<string, unknown> {
+    return vi.mocked(mockClient.post).mock.calls[0]?.[1] as Record<string, unknown>;
+  }
+
+  it('create sends a profile id above 2^53 as the exact decimal string', async () => {
+    await service.create({ profileId: '9007199254740993', tenantId: 't' });
+    expect(postedBody().profileId).toBe('9007199254740993');
+    expect(postedBody().tenantId).toBe('t');
+  });
+
+  it('create sends a safe numeric profile id as a decimal string', async () => {
+    await service.create({ profileId: 3, tenantId: 't' });
+    expect(postedBody().profileId).toBe('3');
+  });
+
+  it('create refuses a numeric profile id that is not a safe integer', async () => {
+    await expect(service.create({ profileId: 2 ** 53 + 2, tenantId: 't' })).rejects.toThrow();
+    expect(mockClient.post).not.toHaveBeenCalled();
+  });
 });
