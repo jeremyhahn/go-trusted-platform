@@ -141,6 +141,37 @@ func TestSDNService_FlushFlows_FlushesNonPolicyFlows(t *testing.T) {
 	assert.Equal(t, 1, m.GetCallCount("DeleteAllFlows"))
 }
 
+// A bridge shared with gatewayd carries its pipeline, firewall and NAT flows
+// under the 0xF1BE owner prefix; gatewayd does not reinstall flows a flush
+// removes, so FlushFlows refuses the bridge (Codex round 5 on #2553).
+func TestSDNService_FlushFlows_RefusesGatewayOwnedFlows(t *testing.T) {
+	cases := map[string][]*ovs.Flow{
+		"pipeline and firewall": {
+			{Cookie: "0x0", Table: 0, Priority: 0},
+			{Cookie: "0xf1be000000000000", Table: 0, Priority: 100},
+			{Cookie: "0xF1BE000100000007", Table: 2, Priority: 200},
+		},
+		"firewall only, upper case": {
+			{Cookie: "0xF1BE000100000007", Table: 2, Priority: 200},
+		},
+	}
+	for name, flows := range cases {
+		t.Run(name, func(t *testing.T) {
+			svc, m := newPolicyFlowsService(t)
+			m.OnListFlows(func(ctx context.Context, bridgeName string) ([]*ovs.Flow, error) {
+				return flows, nil
+			})
+			require.Empty(t, svc.policies)
+
+			_, err := svc.FlushFlows(context.Background(), &platformv1.FlushFlowsRequest{BridgeId: "br0"})
+			require.Error(t, err)
+			assert.Equal(t, codes.FailedPrecondition, status.Code(err))
+			assert.Contains(t, status.Convert(err).Message(), "gateway")
+			assert.Zero(t, m.GetCallCount("DeleteAllFlows"))
+		})
+	}
+}
+
 func TestSDNServiceUnit_ListPoliciesTypeFilterAcceptsEnumName(t *testing.T) {
 	svc, _ := newPolicyFlowsService(t)
 	id := applyACLPolicy(t, svc)
