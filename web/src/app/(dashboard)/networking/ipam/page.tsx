@@ -37,6 +37,17 @@ import {
   TableRow,
 } from '@/components/ui/table';
 import { useToast } from '@/hooks/use-toast';
+import { useCapabilities } from '@/hooks/use-capabilities';
+import type { CapabilityAnswer } from '@/hooks/use-capabilities';
+import { Gated } from '@/components/features/capabilities/gated';
+
+// Row actions and dialog buttons take the gate as disabled + title (#2033).
+function gateProps(gate: CapabilityAnswer) {
+  return {
+    disabled: !gate.enabled,
+    title: gate.enabled ? undefined : gate.reason,
+  };
+}
 
 // uint64 arrives as JSON string — render as-is, never parseInt
 type Uint64String = string;
@@ -123,6 +134,13 @@ function utilization(pool: IPAMPoolResponse): number {
 
 export default function IPAMPage() {
   const { toast } = useToast();
+  const { loading: capsLoading, capability } = useCapabilities();
+  const listCap = capability('GET /api/v1/sdn/gateway/ipam/pools');
+  const createCap = capability('POST /api/v1/sdn/gateway/ipam/pools');
+  const updateCap = capability('PUT /api/v1/sdn/gateway/ipam/pools/{id}');
+  const deleteCap = capability('DELETE /api/v1/sdn/gateway/ipam/pools/{id}');
+  const allocationsCap = capability('GET /api/v1/sdn/gateway/ipam/allocations');
+  const listOff = !capsLoading && !listCap.enabled;
 
   const [pools, setPools] = React.useState<IPAMPoolResponse[]>([]);
   const [loading, setLoading] = React.useState(true);
@@ -134,6 +152,8 @@ export default function IPAMPage() {
   const [editTarget, setEditTarget] = React.useState<IPAMPoolResponse | null>(null);
   const [form, setForm] = React.useState<PoolFormState>(emptyPoolForm());
   const [submitting, setSubmitting] = React.useState(false);
+  // The dialog submit follows PUT in edit mode and POST in create mode.
+  const submitCap = editTarget ? updateCap : createCap;
 
   const [deleteTarget, setDeleteTarget] = React.useState<IPAMPoolResponse | null>(null);
   const [deleteConfirmOpen, setDeleteConfirmOpen] = React.useState(false);
@@ -173,9 +193,21 @@ export default function IPAMPage() {
     }
   }, []);
 
+  // The read follows the server's answer: wait for it, and fetch nothing
+  // while the list op is off.
   React.useEffect(() => {
+    if (capsLoading || !listCap.enabled) return;
+    // Start the read just after the effect, not inside its body
+    // (react-hooks/set-state-in-effect: fetchPools sets the spinner).
+    void Promise.resolve().then(() => fetchPools(zoneFilter || undefined));
+  }, [fetchPools, zoneFilter, capsLoading, listCap.enabled]);
+
+  // Every refetch after a mutation, and Retry/Refresh, goes through here so a
+  // withheld list op is never called (the reason card stays in place).
+  const refreshPools = React.useCallback(() => {
+    if (capsLoading || !listCap.enabled) return;
     void fetchPools(zoneFilter || undefined);
-  }, [fetchPools, zoneFilter]);
+  }, [capsLoading, listCap.enabled, fetchPools, zoneFilter]);
 
   const fetchAllocations = React.useCallback(async (pool: IPAMPoolResponse) => {
     setAllocationsPool(pool);
@@ -282,7 +314,7 @@ export default function IPAMPage() {
         toast({ title: 'Pool created', variant: 'success' });
       }
       setFormOpen(false);
-      void fetchPools(zoneFilter || undefined);
+      refreshPools();
     } catch (err) {
       toast({
         title: editTarget ? 'Failed to update pool' : 'Failed to create pool',
@@ -292,7 +324,7 @@ export default function IPAMPage() {
     } finally {
       setSubmitting(false);
     }
-  }, [form, editTarget, fetchPools, zoneFilter, toast]);
+  }, [form, editTarget, refreshPools, toast]);
 
   const openDeleteConfirm = React.useCallback((pool: IPAMPoolResponse) => {
     setDeleteTarget(pool);
@@ -316,13 +348,13 @@ export default function IPAMPage() {
       toast({ title: 'Pool deleted', variant: 'success' });
       setDeleteConfirmOpen(false);
       setDeleteTarget(null);
-      void fetchPools(zoneFilter || undefined);
+      refreshPools();
     } catch (err) {
       setDeleteError(err instanceof Error ? err.message : 'Unknown error');
     } finally {
       setDeleting(false);
     }
-  }, [deleteTarget, fetchPools, zoneFilter, toast]);
+  }, [deleteTarget, refreshPools, toast]);
 
   const columns: ColumnDef<IPAMPoolResponse>[] = React.useMemo(
     () => [
@@ -430,23 +462,25 @@ export default function IPAMPage() {
           <DataTableRowActions
             row={row.original}
             actions={[
-              { label: 'Edit', onClick: openEdit },
+              { label: 'Edit', onClick: openEdit, ...gateProps(updateCap) },
               {
                 label: 'View Allocations',
                 onClick: fetchAllocations,
+                ...gateProps(allocationsCap),
               },
               {
                 label: 'Delete',
                 onClick: openDeleteConfirm,
                 variant: 'destructive',
                 separator: true,
+                ...gateProps(deleteCap),
               },
             ]}
           />
         ),
       },
     ],
-    [openEdit, openDeleteConfirm, fetchAllocations]
+    [openEdit, openDeleteConfirm, fetchAllocations, updateCap, allocationsCap, deleteCap]
   );
 
   const stats = React.useMemo(() => ({
@@ -464,22 +498,24 @@ export default function IPAMPage() {
           <AlertTitle>Error Loading IPAM Pools</AlertTitle>
           <AlertDescription>
             {loadError}
-            <Button
-              type="button"
-              variant="outline"
-              size="sm"
-              className="ml-4"
-              onClick={() => void fetchPools(zoneFilter || undefined)}
-            >
-              Retry
-            </Button>
+            <Gated op="GET /api/v1/sdn/gateway/ipam/pools">
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                className="ml-4"
+                onClick={refreshPools}
+              >
+                Retry
+              </Button>
+            </Gated>
           </AlertDescription>
         </Alert>
       </div>
     );
   }
 
-  if (loading && pools.length === 0) {
+  if (loading && !listOff && pools.length === 0) {
     return (
       <div className="container mx-auto py-6">
         <Card>
@@ -502,21 +538,38 @@ export default function IPAMPage() {
           </p>
         </div>
         <div className="flex gap-2">
-          <Button
-            type="button"
-            variant="outline"
-            size="icon"
-            onClick={() => void fetchPools(zoneFilter || undefined)}
-            disabled={loading}
-          >
-            <RefreshCw className={`h-4 w-4 ${loading ? 'animate-spin' : ''}`} />
-          </Button>
-          <Button type="button" onClick={openCreate}>
-            <Plus className="mr-2 h-4 w-4" />
-            Create Pool
-          </Button>
+          <Gated op="GET /api/v1/sdn/gateway/ipam/pools">
+            <Button
+              type="button"
+              variant="outline"
+              size="icon"
+              aria-label="Refresh"
+              onClick={refreshPools}
+              disabled={loading && !listOff}
+            >
+              <RefreshCw className={`h-4 w-4 ${loading && !listOff ? 'animate-spin' : ''}`} />
+            </Button>
+          </Gated>
+          <Gated op="POST /api/v1/sdn/gateway/ipam/pools">
+            <Button type="button" onClick={openCreate}>
+              <Plus className="mr-2 h-4 w-4" />
+              Create Pool
+            </Button>
+          </Gated>
         </div>
       </div>
+
+      {listOff ? (
+        <Card data-testid="ipam-not-enabled">
+          <CardHeader>
+            <CardTitle>IPAM pools are not enabled on this server</CardTitle>
+          </CardHeader>
+          <CardContent>
+            <p className="text-sm text-muted-foreground">{listCap.reason}</p>
+          </CardContent>
+        </Card>
+      ) : (
+      <>
 
       <div className="grid gap-4 md:grid-cols-4">
         <div className="rounded-lg border border-border bg-card p-6">
@@ -579,6 +632,8 @@ export default function IPAMPage() {
           />
         </CardContent>
       </Card>
+      </>
+      )}
 
       {/* Create / Edit dialog */}
       <Dialog open={formOpen} onOpenChange={setFormOpen}>
@@ -689,8 +744,11 @@ export default function IPAMPage() {
             <Button
               type="button"
               disabled={
-                (!editTarget && (!form.name.trim() || !form.cidr.trim())) || submitting
+                (!editTarget && (!form.name.trim() || !form.cidr.trim())) ||
+                submitting ||
+                !submitCap.enabled
               }
+              title={submitCap.enabled ? undefined : submitCap.reason}
               onClick={handleSubmit}
             >
               {submitting && <Loader2 className="mr-2 h-4 w-4 animate-spin" />}
@@ -742,7 +800,8 @@ export default function IPAMPage() {
               type="button"
               variant="destructive"
               onClick={handleDelete}
-              disabled={deleting}
+              disabled={deleting || !deleteCap.enabled}
+              title={deleteCap.enabled ? undefined : deleteCap.reason}
             >
               {deleting && <Loader2 className="mr-2 h-4 w-4 animate-spin" />}
               Delete

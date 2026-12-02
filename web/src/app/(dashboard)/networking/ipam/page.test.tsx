@@ -58,6 +58,11 @@ vi.mock("@/components/ui/select", () => ({
   SelectItem: ({ value, children }: { value: string; children: ReactNode }) => <option value={value}>{children}</option>,
 }));
 
+// #2033: the page reads the capability gate; these tests run with every op on.
+vi.mock("@/hooks/use-capabilities", () => ({
+  useCapabilities: () => ({ loading: false, error: undefined, capability: () => ({ enabled: true }), reload: () => {} }),
+}));
+
 import IPAMPage from "./page";
 
 const poolA = {
