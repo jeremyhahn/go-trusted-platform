@@ -19,8 +19,8 @@ vi.mock('next/navigation', () => ({
 // The migrate dialog has its own tests; here it is a button that reports a
 // finished migration, so the page's handling of the moved VM is under test.
 vi.mock('@/components/features/compute/vm-migrate-dialog', () => ({
-  VMMigrateButton: ({ onMigrated }: { onMigrated: () => void }) => (
-    <button type="button" onClick={onMigrated}>
+  VMMigrateButton: ({ onMigrated, unsupportedReason }: { onMigrated: () => void; unsupportedReason?: string }) => (
+    <button type="button" onClick={onMigrated} data-unsupported={unsupportedReason ?? ''}>
       Migrate
     </button>
   ),
@@ -363,5 +363,50 @@ describe('VMDetailPage after a migration', () => {
     });
 
     await waitFor(() => expect(push).toHaveBeenCalledWith('/compute/vms'));
+  });
+});
+
+// GetVM's real shapes (instanceToVMProto sets Config.Tpm only for a vTPM guest,
+// and protojson omits enabled:false): a loaded config without an enabled TPM
+// is a guest without a vTPM; a missing config stays fail-closed.
+function vmWithConfig(config: Record<string, unknown> | undefined): Answer {
+  const vm: Record<string, unknown> = {
+    id: 'vm-1',
+    name: 'web-1',
+    state: 'VM_STATE_RUNNING',
+    createdAt: '2026-11-01T00:00:00Z',
+  };
+  if (config !== undefined) vm.config = config;
+  return ok({ vm });
+}
+
+async function migrateUnsupported(config: Record<string, unknown> | undefined): Promise<string | null> {
+  stubControlPlane({ 'GET /api/v1/capabilities': caps(), [VM_PATH]: vmWithConfig(config) });
+  render(withControlPlane(<VMDetailPage />));
+  const button = await screen.findByRole('button', { name: 'Migrate' });
+  return button.getAttribute('data-unsupported');
+}
+
+const VTPM_REASON = 'Live migration of a guest with a vTPM is not supported';
+
+describe('VMDetailPage migrate button and the vTPM', () => {
+  it('offers migration for a config with no tpm key', async () => {
+    expect(await migrateUnsupported({ name: 'web-1' })).toBe('');
+  });
+
+  it('offers migration for a config with tpm null', async () => {
+    expect(await migrateUnsupported({ name: 'web-1', tpm: null })).toBe('');
+  });
+
+  it('offers migration for a config with an empty tpm (enabled:false omitted)', async () => {
+    expect(await migrateUnsupported({ name: 'web-1', tpm: {} })).toBe('');
+  });
+
+  it('refuses migration for a guest with an enabled vTPM', async () => {
+    expect(await migrateUnsupported({ name: 'web-1', tpm: { enabled: true } })).toBe(VTPM_REASON);
+  });
+
+  it('fails closed when the VM has no config', async () => {
+    expect(await migrateUnsupported(undefined)).toBe(VTPM_REASON);
   });
 });
