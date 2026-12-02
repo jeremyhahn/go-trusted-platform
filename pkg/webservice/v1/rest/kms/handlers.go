@@ -182,9 +182,9 @@ func parseKeyUsage(ss []string) ([]kmsclient.KeyUsage, error) {
 			out = append(out, kmsclient.KeyUsageSign)
 		case "VERIFY":
 			out = append(out, kmsclient.KeyUsageVerify)
-		case "WRAP":
+		case "WRAP", "WRAP_KEY": // WRAP_KEY: the daemon contract's alias
 			out = append(out, kmsclient.KeyUsageWrap)
-		case "UNWRAP":
+		case "UNWRAP", "UNWRAP_KEY":
 			out = append(out, kmsclient.KeyUsageUnwrap)
 		default:
 			return nil, &ErrInvalidRequest{Field: "usage", Reason: "unknown usage " + s}
@@ -306,6 +306,7 @@ func (h *Handlers) ImportKey(w http.ResponseWriter, r *http.Request) {
 		h.respWriter.Error400(w, r, err)
 		return
 	}
+	req.Resolve()
 	alg, err := parseKeyAlgorithm(req.Algorithm)
 	if err != nil {
 		h.respWriter.Error400(w, r, err)
