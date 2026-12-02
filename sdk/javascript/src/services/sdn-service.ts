@@ -51,6 +51,8 @@ import type {
 import type {
   ApplyPolicyRequest,
   ApplyPolicyResponse,
+  CreatePolicyRequest,
+  CreatePolicyResponse,
   GetPolicyResponse,
   ListPoliciesRequest,
   ListPoliciesResponse,
@@ -440,6 +442,14 @@ export class SDNService extends BaseService {
    */
   async applyPolicy(request: ApplyPolicyRequest): Promise<ApiResponse<ApplyPolicyResponse>> {
     return this.client.post<ApplyPolicyResponse>(this.buildUrl('/policies'), request);
+  }
+
+  /**
+   * Create a policy: POST /api/v1/sdn/policies/create. The server refuses an
+   * ID that is already taken with 409 instead of replacing that policy.
+   */
+  async createPolicy(request: CreatePolicyRequest): Promise<ApiResponse<CreatePolicyResponse>> {
+    return this.client.post<CreatePolicyResponse>(this.buildUrl('/policies/create'), request);
   }
 
   /**

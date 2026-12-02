@@ -92,6 +92,22 @@ export interface ApplyPolicyResponse {
   policy?: Policy;
 }
 
+/**
+ * The body of POST /api/v1/sdn/policies/create (sdn.proto CreatePolicyRequest).
+ * Unlike apply, create never replaces an existing policy: the server answers
+ * 409 when the ID is taken.
+ */
+export interface CreatePolicyRequest {
+  policyId: string;
+  config?: PolicyConfig;
+}
+
+/** The answer of POST /api/v1/sdn/policies/create (sdn.proto CreatePolicyResponse). */
+export interface CreatePolicyResponse {
+  status?: PolicyOperationStatus;
+  policy?: Policy;
+}
+
 /** The answer of GET /api/v1/sdn/policies/{id} (sdn.proto GetPolicyResponse). */
 export interface GetPolicyResponse {
   policy?: Policy;

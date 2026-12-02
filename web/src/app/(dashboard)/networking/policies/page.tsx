@@ -30,7 +30,7 @@ import { Gated } from '@/components/features/capabilities/gated';
 import { useSDNPolicies, type SDNPolicy } from '@/hooks/use-sdn-policies';
 
 const LIST_POLICIES = 'GET /api/v1/sdn/policies';
-const APPLY_POLICY = 'POST /api/v1/sdn/policies';
+const CREATE_POLICY = 'POST /api/v1/sdn/policies/create';
 const DELETE_POLICY = 'DELETE /api/v1/sdn/policies/{id}';
 
 /** The PolicyType names of pkg/api/grpc/proto/sdn.proto, UNSPECIFIED left out. */
@@ -52,16 +52,15 @@ function policyName(policy: SDNPolicy): string {
   return policy.config?.name || policy.id || '-';
 }
 
-interface ApplyFormState {
+interface CreateFormState {
   policyId: string;
   name: string;
   type: string;
   priority: string;
-  enabled: boolean;
 }
 
-function emptyApplyForm(): ApplyFormState {
-  return { policyId: '', name: '', type: 'POLICY_TYPE_ACL', priority: '100', enabled: true };
+function emptyCreateForm(): CreateFormState {
+  return { policyId: '', name: '', type: 'POLICY_TYPE_ACL', priority: '100' };
 }
 
 type Detail =
@@ -69,12 +68,12 @@ type Detail =
   | { id: string; loading: false; policy?: SDNPolicy; error?: string };
 
 export default function SDNPoliciesPage() {
-  const { policies, isLoading, error, notConfigured, refetch, get, apply, remove } = useSDNPolicies();
+  const { policies, isLoading, error, notConfigured, refetch, get, create, remove } = useSDNPolicies();
 
-  const [applyOpen, setApplyOpen] = React.useState(false);
-  const [form, setForm] = React.useState<ApplyFormState>(emptyApplyForm());
-  const [applying, setApplying] = React.useState(false);
-  const [applyError, setApplyError] = React.useState<string | null>(null);
+  const [createOpen, setCreateOpen] = React.useState(false);
+  const [form, setForm] = React.useState<CreateFormState>(emptyCreateForm());
+  const [creating, setCreating] = React.useState(false);
+  const [createError, setCreateError] = React.useState<string | null>(null);
 
   const [detail, setDetail] = React.useState<Detail | null>(null);
 
@@ -82,61 +81,43 @@ export default function SDNPoliciesPage() {
   const [deleting, setDeleting] = React.useState(false);
   const [deleteError, setDeleteError] = React.useState<string | null>(null);
 
-  const openApply = React.useCallback(() => {
-    setForm(emptyApplyForm());
-    setApplyError(null);
-    setApplyOpen(true);
+  const openCreate = React.useCallback(() => {
+    setForm(emptyCreateForm());
+    setCreateError(null);
+    setCreateOpen(true);
   }, []);
 
-  const handleApply = React.useCallback(async () => {
+  const handleCreate = React.useCallback(async () => {
     const id = form.policyId.trim();
-    const exists = `Policy ${id} already exists. Replacing it from this form would remove its enforcement rules; delete it first or edit it through the API.`;
-    // ApplyPolicy replaces the whole config, and this form carries no rules
-    // or targets: refuse unless the policy is proved absent. An unavailable
-    // list proves nothing, so refuse while it is loading or refused.
-    if (isLoading || error) {
-      setApplyError(
-        `The policy list is unavailable, so ${id} cannot be checked; refresh the list and apply again.`
-      );
-      return;
-    }
-    if (policies.some((p) => p.id === id)) {
-      setApplyError(exists);
-      return;
-    }
-    setApplying(true);
-    setApplyError(null);
+    setCreating(true);
+    setCreateError(null);
     try {
-      // The cached list may be stale: apply only when a fresh one-policy
-      // read is refused with HTTP 404.
-      try {
-        await get(id);
-        setApplyError(exists);
-        return;
-      } catch (err) {
-        const m = err instanceof Error ? err.message : String(err);
-        if (!m.startsWith('HTTP 404')) {
-          setApplyError(m);
-          return;
-        }
-      }
+      // CreatePolicy checks the ID under the server's policy lock and answers
+      // 409 when it is taken, so an existing policy is never replaced. The
+      // form carries no rules or targets: it creates an inactive draft only,
+      // never an enabled policy that would enforce nothing.
       const priority = Number.parseInt(form.priority, 10);
-      await apply({
+      await create({
         policyId: id,
         config: {
           name: form.name.trim(),
           type: form.type,
           priority: Number.isFinite(priority) ? priority : 0,
-          enabled: form.enabled,
+          enabled: false,
         },
       });
-      setApplyOpen(false);
+      setCreateOpen(false);
     } catch (err) {
-      setApplyError(err instanceof Error ? err.message : String(err));
+      const m = err instanceof Error ? err.message : String(err);
+      setCreateError(
+        m.startsWith('HTTP 409')
+          ? `Policy ${id} already exists; delete it first or edit it through the API. (${m})`
+          : m
+      );
     } finally {
-      setApplying(false);
+      setCreating(false);
     }
-  }, [form, apply, get, policies, isLoading, error]);
+  }, [form, create]);
 
   const openDetail = React.useCallback(
     async (policy: SDNPolicy) => {
@@ -244,10 +225,10 @@ export default function SDNPoliciesPage() {
               Refresh
             </Button>
           </Gated>
-          <Gated op={APPLY_POLICY}>
-            <Button type="button" onClick={openApply}>
+          <Gated op={CREATE_POLICY}>
+            <Button type="button" onClick={openCreate}>
               <Plus className="mr-2 h-4 w-4" />
-              Apply Policy
+              Create Policy
             </Button>
           </Gated>
         </div>
@@ -345,11 +326,14 @@ export default function SDNPoliciesPage() {
         </Card>
       )}
 
-      <Dialog open={applyOpen} onOpenChange={setApplyOpen}>
+      <Dialog open={createOpen} onOpenChange={setCreateOpen}>
         <DialogContent className="max-w-md">
           <DialogHeader>
-            <DialogTitle>Apply Policy</DialogTitle>
-            <DialogDescription>Apply a policy to the SDN controller, or replace one with the same ID.</DialogDescription>
+            <DialogTitle>Create Policy</DialogTitle>
+            <DialogDescription>
+              Create an inactive draft policy with no rules or targets. Add rules and targets and enable it through the
+              API.
+            </DialogDescription>
           </DialogHeader>
           <div className="space-y-4">
             <div className="space-y-2">
@@ -394,35 +378,26 @@ export default function SDNPoliciesPage() {
                 onChange={(e) => setForm((f) => ({ ...f, priority: e.target.value }))}
               />
             </div>
-            <div className="flex items-center gap-2">
-              <input
-                id="policy-enabled"
-                type="checkbox"
-                checked={form.enabled}
-                onChange={(e) => setForm((f) => ({ ...f, enabled: e.target.checked }))}
-              />
-              <Label htmlFor="policy-enabled">Enabled</Label>
-            </div>
-            {applyError && (
+            {createError && (
               <Alert variant="destructive">
                 <AlertCircle className="h-4 w-4" />
-                <AlertTitle>Apply Failed</AlertTitle>
-                <AlertDescription>{applyError}</AlertDescription>
+                <AlertTitle>Create Failed</AlertTitle>
+                <AlertDescription>{createError}</AlertDescription>
               </Alert>
             )}
           </div>
           <DialogFooter>
-            <Button type="button" variant="outline" onClick={() => setApplyOpen(false)}>
+            <Button type="button" variant="outline" onClick={() => setCreateOpen(false)}>
               Cancel
             </Button>
-            <Gated op={APPLY_POLICY}>
+            <Gated op={CREATE_POLICY}>
               <Button
                 type="button"
-                onClick={() => void handleApply()}
-                disabled={applying || !form.policyId.trim() || !form.name.trim()}
+                onClick={() => void handleCreate()}
+                disabled={creating || !form.policyId.trim() || !form.name.trim()}
               >
-                {applying && <Loader2 className="mr-2 h-4 w-4 animate-spin" />}
-                Apply
+                {creating && <Loader2 className="mr-2 h-4 w-4 animate-spin" />}
+                Create
               </Button>
             </Gated>
           </DialogFooter>

@@ -3,7 +3,8 @@
 /**
  * useSDNPolicies reads and writes the SDN policies through the SDK
  * SDNService on `/api/v1/sdn/policies`
- * (pkg/webservice/v1/rest/sdn/handlers.go: POST applies, GET lists with the
+ * (pkg/webservice/v1/rest/sdn/handlers.go: POST applies, POST /create creates
+ * a new policy and answers 409 when the ID is taken, GET lists with the
  * optional ?type= and ?target_id= filters, GET and DELETE on /{id} read and
  * delete one policy). Without an SDN service the server answers 503.
  */
@@ -21,6 +22,8 @@ export type SDNPolicy = SDNPolicyList['policies'][number];
 export type SDNPolicyFilter = NonNullable<Parameters<SDNService['listPolicies']>[0]>;
 /** SDNApplyPolicyRequest is the apply request body. */
 export type SDNApplyPolicyRequest = Parameters<SDNService['applyPolicy']>[0];
+/** SDNCreatePolicyRequest is the create request body. */
+export type SDNCreatePolicyRequest = Parameters<SDNService['createPolicy']>[0];
 
 export interface UseSDNPoliciesResult {
   policies: SDNPolicy[];
@@ -31,6 +34,8 @@ export interface UseSDNPoliciesResult {
   refetch: () => Promise<void>;
   get: (id: string) => Promise<SDNPolicy | undefined>;
   apply: (request: SDNApplyPolicyRequest) => Promise<SDNPolicy | undefined>;
+  /** create adds a new policy; a taken ID is refused with HTTP 409, never replaced. */
+  create: (request: SDNCreatePolicyRequest) => Promise<SDNPolicy | undefined>;
   remove: (id: string) => Promise<void>;
 }
 
@@ -112,6 +117,16 @@ export function useSDNPolicies(filter: SDNPolicyFilter = {}): UseSDNPoliciesResu
     [sdn, refetch]
   );
 
+  const create = React.useCallback(
+    async (request: SDNCreatePolicyRequest) => {
+      const res = await sdn.createPolicy(request);
+      if (res.error) throw apiFailure(res.error);
+      await refetch();
+      return res.data?.policy;
+    },
+    [sdn, refetch]
+  );
+
   const remove = React.useCallback(
     async (id: string) => {
       const res = await sdn.deletePolicy(id);
@@ -121,5 +136,5 @@ export function useSDNPolicies(filter: SDNPolicyFilter = {}): UseSDNPoliciesResu
     [sdn, refetch]
   );
 
-  return { policies, isLoading, error, notConfigured, refetch, get, apply, remove };
+  return { policies, isLoading, error, notConfigured, refetch, get, apply, create, remove };
 }
