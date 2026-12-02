@@ -43,12 +43,20 @@ func acceptOne(t *testing.T, l net.Listener) net.Conn {
 	return server
 }
 
-func tagBootConn(t *testing.T, b *bootConnStats, remote net.Addr) *channelbind.BootConn {
+func tagBootConn(t *testing.T, b *bootConnStats, local, remote net.Addr) *channelbind.BootConn {
 	t.Helper()
-	ctx := b.TagConn(context.Background(), &stats.ConnTagInfo{RemoteAddr: remote})
+	ctx := b.TagConn(context.Background(), &stats.ConnTagInfo{LocalAddr: local, RemoteAddr: remote})
 	conn, ok := channelbind.BootConnFromContext(ctx)
 	require.True(t, ok, "TagConn must attach a boot connection record")
 	return conn
+}
+
+// acceptKeyOf is the stamp key of conn.
+func acceptKeyOf(t *testing.T, conn net.Conn) string {
+	t.Helper()
+	key, ok := bootAcceptKey(conn.LocalAddr(), conn.RemoteAddr())
+	require.True(t, ok)
+	return key
 }
 
 // The window starts at TCP accept, not when grpc-go tags the connection
@@ -69,7 +77,7 @@ func TestBootConnStats_WindowStartsAtTCPAccept(t *testing.T) {
 
 	// The client completes TLS and delays its preface beyond the window.
 	clock.t = acceptedAt.Add(2 * window)
-	conn := tagBootConn(t, b, server.RemoteAddr())
+	conn := tagBootConn(t, b, server.LocalAddr(), server.RemoteAddr())
 
 	assert.Equal(t, acceptedAt.Add(window), conn.Deadline(window), "the window is measured from the accept stamp")
 	assert.ErrorIs(t, conn.Within(clock.t, window), channelbind.ErrBootDeliverStale,
@@ -91,12 +99,12 @@ func TestBootConnStats_UnstampedConnectionStartsAtTag(t *testing.T) {
 	server := acceptOne(t, l)
 	stamped := clock.t
 	clock.t = clock.t.Add(time.Second)
-	assert.Equal(t, stamped.Add(time.Minute), tagBootConn(t, b, server.RemoteAddr()).Deadline(time.Minute))
+	assert.Equal(t, stamped.Add(time.Minute), tagBootConn(t, b, server.LocalAddr(), server.RemoteAddr()).Deadline(time.Minute))
 
 	clock.t = clock.t.Add(time.Second)
-	assert.Equal(t, clock.t.Add(time.Minute), tagBootConn(t, b, server.RemoteAddr()).Deadline(time.Minute),
+	assert.Equal(t, clock.t.Add(time.Minute), tagBootConn(t, b, server.LocalAddr(), server.RemoteAddr()).Deadline(time.Minute),
 		"the stamp was consumed by the first tag")
-	assert.Equal(t, clock.t.Add(time.Minute), tagBootConn(t, b, nil).Deadline(time.Minute), "no address: tag time")
+	assert.Equal(t, clock.t.Add(time.Minute), tagBootConn(t, b, nil, nil).Deadline(time.Minute), "no address: tag time")
 	conn, ok := channelbind.BootConnFromContext(b.TagConn(context.Background(), nil))
 	require.True(t, ok, "nil info is tolerated")
 	assert.Equal(t, clock.t.Add(time.Minute), conn.Deadline(time.Minute))
@@ -114,15 +122,15 @@ func TestBootConnStats_PrunesStaleStamps(t *testing.T) {
 	l := b.wrap(raw)
 	t.Cleanup(func() { _ = l.Close() })
 	abandoned := acceptOne(t, l)
-	_, ok := b.accepted.Load(abandoned.RemoteAddr().String())
+	_, ok := b.accepted.Load(acceptKeyOf(t, abandoned))
 	require.True(t, ok)
 
 	clock.t = clock.t.Add(bootAcceptStampTTL + time.Second)
 	fresh := acceptOne(t, l)
 
-	_, ok = b.accepted.Load(abandoned.RemoteAddr().String())
+	_, ok = b.accepted.Load(acceptKeyOf(t, abandoned))
 	assert.False(t, ok, "a stamp older than bootAcceptStampTTL is pruned")
-	_, ok = b.accepted.Load(fresh.RemoteAddr().String())
+	_, ok = b.accepted.Load(acceptKeyOf(t, fresh))
 	assert.True(t, ok, "the new connection keeps its stamp")
 }
 

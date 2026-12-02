@@ -49,7 +49,7 @@ const bootAcceptPruneEvery = 10 * time.Second
 // listener returned by wrap stamps each accepted connection, and TagConn
 // starts the window from that stamp (Codex round 4 P1).
 type bootConnStats struct {
-	accepted  sync.Map // remote address -> time.Time of accept
+	accepted  sync.Map // local and remote address -> time.Time of accept
 	lastPrune atomic.Int64
 	now       func() time.Time
 }
@@ -73,8 +73,8 @@ func (b *bootConnStats) wrap(l net.Listener) net.Listener {
 // bootAcceptStampTTL at most every bootAcceptPruneEvery.
 func (b *bootConnStats) stamp(conn net.Conn) {
 	now := b.now()
-	if addr := conn.RemoteAddr(); addr != nil {
-		b.accepted.Store(addr.String(), now)
+	if key, ok := bootAcceptKey(conn.LocalAddr(), conn.RemoteAddr()); ok {
+		b.accepted.Store(key, now)
 	}
 	last := b.lastPrune.Load()
 	if now.UnixNano()-last < int64(bootAcceptPruneEvery) || !b.lastPrune.CompareAndSwap(last, now.UnixNano()) {
@@ -88,12 +88,24 @@ func (b *bootConnStats) stamp(conn net.Conn) {
 	})
 }
 
-// acceptedAt takes the accept stamp of the connection from remote, falling
-// back to now when there is none (a listener that was not wrapped, such as
-// a Unix socket or a test listener).
-func (b *bootConnStats) acceptedAt(remote net.Addr) time.Time {
-	if remote != nil {
-		if v, ok := b.accepted.LoadAndDelete(remote.String()); ok {
+// bootAcceptKey is the stamp key of a connection: its local and remote
+// address together, since a wildcard listener reachable through two local
+// addresses can accept two connections from the same client endpoint
+// (Codex round 7 P1). It reports false when either address is nil.
+func bootAcceptKey(local, remote net.Addr) (string, bool) {
+	if local == nil || remote == nil {
+		return "", false
+	}
+	return local.String() + "|" + remote.String(), true
+}
+
+// acceptedAt takes the accept stamp of the connection between the local and
+// remote address, falling back to now when there is none (a listener that
+// was not wrapped, such as a Unix socket or a test listener, or a missing
+// address).
+func (b *bootConnStats) acceptedAt(local, remote net.Addr) time.Time {
+	if key, ok := bootAcceptKey(local, remote); ok {
+		if v, ok := b.accepted.LoadAndDelete(key); ok {
 			if at, ok := v.(time.Time); ok {
 				return at
 			}
@@ -103,11 +115,11 @@ func (b *bootConnStats) acceptedAt(remote net.Addr) time.Time {
 }
 
 func (b *bootConnStats) TagConn(ctx context.Context, info *stats.ConnTagInfo) context.Context {
-	var remote net.Addr
+	var local, remote net.Addr
 	if info != nil {
-		remote = info.RemoteAddr
+		local, remote = info.LocalAddr, info.RemoteAddr
 	}
-	return channelbind.WithBootConn(ctx, channelbind.NewBootConn(b.acceptedAt(remote)))
+	return channelbind.WithBootConn(ctx, channelbind.NewBootConn(b.acceptedAt(local, remote)))
 }
 
 func (*bootConnStats) TagRPC(ctx context.Context, _ *stats.RPCTagInfo) context.Context {
