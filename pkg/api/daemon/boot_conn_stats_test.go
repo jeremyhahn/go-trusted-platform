@@ -126,6 +126,48 @@ func TestBootConnStats_PrunesStaleStamps(t *testing.T) {
 	assert.True(t, ok, "the new connection keeps its stamp")
 }
 
+// addrConn is a net.Conn that reports fixed local and remote addresses; only
+// LocalAddr and RemoteAddr are called on it.
+type addrConn struct {
+	net.Conn
+	local, remote net.Addr
+}
+
+func (c addrConn) LocalAddr() net.Addr  { return c.local }
+func (c addrConn) RemoteAddr() net.Addr { return c.remote }
+
+// Two connections from the same client endpoint to two local addresses of a
+// wildcard listener keep their own stamps: a later accept on the other local
+// address must not give the first connection a fresh window (Codex round 7
+// P1).
+func TestBootConnStats_SameRemoteOtherLocalKeepsFirstStamp(t *testing.T) {
+	const window = time.Minute
+	clock := &bootStatsClock{t: time.Unix(1_700_000_000, 0)}
+	b := newBootConnStats()
+	b.now = clock.now
+
+	remote := &net.TCPAddr{IP: net.IPv4(127, 0, 0, 1), Port: 40000}
+	localA := &net.TCPAddr{IP: net.IPv6loopback, Port: 8443}
+	localB := &net.TCPAddr{IP: net.IPv4(127, 0, 0, 1), Port: 8443}
+
+	t0 := clock.t
+	b.stamp(addrConn{local: localA, remote: remote})
+	clock.t = t0.Add(2 * window)
+	b.stamp(addrConn{local: localB, remote: remote})
+
+	connA, ok := channelbind.BootConnFromContext(b.TagConn(context.Background(),
+		&stats.ConnTagInfo{LocalAddr: localA, RemoteAddr: remote}))
+	require.True(t, ok)
+	assert.Equal(t, t0.Add(window), connA.Deadline(window), "A keeps its own accept stamp")
+	assert.ErrorIs(t, connA.Within(clock.t, window), channelbind.ErrBootDeliverStale,
+		"A's expired window must not be refreshed by B's accept")
+
+	connB, ok := channelbind.BootConnFromContext(b.TagConn(context.Background(),
+		&stats.ConnTagInfo{LocalAddr: localB, RemoteAddr: remote}))
+	require.True(t, ok)
+	assert.Equal(t, clock.t.Add(window), connB.Deadline(window), "B keeps its own accept stamp")
+}
+
 func TestBootConnStats_WrapNil(t *testing.T) {
 	var b *bootConnStats
 	raw, err := net.Listen("tcp", "127.0.0.1:0")
