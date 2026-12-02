@@ -244,6 +244,47 @@ describe("GatewayVIPsCard", () => {
     expect((screen.getByTestId("vip-add") as HTMLButtonElement).disabled).toBe(false);
   });
 
+  it("a successful add followed by a refused list refresh says the change was made and shows no empty state", async () => {
+    vips = [];
+    let listReads = 0;
+    fetchMock.mockImplementation(async (url, init) => {
+      if (methodOf(init) === "GET" && String(url) === LIST_URL) {
+        listReads += 1;
+        if (listReads === 2) {
+          return jsonResponse(403, { code: 403, success: false, error: "lb: list denied" });
+        }
+        return jsonResponse(200, { code: 200, success: true, payload: { vips } });
+      }
+      return jsonResponse(201, { code: 201, success: true, payload: {} });
+    });
+    await renderCard();
+    await screen.findByTestId("vips-empty");
+
+    fireEvent.change(screen.getByTestId("vip-address"), { target: { value: "192.0.2.11" } });
+    fireEvent.change(screen.getByTestId("vip-port"), { target: { value: "80" } });
+    fireEvent.change(screen.getByTestId("vip-backends"), { target: { value: "192.0.2.21:8080" } });
+    await click("vip-add");
+
+    await waitFor(() => expect(calls("GET", LIST_URL).length).toBe(2));
+    expect((await screen.findByTestId("vips-refresh-error")).textContent).toContain("lb: list denied");
+    expect(screen.getByText("VIP change made; the list could not be re-read")).toBeTruthy();
+    expect(screen.queryByTestId("vips-error")).toBeNull();
+    expect(screen.queryByTestId("vips-empty")).toBeNull();
+    expect(calls("POST", LIST_URL)).toHaveLength(1);
+  });
+
+  it("an initial list refused shows the list error and no empty state", async () => {
+    fetchMock.mockImplementation(async () =>
+      jsonResponse(403, { code: 403, success: false, error: "lb: list denied" })
+    );
+    await renderCard();
+
+    expect((await screen.findByTestId("vips-list-error")).textContent).toContain("lb: list denied");
+    expect(screen.getByText("VIPs could not be listed")).toBeTruthy();
+    expect(screen.queryByTestId("vips-empty")).toBeNull();
+    expect(screen.queryByTestId("vips-error")).toBeNull();
+  });
+
   it("each write carries its capability op", async () => {
     await renderCard();
     await screen.findByTestId(`vip-${KEY}`);
