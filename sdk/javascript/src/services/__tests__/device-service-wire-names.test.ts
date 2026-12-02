@@ -137,6 +137,15 @@ describe('DeviceService profile write bodies', () => {
     expect(mockClient.post).toHaveBeenCalledWith('/v1/device/profiles/7/assign', { ek_serial: 'ek-1' });
   });
 
+  // Config delivery refuses a profile with no prestaged EK certificate
+  // (configdelivery verifyEKBinding); the assign route takes it as ek_cert (#2515).
+  it('assignProfileToDevice sends ek_cert', async () => {
+    const pem = '-----BEGIN CERTIFICATE-----\nAAAA\n-----END CERTIFICATE-----';
+    await service.assignProfileToDevice({ profileId: '7', ekSerial: 'ek-1', ekCert: pem });
+
+    expect(mockClient.post).toHaveBeenCalledWith('/v1/device/profiles/7/assign', { ek_serial: 'ek-1', ek_cert: pem });
+  });
+
   it('unassignProfileFromDevice posts to the unassign route', async () => {
     await service.unassignProfileFromDevice('7');
 

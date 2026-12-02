@@ -198,13 +198,19 @@ describe('DeviceLookupPage', () => {
   });
 
   const configProfile = { id: '7', name: 'config-profile' };
+  // The SDK and page pass the certificate through; the server parses it.
+  const PEM = '-----BEGIN CERTIFICATE-----\nAAAA\n-----END CERTIFICATE-----';
+  const certProfile = { ...configProfile, ek_cert: PEM };
 
-  async function findConfig(sentRoutes: Record<string, Answer>) {
+  async function findConfig(
+    sentRoutes: Record<string, Answer>,
+    inputs: { ek?: string; mac?: string } = { ek: 'EK1', mac: 'aa:bb:cc:dd:ee:ff' },
+  ) {
     const sent = stubControlPlane({ [CAPS_PATH]: caps(), [`GET /api/v1/device/profiles/find-config`]: ok(configProfile), ...sentRoutes });
     renderPage();
     const card = await screen.findByTestId('device-config-card');
-    fireEvent.change(inputOf('EK serial'), { target: { value: 'EK1' } });
-    fireEvent.change(inputOf('Config MAC address'), { target: { value: 'aa:bb:cc:dd:ee:ff' } });
+    if (inputs.ek) fireEvent.change(inputOf('EK serial'), { target: { value: inputs.ek } });
+    if (inputs.mac) fireEvent.change(inputOf('Config MAC address'), { target: { value: inputs.mac } });
     await waitEnabled('Find config');
     await click('Find config');
     expect((await screen.findByTestId('device-config-result')).textContent).toContain('config-profile');
@@ -219,16 +225,18 @@ describe('DeviceLookupPage', () => {
 
   it('assigns the found profile after a confirm and toasts', async () => {
     vi.stubGlobal('confirm', vi.fn(() => true));
-    const { sent } = await findConfig({ ['POST /api/v1/device/profiles/7/assign']: ok(configProfile) });
+    const { sent } = await findConfig({ ['POST /api/v1/device/profiles/7/assign']: ok(certProfile) });
 
     await waitEnabled('Assign');
+    fireEvent.change(inputOf('Device ID'), { target: { value: '12' } });
+    await waitFor(() => expect(button('Assign').disabled).toBe(false));
     await click('Assign');
 
     await waitFor(() =>
       expect(sent).toContainEqual({
         method: 'POST',
         path: '/api/v1/device/profiles/7/assign',
-        body: { ek_serial: 'EK1', mac_address: 'aa:bb:cc:dd:ee:ff' },
+        body: { ek_serial: 'EK1', mac_address: 'aa:bb:cc:dd:ee:ff', device_id: '12' },
       }),
     );
     expect(window.confirm).toHaveBeenCalled();
@@ -252,7 +260,7 @@ describe('DeviceLookupPage', () => {
   // would round this one to ...992 and name another profile (#2515).
   it('assigns and unassigns a profile id above 2^53 by its exact decimal string', async () => {
     vi.stubGlobal('confirm', vi.fn(() => true));
-    const bigProfile = { id: '9007199254740993', name: 'config-profile' };
+    const bigProfile = { id: '9007199254740993', name: 'config-profile', ek_cert: PEM };
     const { sent } = await findConfig({
       [FIND_CONFIG]: ok(bigProfile),
       ['POST /api/v1/device/profiles/9007199254740993/assign']: ok(bigProfile),
@@ -281,7 +289,10 @@ describe('DeviceLookupPage', () => {
   // found for; Assign must not send it with another device's EK serial or MAC.
   it('editing the EK serial after Find config disables Assign and clears the result', async () => {
     vi.stubGlobal('confirm', vi.fn(() => true));
-    const { sent } = await findConfig({ ['POST /api/v1/device/profiles/7/assign']: ok(configProfile) });
+    const { sent } = await findConfig({
+      [FIND_CONFIG]: ok(certProfile),
+      ['POST /api/v1/device/profiles/7/assign']: ok(certProfile),
+    });
     await waitEnabled('Assign');
     await waitFor(() => expect(button('Assign').disabled).toBe(false));
 
@@ -362,6 +373,7 @@ describe('DeviceLookupPage', () => {
         assigned: true,
         ek_serial: 'EK1',
         mac_address: 'aa:bb:cc:dd:ee:ff',
+        ek_cert: PEM,
       }),
     });
 
@@ -371,6 +383,11 @@ describe('DeviceLookupPage', () => {
     await click('Unassign');
     await findToast('Profile unassigned');
 
+    // Unassign cleared the prestaged EK certificate: Assign needs the device
+    // ID (or the certificate) again before config delivery can verify it.
+    await waitFor(() => expect(screen.getByTestId('device-config-needs-ek')).toBeTruthy());
+    expect(button('Assign').disabled).toBe(true);
+    fireEvent.change(inputOf('Device ID'), { target: { value: '12' } });
     await waitFor(() => expect(button('Assign').disabled).toBe(false));
     expect(screen.queryByTestId('device-config-conflict')).toBeNull();
     expect(inputOf('EK serial').value).toBe('EK1');
@@ -382,7 +399,7 @@ describe('DeviceLookupPage', () => {
       expect(sent).toContainEqual({
         method: 'POST',
         path: '/api/v1/device/profiles/7/assign',
-        body: { ek_serial: 'EK1', mac_address: 'aa:bb:cc:dd:ee:ff' },
+        body: { ek_serial: 'EK1', mac_address: 'aa:bb:cc:dd:ee:ff', device_id: '12' },
       }),
     );
     await findToast('Profile assigned');
@@ -407,7 +424,7 @@ describe('DeviceLookupPage', () => {
 
   it('keeps Assign for a profile bound to the same identifiers', async () => {
     vi.stubGlobal('confirm', vi.fn(() => true));
-    const same = { id: '7', name: 'config-profile', assigned: true, ek_serial: 'EK1', mac_address: 'AA:BB:CC:DD:EE:FF' };
+    const same = { id: '7', name: 'config-profile', assigned: true, ek_serial: 'EK1', mac_address: 'AA:BB:CC:DD:EE:FF', ek_cert: PEM };
     const { sent } = await findConfig({
       ['GET /api/v1/device/profiles/find-config']: ok(same),
       ['POST /api/v1/device/profiles/7/assign']: ok(same),
@@ -423,13 +440,120 @@ describe('DeviceLookupPage', () => {
 
   it('does not assign or unassign when the confirm is declined', async () => {
     vi.stubGlobal('confirm', vi.fn(() => false));
-    const { sent } = await findConfig({});
+    const { sent } = await findConfig({ [FIND_CONFIG]: ok(certProfile) });
 
     await waitEnabled('Assign');
     await click('Assign');
     await click('Unassign');
 
     expect(sent.some((r) => r.method === 'POST' && /\/(un)?assign$/.test(r.path))).toBe(false);
+  });
+
+  // Codex round 6 (#2515): config delivery refuses a profile with no
+  // prestaged EK certificate (verifyEKBinding, ErrEKCertRequired).
+  it('Assign needs a device ID or an EK certificate when the profile has none', async () => {
+    vi.stubGlobal('confirm', vi.fn(() => true));
+    await findConfig({});
+
+    await waitEnabled('Assign');
+    expect(button('Assign').disabled).toBe(true);
+    expect(screen.getByTestId('device-config-needs-ek').textContent).toContain('EK certificate');
+
+    fireEvent.change(inputOf('Device ID'), { target: { value: '12' } });
+
+    await waitFor(() => expect(button('Assign').disabled).toBe(false));
+    expect(screen.queryByTestId('device-config-needs-ek')).toBeNull();
+    expect(screen.getByTestId('device-config-result').textContent).toContain('config-profile');
+  });
+
+  it('Assign sends device_id and ek_cert', async () => {
+    vi.stubGlobal('confirm', vi.fn(() => true));
+    const assign = { ['POST /api/v1/device/profiles/7/assign']: ok(certProfile) };
+    let { sent } = await findConfig(assign);
+    fireEvent.change(inputOf('Device ID'), { target: { value: '12' } });
+    await waitFor(() => expect(button('Assign').disabled).toBe(false));
+    await click('Assign');
+    await waitFor(() =>
+      expect(sent).toContainEqual({
+        method: 'POST',
+        path: '/api/v1/device/profiles/7/assign',
+        body: { ek_serial: 'EK1', mac_address: 'aa:bb:cc:dd:ee:ff', device_id: '12' },
+      }),
+    );
+
+    cleanup();
+    ({ sent } = await findConfig(assign));
+    fireEvent.change(inputOf('EK certificate (PEM)'), { target: { value: PEM } });
+    await waitFor(() => expect(button('Assign').disabled).toBe(false));
+    await click('Assign');
+    await waitFor(() =>
+      expect(sent).toContainEqual({
+        method: 'POST',
+        path: '/api/v1/device/profiles/7/assign',
+        body: { ek_serial: 'EK1', mac_address: 'aa:bb:cc:dd:ee:ff', ek_cert: PEM },
+      }),
+    );
+  });
+
+  it('warns when the assigned profile has no EK certificate', async () => {
+    vi.stubGlobal('confirm', vi.fn(() => true));
+    await findConfig({ ['POST /api/v1/device/profiles/7/assign']: ok(configProfile) });
+    fireEvent.change(inputOf('Device ID'), { target: { value: '12' } });
+    await waitFor(() => expect(button('Assign').disabled).toBe(false));
+    await click('Assign');
+
+    await findToast('Profile assigned without an EK certificate');
+    expect(screen.getAllByTestId('toast').some((t) => t.textContent?.startsWith('Profile assigned:'))).toBe(false);
+  });
+
+  const boundHere = {
+    id: '7',
+    name: 'config-profile',
+    assigned: true,
+    ek_serial: 'EK1',
+    mac_address: 'aa:bb:cc:00:00:01',
+    ek_cert: PEM,
+  };
+
+  it('an EK-only lookup of a bound profile keeps Assign', async () => {
+    vi.stubGlobal('confirm', vi.fn(() => true));
+    const { sent } = await findConfig(
+      { [FIND_CONFIG]: ok(boundHere), ['POST /api/v1/device/profiles/7/assign']: ok(boundHere) },
+      { ek: 'EK1' },
+    );
+
+    await waitFor(() => expect(button('Assign').disabled).toBe(false));
+    expect(screen.queryByTestId('device-config-conflict')).toBeNull();
+    await click('Assign');
+    await waitFor(() =>
+      expect(sent).toContainEqual({ method: 'POST', path: '/api/v1/device/profiles/7/assign', body: { ek_serial: 'EK1' } }),
+    );
+  });
+
+  it('a MAC-only lookup of a bound profile keeps Assign', async () => {
+    vi.stubGlobal('confirm', vi.fn(() => true));
+    const { sent } = await findConfig(
+      { [FIND_CONFIG]: ok(boundHere), ['POST /api/v1/device/profiles/7/assign']: ok(boundHere) },
+      { mac: 'AA:BB:CC:00:00:01' },
+    );
+
+    await waitFor(() => expect(button('Assign').disabled).toBe(false));
+    expect(screen.queryByTestId('device-config-conflict')).toBeNull();
+    await click('Assign');
+    await waitFor(() =>
+      expect(sent).toContainEqual({
+        method: 'POST',
+        path: '/api/v1/device/profiles/7/assign',
+        body: { mac_address: 'AA:BB:CC:00:00:01' },
+      }),
+    );
+  });
+
+  it('EK serial compares case-insensitively', async () => {
+    await findConfig({ [FIND_CONFIG]: ok(boundHere) }, { ek: 'ek1', mac: 'aa:bb:cc:00:00:01' });
+
+    await waitFor(() => expect(button('Assign').disabled).toBe(false));
+    expect(screen.queryByTestId('device-config-conflict')).toBeNull();
   });
 
   it('withholds the device config controls the server does not offer', async () => {
