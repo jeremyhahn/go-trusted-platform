@@ -323,10 +323,20 @@ func (s *QuicBaaSKMSKeyStore) DeleteKey(ctx context.Context, tenantID, zoneName 
 		}
 	}
 
-	// Leave a record that belongs to another key in place: its entity ID
-	// collides with this key's, and deleting it would break that key.
-	if _, err := s.getKeyMetadata(ctx, tenantID, zoneName, keyType); errors.Is(err, ErrKeyMetadataMismatch) {
+	// Delete the metadata only once it is confirmed to be this key's own.
+	// A record that belongs to another key stays in place: its entity ID
+	// collides with this key's, and deleting it would break that key. A
+	// failed read confirms nothing, so it deletes nothing either.
+	switch _, err := s.getKeyMetadata(ctx, tenantID, zoneName, keyType); {
+	case err == nil:
+	case errors.Is(err, ErrKeyMetadataMismatch), errors.Is(err, ErrKeyMetadataNotFound):
 		return nil
+	default:
+		return &DNSSECError{
+			Op:   "DeleteKey",
+			Zone: zoneName,
+			Err:  &WrappedError{Msg: "KMS key deleted but failed to read metadata", Err: err},
+		}
 	}
 
 	// Delete the metadata from KV store
@@ -371,7 +381,7 @@ func (s *QuicBaaSKMSKeyStore) getKeyMetadata(ctx context.Context, tenantID, zone
 	}
 
 	if resp == nil || !resp.Found || len(resp.Data) == 0 {
-		return nil, &MessageError{Msg: "key metadata not found"}
+		return nil, ErrKeyMetadataNotFound
 	}
 
 	var metadata dnssecKeyMetadata
