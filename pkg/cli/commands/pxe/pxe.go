@@ -185,6 +185,12 @@ func (r *runner) listCommand() *cobra.Command {
 			if cmd.Flags().Changed("vlan") && (vlan < minTargetVLAN || vlan > maxTargetVLAN) {
 				return &ErrInvalidVLANFilter{Value: vlan}
 			}
+			if limit < 0 {
+				return &ErrInvalidPageBound{Flag: "--limit", Value: limit}
+			}
+			if offset < 0 {
+				return &ErrInvalidPageBound{Flag: "--offset", Value: offset}
+			}
 			filter := &platformv1.PXEDeviceFilter{MacAddress: mac, Vlan: vlan, Limit: limit, Offset: offset}
 			if state != "" {
 				parsed, err := parseState(state)

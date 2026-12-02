@@ -47,6 +47,18 @@ func (e *ErrInvalidVLANFilter) Error() string {
 	return fmt.Sprintf("--vlan %d is out of range (1-4094)", e.Value)
 }
 
+// ErrInvalidPageBound is a negative list --limit or --offset. gRPC and Unix
+// would ignore it (an unlimited list or the first page) while REST refuses
+// it, so the CLI refuses it before opening any transport.
+type ErrInvalidPageBound struct {
+	Flag  string
+	Value int32
+}
+
+func (e *ErrInvalidPageBound) Error() string {
+	return fmt.Sprintf("%s %d must not be negative", e.Flag, e.Value)
+}
+
 type ErrDeviceIDRequired struct {
 	Verb string
 }
