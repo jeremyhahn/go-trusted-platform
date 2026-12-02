@@ -91,8 +91,14 @@ export function GatewayVIPsCard() {
   const isAdmin = auth?.user?.roles.includes('admin') ?? false;
 
   const [vips, setVIPs] = useState<VIPStatus[]>([]);
-  const [loaded, setLoaded] = useState(false);
+  // listed: a list read has succeeded at least once. listError: the newest
+  // list read failed (initial load or the re-read after a write).
+  const [listed, setListed] = useState(false);
+  const [listError, setListError] = useState<string | null>(null);
+  // refreshFailed: the failed read was the re-read after a successful write.
+  const [refreshFailed, setRefreshFailed] = useState(false);
   const [busy, setBusy] = useState(false);
+  // error: a refused or thrown write only.
   const [error, setError] = useState<string | null>(null);
 
   const [protocol, setProtocol] = useState('tcp');
@@ -126,19 +132,25 @@ export function GatewayVIPsCard() {
 
   const applyList = useCallback((list: { vips: VIPStatus[] } | { error: string }) => {
     if ('error' in list) {
-      setError(list.error);
+      setListError(list.error);
     } else {
       setVIPs(list.vips);
+      setListError(null);
+      setRefreshFailed(false);
+      setListed(true);
     }
-    setLoaded(true);
   }, []);
 
-  const load = useCallback(async () => {
+  // Reads and applies the list; returns false when this read failed and was
+  // applied, true otherwise (applied ok, or superseded by a newer read).
+  const load = useCallback(async (): Promise<boolean> => {
     const gen = ++generation.current;
     const list = await readList();
     if (mounted.current && gen === generation.current) {
       applyList(list);
+      return !('error' in list);
     }
+    return true;
   }, [readList, applyList]);
 
   useEffect(() => {
@@ -162,7 +174,12 @@ export function GatewayVIPsCard() {
         setError(res.error.message || 'The gateway refused the change');
         return false;
       }
-      await load();
+      // The switch has changed; a failed re-read is reported as such, never
+      // as a change not made.
+      const refreshed = await load();
+      if (!refreshed && mounted.current) {
+        setRefreshFailed(true);
+      }
       return true;
     } catch (err) {
       setError(errorText(err));
@@ -267,7 +284,24 @@ export function GatewayVIPsCard() {
           </Alert>
         )}
 
-        {loaded && vips.length === 0 && (
+        {listError !== null &&
+          (refreshFailed ? (
+            <Alert variant="destructive">
+              <AlertTitle>VIP change made; the list could not be re-read</AlertTitle>
+              <AlertDescription data-testid="vips-refresh-error" className="whitespace-pre-wrap break-words">
+                {listError}
+              </AlertDescription>
+            </Alert>
+          ) : (
+            <Alert variant="destructive">
+              <AlertTitle>VIPs could not be listed</AlertTitle>
+              <AlertDescription data-testid="vips-list-error" className="whitespace-pre-wrap break-words">
+                {listError}
+              </AlertDescription>
+            </Alert>
+          ))}
+
+        {listed && listError === null && vips.length === 0 && (
           <p className="text-sm text-muted-foreground" data-testid="vips-empty">
             No VIPs configured.
           </p>
