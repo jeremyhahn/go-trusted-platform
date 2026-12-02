@@ -331,6 +331,41 @@ describe('DeviceLookupPage', () => {
     expect(button('Unassign').disabled).toBe(true);
   });
 
+  it('refuses Assign when the found profile is bound to another device', async () => {
+    vi.stubGlobal('confirm', vi.fn(() => true));
+    const bound = { id: '7', name: 'config-profile', assigned: true, ek_serial: 'EK-A', mac_address: 'aa:bb:cc:00:00:01' };
+    const { sent } = await findConfig({
+      ['GET /api/v1/device/profiles/find-config']: ok(bound),
+      ['POST /api/v1/device/profiles/7/assign']: ok(bound),
+    });
+
+    await waitEnabled('Unassign');
+    expect(button('Assign').disabled).toBe(true);
+    const conflict = await screen.findByTestId('device-config-conflict');
+    expect(conflict.textContent).toContain('config-profile');
+    expect(conflict.textContent).toContain('EK-A');
+    await click('Assign');
+
+    expect(sent.some((r) => r.method === 'POST' && r.path === '/api/v1/device/profiles/7/assign')).toBe(false);
+    expect(button('Unassign').disabled).toBe(false);
+  });
+
+  it('keeps Assign for a profile bound to the same identifiers', async () => {
+    vi.stubGlobal('confirm', vi.fn(() => true));
+    const same = { id: '7', name: 'config-profile', assigned: true, ek_serial: 'EK1', mac_address: 'AA:BB:CC:DD:EE:FF' };
+    const { sent } = await findConfig({
+      ['GET /api/v1/device/profiles/find-config']: ok(same),
+      ['POST /api/v1/device/profiles/7/assign']: ok(same),
+    });
+
+    await waitEnabled('Assign');
+    expect(screen.queryByTestId('device-config-conflict')).toBeNull();
+    await click('Assign');
+    await waitFor(() =>
+      expect(sent.some((r) => r.method === 'POST' && r.path === '/api/v1/device/profiles/7/assign')).toBe(true),
+    );
+  });
+
   it('does not assign or unassign when the confirm is declined', async () => {
     vi.stubGlobal('confirm', vi.fn(() => false));
     const { sent } = await findConfig({});
