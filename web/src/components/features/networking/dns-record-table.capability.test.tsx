@@ -32,8 +32,12 @@ vi.mock("@/components/ui/dropdown-menu", () => ({
   DropdownMenuContent: ({ children }: { children: ReactNode }) => <div>{children}</div>,
   DropdownMenuLabel: ({ children }: { children: ReactNode }) => <div>{children}</div>,
   DropdownMenuSeparator: () => <hr />,
-  DropdownMenuItem: (props: ComponentProps<"button">) => (
-    <button type="button" role="menuitem" {...props} />
+  // Radix fires an item's onSelect when it is clicked.
+  DropdownMenuItem: ({
+    onSelect,
+    ...props
+  }: Omit<ComponentProps<"button">, "onSelect"> & { onSelect?: () => void }) => (
+    <button type="button" role="menuitem" onClick={onSelect} {...props} />
   ),
 }));
 

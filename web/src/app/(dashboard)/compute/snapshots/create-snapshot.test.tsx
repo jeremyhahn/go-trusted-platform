@@ -37,9 +37,13 @@ const CREATE_OP = 'POST /api/v1/compute/vms/{id}/snapshots';
 function controlPlane(create: Answer): { routes: Record<string, Answer>; sent: ReturnType<typeof stubControlPlane> } {
   const routes: Record<string, Answer> = {
     'GET /api/v1/capabilities': ok({
-      capabilities: [{ op: CREATE_OP, kind: 'route', enabled: true }],
-      total: 1,
-      enabled: 1,
+      capabilities: [
+        { op: CREATE_OP, kind: 'route', enabled: true },
+        { op: 'GET /api/v1/compute/vms', kind: 'route', enabled: true },
+        { op: 'GET /api/v1/compute/vms/{id}/snapshots', kind: 'route', enabled: true },
+      ],
+      total: 3,
+      enabled: 3,
     }),
     'GET /api/v1/compute/vms': ok({ vms: [vm] }),
     [`GET ${SNAPSHOTS_PATH}`]: ok({ snapshots: [] }),
