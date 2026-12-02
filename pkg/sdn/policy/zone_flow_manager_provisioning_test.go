@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"net"
+	"net/netip"
 	"strings"
 	"testing"
 
@@ -14,13 +15,14 @@ import (
 	"github.com/jeremyhahn/go-trusted-platform/pkg/sdn/zone"
 )
 
-// provisioningPermit returns the highest-priority "normal" rule whose match
+// provisioningPermit returns the highest-priority forwarding rule ("normal",
+// or "ct(commit),normal" for a permit that commits its connection) whose match
 // carries every fragment, or false.
 func provisioningPermit(rules []zoneflows.FlowRule, fragments ...string) (zoneflows.FlowRule, bool) {
 	var best zoneflows.FlowRule
 	found := false
 	for _, r := range rules {
-		if r.Actions != "normal" {
+		if r.Actions != "normal" && r.Actions != "ct(commit),normal" {
 			continue
 		}
 		ok := true
@@ -98,4 +100,39 @@ func TestZoneFlowManager_AllowProvisioningServersEmptyDNSKeepsDefault(t *testing
 	require.True(t, ok, "configured DNS servers replace the default")
 	_, ok = provisioningPermit(ctrl.live, "nw_dst="+netplan.HostServices4.String(), "tp_dst=53")
 	require.False(t, ok, "configured DNS servers replace the default")
+}
+
+// On a dual-stack provisioning subnet the default DNS and ACME destinations
+// are the subnet's IPv6 gateway (its first host), never the network address.
+func TestZoneFlowManager_DefaultServersUseIPv6Gateway(t *testing.T) {
+	plan, err := netplan.New(netplan.Environment{ID: 4, ULA: netip.MustParsePrefix("fd12:3456:789a::/48")}, zone.Defaults())
+	require.NoError(t, err)
+	ctrl, m := newPartialInstallZFMWith(t, ZoneFlowManagerConfig{Plan: plan})
+	require.NoError(t, m.ApplyZoneFlows(context.Background(), "tap0", zone.ZoneProvisioning))
+
+	z, ok := m.plan.Zone(zone.ZoneProvisioning)
+	require.True(t, ok)
+	require.True(t, z.Subnet6.IsValid(), "the ULA plan gives provisioning an IPv6 subnet")
+	gw6, err := netplan.Gateway(z.Subnet6)
+	require.NoError(t, err)
+	drop := maxDropPriority(ctrl.live)
+	require.GreaterOrEqual(t, drop, 0, "the provisioning template installs its default drop")
+
+	for _, tc := range []struct {
+		name  string
+		match []string
+	}{
+		{"dns to the IPv6 gateway", []string{"ipv6_dst=" + gw6.String() + ",", "tp_dst=53"}},
+		{"acme to the IPv6 gateway", []string{"nw_proto=6", "ipv6_dst=" + gw6.String() + ",", "tp_dst=443"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r, ok := provisioningPermit(ctrl.live, tc.match...)
+			require.True(t, ok, "no permit matching %v in %d rules", tc.match, len(ctrl.live))
+			require.Greater(t, r.Priority, drop, "the permit outranks every drop: %s", r.Match)
+		})
+	}
+	base := "ipv6_dst=" + z.Subnet6.Addr().String() + ","
+	for _, r := range ctrl.live {
+		require.NotContains(t, r.Match, base, "the subnet's network address is no server")
+	}
 }

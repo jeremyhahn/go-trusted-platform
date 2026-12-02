@@ -1,6 +1,7 @@
 package zoneflows_test
 
 import (
+	"net"
 	"strings"
 	"testing"
 
@@ -198,6 +199,115 @@ func TestCompileMatrixRules_ReplyTableAdmitsOnlyTrackedConnections(t *testing.T)
 			if reply[i] != want[i] {
 				t.Errorf("%s: reply table rule %d = %+v, want %+v", term, i, reply[i], want[i])
 			}
+		}
+	}
+}
+
+// ctTableWinner is the highest-priority reply-table (table 5) rule that
+// admits a packet in the given conntrack state.
+func ctTableWinner(rules []zoneflows.FlowRule, state string) (zoneflows.FlowRule, bool) {
+	var best zoneflows.FlowRule
+	found := false
+	for _, r := range rules {
+		if r.Table != 5 {
+			continue
+		}
+		if r.Match != "" && r.Match != "ct_state="+state {
+			continue
+		}
+		if !found || r.Priority > best.Priority {
+			best, found = r, true
+		}
+	}
+	return best, found
+}
+
+// TestProvisioningExchange_TemplatePermitRepliesAreEstablished drives a
+// full request/reply exchange with both the zone templates and the matrix
+// installed: a provisioning client's request to a configured boot, DNS or
+// ACME server wins a template permit, and that permit must commit the
+// connection so the server's reply reaches the reply table as established.
+func TestProvisioningExchange_TemplatePermitRepliesAreEstablished(t *testing.T) {
+	zones := zone.Defaults()
+	nets := map[zone.Zone]zoneflows.NetworkSummary{
+		zone.ZoneProvisioning: {VLAN: 201, Subnet: "192.0.2.0/24", Subnet6: "2001:db8:1::/64"},
+		zone.ZoneControlPlane: {VLAN: 200, Subnet: "198.51.100.0/24", Subnet6: "2001:db8:6::/64"},
+	}
+	cfg := zoneflows.MatrixRuleConfig{Matrix: zone.CompileMatrix(zones), Zones: zones, NetworksByZone: nets}
+	server4, server6 := net.ParseIP("198.51.100.10"), net.ParseIP("2001:db8:6::10")
+	servers := []net.IP{server4, server6}
+
+	gs := zoneflows.NewGeneratorSet(zoneflows.ZoneFlowConfig{})
+	gs.AddProvisioningBootHTTPPorts(8080)
+	gs.SetProvisioningBootServers(servers...)
+	gs.SetProvisioningServers(servers, servers)
+
+	client := append(gs.Generate("7", zone.ZoneProvisioning, zoneflows.Untagged(201)),
+		zoneflows.CompileMatrixRulesForPort(cfg, "7", zone.ZoneProvisioning)...)
+	server := append(gs.Generate("8", zone.ZoneControlPlane, zoneflows.Untagged(200)),
+		zoneflows.CompileMatrixRulesForPort(cfg, "8", zone.ZoneControlPlane)...)
+	var replyTable []zoneflows.FlowRule
+	for _, r := range zoneflows.CompileMatrixRules(cfg) {
+		if r.Table == 5 {
+			replyTable = append(replyTable, r)
+		}
+	}
+	if len(replyTable) == 0 {
+		t.Fatal("no reply table rules")
+	}
+
+	families := []struct {
+		name, dlType, dstKey, client, server string
+	}{
+		{"ipv4", "0x0800", "nw_dst", "192.0.2.20", server4.String()},
+		{"ipv6", "0x86dd", "ipv6_dst", "2001:db8:1::20", server6.String()},
+	}
+	exchanges := []struct {
+		name, proto, port string
+	}{
+		{"dns", "17", "53"},
+		{"tftp", "17", "69"},
+		{"acme", "6", "443"},
+		{"boot-http", "6", "8080"},
+	}
+	for _, fam := range families {
+		for _, ex := range exchanges {
+			t.Run(fam.name+"/"+ex.name, func(t *testing.T) {
+				req := map[string]string{"dl_type": fam.dlType, "nw_proto": ex.proto,
+					fam.dstKey: fam.server, "tp_src": "40000", "tp_dst": ex.port}
+				w, ok := replyWinner(client, req)
+				if !ok || !forwards(w.Actions) {
+					t.Fatalf("request %v not forwarded: %+v", req, w)
+				}
+				committed := strings.HasPrefix(w.Actions, "ct(commit")
+				if !committed {
+					t.Errorf("request permit %q (priority %d) forwards %q without committing the connection", w.Match, w.Priority, w.Actions)
+				}
+				if ex.name == "dns" && w.Priority <= 210 {
+					t.Errorf("dns request won priority %d, want the template permit above the matrix permits", w.Priority)
+				}
+
+				reply := map[string]string{"dl_type": fam.dlType, "nw_proto": ex.proto,
+					fam.dstKey: fam.client, "tp_src": ex.port, "tp_dst": "40000"}
+				r, ok := replyWinner(server, reply)
+				if !ok {
+					t.Fatalf("reply %v matches no rule", reply)
+				}
+				if !isCTHandOff(r) {
+					if !forwards(r.Actions) {
+						t.Errorf("reply %v dropped by %+v", reply, r)
+					}
+					return
+				}
+				state := "+new+trk"
+				if committed {
+					state = "+est+trk"
+				}
+				c, ok := ctTableWinner(replyTable, state)
+				if !ok || !forwards(c.Actions) {
+					t.Errorf("reply in state %s dropped by reply table rule %+v", state, c)
+				}
+			})
 		}
 	}
 }

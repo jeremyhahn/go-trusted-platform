@@ -221,14 +221,14 @@ func TestTemplates_ServerAddressesFollowTheirFamily(t *testing.T) {
 		},
 	})
 	q := gs.Generate("p1", zone.ZoneQuarantine, Tagged(202))
-	assert.Contains(t, q, FlowRule{Table: 0, Priority: prioDNS, Match: "in_port=p1,dl_vlan=202,dl_type=0x86dd,nw_proto=17,ipv6_dst=2001:db8::53,tp_dst=53", Actions: "normal"})
-	assert.Contains(t, q, FlowRule{Table: 0, Priority: prioRemediation, Match: "in_port=p1,dl_vlan=202,dl_type=0x0800,nw_proto=6,nw_dst=10.0.9.9,tp_dst=443", Actions: "normal"})
-	assert.Contains(t, q, FlowRule{Table: 0, Priority: prioRemediation, Match: "in_port=p1,dl_vlan=202,dl_type=0x86dd,nw_proto=6,ipv6_dst=2001:db8::9,tp_dst=443", Actions: "normal"})
+	assert.Contains(t, q, FlowRule{Table: 0, Priority: prioDNS, Match: "in_port=p1,dl_vlan=202,dl_type=0x86dd,nw_proto=17,ipv6_dst=2001:db8::53,tp_dst=53", Actions: "ct(commit),normal"})
+	assert.Contains(t, q, FlowRule{Table: 0, Priority: prioRemediation, Match: "in_port=p1,dl_vlan=202,dl_type=0x0800,nw_proto=6,nw_dst=10.0.9.9,tp_dst=443", Actions: "ct(commit),normal"})
+	assert.Contains(t, q, FlowRule{Table: 0, Priority: prioRemediation, Match: "in_port=p1,dl_vlan=202,dl_type=0x86dd,nw_proto=6,ipv6_dst=2001:db8::9,tp_dst=443", Actions: "ct(commit),normal"})
 	for _, f := range q {
 		assert.False(t, strings.Contains(f.Match, "nw_dst=2001"), "an IPv6 address must never be rendered as nw_dst: %q", f.Match)
 	}
 	p := gs.Generate("p1", zone.ZoneProvisioning, Tagged(201))
-	assert.Contains(t, p, FlowRule{Table: 0, Priority: prioACME, Match: "in_port=p1,dl_vlan=201,dl_type=0x86dd,nw_proto=6,ipv6_dst=2001:db8::ac,tp_dst=443", Actions: "normal"})
+	assert.Contains(t, p, FlowRule{Table: 0, Priority: prioACME, Match: "in_port=p1,dl_vlan=201,dl_type=0x86dd,nw_proto=6,ipv6_dst=2001:db8::ac,tp_dst=443", Actions: "ct(commit),normal"})
 }
 
 func TestNewNetworkSummary(t *testing.T) {
