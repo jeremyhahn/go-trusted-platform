@@ -208,6 +208,23 @@ describe('TPMAdminPage', () => {
     expect(screen.queryByTestId('ak-handle')).toBeNull();
   });
 
+  it('drops the erased EK and SRK handles after Clear when the platform read is refused', async () => {
+    const routes = allRoutes({ [CLEAR_PATH]: ok({ status: 'TPM_STATUS_SUCCESS' }) });
+    stubControlPlane(routes);
+    vi.spyOn(window, 'confirm').mockReturnValue(true);
+    renderPage();
+
+    await waitFor(() => expect(screen.getByTestId('platform-ek-handle').textContent).toBe('0x81010001'));
+    // The Clear erased the EK and SRK; the refresh's platform read now fails.
+    routes[PLATFORM_PATH] = refused(412, 'TPM platform read failed');
+    await waitEnabled('Clear');
+    await click('Clear');
+
+    await waitFor(() => expect(screen.getByTestId('platform-error').textContent).toContain('TPM platform read failed'));
+    expect(screen.queryByTestId('platform-ek-handle')).toBeNull();
+    expect(screen.queryByTestId('platform-srk-handle')).toBeNull();
+  });
+
   it("shows the server's refusal of the capabilities read", async () => {
     stubControlPlane(allRoutes({ [TPM_CAPS_PATH]: refused(503, 'no TPM') }));
     renderPage();

@@ -230,9 +230,9 @@ export default function TPMAdminPage() {
               <dt className="font-medium">PCRs extended</dt>
               <dd>{yesNo(platform.pcrExtended)}</dd>
               <dt className="font-medium">EK handle</dt>
-              <dd>{handleHex(platform.ek?.handle)}</dd>
+              <dd data-testid="platform-ek-handle">{handleHex(platform.ek?.handle)}</dd>
               <dt className="font-medium">SRK handle</dt>
-              <dd>{handleHex(platform.srk?.handle)}</dd>
+              <dd data-testid="platform-srk-handle">{handleHex(platform.srk?.handle)}</dd>
             </dl>
           )}
         </CardContent>
