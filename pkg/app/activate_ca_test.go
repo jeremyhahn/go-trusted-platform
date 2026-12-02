@@ -27,21 +27,20 @@ import (
 	"github.com/jeremyhahn/go-trusted-platform/pkg/storage/quicbaas"
 )
 
-// stubActivateSeam replaces loadOrInitCAForActivate for one test.
-func stubActivateSeam(t *testing.T, seam func(ctx context.Context, app *App) error) {
+// stubActivateSeam replaces buildCAForActivate for one test.
+func stubActivateSeam(t *testing.T, seam func(ctx context.Context, app *App) (quicbaasca.CACertificateAuthority, error)) {
 	t.Helper()
-	orig := loadOrInitCAForActivate
-	loadOrInitCAForActivate = seam
-	t.Cleanup(func() { loadOrInitCAForActivate = orig })
+	orig := buildCAForActivate
+	buildCAForActivate = seam
+	t.Cleanup(func() { buildCAForActivate = orig })
 }
 
 // stubActivateCandidate makes the seam bring up candidate the way the
-// production seam brings up a loaded or initialized CA.
+// production seam brings up a loaded or initialized CA: unpublished.
 func stubActivateCandidate(t *testing.T, candidate quicbaasca.CACertificateAuthority) {
 	t.Helper()
-	stubActivateSeam(t, func(_ context.Context, a *App) error {
-		a.publishCA(candidate)
-		return nil
+	stubActivateSeam(t, func(context.Context, *App) (quicbaasca.CACertificateAuthority, error) {
+		return candidate, nil
 	})
 }
 
@@ -52,10 +51,7 @@ func stubActivateCandidate(t *testing.T, candidate quicbaasca.CACertificateAutho
 func TestActivateCA_InjectionFailureUnpublishesTheCA(t *testing.T) {
 	app := &App{Logger: logging.DefaultLogger(), CAConfig: &trustedca.CAConfig{}}
 	published := &anchorCA{}
-	stubActivateSeam(t, func(_ context.Context, a *App) error {
-		a.publishCA(published)
-		return nil
-	})
+	stubActivateCandidate(t, published)
 
 	ca, err := app.ActivateCA(context.Background(), func(quicbaasca.CACertificateAuthority) error {
 		return errors.New("embedded CA adapter not ready")
@@ -70,10 +66,7 @@ func TestActivateCA_InjectionFailureUnpublishesTheCA(t *testing.T) {
 func TestActivateCA_SuccessKeepsTheCA(t *testing.T) {
 	app := &App{Logger: logging.DefaultLogger(), CAConfig: &trustedca.CAConfig{}}
 	published := &anchorCA{}
-	stubActivateSeam(t, func(_ context.Context, a *App) error {
-		a.publishCA(published)
-		return nil
-	})
+	stubActivateCandidate(t, published)
 	var injected quicbaasca.CACertificateAuthority
 
 	ca, err := app.ActivateCA(context.Background(), func(c quicbaasca.CACertificateAuthority) error {
@@ -90,7 +83,9 @@ func TestActivateCA_SuccessKeepsTheCA(t *testing.T) {
 func TestActivateCA_FailureKeepsAnEarlierCA(t *testing.T) {
 	earlier := &anchorCA{}
 	app := &App{Logger: logging.DefaultLogger(), CAConfig: &trustedca.CAConfig{}, CA: earlier}
-	stubActivateSeam(t, func(context.Context, *App) error { return nil })
+	stubActivateSeam(t, func(_ context.Context, a *App) (quicbaasca.CACertificateAuthority, error) {
+		return a.CurrentCA(), nil
+	})
 
 	_, err := app.ActivateCA(context.Background(), func(quicbaasca.CACertificateAuthority) error {
 		return errors.New("embedded CA adapter not ready")
@@ -102,7 +97,9 @@ func TestActivateCA_FailureKeepsAnEarlierCA(t *testing.T) {
 
 func TestActivateCA_LoadErrorPublishesNothing(t *testing.T) {
 	app := &App{Logger: logging.DefaultLogger(), CAConfig: &trustedca.CAConfig{}}
-	stubActivateSeam(t, func(context.Context, *App) error { return errors.New("load failed") })
+	stubActivateSeam(t, func(context.Context, *App) (quicbaasca.CACertificateAuthority, error) {
+		return nil, errors.New("load failed")
+	})
 	called := false
 
 	_, err := app.ActivateCA(context.Background(), func(quicbaasca.CACertificateAuthority) error {
@@ -125,10 +122,7 @@ func TestActivateCA_InjectionFailureRestoresTheEmbeddedCeremonyCA(t *testing.T) 
 	require.NotNil(t, es)
 	app := &App{Logger: logging.DefaultLogger(), CAConfig: &trustedca.CAConfig{}, daoFactory: factory}
 	published := &anchorCA{}
-	stubActivateSeam(t, func(_ context.Context, a *App) error {
-		a.publishCA(published)
-		return nil
-	})
+	stubActivateCandidate(t, published)
 
 	_, err = app.ActivateCA(context.Background(), func(ca quicbaasca.CACertificateAuthority) error {
 		es.RestoreActiveCA(ca) // what SetCA's store does before UpdateCA fails

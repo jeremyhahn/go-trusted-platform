@@ -20,6 +20,7 @@ import (
 	"errors"
 	"io/fs"
 	"os"
+	"slices"
 	"strings"
 
 	"google.golang.org/grpc/codes"
@@ -170,12 +171,25 @@ func (s *CAGRPCService) caTrustBundles(ca quicbaasca.CACertificateAuthority) (ro
 	}
 	rootPEM = pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: root.Raw})
 	fullPEM = append([]byte{}, rootPEM...)
-	if inter, ierr := ca.TrustedIntermediate(); ierr == nil && inter != nil {
+	inter, ierr := ca.TrustedIntermediate()
+	if ierr != nil && ierr.Error() != errIntermediateNotFoundText {
+		// A failed lookup is not "no intermediate": answering root-only
+		// would let Uninstall remove the root and leave an installed
+		// intermediate, and Install drop a requested one.
+		return nil, nil, nil, ierr
+	}
+	if ierr == nil && inter != nil {
 		interPEM = pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: inter.Raw})
 		fullPEM = append(fullPEM, interPEM...)
 	}
 	return rootPEM, interPEM, fullPEM, nil
 }
+
+// errIntermediateNotFoundText is the text of go-xkms's
+// ErrIntermediateNotFound, the answer of a CA that has no intermediate.
+// go-quicbaas sdk/go/xkms/ca does not re-export the sentinel and gtp does
+// not import go-xkms directly, so the text is matched instead of errors.Is.
+const errIntermediateNotFoundText = "ca: intermediate certificate not found"
 
 // interFirstBundle returns the intermediate followed by the root, the order the
 // CA bundle, GetBootstrapBundle and App.BootstrapTrust write. It returns nil
@@ -184,9 +198,7 @@ func interFirstBundle(rootPEM, interPEM []byte) []byte {
 	if interPEM == nil {
 		return nil
 	}
-	out := make([]byte, 0, len(interPEM)+len(rootPEM))
-	out = append(out, interPEM...)
-	return append(out, rootPEM...)
+	return slices.Concat(interPEM, rootPEM)
 }
 
 // isCombinedBundle reports whether current holds the root and the intermediate
@@ -196,9 +208,7 @@ func isCombinedBundle(current, rootPEM, interPEM []byte) bool {
 	if interPEM == nil {
 		return false
 	}
-	rootFirst := make([]byte, 0, len(rootPEM)+len(interPEM))
-	rootFirst = append(rootFirst, rootPEM...)
-	rootFirst = append(rootFirst, interPEM...)
+	rootFirst := slices.Concat(rootPEM, interPEM)
 	return bytes.Equal(current, rootFirst) || bytes.Equal(current, interFirstBundle(rootPEM, interPEM))
 }
 

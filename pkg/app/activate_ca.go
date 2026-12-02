@@ -22,34 +22,35 @@ import (
 	"github.com/jeremyhahn/go-trusted-platform/pkg/storage/quicbaas"
 )
 
-// loadOrInitCAForActivate brings the CA up for ActivateCA. Tests replace it
-// to publish a CA without a key store.
-var loadOrInitCAForActivate = func(ctx context.Context, app *App) error {
-	return app.LoadOrInitCA(ctx, nil)
+// buildCAForActivate returns the CA ActivateCA hands to the embedded
+// QuicBaaS: the published CA when there is one, otherwise a loaded or newly
+// initialized candidate that is NOT yet published. Tests replace it to
+// return a CA without a key store.
+var buildCAForActivate = func(ctx context.Context, app *App) (quicbaasca.CACertificateAuthority, error) {
+	return app.buildCA(ctx, nil)
 }
 
-// ActivateCA loads or initializes the CA and hands it to inject (the
-// embedded QuicBaaS). When inject fails, App.CA and the embedded ceremony CA
-// go back to what they were before the call and the error is returned: a CA
-// that readers saw while the embedded server refused it would split them,
-// with heartbeat, NTS and the ceremony on the new CA while gRPC, REST, QUIC,
-// attestation and boot read the daemon holder, which stays empty on the
-// failure. A later call loads the stored CA and tries the injection again.
+// ActivateCA loads or initializes the CA, hands it to inject (the embedded
+// QuicBaaS) and publishes it in App.CA only after inject succeeded. While
+// inject runs no consumer (heartbeat, NTS renewal, the ceremony) can acquire
+// the candidate through CurrentCA, so a refused activation leaves no
+// certificate signed by it. When inject fails, App.CA is untouched, the
+// embedded ceremony CA goes back to what it was before the call and the
+// error is returned; a later call loads the stored CA and tries again.
 func (app *App) ActivateCA(
 	ctx context.Context,
 	inject func(quicbaasca.CACertificateAuthority) error,
 ) (quicbaasca.CACertificateAuthority, error) {
-	prev := app.CurrentCA()
 	prevQB := app.quicBaaSActiveCA()
-	if err := loadOrInitCAForActivate(ctx, app); err != nil {
+	ca, err := buildCAForActivate(ctx, app)
+	if err != nil {
 		return nil, err
 	}
-	ca := app.CurrentCA()
 	if err := inject(ca); err != nil {
-		app.publishCA(prev)
 		app.restoreQuicBaaSCA(prevQB)
 		return nil, err
 	}
+	app.publishCA(ca)
 	return ca, nil
 }
 
