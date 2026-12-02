@@ -183,4 +183,44 @@ describe('DeviceDetailPage refresh after a card action', () => {
     expect(screen.getByTestId('device-activate-result').textContent).toContain('VLAN 101');
     expect(screen.getByRole('heading', { level: 1, name: 'node-07' })).toBeDefined();
   });
+
+  // Codex round 5 (#2364): the server refuses a disabled device, so the
+  // admitted VLAN from an earlier check must not stay on screen.
+  it('a disable after an activation check clears the result', async () => {
+    vi.stubGlobal('confirm', vi.fn(() => true));
+    const routes: Record<string, Answer> = {
+      [DEVICE_PATH]: storedDevice('attested'),
+      'GET /api/v1/capabilities': ok({
+        capabilities: [{ op: 'POST /api/v1/device/activate-json', kind: 'route', enabled: true }],
+        total: 1,
+        enabled: 1,
+      }),
+      'POST /api/v1/device/activate-json': ok({
+        status: 'activated',
+        vlan: 101,
+        transitioned_at: '2026-01-01T00:00:00Z',
+      }),
+      'POST /api/v1/devices/7/disable': ok({
+        device_id: '7',
+        state: 'suspended',
+        previous_state: 'attested',
+        reattestation_requested: false,
+      }),
+    };
+    stubControlPlane(routes);
+    await renderPage();
+
+    await waitFor(() => {
+      const button = screen.getByRole('button', { name: 'Check activation' }) as HTMLButtonElement;
+      expect(button.disabled).toBe(false);
+    });
+    await click('Check activation');
+    expect((await screen.findByTestId('device-activate-result')).textContent).toContain('VLAN 101');
+
+    routes[DEVICE_PATH] = storedDevice('suspended');
+    await click('Disable');
+
+    expect(await screen.findByRole('button', { name: 'Enable' })).toBeDefined();
+    await waitFor(() => expect(screen.queryByTestId('device-activate-result')).toBeNull());
+  });
 });

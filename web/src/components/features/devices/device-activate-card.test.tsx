@@ -176,4 +176,73 @@ describe('DeviceActivateCard', () => {
     await waitFor(() => expect(activate().hasAttribute('disabled')).toBe(false));
     expect(screen.queryByTestId('device-activate-result')).toBeNull();
   });
+
+  // Codex round 5 (#2364): a result belongs to the device state and model it
+  // was checked under; a disable or a model edit changes what the server admits.
+  it('clears the result when the device state or model changes', async () => {
+    stubControlPlane(routes());
+    const onChecked = vi.fn();
+    const card = (state: string, model: string) =>
+      withControlPlane(<DeviceActivateCard serial="SN-1" state={state} model={model} onChecked={onChecked} />);
+    const { rerender } = render(card('attested', 'm1'));
+
+    await typeMacAndActivate();
+    await screen.findByTestId('device-activate-result');
+
+    // The page re-reads the device after the check: same state and model keep the result.
+    rerender(card('attested', 'm1'));
+    expect(screen.getByTestId('device-activate-result')).toBeDefined();
+
+    rerender(card('suspended', 'm1'));
+    await waitFor(() => expect(screen.queryByTestId('device-activate-result')).toBeNull());
+    // A state change keeps what the operator typed.
+    expect((screen.getByLabelText('MAC address') as HTMLInputElement).value).toBe('02:00:00:00:00:01');
+    expect((screen.getByLabelText('Serial') as HTMLInputElement).value).toBe('SN-1');
+
+    await waitFor(() => expect(activate().hasAttribute('disabled')).toBe(false));
+    await act(async () => {
+      fireEvent.click(activate());
+    });
+    await screen.findByTestId('device-activate-result');
+
+    rerender(card('suspended', 'm2'));
+    await waitFor(() => expect(screen.queryByTestId('device-activate-result')).toBeNull());
+  });
+
+  it('drops a reply that lands after the state changed', async () => {
+    stubControlPlane(routes());
+    const answered = globalThis.fetch;
+    let release: () => void = () => undefined;
+    const held = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    let calls = 0;
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = new URL(input instanceof Request ? input.url : String(input));
+        if ((init?.method ?? 'GET').toUpperCase() === 'POST' && url.pathname === '/api/v1/device/activate-json') {
+          calls += 1;
+          await held;
+        }
+        return answered(input, init);
+      })
+    );
+    const onChecked = vi.fn();
+    const card = (state: string) =>
+      withControlPlane(<DeviceActivateCard serial="SN-1" state={state} model="m1" onChecked={onChecked} />);
+    const { rerender } = render(card('attested'));
+
+    await typeMacAndActivate();
+    await waitFor(() => expect(calls).toBe(1));
+    rerender(card('suspended'));
+    await act(async () => {
+      release();
+      await held;
+    });
+
+    await waitFor(() => expect(activate().hasAttribute('disabled')).toBe(false));
+    expect(screen.queryByTestId('device-activate-result')).toBeNull();
+    expect(onChecked).not.toHaveBeenCalled();
+  });
 });
