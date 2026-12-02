@@ -1,4 +1,4 @@
-# code-review-template: v5.14.5 -- the code review in Gitea or GitHub CI for a pull request
+# code-review-template: v5.14.8 -- the code review in Gitea or GitHub CI for a pull request
 # that carries `code-review` and `task:ready`, routed by its labels through
 # route-labels (labels.md §2). Codex on the `codex` runner reviews every such
 # PR; `agent:opencode` adds an advisory COMMENT review by the opencode job on
@@ -18,8 +18,8 @@
 #
 # automerge.yml releases a `code-review` PR on a non-author `codex` approval of
 # the current head and holds it on any REQUEST_CHANGES; this workflow only
-# produces the review. Design: dept-software#17, and Infrastructure's
-# interface, dept-infra `gitea/docs/codex-review-ci.md` (dept-infra#94).
+# produces the review. The reviewer token, the Codex login and the codex
+# runner are the runner host's, outside this file.
 #
 # CUSTOMIZE, per repo (keep everything else verbatim):
 #   review-opencode runs-on   the runner label of the host that runs the
@@ -27,6 +27,92 @@
 #   vars.OLLAMA_URL           repo Actions variable: the Ollama address the
 #                             opencode review uses (required since v5.7;
 #                             unset, the opencode job fails)
+#   CONFIG_ONLY_PATHS,        v5.14.7: the config-only class (the workflow
+#   CONFIG_ONLY_EXCLUDE,      env): the paths it covers, the paths that
+#   CONFIG_ONLY_KEEP,         always take a Codex round, the workflows kept
+#   CONFIG_APPROVERS          in the class during the template rollout, and
+#                             who may opt a PR in and approve it
+#   REVIEWED_PATHS            v5.14.7: paths never read as no-code
+#
+# v5.14.8 (owner order and decisions of 12-02): v5.14.6 ON TOP OF v5.14.7.
+# v5.14.7 shipped first, so v5.14.6's change (the Codex default
+# gpt-6.2-sol and the review tier by rule, its entry below) lands under
+# this version: a repository on v5.14.7 takes v5.14.8 to get it. Adopt
+# with a codex-review image carrying the new catalog and codex 0.172.0 or
+# later. Tests: testdata/code-review-v5146-tests.py (V3).
+#
+# v5.14.7 (owner-approved, ruling 443): A CONFIG-ONLY CHANGE NEEDS NO
+# CODEX ROUND, AND REMOVING `needs-owner` RESTARTS THE REVIEW.
+# (1) THE CONFIG-ONLY CLASS. A pull request is config-only when, read
+# from the live API with the job token: the forge is GitHub; its head is
+# in this repository; every changed path, old and new, matches
+# CONFIG_ONLY_PATHS and none matches CONFIG_ONLY_EXCLUDE (letter case
+# ignored) unless it is a CONFIG_ONLY_KEEP workflow; every other changed
+# workflow file is modified, not added, removed or renamed, and no added
+# or removed line of its patch (comment lines aside; an edited line is
+# both) matches CONFIG_ONLY_DENY (the InfoSec guard's Y-5 and Y-6: a
+# trigger or an `on:` filter key, a schedule, pull_request_target,
+# workflow_run, workflow_call, issue_comment, repository_dispatch, a YAML
+# anchor or alias, secrets, permissions, a write scope, id-token,
+# environment:), nor is a scalar list item under a block key that matches
+# it or under no key line in its hunk; a workflow file without a patch is
+# not config-only; it carries
+# CONFIG_LABEL (`ci`); and the latest `labeled` event in its timeline that
+# added that label was made by a CONFIG_APPROVERS login. Then the code step
+# outputs config=true and the guard does not run, so no Codex review
+# starts (the codex job still runs its API-only gate steps). Both gates
+# and the merge queue job pass such a PR (config_only, verbatim in the
+# three) only when, on the live head: an allow-listed approver who is not
+# the PR's author has an APPROVED review whose commit is the head, no
+# allow-listed approver's and no $REVIEWER's latest decisive review of the
+# head requests changes, and `needs-owner` is absent (the gate's holds).
+# The gate passes saying "config-only change, approved by <login>". To
+# pass one: read the diff, approve the head, then add `ci` (or take it
+# off and add it again), which starts a run whose gate reads the approval;
+# re-running the failed `Code Review (codex)` job also reads it. Anything
+# unread, a fork head, an excluded path or a missing condition is the
+# normal Codex path. What it protects: who can opt a PR in and approve it,
+# and the excluded paths. What it does not: anything the approver does
+# not read in the diff; a script or test under an included path runs in
+# CI like any other code. CUSTOMIZE: CONFIG_ONLY_PATHS (add the
+# repository's workflow testdata directory and its workflow pin tests by
+# path), CONFIG_ONLY_EXCLUDE, CONFIG_ONLY_KEEP, CONFIG_APPROVERS.
+# (3) NO-CODE NEVER COVERS A WORKFLOW OR RELEASE FILE. A path matching
+# REVIEWED_PATHS (any workflow file, composite actions, workflow scripts,
+# the signer registry, CODEOWNERS, release configuration) or
+# CONFIG_ONLY_EXCLUDE, letter case ignored, makes the change code in the
+# code step and both gates, though NON_CODE_PATHS covers it: a trusted
+# author's PR of such files is no longer approved without a review. It
+# needs a Codex approval on a row PR or the config-only approval (1). A
+# change InfoSec's guard clears (skip=true) still starts no Codex round;
+# it passes on the config-only approval.
+# (2) `needs-owner` REMOVED RESTARTS THE REVIEW. pull_request_target
+# takes `unlabeled`; only the removal of `needs-owner` starts a job (each
+# job's `if:` and name), and it takes the path of a fresh request on the
+# live head: the guard reviews it when code-review and task:ready are on,
+# or reuses a standing approval of the head (skip=reviewed), and the gate
+# reads the verdict. Any other removal starts no job and takes no runner;
+# its run, like a `labeled` run, is alone in its run-id group. Tests:
+# testdata/code-review-v5147-tests.py.
+#
+# v5.14.6 (2026-12-02, owner order and decisions of 12-02): GPT-6.2 AND
+# THE REVIEW TIER BY RULE (model-usage.md §4, Review tiers). (1) The
+# unlabelled default is gpt-6.2-sol at medium (was gpt-6.1-sol), from
+# route-labels over the catalog. (2) The guard picks a tier after the
+# route, with REVIEW_TIER (jq in the workflow env) over DEEP_REVIEW_PATHS
+# (security-review.md §1, one `<repository> <path>` per line), both
+# written for any review engine to read: a `model:` or `effort:` label of
+# codex's decides (agent:opencode's own model: label is not codex's),
+# except model:CODEX_DEEP_MODEL with no effort: label, which is deep; with
+# neither, the guard reads every changed file of the PR from the API, and a
+# list not read in full fails closed to deep; a changed or previous path on
+# the list is deep; REVIEW_LARGE_FILES (300) files or more is complex; else
+# default. Deep runs CODEX_DEEP_MODEL (gpt-6.2-astra) at high, complex the
+# routed model at high. The tier and its rule are guard outputs, printed in
+# the job log and stated in the posted review. The review step's large-head
+# rule reads REVIEW_LARGE_FILES. The codex-review image must carry the new
+# catalog and a codex CLI that lists gpt-6.2-sol and gpt-6.2-astra (0.172.0
+# or later; 0.160.1 does not). Tests: testdata/code-review-v5146-tests.py.
 #
 # v5.14.5 (2026-12-02, owner decisions of 12-01 and 12-02): FIVE ROUNDS,
 # NO `needs-coordinator`, AND THE GATE NAMES THE TRUE CAUSE. (1) The round
@@ -75,7 +161,7 @@
 # v5.10.10, v5.12.1, v5.12.11, v5.12.16, v5.14.0 and v5.14.1 cases that
 # pinned the old holds and the hand-on).
 #
-# v5.14.3 (2026-12-01, Tenant Agent order 13:43Z, handbook issue 172;
+# v5.14.3 (2026-12-01, Tenant Agent order 13:43Z;
 # Codex round 2 on go-trusted-platform 2585): A REQUESTED REVIEW CANCELLED
 # BEFORE ITS GUARD STARTED IS A FAILED ATTEMPT. CODEX_ATTEMPT_JQ read a
 # completed folded job `Code Review (codex)` with no guard step as no
@@ -93,7 +179,7 @@
 # testdata/code-review-v5143-tests.py (and v5142's J11, which pinned the old
 # reading).
 #
-# v5.14.2 (2026-12-01, Tenant Agent order, handbook issue 161, ruling 443;
+# v5.14.2 (2026-12-01, Tenant Agent order, ruling 443;
 # Codex's P1s on go-luks2 #529): THE ATTEMPT READERS KNOW THE FOLDED JOB,
 # AND THE QUEUE READS THEM. (P1-a) Since v5.13.0 a same-repository review
 # on GitHub runs in the folded job `Code Review (codex)` on the codex
@@ -366,7 +452,7 @@
 # `supersede` reads `Codex review` and `Code Review (opencode)` by name,
 # unchanged. Nothing else changes.
 #
-# v5.12.8 (2026-11-21, hosted load; Tenant Agent review of handbook #86):
+# v5.12.8 (2026-11-21, hosted load; the Tenant Agent's review):
 # A NEW HEAD CANCELS THE OLDER HEADS' RUNS. Every push left the older
 # heads' runs queued for hosted runners (scope and gate) though no check on
 # a superseded head gates the merge: go-trusted-platform had 24 Code Review
@@ -753,8 +839,7 @@
 # rule and its repository API read are gone. testdata/code-review-modzip-tests.py
 # part E tests the loop.
 #
-# v5.9.8 (2026-11-08, Tenant Agent m2179 (1), m2185; dept-software
-# pm/sdlc-tune-up.md §3.3): the patch-id review key and the Codex two-round
+# v5.9.8 (2026-11-08, Tenant Agent m2179 (1), m2185): the patch-id review key and the Codex two-round
 # stop with the coordinator step (sdlc.md §2b). The guard keys a review by
 # `git patch-id --stable` of the PR's diff from the forge (merge base to
 # head; no diff, as over GitHub's size limit, keys by head as before), and
@@ -848,7 +933,7 @@
 # (claude-agents #614). The opencode job stays Gitea-only for now: on GitHub
 # it does not start. The Gitea path is unchanged.
 #
-# v5.8.3 (2026-10-30, handbook #495 point 2, ruling 261(d)): a
+# v5.8.3 (2026-10-30, ruling 261(d)): a
 # finding that rests only on a source being unavailable here is P2, and a
 # security finding never is. When a module is listed as not fetched, the
 # prompt says so: a finding whose only ground is that a module's source could
@@ -873,7 +958,7 @@
 # sed lines carry `# shellcheck disable=SC2001`, so actionlint passes on a
 # straight copy; ${var//search/replace} cannot lower-case with \L.
 #
-# v5.8 (2026-10-29, handbook #495, go-trusted-platform #1205): the public
+# v5.8 (2026-10-29, go-trusted-platform #1205): the public
 # modules whose require version the change adds or changes in a go.mod are
 # fetched too, as module zips from proxy.golang.org with no token, checked
 # against the h1: hash in the go.sum beside that go.mod, and unpacked
@@ -935,7 +1020,7 @@
 # v5.4 (Tenant Agent m841, 2026-10-20): Codex returned REQUEST_CHANGES on
 # the v5.3 rollout PRs for two template defects, both older than v5.3.
 #   - The master refresh ran `codex login status`, which exits 0 and renews
-#     nothing (codex-cli 0.160.1; dept-infra docs/codex-review-ci.md §5,
+#     nothing (codex-cli 0.160.1,
 #     verified 2026-10-12). A minimal `codex exec` as root does renew it, so
 #     the refresh is one short model call in an empty directory, read-only,
 #     at low effort, under the same review lock and timeout.
@@ -994,7 +1079,7 @@
 # never releases or blocks a PR. A `labeled` run re-reviews with codex only for
 # a label that changes codex's route.
 #
-# v5 (dept-software#122): the codex job's guard routes the PR with
+# v5: the codex job's guard routes the PR with
 # `route-labels --pr` (claude-agents scripts/route-labels, in the codex-review
 # image with the model catalog, model-usage.md §5) over the live labels, and
 # parses no label itself. A route error (two labels on one axis, an unknown
@@ -1016,11 +1101,11 @@
 # prompt as missing here, not as a defect. Public modules were not fetched
 # until v5.8, which fetches the ones the change adds or bumps.
 #
-# v4.1 (handbook#298): api() sends /user to the instance API, not the
+# v4.1: api() sends /user to the instance API, not the
 # repository's. v3's identity check asked /api/v1/repos/<owner>/<repo>/user,
 # a 404 for every token, so every codex review died before reading the PR.
 #
-# v3 (dept-software#116, dept-infra#18 reinstated): the label protocol of
+# v3: the label protocol of
 # sdlc.md §3. The guard reviews only a PR carrying `code-review` and
 # `task:ready`, and stops on one that is `task:in-progress` (a triggered review
 # holds it); `labeled` starts the review when `task:ready` is added.
@@ -1059,7 +1144,7 @@
 # the header from that file, so the token is never on a command line. A missing
 # token fails the job: there is no fallback credential.
 #
-# THE CODEX LOGIN (dept-infra#18, codex-review-ci.md section 5). Isolation, not
+# THE CODEX LOGIN. Isolation, not
 # a second Codex identity. uid 1000 never sees the master: the guard (root)
 # writes $WORK/codex-home/auth.json for uid 1000 with tokens.refresh_token
 # blanked (the CLI requires the field; an empty value withholds the
@@ -1095,8 +1180,10 @@ on:
   # route, and starts the opencode review when `agent:opencode` is added.
   # v5.10.12 (2026-11-12, Tenant Agent m2586 (1)): `ready_for_review` too, so
   # a draft marked ready is reviewed without a push or a reopen.
+  # v5.14.7: `unlabeled` too; only the removal of `needs-owner` starts a
+  # job (each job's `if:`), the review the hold stopped.
   pull_request_target:
-    types: [opened, reopened, synchronize, labeled, ready_for_review]
+    types: [opened, reopened, synchronize, labeled, unlabeled, ready_for_review]
   # v5.14.0 (header): the merge queue. Only the `queue` job runs on it.
   merge_group:
     types: [checks_requested]
@@ -1108,8 +1195,9 @@ on:
 # run, is alone in a group named by its run id, which nothing else joins.
 # v5.14.0: a merge_group run has no PR number; it is alone in its run-id
 # group, so no queue entry cancels another.
+# v5.14.7: an `unlabeled` run is alone in its run-id group too.
 concurrency:
-  group: ${{ github.server_url == 'https://github.com' && github.event_name != 'merge_group' && github.event.action != 'labeled' && format('code-review-pr-{0}', github.event.pull_request.number) || format('code-review-run-{0}', github.run_id) }}
+  group: ${{ github.server_url == 'https://github.com' && github.event_name != 'merge_group' && github.event.action != 'labeled' && github.event.action != 'unlabeled' && format('code-review-pr-{0}', github.event.pull_request.number) || format('code-review-run-{0}', github.run_id) }}
   cancel-in-progress: true
 
 permissions:
@@ -1152,6 +1240,142 @@ env:
   # pinned to a 40-hex commit stays pinned to one, as InfoSec's Y-7 asks). A file
   # without a patch, a commit list unread or over the limit, or anything else, is a normal review.
   DEPENDENCY_UPDATE: 'env.FORGE == "github" and (env.DEPENDENCY_BOT | length > 0) and (env.DEPENDENCY_PATHS | length > 0) and (.pr.user.login // "") == env.DEPENDENCY_BOT and ((.pr.user.id // 0) | tostring) == env.DEPENDENCY_BOT_ID and .pr.head.repo.full_name != null and .pr.head.repo.full_name == .pr.base.repo.full_name and (.commits | type == "array" and length > 0) and (.pr.commits | type == "number") and (.commits | length) == .pr.commits and (env.DEPENDENCY_BOT_ID | test("^[0-9]+$")) and (env.DEPENDENCY_COMMITTER_ID | test("^[0-9]+$")) and all(.commits[]; (.author.login? // "") == env.DEPENDENCY_BOT and ((.author.id? // 0) | tostring) == env.DEPENDENCY_BOT_ID and .author.type? == "Bot" and (.committer.login? // "") == env.DEPENDENCY_COMMITTER and ((.committer.id? // 0) | tostring) == env.DEPENDENCY_COMMITTER_ID and .commit.committer.email? == "noreply@github.com" and .commit.verification.verified? == true and .commit.verification.reason? == "valid") and (.files | type == "array" and length > 0) and all(.files[]; ([.filename, (.previous_filename // empty)] | all(type == "string" and test(env.DEPENDENCY_PATHS))) or (.status == "modified" and (.previous_filename == null) and (.filename | type == "string" and test("^\\.github/workflows/[^/]+\\.ya?ml$")) and (.patch | type == "string") and ([.patch | split("\n")[] | select(test("^[-+]"))] as $c | [$c[] | select(startswith("-")) | .[1:]] as $o | [$c[] | select(startswith("+")) | .[1:]] as $n | ($o | length) > 0 and ($o | length) == ($n | length) and all($c[]; test("^[-+]\\s*(-\\s+)?uses:\\s*[^\\s@#]+@[^\\s#]+\\s*(#.*)?$")) and all(range($o | length); ($o[.] | sub("@.*"; "")) == ($n[.] | sub("@.*"; "")) and (($o[.] | test("@[0-9a-f]{40}(\\s|$)") | not) or ($n[.] | test("@[0-9a-f]{40}(\\s|$)")))))))'
+  # v5.14.7 (ruling 443): THE CONFIG-ONLY CLASS (header). CUSTOMIZE the three regexes (extended, over a whole path
+  # or login). CONFIG_ONLY_PATHS: CI and SDLC configuration, plus changelog entries; add the repository's workflow
+  # testdata directory and each test that pins workflow text, by path (for example `test/ci/workflows/.+`).
+  # CONFIG_ONLY_EXCLUDE (letter case ignored): paths that always take a Codex round even when CONFIG_ONLY_PATHS covers
+  # them: review, automerge, release, publish, deploy (cd), signing and nightly workflows (InfoSec's PROTECTED and
+  # PROTECTED_WORDS), composite actions, scripts a workflow runs, the commit signer registry, CODEOWNERS and release
+  # configuration. CONFIG_ONLY_KEEP: workflows kept in the class although CONFIG_ONLY_EXCLUDE names them, and exempt
+  # from CONFIG_ONLY_DENY. CONFIG_APPROVERS: who may add CONFIG_LABEL and approve (the owner, the Tenant Agent's App,
+  # the Software department's App); an App may approve another App's config-only PR, never its own.
+  CONFIG_LABEL: 'ci'
+  CONFIG_APPROVERS: '^(jeremyhahn|automatethethings-agent\[bot\]|dept-software-agent\[bot\])$'
+  CONFIG_ONLY_PATHS: '^(\.github/.+|\.changelog/.+\.md|(.+/)?changelog\.d/[^/]+\.md)$'
+  CONFIG_ONLY_EXCLUDE: '^(\.github/(workflows/([^/]*(review|automerge|release|publish|deploy|sign|nightly)[^/]*|cd([-_.][^/]*)?\.ya?ml)|actions/.+|scripts/.+|allowed_signers|CODEOWNERS)|(.+/)?\.goreleaser[^/]*|(.+/)?[^/]*release[^/]*\.(ya?ml|json|toml))$'
+  # code-review.yml and automerge.yml leave the class (empty this value) when the template rollout is complete.
+  CONFIG_ONLY_KEEP: '^\.github/workflows/(code-review|automerge)\.yml$'
+  # v5.14.7: an added or removed workflow line (comment lines aside; an edited line is both) that takes a config-only
+  # PR to the Codex review, letter case ignored: InfoSec's Y-5 (triggers and `on:` filter keys, schedules,
+  # pull_request_target, workflow_run, workflow_call, issue_comment, repository_dispatch, YAML anchors and aliases)
+  # and Y-6 (secrets, permissions, write scopes, id-token, environment:). An added or removed scalar list item
+  # (`- main`) whose block key, the nearest key line above it in the hunk, matches it, or that has no such key line
+  # in the hunk, does too.
+  CONFIG_ONLY_DENY: 'pull_request_target|workflow_run|workflow_call|issue_comment|repository_dispatch|<<\s*:|(^\s*-\s+|:\s+|[{,\[]\s*)[&*][A-Za-z0-9_-]|^\s*.?(on|push|pull_request|pull_request_review|pull_request_review_comment|workflow_dispatch|schedule|merge_group|release|issues|check_run|check_suite|status|deployment|deployment_status|create|delete|registry_package|types|branches|branches-ignore|tags|tags-ignore|paths|paths-ignore).?\s*:|secrets|permissions|write-all|:\s*.?write([^A-Za-z0-9_-]|$)|id-token|environment\s*:|cron\s*:'
+  # v5.14.7: paths a change is never no-code for, though NON_CODE_PATHS covers them (letter case ignored; read with
+  # CONFIG_ONLY_EXCLUDE): every workflow file, composite actions, workflow scripts, the signer registry, CODEOWNERS
+  # and release configuration. A trusted author's change of one needs a review like code.
+  REVIEWED_PATHS: '^(\.(github|gitea)/workflows/.+|\.github/(actions|scripts)/.+|\.github/(allowed_signers|CODEOWNERS)|(.+/)?\.goreleaser[^/]*|(.+/)?[^/]*release[^/]*\.(ya?ml|json|toml))$'
+  # v5.14.7: a config-only PR (jq, input {pr: <live PR>, files: <the API's changed files>, events: <its issue
+  # timeline>}): GitHub, open, head in this repository, labelled CONFIG_LABEL, every old and new path in
+  # CONFIG_ONLY_PATHS and, unless CONFIG_ONLY_KEEP, none in CONFIG_ONLY_EXCLUDE; every other workflow file modified
+  # with a patch none of whose added or removed lines (comment lines aside) matches CONFIG_ONLY_DENY, itself or
+  # as a scalar list item under a matching block key; and the latest `labeled`
+  # event adding CONFIG_LABEL made by a CONFIG_APPROVERS login. A list that is not a list, or anything else, is no
+  # such PR.
+  CONFIG_ONLY_PR: 'env.FORGE == "github" and (env.CONFIG_LABEL | length > 0) and (env.CONFIG_APPROVERS | length > 0) and (env.CONFIG_ONLY_PATHS | length > 0) and (.pr | type == "object") and .pr.state == "open" and .pr.head.repo.full_name != null and .pr.head.repo.full_name == .pr.base.repo.full_name and (.pr.labels | type == "array") and ([.pr.labels[].name] | index(env.CONFIG_LABEL)) != null and (.files | type == "array" and length > 0) and (env.CONFIG_ONLY_EXCLUDE | length > 0) and (env.CONFIG_ONLY_DENY | length > 0) and all(.files[]; [.filename, (.previous_filename // empty)] | all(.[]; type == "string" and test(env.CONFIG_ONLY_PATHS) and (((env.CONFIG_ONLY_KEEP | length) > 0 and test(env.CONFIG_ONLY_KEEP)) or (test(env.CONFIG_ONLY_EXCLUDE; "i") | not)))) and all(.files[]; ((env.CONFIG_ONLY_KEEP | length) > 0 and (.filename | type == "string" and test(env.CONFIG_ONLY_KEEP)) and (.previous_filename == null)) or ([.filename, (.previous_filename // empty)] | all(.[]; type == "string" and (test("^\\.github/workflows/[^/]+\\.ya?ml$"; "i") | not))) or (.status == "modified" and .previous_filename == null and (.patch | type == "string") and (.patch | split("\n") | reduce .[] as $l ({key: null, bad: false}; ($l[0:1]) as $m | ($l[1:]) as $t | if $m == "@" then .key = null elif ($t | test("^\\s*#")) then . else (if ($m == "+" or $m == "-") and (($t | test(env.CONFIG_ONLY_DENY; "i")) or (($t | test("^\\s*-\\s+([^:#]*|[\"\\x27].*)$")) and (.key == null or (.key | test(env.CONFIG_ONLY_DENY; "i"))))) then .bad = true else . end) | (if ($t | test("^\\s*[^\\s#-][^#]*:\\s*$")) then .key = $t else . end) end) | .bad | not))) and (.events | type == "array") and ([.events[] | select(type == "object" and .event == "labeled" and .label.name? == env.CONFIG_LABEL)] | last | ((.actor.login? // "") | test(env.CONFIG_APPROVERS)))'
+  # v5.14.7: the approver of a config-only PR's head (jq, input {pr, reviews: <every review>, head: <sha>}, output
+  # a login or ""): per reviewer, the latest decisive (APPROVED or CHANGES_REQUESTED), not dismissed review whose
+  # commit is the head; "" when any allow-listed approver's or $REVIEWER's requests changes, else the first
+  # allow-listed approver, not the PR's author nor $REVIEWER, whose is APPROVED.
+  CONFIG_ONLY_APPROVER: 'if (.reviews | type) != "array" or (env.CONFIG_APPROVERS | length) == 0 then error("unread") else (.pr.user.login // "") as $a | .head as $h | [.reviews[] | (if .state == "CHANGES_REQUESTED" then .state = "REQUEST_CHANGES" else . end) | select(.commit_id == $h and (.dismissed | not) and (.state == "APPROVED" or .state == "REQUEST_CHANGES") and ((.user.login? // null) | type == "string"))] | group_by(.user.login) | map(sort_by(.submitted_at // "", .id) | last) | if any(.[]; .state == "REQUEST_CHANGES" and (.user.login == (env.REVIEWER // "") or (.user.login | test(env.CONFIG_APPROVERS)))) then "" else ([.[] | select(.state == "APPROVED" and .user.login != $a and .user.login != (env.REVIEWER // "") and (.user.login | test(env.CONFIG_APPROVERS))) | .user.login] | sort | first // "") end end'
+  # v5.14.6: THE SECURITY PATHS (model-usage.md §4, Review tiers), from security-review.md §1: one entry per
+  # line, `<repository name> <path>`. The repository is a name (go-xkms) or `*` for every repository; the
+  # path is a directory prefix when it ends in `/`, `**` for every path of the repository, else one file.
+  # A review with no `model:` and no `effort:` label of codex's whose head adds, changes, deletes or
+  # renames such a path is a deep review (REVIEW_TIER). Change it with security-review.md §1. Any review
+  # engine reads this list and REVIEW_TIER, never a copy.
+  DEEP_REVIEW_PATHS: |
+    go-quicraft pkg/seal/
+    go-quicraft pkg/crypto/shamir/
+    go-qrdb pkg/seal/
+    go-qrdb pkg/ceremony/
+    go-qrdb pkg/pin/
+    go-qrdb pkg/api/rest/
+    go-qrdb pkg/api/grpc/
+    go-qrdb pkg/api/quic/
+    go-qrdb pkg/api/mcp/
+    go-qrdb pkg/api/unix/
+    go-qrdb pkg/api/etcd/
+    go-qrdb pkg/api/sealedwindow/
+    go-qrdb pkg/server/lifecycle/
+    go-qrdb pkg/auth/
+    go-qrdb pkg/role/
+    go-qrdb pkg/user/
+    go-xkms pkg/seal/
+    go-xkms pkg/sealblobstore/
+    go-xkms pkg/sharestore/
+    go-xkms pkg/escrow/
+    go-xkms pkg/attestation/
+    go-xkms pkg/ca/tcg.go
+    go-xkms pkg/ca/attestation.go
+    go-xkms pkg/backend/phone/android/
+    go-xkms pkg/tpm2/
+    go-xkms pkg/pkcs11/
+    go-xkms pkg/crypto/
+    go-xkms pkg/quantum/
+    go-xkms pkg/fido2/
+    go-xkms pkg/webauthn/
+    go-xkms pkg/opaque/
+    go-xkms pkg/pivcert/
+    go-xkms pkg/signing/
+    go-xkms pkg/acme/
+    go-xkms pkg/pintpm2/
+    go-xkms pkg/pinselect/
+    go-xkms pkg/api/rest/
+    go-xkms pkg/api/grpc/
+    go-xkms pkg/api/quic/
+    go-xkms pkg/api/mcp/
+    go-xkms pkg/api/unix/
+    go-xkms pkg/api/transport/
+    go-xkms pkg/api/initgate/
+    go-xkms pkg/api/tenantgate/
+    go-xkms pkg/auth/
+    go-xkms pkg/auth_factors/
+    go-xkms pkg/factor/
+    go-xkms pkg/ratelimit/
+    go-frost **
+    go-truststrap **
+    go-quicbaas pkg/server/
+    go-quicbaas pkg/iam/
+    go-quicbaas pkg/security/
+    go-quicbaas pkg/api/rest/
+    go-quicbaas pkg/api/grpc/
+    go-quicbaas pkg/api/quic/
+    go-quicbaas pkg/api/mcp/
+    go-quicbaas pkg/api/unix/
+    go-quicbaas pkg/api/websocket/
+    go-quicbaas pkg/api/sealedwindow/
+    go-trusted-platform pkg/attestation/service/
+    go-trusted-platform pkg/attestation/vm/
+    go-trusted-platform pkg/provisioning/configdelivery/
+    go-trusted-platform pkg/api/rest/
+    go-trusted-platform pkg/api/grpc/
+    go-trusted-platform pkg/api/quic/
+    go-trusted-platform pkg/api/mcp/
+    go-trusted-platform pkg/api/daemon/
+    go-trusted-platform pkg/api/noise/
+    go-trusted-platform pkg/api/tpmnv/
+    go-trusted-platform pkg/webservice/v1/
+    go-trusted-platform pkg/proxy/
+    go-trusted-platform pkg/sdn/gateway/proxysvc/
+    go-trusted-platform pkg/policy/opa/
+    go-trusted-platform pkg/image/
+    go-trusted-platform pkg/compute/container/
+    go-signal pkg/devicecheck/apple/apple_root_ca.pem
+  # v5.14.6: codex's deep-review model (model-usage.md §4): a security path, an unread file list, or the
+  # label model:<it> with no effort: label runs it at high effort.
+  CODEX_DEEP_MODEL: gpt-6.2-astra
+  # v5.14.6: the changed-file count at which a head is reviewed at high effort (v5.6's large head).
+  REVIEW_LARGE_FILES: '300'
+  # v5.14.6: THE REVIEW TIER (jq; input {labels: <the engine's routing labels>, files: <every changed file of
+  # the API's list, {filename, previous_filename}>, or null when the list could not be read in full, repo:
+  # <repository name>, deep_model: <the engine's deep-review model, or "">}; output {tier, rule}). In order:
+  # a `model:` or `effort:` label decides (tier labelled), except `model:<deep_model>` with no `effort:`
+  # label (tier deep); a file list not read in full is deep (fails closed); a changed or previous path on
+  # DEEP_REVIEW_PATHS is deep; REVIEW_LARGE_FILES files or more is complex; else default. `rule` says which,
+  # with a path or label reduced to [A-Za-z0-9._/@+:-]. A malformed DEEP_REVIEW_PATHS entry is an error.
+  REVIEW_TIER: 'def clean: gsub("[^A-Za-z0-9._/@+:-]"; "?"); ([env.DEEP_REVIEW_PATHS | split("\n")[] | gsub("^\\s+|\\s+$"; "") | select(length > 0) | (capture("^(?<repo>[A-Za-z0-9._*-]+)\\s+(?<path>\\S+)$") // error("DEEP_REVIEW_PATHS: malformed entry: \(.)"))]) as $list | (env.REVIEW_LARGE_FILES | tonumber) as $large | .repo as $repo | (.deep_model // "") as $dm | [$list[] | select(.repo == "*" or .repo == $repo)] as $mine | [.labels[]? | select(type == "string" and (startswith("model:") or startswith("effort:")))] as $route | if ($route | length) > 0 then (if ($dm | length) > 0 and ($route | index("model:" + $dm)) != null and all($route[]; startswith("effort:") | not) then {tier: "deep", rule: "the label model:\($dm | clean), at high effort"} else {tier: "labelled", rule: "the labels \($route | map(clean) | join(", "))"} end) elif (.files | type) != "array" or (.files | length) == 0 then {tier: "deep", rule: "the changed-file list could not be read in full, so the review fails closed to the deep tier"} else ([.files[] | .filename, (.previous_filename // empty) | select(type == "string") | . as $p | $mine[] | .path as $x | select($x == "**" or $x == $p or (($x | endswith("/")) and ($p | startswith($x)))) | {p: $p, e: .}] | first) as $m | if $m != null then {tier: "deep", rule: "\($m.p | clean) is a security path (DEEP_REVIEW_PATHS: \($m.e.repo) \($m.e.path))"} elif (.files | length) >= $large then {tier: "complex", rule: "\(.files | length) changed files (\($large) or more)"} else {tier: "default", rule: "no model: or effort: label, no security path, fewer than \($large) changed files"} end end'
   # Root's (0711: uid 1000 may pass through to its codex-home/, never list):
   # the token header, the prompt, the findings, the log of errors, all 0600.
   # Outside the checkout, so nothing here can be mistaken for the change.
@@ -1175,7 +1399,7 @@ env:
   # base go.mod files and codex's diff all start from its merge base with
   # $EVENT_SHA, so they read one change.
   BASE_SHA: ${{ github.event.pull_request.base.sha }}
-  # v5.14.2 (issue 161, P1-a): THE REVIEW ATTEMPT READER, jq defs over one
+  # v5.14.2 (P1-a): THE REVIEW ATTEMPT READER, jq defs over one
   # run's jobs body (GET /actions/runs/<id>/jobs). Each reader of attempts
   # (the guard's carry and reuse, both gates, the queue job) runs these, so
   # every one knows both job names. A review attempt is the job
@@ -1344,9 +1568,11 @@ jobs:
     # included; the review still skips on skip=true.
     # v5.13.0 (header): on GitHub a fork head only; a head in this
     # repository runs these steps in the codex job.
+    # v5.14.7: an `unlabeled` event only when `needs-owner` comes off.
     if: >-
       github.event.pull_request.draft != true
       && github.event.pull_request.state == 'open'
+      && (github.event.action != 'unlabeled' || github.event.label.name == 'needs-owner')
       && (github.server_url != 'https://github.com'
       || github.event.pull_request.head.repo.full_name != github.repository)
     # v5.12.3: no concurrency group. Cancelling an older run's scope job
@@ -1365,6 +1591,8 @@ jobs:
       row: ${{ steps.code.outputs.row }}
       trusted: ${{ steps.code.outputs.trusted }}
       deps: ${{ steps.code.outputs.deps }}
+      # v5.14.7: a config-only change (CONFIG_ONLY_PR).
+      config: ${{ steps.code.outputs.config }}
     steps:
       - name: Does the change touch code, and is it a SPEC row PR?
         id: code
@@ -1398,6 +1626,10 @@ jobs:
             rc=0
             grep -Evq "$NON_CODE_PATHS" <<<"$names" || rc=$?
             case "$rc" in 0) code=true ;; 1) ;; *) echo "::error::NON_CODE_PATHS does not match" >&2; exit 1 ;; esac
+            # v5.14.7: a workflow, release or excluded path is never no-code (REVIEWED_PATHS, CONFIG_ONLY_EXCLUDE).
+            rc=0
+            grep -Eiq "${REVIEWED_PATHS:?}|${CONFIG_ONLY_EXCLUDE:?}" <<<"$names" || rc=$?
+            case "$rc" in 0) code=true ;; 1) ;; *) echo "::error::REVIEWED_PATHS does not match" >&2; exit 1 ;; esac
             page=$((page + 1))
             # The forge lists at most 3000 files: a longer change is code.
             [ "$page" -le 30 ] || code=true
@@ -1440,8 +1672,30 @@ jobs:
               deps=true
             fi
           fi
-          { echo "code=$code"; echo "row=$row"; echo "trusted=$trusted"; echo "deps=$deps"; } >> "$GITHUB_OUTPUT"
-          echo "code=$code row=$row trusted=$trusted deps=$deps ($seen files, branch $HEAD_REF)"
+          # v5.14.7 (ruling 443): a config-only change (CONFIG_ONLY_PR over the live PR, the API's file list, one
+          # page, and its issue timeline, at most 10 pages) starts no Codex round; its gate needs an allow-listed
+          # approval instead (config_only in the gates). Anything unread is config=false: a normal review.
+          config=false
+          if [ "$FORGE" = github ] && [ -n "${CONFIG_ONLY_PR:-}" ] && [ -n "${CONFIG_LABEL:-}" ] && [ "$samerepo" = true ] &&
+             jq -e --arg l "$CONFIG_LABEL" '[.labels[]?.name] | index($l) != null' <<<"$pr" >/dev/null; then
+            cfiles=$(get "/pulls/$PR_NUM/files?$size&page=1") || cfiles=null
+            ctl='[]' page=1
+            while [ "$page" -le 10 ]; do
+              got=$(get "/issues/$PR_NUM/timeline?per_page=100&page=$page") || { ctl=null; break; }
+              n_c=$(jq 'if type == "array" then length else error("not a list") end' <<<"$got" 2>/dev/null) || { ctl=null; break; }
+              [ "$n_c" -gt 0 ] || break
+              ctl=$(printf '%s\n%s\n' "$ctl" "$got" | jq -cs '.[0] + .[1]') || { ctl=null; break; }
+              [ "$n_c" -eq 100 ] || break
+              page=$((page + 1))
+            done
+            [ "$page" -le 10 ] || ctl=null
+            if printf '%s\n%s\n%s\n' "$pr" "$cfiles" "$ctl" |
+                 jq -se "{pr: .[0], files: .[1], events: .[2]} | (.files | type == \"array\" and length < 100) and ($CONFIG_ONLY_PR) == true" >/dev/null 2>&1; then
+              config=true
+            fi
+          fi
+          { echo "code=$code"; echo "row=$row"; echo "trusted=$trusted"; echo "deps=$deps"; echo "config=$config"; } >> "$GITHUB_OUTPUT"
+          echo "code=$code row=$row trusted=$trusted deps=$deps config=$config ($seen files, branch $HEAD_REF)"
       # Owner ruling 443 (2026-11-10): a pull request that changes only workflow
       # files gets no review, and only when InfoSec's guard passes (Y-1 to Y-8,
       # Y-10). FIRST, before the guard and any checkout: the step reads the event
@@ -1861,6 +2115,7 @@ jobs:
       ${{ github.server_url == 'https://github.com'
       && github.event.pull_request.draft != true
       && github.event.pull_request.head.repo.full_name == github.repository
+      && (github.event.action != 'unlabeled' || github.event.label.name == 'needs-owner')
       && 'Code Review (codex)' || 'Codex review' }}
     # v5.12.1: after InfoSec's guard; a change it clears takes no round.
     needs: scope
@@ -1887,10 +2142,14 @@ jobs:
     # guard step's `if:`, so an event that requests no review is a few API
     # calls and the gate step. On Gitea the job's `if:` is v5.12.9's, after
     # the scope job (needs.scope.result).
+    # v5.14.7: an `unlabeled` event only when `needs-owner` comes off; any
+    # other removal skips this job under the name `Codex review`, never the
+    # required name (above).
     if: >-
       !cancelled()
       && github.event.pull_request.draft != true
       && github.event.pull_request.head.repo.full_name == github.repository
+      && (github.event.action != 'unlabeled' || github.event.label.name == 'needs-owner')
       && (github.server_url == 'https://github.com'
       || (needs.scope.result == 'success'
       && github.event.pull_request.draft != true
@@ -2101,6 +2360,10 @@ jobs:
             rc=0
             grep -Evq "$NON_CODE_PATHS" <<<"$names" || rc=$?
             case "$rc" in 0) code=true ;; 1) ;; *) echo "::error::NON_CODE_PATHS does not match" >&2; exit 1 ;; esac
+            # v5.14.7: a workflow, release or excluded path is never no-code (REVIEWED_PATHS, CONFIG_ONLY_EXCLUDE).
+            rc=0
+            grep -Eiq "${REVIEWED_PATHS:?}|${CONFIG_ONLY_EXCLUDE:?}" <<<"$names" || rc=$?
+            case "$rc" in 0) code=true ;; 1) ;; *) echo "::error::REVIEWED_PATHS does not match" >&2; exit 1 ;; esac
             page=$((page + 1))
             # The forge lists at most 3000 files: a longer change is code.
             [ "$page" -le 30 ] || code=true
@@ -2143,8 +2406,30 @@ jobs:
               deps=true
             fi
           fi
-          { echo "code=$code"; echo "row=$row"; echo "trusted=$trusted"; echo "deps=$deps"; } >> "$GITHUB_OUTPUT"
-          echo "code=$code row=$row trusted=$trusted deps=$deps ($seen files, branch $HEAD_REF)"
+          # v5.14.7 (ruling 443): a config-only change (CONFIG_ONLY_PR over the live PR, the API's file list, one
+          # page, and its issue timeline, at most 10 pages) starts no Codex round; its gate needs an allow-listed
+          # approval instead (config_only in the gates). Anything unread is config=false: a normal review.
+          config=false
+          if [ "$FORGE" = github ] && [ -n "${CONFIG_ONLY_PR:-}" ] && [ -n "${CONFIG_LABEL:-}" ] && [ "$samerepo" = true ] &&
+             jq -e --arg l "$CONFIG_LABEL" '[.labels[]?.name] | index($l) != null' <<<"$pr" >/dev/null; then
+            cfiles=$(get "/pulls/$PR_NUM/files?$size&page=1") || cfiles=null
+            ctl='[]' page=1
+            while [ "$page" -le 10 ]; do
+              got=$(get "/issues/$PR_NUM/timeline?per_page=100&page=$page") || { ctl=null; break; }
+              n_c=$(jq 'if type == "array" then length else error("not a list") end' <<<"$got" 2>/dev/null) || { ctl=null; break; }
+              [ "$n_c" -gt 0 ] || break
+              ctl=$(printf '%s\n%s\n' "$ctl" "$got" | jq -cs '.[0] + .[1]') || { ctl=null; break; }
+              [ "$n_c" -eq 100 ] || break
+              page=$((page + 1))
+            done
+            [ "$page" -le 10 ] || ctl=null
+            if printf '%s\n%s\n%s\n' "$pr" "$cfiles" "$ctl" |
+                 jq -se "{pr: .[0], files: .[1], events: .[2]} | (.files | type == \"array\" and length < 100) and ($CONFIG_ONLY_PR) == true" >/dev/null 2>&1; then
+              config=true
+            fi
+          fi
+          { echo "code=$code"; echo "row=$row"; echo "trusted=$trusted"; echo "deps=$deps"; echo "config=$config"; } >> "$GITHUB_OUTPUT"
+          echo "code=$code row=$row trusted=$trusted deps=$deps config=$config ($seen files, branch $HEAD_REF)"
 
       - name: Is the change CI/SDLC-only and inside InfoSec's guard?
         id: scope
@@ -2552,6 +2837,7 @@ jobs:
           && contains(github.event.pull_request.labels.*.name, 'task:ready')
           && !contains(github.event.pull_request.labels.*.name, 'task:in-progress')
           && (steps.scope.outputs.skip || needs.scope.outputs.skip) != 'true'
+          && (steps.code.outputs.config || needs.scope.outputs.config) != 'true'
           && ((steps.code.outputs.row || needs.scope.outputs.row) == 'true'
           || (steps.code.outputs.code || needs.scope.outputs.code) == 'false')))
         env:
@@ -2738,17 +3024,17 @@ jobs:
           load_token() {
             local tok=""
             [ -r "$TOKEN_FILE" ] ||
-              die "the reviewer token $TOKEN_FILE is not mounted on this runner (dept-infra#94)"
+              die "the reviewer token $TOKEN_FILE is not mounted on this runner"
             IFS= read -r tok < "$TOKEN_FILE" || true
             tok=${tok%$'\r'}
-            [ -n "$tok" ] || die "the reviewer token $TOKEN_FILE is empty (dept-infra#94)"
+            [ -n "$tok" ] || die "the reviewer token $TOKEN_FILE is empty"
             if [ "$FORGE" = github ]; then
               [[ $tok =~ ^ghs_[A-Za-z0-9._-]+$ ]] ||
-                { unset tok; die "the reviewer token $TOKEN_FILE is not a GitHub App installation token (dept-infra#94)"; }
+                { unset tok; die "the reviewer token $TOKEN_FILE is not a GitHub App installation token"; }
               printf 'Authorization: Bearer %s\n' "$tok" > "$HDR"
             else
               [[ $tok =~ ^[A-Za-z0-9._-]+$ ]] ||
-                { unset tok; die "the reviewer token $TOKEN_FILE is not a Gitea token (dept-infra#94)"; }
+                { unset tok; die "the reviewer token $TOKEN_FILE is not a Gitea token"; }
               printf 'Authorization: token %s\n' "$tok" > "$HDR"
             fi
             unset tok
@@ -2758,8 +3044,8 @@ jobs:
           # checkout or runs codex. env -i: the job environment carries the
           # runner's own tokens (ACTIONS_RUNTIME_TOKEN) and the paths of the
           # files the runner reads back after the step; uid 1000 gets neither.
-          # The egress proxy the codex runner sets (HTTPS_PROXY, HTTP_PROXY;
-          # dept-infra#111 section 6) passes through: the job network is
+          # The egress proxy the codex runner sets (HTTPS_PROXY, HTTP_PROXY)
+          # passes through: the job network is
           # internal, so the proxy is codex's only way to the model API.
           # NO_PROXY and no_proxy never reach uid 1000: a bypass list would let
           # codex reach a listed host directly, around the allowlist and audit.
@@ -2817,10 +3103,10 @@ jobs:
           # THE CONTAINER IS THE BOUNDARY, and a Docker socket is a way out of
           # it. Checked before the token is read.
           for s in /var/run/docker.sock /run/docker.sock; do
-            [ ! -e "$s" ] || die "$s exists in the job container; the codex runner must not mount it (dept-infra#94)"
+            [ ! -e "$s" ] || die "$s exists in the job container; the codex runner must not mount it"
           done
           [ -z "${DOCKER_HOST+set}" ] ||
-            die "DOCKER_HOST is set in the job container; the codex runner must not set it (dept-infra#94)"
+            die "DOCKER_HOST is set in the job container; the codex runner must not set it"
 
           # FAIL CLOSED on the credential (lib.sh load_token).
           load_token
@@ -2832,7 +3118,7 @@ jobs:
           if [ "$FORGE" != github ]; then
             me=$(api GET /user | jq -r '.login // empty')
             [ "$me" = "$REVIEWER" ] ||
-              die "the token at $TOKEN_FILE belongs to '${me:-unknown}', not '$REVIEWER' (dept-infra#94)"
+              die "the token at $TOKEN_FILE belongs to '${me:-unknown}', not '$REVIEWER'"
           fi
 
           # The LIVE pull request, not the event payload: a re-run replays the
@@ -3040,7 +3326,7 @@ jobs:
             fi
           fi
 
-          # v5.14.2 (issue 161, P1-a): IS AN APPROVAL STILL REUSABLE? The
+          # v5.14.2 (P1-a): IS AN APPROVAL STILL REUSABLE? The
           # guard reuses an approval twice: a head already approved ends
           # skip=reviewed, and a same-patch head carries an approval from
           # another head. Neither reuses one that a later review voided: a
@@ -3121,11 +3407,11 @@ jobs:
             fi
             api DELETE "/pulls/$PR_NUM/reviews/$probe_id" >/dev/null
             [ "$me" = "$REVIEWER" ] ||
-              die "the token at $TOKEN_FILE belongs to '${me:-unknown}', not '$REVIEWER' (dept-infra#94)"
+              die "the token at $TOKEN_FILE belongs to '${me:-unknown}', not '$REVIEWER'"
           fi
 
           # THE ROUTE (labels.md §2): route-labels reads agent:, model: and
-          # effort: from the live labels; unlabelled is codex, gpt-6.1-sol,
+          # effort: from the live labels; unlabelled is codex, gpt-6.2-sol,
           # medium. Any route error fails the review loudly, with no fallback.
           route() { # label list on stdin -> "agent model effort provider"
             local rc=0 out
@@ -3159,6 +3445,56 @@ jobs:
             *)
               die "route-labels routed PR $PR_NUM to '$agent'; this workflow reviews with codex or opencode only" ;;
           esac
+          # v5.14.6: THE REVIEW TIER (model-usage.md §4, Review tiers; REVIEW_TIER over
+          # DEEP_REVIEW_PATHS). codex's routing labels are the live labels, less
+          # agent: and model: under agent:opencode (those are the opencode job's).
+          # With none of model: or effort:, the tier reads every changed file of
+          # the PR from the API; a list not read in full is null, and REVIEW_TIER
+          # fails it closed to the deep tier. deep runs CODEX_DEEP_MODEL at high,
+          # complex the routed model at high; labelled and default run as routed.
+          changed_files() { # -> every changed file, [{filename, previous_filename}]; 1 unless all were read
+            local page=1 pages=30 size=per_page=100 code n all='[]' gh=()
+            if [ "$FORGE" = github ]; then
+              gh=(-H 'Accept: application/vnd.github+json' -H 'X-GitHub-Api-Version: 2022-11-28')
+            else
+              size=limit=50 pages=60
+            fi
+            while [ "$page" -le "$pages" ]; do
+              code=$(curl -sS --proto '=http,https' --max-time 60 --retry 3 --retry-all-errors \
+                       -o "$WORK/tier-files.json" -w '%{http_code}' -H @"$HDR" "${gh[@]}" \
+                       "$REPO_API/pulls/$PR_NUM/files?$size&page=$page") || return 1
+              case "$code" in 2??) ;; *) return 1 ;; esac
+              n=$(jq 'if type == "array" then length else error("not a list") end' "$WORK/tier-files.json") || return 1
+              [[ $n =~ ^[0-9]+$ ]] || return 1
+              [ "$n" -gt 0 ] || { printf '%s\n' "$all"; return 0; }
+              all=$(jq -c --argjson a "$all" '$a + [.[] | {filename, previous_filename}]' "$WORK/tier-files.json") || return 1
+              page=$((page + 1))
+            done
+            # As many full pages as the forge lists (3000 files): the rest is unread.
+            return 1
+          }
+          codex_labels=$labels
+          [ "$agent" != opencode ] ||
+            codex_labels=$(jq -c '[.[] | select(startswith("agent:") or startswith("model:") | not)]' <<<"$labels")
+          changed=null
+          if ! jq -e 'any(.[]; startswith("model:") or startswith("effort:"))' <<<"$codex_labels" >/dev/null; then
+            changed=$(changed_files 2>/dev/null) || changed=null
+          fi
+          [ -n "$CODEX_DEEP_MODEL" ] || die "CODEX_DEEP_MODEL is empty"
+          tier=$(printf '%s\n%s\n' "$codex_labels" "$changed" |
+                   jq -sc --arg r "${GITHUB_REPOSITORY#*/}" --arg m "$CODEX_DEEP_MODEL" \
+                     "{labels: .[0], files: .[1], repo: \$r, deep_model: \$m} | $REVIEW_TIER") ||
+            die "REVIEW_TIER decided no tier (a malformed DEEP_REVIEW_PATHS entry?)"
+          tier_name=$(jq -r '.tier' <<<"$tier")
+          tier_rule=$(jq -r '.rule' <<<"$tier" | tr -d '\r\n')
+          case "$tier_name" in
+            deep) codex_model=$CODEX_DEEP_MODEL codex_effort=high ;;
+            complex) codex_effort=high ;;
+            labelled|default) ;;
+            *) die "REVIEW_TIER gave the unknown tier '$tier_name'" ;;
+          esac
+          echo "Review tier: $tier_name, because $tier_rule. codex drives $codex_model at $codex_effort reasoning effort."
+          { echo "tier=$tier_name"; echo "tier_rule=$tier_rule"; } >> "$GITHUB_OUTPUT"
           { echo "codex_model=$codex_model"; echo "codex_effort=$codex_effort"; } >> "$GITHUB_OUTPUT"
 
           # A REJECTION STANDS until the head moves: nothing on this head may
@@ -3199,7 +3535,7 @@ jobs:
               if jq -e 'any(.[]; .state == "APPROVED")' <<<"$mine" >/dev/null; then
                 # v5.10.8: not past `needs-owner`.
                 owner_hold "$labels"
-                # v5.14.2 (issue 161, P1-a): not an approval a later review
+                # v5.14.2 (P1-a): not an approval a later review
                 # of this head voided (reusable above): codex reviews again.
                 appr=$(jq -c '[ .[] | select(.state == "APPROVED") ] | sort_by(.submitted_at // "", .id) | last' <<<"$mine") ||
                   die "could not read the $REVIEWER approval of $EVENT_SHA"
@@ -3286,7 +3622,7 @@ jobs:
           if [ -n "$patch_id" ] && [ -n "$hunk_ctx" ] && [ -z "$again" ]; then
             prev=$(jq -c --arg p "$patch_id" --arg x "$hunk_ctx" --arg s "$EVENT_SHA" '
                 [ .[] | select(.stands and .patch == $p and .ctx == $x and .commit_id != $s) ] | last // empty' <<<"$hist")
-            # v5.14.2 (issue 161, P1-a): an approval a later review of its head
+            # v5.14.2 (P1-a): an approval a later review of its head
             # voided, or carried from one, is not carried (reusable above);
             # codex reviews this head instead. A rejection is still carried.
             if [ -n "$prev" ] && [ "$(jq -r '.state' <<<"$prev")" = APPROVED ]; then
@@ -3513,13 +3849,13 @@ jobs:
           { echo "round=$round"; echo "limit=$limit"; } >> "$GITHUB_OUTPUT"
           echo "Codex round $round of $limit on PR $PR_NUM."
 
-          # THE PER-JOB CODEX LOGIN (dept-infra#18). The master stays
+          # THE PER-JOB CODEX LOGIN. The master stays
           # root-only and is only ever read here, before any untrusted code is
           # on disk; uid 1000 gets a copy without the refresh token.
           for p in "$CODEX_MASTER" "$CODEX_MASTER/auth.json"; do
-            [ -e "$p" ] || die "the Codex login $p is not mounted on this runner (dept-infra#18)"
+            [ -e "$p" ] || die "the Codex login $p is not mounted on this runner"
             if [ "$(stat -c %u "$p")" != 0 ] || (( (8#$(stat -c %a "$p") & 8#077) != 0 )); then
-              die "the Codex login $p is not root-only (dept-infra#18); refusing to copy it"
+              die "the Codex login $p is not root-only; refusing to copy it"
             fi
           done
           copy_login() {
@@ -3561,7 +3897,7 @@ jobs:
             exp=$(token_exp "$CODEX_COPY") || exp=""
             [[ $exp =~ ^[0-9]+$ ]] || exp=0
             [ "$exp" -gt "$need" ] ||
-              die "the Codex access token expires within the 75-minute job and the Codex refresh call (\`codex exec\`, exit $rc) did not renew it; not running codex with an expiring token (dept-infra#18)"
+              die "the Codex access token expires within the 75-minute job and the Codex refresh call (\`codex exec\`, exit $rc) did not renew it; not running codex with an expiring token"
           fi
           install -d -m 0700 -o 1000 -g 1000 "$CODEX_JOB_HOME"
           install -m 0600 -o 1000 -g 1000 "$CODEX_COPY" "$CODEX_JOB_HOME/auth.json"
@@ -4021,7 +4357,8 @@ jobs:
           # and 2700 s at LARGE changed files or more. An effort: label of high
           # stays high.
           nfiles=$(grep -c . <<<"$files")
-          large=300
+          large=$REVIEW_LARGE_FILES
+          [[ $large =~ ^[1-9][0-9]*$ ]] || die "REVIEW_LARGE_FILES is not a count ('$large')"
           limit=1500
           if [ "$nfiles" -ge "$large" ]; then
             limit=2700
@@ -4190,6 +4527,9 @@ jobs:
         env:
           MODEL: ${{ steps.guard.outputs.codex_model }}
           EFFORT: ${{ steps.guard.outputs.codex_effort }}
+          # v5.14.6: the review tier and the rule that picked it, stated in the review.
+          TIER: ${{ steps.guard.outputs.tier }}
+          TIER_RULE: ${{ steps.guard.outputs.tier_rule }}
           PATCH_ID: ${{ steps.guard.outputs.patch_id }}
           HUNK_CTX: ${{ steps.guard.outputs.hunk_ctx }}
           ROUND: ${{ steps.guard.outputs.round }}
@@ -4264,7 +4604,9 @@ jobs:
                 def item: "- **\(.priority)** \(.title)\(where)\n\n  \(.body | gsub("\n"; "\n  "))\n";
                 (if $e == "APPROVED" then "Approve" else "Request changes" end) as $v
                 | "<!-- codex-review:verdict head=\($s)\(if $p == "" then "" else " patch=\($p)" end)\(if $x == "" or $p == "" then "" else " ctx=\($x)" end) round=\($r)\(if $o == "" then "" else " resume=\($o)" end) -->\n## Codex review: \($v)\n\n"
-                  + "Head `\($s)`, model `\($m)`, effort `\($f)`, round \($r), [run](\($u)).\n\n\(.summary)\n\n"
+                  + "Head `\($s)`, model `\($m)`, effort `\($f)`, round \($r), [run](\($u)).\n\n"
+                  + ((env.TIER // "") as $t | (env.TIER_RULE // "") as $w | if $t == "" then "" else "Review tier: **\($t)**, because \($w).\n\n" end)
+                  + "\(.summary)\n\n"
                   + (if (.findings | length) == 0 then "No findings.\n"
                      else "### Findings\n\n" + (.findings | sort_by(.priority) | map(item) | join("\n")) end)
                   + (if $n == "" then "" else "\n### Not read in full\n\nThe next round reads these changed files: \($n | split("\n") | map("`\(.)`") | join(", ")).\n" end)
@@ -4614,7 +4956,7 @@ jobs:
             [ "$live_base" = "$BASE_REF" ] ||
               fail "PR $PR_NUM was retargeted from $BASE_REF to ${live_base:-no base}; this run's change and verdict are not for its base"
           }
-          # v5.12.11 (the Tenant Agent's review of handbook PR 94): the live
+          # v5.12.11 (the Tenant Agent's review): the live
           # PR's base and holds, read before the exemption exit and again
           # after the twin read. A hold refuses every pass, an exempt change
           # too: a guard-cleared CI-only PR labelled needs-owner fails.
@@ -4633,7 +4975,7 @@ jobs:
           same_base "$pr"
 
           # (a) No code changed on a trusted PR: no review is required.
-          exempt=0 nocode=0
+          exempt=0 nocode=0 rnote=''
           if [ "$FORGE" = github ]; then
             [[ $BASE_SHA =~ ^[0-9a-f]{40}$ ]] || fail "the event names no base commit"
             files=$(get "/compare/$BASE_SHA...$EVENT_SHA" |
@@ -4655,6 +4997,13 @@ jobs:
             rc=0
             grep -Evq "$NON_CODE_PATHS" <<<"$names" || rc=$?
             [ "$rc" -le 1 ] || fail "NON_CODE_PATHS does not match"
+            # v5.14.7: a workflow, release or excluded path is never no-code,
+            # so a trusted author's change of one is not exempt.
+            [ -n "${REVIEWED_PATHS:-}" ] && [ -n "${CONFIG_ONLY_EXCLUDE:-}" ] || fail "REVIEWED_PATHS or CONFIG_ONLY_EXCLUDE is empty"
+            rr=0
+            grep -Eiq "$REVIEWED_PATHS|$CONFIG_ONLY_EXCLUDE" <<<"$names" || rr=$?
+            [ "$rr" -le 1 ] || fail "REVIEWED_PATHS does not match"
+            if [ "$rr" = 0 ] && [ "$rc" = 1 ]; then rc=0 rnote=" (a workflow, release or excluded file is reviewed like code; a config-only change passes on an allow-listed approval of its head, ruling 443)"; fi
             if [ "$rc" = 1 ]; then
               nocode=1
               if get "/pulls/$PR_NUM" | jq -e "($TRUSTED_PR) == true" >/dev/null; then exempt=1; fi
@@ -4684,9 +5033,68 @@ jobs:
               exempt=1 deps=1
             fi
           fi
+          # v5.14.7 (ruling 443): THE CONFIG-ONLY READER, verbatim in both
+          # gates and the queue job. config_only PR HEAD LIVE_PR prints the
+          # login of the allow-listed approver whose approval of HEAD stands
+          # (CONFIG_ONLY_APPROVER over every review) when PR is a config-only
+          # change (CONFIG_ONLY_PR over the live PR, read again after the
+          # other reads, its files and its issue timeline), and returns 1
+          # otherwise. Anything unread returns 1: the PR then needs a Codex
+          # approval like any other. It never fails the step.
+          co_get() { # path -> body; 1 unless 2xx
+            local code
+            code=$(curl -sS --proto '=https' --max-time 60 --retry 3 --retry-all-errors \
+                     -o config-only-api.json -w '%{http_code}' -H "Authorization: token $GH_API_TOKEN" \
+                     -H 'Accept: application/vnd.github+json' -H 'X-GitHub-Api-Version: 2022-11-28' "$REPO_API$1") || return 1
+            case "$code" in 2??) cat config-only-api.json ;; *) return 1 ;; esac
+          }
+          co_all() { # path ending in `?` -> every page (at most 30) as one array; 1 when unread or longer
+            local page=1 all='[]' got n
+            while [ "$page" -le 30 ]; do
+              got=$(co_get "$1per_page=100&page=$page") || return 1
+              n=$(jq 'if type == "array" then length else error("not a list") end' <<<"$got" 2>/dev/null) || return 1
+              [[ $n =~ ^[0-9]+$ ]] || return 1
+              [ "$n" -gt 0 ] || break
+              all=$(printf '%s\n%s\n' "$all" "$got" | jq -cs '.[0] + .[1]' 2>/dev/null) || return 1
+              [ "$n" -eq 100 ] || break
+              page=$((page + 1))
+            done
+            [ "$page" -le 30 ] || return 1
+            printf '%s\n' "$all"
+          }
+          config_only() { # pr head live-pr -> the approver's login; 1 when not config-only or unread
+            local files tl reviews who live
+            { [ "$FORGE" = github ] && [ -n "${CONFIG_ONLY_PR:-}" ] && [ -n "${CONFIG_ONLY_APPROVER:-}" ] &&
+              [[ $1 =~ ^[0-9]+$ ]] && [[ $2 =~ ^[0-9a-f]{40}$ ]]; } || return 1
+            files=$(co_all "/pulls/$1/files?") || return 1
+            tl=$(co_all "/issues/$1/timeline?") || return 1
+            reviews=$(co_all "/pulls/$1/reviews?") || return 1
+            printf '%s\n%s\n%s\n' "$3" "$files" "$tl" |
+              jq -se --arg h "$2" "{pr: .[0], files: .[1], events: .[2]} | .pr.head.sha == \$h and ($CONFIG_ONLY_PR) == true" >/dev/null 2>&1 ||
+              return 1
+            who=$(printf '%s\n%s\n' "$3" "$reviews" |
+                  jq -sr --arg h "$2" "{pr: .[0], reviews: .[1], head: \$h} | $CONFIG_ONLY_APPROVER" 2>/dev/null) || return 1
+            [ -n "$who" ] && [ "$who" != null ] || return 1
+            live=$(co_get "/pulls/$1") || return 1
+            printf '%s\n%s\n%s\n' "$live" "$files" "$tl" |
+              jq -se --arg h "$2" "{pr: .[0], files: .[1], events: .[2]} | .pr.head.sha == \$h and ($CONFIG_ONLY_PR) == true" >/dev/null 2>&1 ||
+              return 1
+            printf '%s\n' "$who"
+          }
+          # End of the config-only reader.
+          # v5.14.7 (ruling 443): a config-only change whose head an
+          # allow-listed approver approved (config_only) is a no-review
+          # change too; anything unread is reviewed.
+          config=''
+          if [ "$exempt" = 0 ]; then
+            config=$(config_only "$PR_NUM" "$EVENT_SHA" "$pr") || config=''
+            [ -z "$config" ] || exempt=1
+          fi
           if [ "$exempt" = 1 ]; then
             if [ "$deps" = 1 ]; then
               echo "PR $PR_NUM is a dependency update by $DEPENDENCY_BOT: all $n changed files are dependency manifests or locks, or workflow action versions, so no Codex round is required (v5.14.4)."
+            elif [ -n "$config" ]; then
+              echo "PR $PR_NUM is a config-only change, approved by $config: every changed file is CI or SDLC configuration and $config approved $EVENT_SHA, so no Codex round is required (ruling 443, v5.14.7)."
             else
               echo "All $n changed files are documentation or configuration: no code changed, so no code review is required."
             fi
@@ -4701,7 +5109,7 @@ jobs:
             fixbranch=1
           fi
           [ "$nocode" = 1 ] || [[ $HEAD_REF =~ $ROW_BRANCH ]] || grep -qx main-fix <<<"$live_labels" || [ "$fixbranch" = 1 ] ||
-            fail "PR $PR_NUM changes code but is not a SPEC row PR (branch row/<n>-*, fix/<slug> or revert/<sha12> in this repository, or the main-fix label): code is reviewed only on a row PR, so it is not reviewed"
+            fail "PR $PR_NUM changes code but is not a SPEC row PR (branch row/<n>-*, fix/<slug> or revert/<sha12> in this repository, or the main-fix label): code is reviewed only on a row PR, so it is not reviewed$rnote"
           if [ "$nocode" = 1 ]; then
             echo "No code changed, but the PR is from a fork or an untrusted author, so $REVIEWER must approve $EVENT_SHA."
           else
@@ -4758,7 +5166,7 @@ jobs:
             done
           fi
 
-          # v5.14.2 (issue 161, P1-a and P1-b): THE ATTEMPT AND LINEAGE READERS,
+          # v5.14.2 (P1-a and P1-b): THE ATTEMPT AND LINEAGE READERS,
           # verbatim in both gates and the queue job. attempts reads this
           # workflow's runs of PR $1 into $2 on head $3 (the run-name), all of
           # them and not this run, each run's jobs through CODEX_ATTEMPT_JQ
@@ -4949,7 +5357,7 @@ jobs:
             fail "the Codex review of $EVENT_SHA runs in run $twin; that run's gate posts this head's check (verdict here: $verdict; v5.12.12, ruling 1084; v5.12.6, ruling 1046)"
           case "$verdict" in
             APPROVED)
-              # v5.14.2 (issue 161, P1-a and P1-b): on GitHub the approval stands
+              # v5.14.2 (P1-a and P1-b): on GitHub the approval stands
               # only with no review of this head queued, running, failed or
               # cancelled in another run since it was posted (both job names,
               # CODEX_ATTEMPT_JQ), and, when the guard carried it from another
@@ -5038,12 +5446,12 @@ jobs:
               # A newer run that reviews the head itself: its own gate reads
               # its own review's verdict, and hands off in turn.
               rc=0
-              # v5.14.2 (issue 161, P1-a): either job name (CODEX_ATTEMPT_JQ):
+              # v5.14.2 (P1-a): either job name (CODEX_ATTEMPT_JQ):
               # the folded job reviews until its gate step starts.
               jq -e "$CODEX_ATTEMPT_JQ"' cr_live' >/dev/null <<<"$jobs" || rc=$?
               [ "$rc" -le 1 ] || warn "cannot read the jobs of run $id"
               [ "$rc" = 1 ] || { gate=; status=reviewing; break; }
-              # v5.12.11 (the Tenant Agent's review of handbook PR 94): only a
+              # v5.12.11 (the Tenant Agent's review): only a
               # red gate in a run not yet completed is waited for, and only it
               # fails the step at the bound. A gate still running is read
               # again until it ends (past the bound: a warning). A gate not
@@ -5258,12 +5666,12 @@ jobs:
           . "$WORK/lib.sh"
 
           # FAIL CLOSED on the credential: no token, no review.
-          [ -r "$TOKEN_FILE" ] || die "the reviewer token $TOKEN_FILE is not mounted on this runner (dept-infra#164)"
+          [ -r "$TOKEN_FILE" ] || die "the reviewer token $TOKEN_FILE is not mounted on this runner"
           tok=""
           IFS= read -r tok < "$TOKEN_FILE" || true
           tok=${tok%$'\r'}
           [[ $tok =~ ^[A-Za-z0-9._-]+$ ]] ||
-            { unset tok; die "the reviewer token $TOKEN_FILE is empty or not a Gitea token (dept-infra#164)"; }
+            { unset tok; die "the reviewer token $TOKEN_FILE is empty or not a Gitea token"; }
           printf 'Authorization: token %s\n' "$tok" > "$HDR"
           unset tok
 
@@ -5271,7 +5679,7 @@ jobs:
           # `opencode` or not at all.
           me=$(api GET /user | jq -r '.login // empty')
           [ "$me" = "$REVIEWER" ] ||
-            die "the token at $TOKEN_FILE belongs to '${me:-unknown}', not '$REVIEWER' (dept-infra#164)"
+            die "the token at $TOKEN_FILE belongs to '${me:-unknown}', not '$REVIEWER'"
           # A token that can only post reviews (v5.2.2): the account holding it
           # reads the repository and can neither push to it nor administer it.
           perms=$(api GET "" | jq -c '.permissions // {}')
@@ -5607,13 +6015,16 @@ jobs:
     name: >-
       ${{ github.event_name != 'merge_group'
       && github.event.pull_request.draft != true
+      && (github.event.action != 'unlabeled' || github.event.label.name == 'needs-owner')
       && (github.server_url != 'https://github.com'
       || github.event.pull_request.head.repo.full_name != github.repository)
       && 'Code Review (codex)' || 'Code Review (not requested)' }}
     needs: [scope, review]
+    # v5.14.7: an `unlabeled` event only when `needs-owner` comes off.
     if: >-
       always() && github.event_name != 'merge_group'
       && github.event.pull_request.draft != true
+      && (github.event.action != 'unlabeled' || github.event.label.name == 'needs-owner')
       && (github.server_url != 'https://github.com'
       || github.event.pull_request.head.repo.full_name != github.repository)
     # v5.12.2: one gate per head. A newer event's gate cancels an older one,
@@ -5694,7 +6105,7 @@ jobs:
             [ "$live_base" = "$BASE_REF" ] ||
               fail "PR $PR_NUM was retargeted from $BASE_REF to ${live_base:-no base}; this run's change and verdict are not for its base"
           }
-          # v5.12.11 (the Tenant Agent's review of handbook PR 94): the live
+          # v5.12.11 (the Tenant Agent's review): the live
           # PR's base and holds, read before the exemption exit and again
           # after the twin read. A hold refuses every pass, an exempt change
           # too: a guard-cleared CI-only PR labelled needs-owner fails.
@@ -5713,7 +6124,7 @@ jobs:
           same_base "$pr"
 
           # (a) No code changed on a trusted PR: no review is required.
-          exempt=0 nocode=0
+          exempt=0 nocode=0 rnote=''
           if [ "$FORGE" = github ]; then
             [[ $BASE_SHA =~ ^[0-9a-f]{40}$ ]] || fail "the event names no base commit"
             files=$(get "/compare/$BASE_SHA...$EVENT_SHA" |
@@ -5735,6 +6146,13 @@ jobs:
             rc=0
             grep -Evq "$NON_CODE_PATHS" <<<"$names" || rc=$?
             [ "$rc" -le 1 ] || fail "NON_CODE_PATHS does not match"
+            # v5.14.7: a workflow, release or excluded path is never no-code,
+            # so a trusted author's change of one is not exempt.
+            [ -n "${REVIEWED_PATHS:-}" ] && [ -n "${CONFIG_ONLY_EXCLUDE:-}" ] || fail "REVIEWED_PATHS or CONFIG_ONLY_EXCLUDE is empty"
+            rr=0
+            grep -Eiq "$REVIEWED_PATHS|$CONFIG_ONLY_EXCLUDE" <<<"$names" || rr=$?
+            [ "$rr" -le 1 ] || fail "REVIEWED_PATHS does not match"
+            if [ "$rr" = 0 ] && [ "$rc" = 1 ]; then rc=0 rnote=" (a workflow, release or excluded file is reviewed like code; a config-only change passes on an allow-listed approval of its head, ruling 443)"; fi
             if [ "$rc" = 1 ]; then
               nocode=1
               if get "/pulls/$PR_NUM" | jq -e "($TRUSTED_PR) == true" >/dev/null; then exempt=1; fi
@@ -5764,9 +6182,68 @@ jobs:
               exempt=1 deps=1
             fi
           fi
+          # v5.14.7 (ruling 443): THE CONFIG-ONLY READER, verbatim in both
+          # gates and the queue job. config_only PR HEAD LIVE_PR prints the
+          # login of the allow-listed approver whose approval of HEAD stands
+          # (CONFIG_ONLY_APPROVER over every review) when PR is a config-only
+          # change (CONFIG_ONLY_PR over the live PR, read again after the
+          # other reads, its files and its issue timeline), and returns 1
+          # otherwise. Anything unread returns 1: the PR then needs a Codex
+          # approval like any other. It never fails the step.
+          co_get() { # path -> body; 1 unless 2xx
+            local code
+            code=$(curl -sS --proto '=https' --max-time 60 --retry 3 --retry-all-errors \
+                     -o config-only-api.json -w '%{http_code}' -H "Authorization: token $GH_API_TOKEN" \
+                     -H 'Accept: application/vnd.github+json' -H 'X-GitHub-Api-Version: 2022-11-28' "$REPO_API$1") || return 1
+            case "$code" in 2??) cat config-only-api.json ;; *) return 1 ;; esac
+          }
+          co_all() { # path ending in `?` -> every page (at most 30) as one array; 1 when unread or longer
+            local page=1 all='[]' got n
+            while [ "$page" -le 30 ]; do
+              got=$(co_get "$1per_page=100&page=$page") || return 1
+              n=$(jq 'if type == "array" then length else error("not a list") end' <<<"$got" 2>/dev/null) || return 1
+              [[ $n =~ ^[0-9]+$ ]] || return 1
+              [ "$n" -gt 0 ] || break
+              all=$(printf '%s\n%s\n' "$all" "$got" | jq -cs '.[0] + .[1]' 2>/dev/null) || return 1
+              [ "$n" -eq 100 ] || break
+              page=$((page + 1))
+            done
+            [ "$page" -le 30 ] || return 1
+            printf '%s\n' "$all"
+          }
+          config_only() { # pr head live-pr -> the approver's login; 1 when not config-only or unread
+            local files tl reviews who live
+            { [ "$FORGE" = github ] && [ -n "${CONFIG_ONLY_PR:-}" ] && [ -n "${CONFIG_ONLY_APPROVER:-}" ] &&
+              [[ $1 =~ ^[0-9]+$ ]] && [[ $2 =~ ^[0-9a-f]{40}$ ]]; } || return 1
+            files=$(co_all "/pulls/$1/files?") || return 1
+            tl=$(co_all "/issues/$1/timeline?") || return 1
+            reviews=$(co_all "/pulls/$1/reviews?") || return 1
+            printf '%s\n%s\n%s\n' "$3" "$files" "$tl" |
+              jq -se --arg h "$2" "{pr: .[0], files: .[1], events: .[2]} | .pr.head.sha == \$h and ($CONFIG_ONLY_PR) == true" >/dev/null 2>&1 ||
+              return 1
+            who=$(printf '%s\n%s\n' "$3" "$reviews" |
+                  jq -sr --arg h "$2" "{pr: .[0], reviews: .[1], head: \$h} | $CONFIG_ONLY_APPROVER" 2>/dev/null) || return 1
+            [ -n "$who" ] && [ "$who" != null ] || return 1
+            live=$(co_get "/pulls/$1") || return 1
+            printf '%s\n%s\n%s\n' "$live" "$files" "$tl" |
+              jq -se --arg h "$2" "{pr: .[0], files: .[1], events: .[2]} | .pr.head.sha == \$h and ($CONFIG_ONLY_PR) == true" >/dev/null 2>&1 ||
+              return 1
+            printf '%s\n' "$who"
+          }
+          # End of the config-only reader.
+          # v5.14.7 (ruling 443): a config-only change whose head an
+          # allow-listed approver approved (config_only) is a no-review
+          # change too; anything unread is reviewed.
+          config=''
+          if [ "$exempt" = 0 ]; then
+            config=$(config_only "$PR_NUM" "$EVENT_SHA" "$pr") || config=''
+            [ -z "$config" ] || exempt=1
+          fi
           if [ "$exempt" = 1 ]; then
             if [ "$deps" = 1 ]; then
               echo "PR $PR_NUM is a dependency update by $DEPENDENCY_BOT: all $n changed files are dependency manifests or locks, or workflow action versions, so no Codex round is required (v5.14.4)."
+            elif [ -n "$config" ]; then
+              echo "PR $PR_NUM is a config-only change, approved by $config: every changed file is CI or SDLC configuration and $config approved $EVENT_SHA, so no Codex round is required (ruling 443, v5.14.7)."
             else
               echo "All $n changed files are documentation or configuration: no code changed, so no code review is required."
             fi
@@ -5781,7 +6258,7 @@ jobs:
             fixbranch=1
           fi
           [ "$nocode" = 1 ] || [[ $HEAD_REF =~ $ROW_BRANCH ]] || grep -qx main-fix <<<"$live_labels" || [ "$fixbranch" = 1 ] ||
-            fail "PR $PR_NUM changes code but is not a SPEC row PR (branch row/<n>-*, fix/<slug> or revert/<sha12> in this repository, or the main-fix label): code is reviewed only on a row PR, so it is not reviewed"
+            fail "PR $PR_NUM changes code but is not a SPEC row PR (branch row/<n>-*, fix/<slug> or revert/<sha12> in this repository, or the main-fix label): code is reviewed only on a row PR, so it is not reviewed$rnote"
           if [ "$nocode" = 1 ]; then
             echo "No code changed, but the PR is from a fork or an untrusted author, so $REVIEWER must approve $EVENT_SHA."
           else
@@ -5838,7 +6315,7 @@ jobs:
             done
           fi
 
-          # v5.14.2 (issue 161, P1-a and P1-b): THE ATTEMPT AND LINEAGE READERS,
+          # v5.14.2 (P1-a and P1-b): THE ATTEMPT AND LINEAGE READERS,
           # verbatim in both gates and the queue job. attempts reads this
           # workflow's runs of PR $1 into $2 on head $3 (the run-name), all of
           # them and not this run, each run's jobs through CODEX_ATTEMPT_JQ
@@ -6029,7 +6506,7 @@ jobs:
             fail "the Codex review of $EVENT_SHA runs in run $twin; that run's gate posts this head's check (verdict here: $verdict; v5.12.12, ruling 1084; v5.12.6, ruling 1046)"
           case "$verdict" in
             APPROVED)
-              # v5.14.2 (issue 161, P1-a and P1-b): on GitHub the approval stands
+              # v5.14.2 (P1-a and P1-b): on GitHub the approval stands
               # only with no review of this head queued, running, failed or
               # cancelled in another run since it was posted (both job names,
               # CODEX_ATTEMPT_JQ), and, when the guard carried it from another
@@ -6132,12 +6609,12 @@ jobs:
               # A newer run that reviews the head itself: its own gate reads
               # its own review's verdict, and hands off in turn.
               rc=0
-              # v5.14.2 (issue 161, P1-a): either job name (CODEX_ATTEMPT_JQ):
+              # v5.14.2 (P1-a): either job name (CODEX_ATTEMPT_JQ):
               # the folded job reviews until its gate step starts.
               jq -e "$CODEX_ATTEMPT_JQ"' cr_live' >/dev/null <<<"$jobs" || rc=$?
               [ "$rc" -le 1 ] || warn "cannot read the jobs of run $id"
               [ "$rc" = 1 ] || { gate=; status=reviewing; break; }
-              # v5.12.11 (the Tenant Agent's review of handbook PR 94): only a
+              # v5.12.11 (the Tenant Agent's review): only a
               # red gate in a run not yet completed is waited for, and only it
               # fails the step at the bound. A gate still running is read
               # again until it ends (past the bound: a warning). A gate not
@@ -6237,6 +6714,60 @@ jobs:
             fail "cannot read the labels of PR $pr_num"
           # v5.14.4 (owner decision 12-01): `needs-owner` is the only hold.
           ! grep -qx needs-owner <<<"$labels" || fail "PR $pr_num is on hold (needs-owner)"
+          # v5.14.7 (ruling 443): THE CONFIG-ONLY READER, verbatim in both
+          # gates and the queue job. config_only PR HEAD LIVE_PR prints the
+          # login of the allow-listed approver whose approval of HEAD stands
+          # (CONFIG_ONLY_APPROVER over every review) when PR is a config-only
+          # change (CONFIG_ONLY_PR over the live PR, read again after the
+          # other reads, its files and its issue timeline), and returns 1
+          # otherwise. Anything unread returns 1: the PR then needs a Codex
+          # approval like any other. It never fails the step.
+          co_get() { # path -> body; 1 unless 2xx
+            local code
+            code=$(curl -sS --proto '=https' --max-time 60 --retry 3 --retry-all-errors \
+                     -o config-only-api.json -w '%{http_code}' -H "Authorization: token $GH_API_TOKEN" \
+                     -H 'Accept: application/vnd.github+json' -H 'X-GitHub-Api-Version: 2022-11-28' "$REPO_API$1") || return 1
+            case "$code" in 2??) cat config-only-api.json ;; *) return 1 ;; esac
+          }
+          co_all() { # path ending in `?` -> every page (at most 30) as one array; 1 when unread or longer
+            local page=1 all='[]' got n
+            while [ "$page" -le 30 ]; do
+              got=$(co_get "$1per_page=100&page=$page") || return 1
+              n=$(jq 'if type == "array" then length else error("not a list") end' <<<"$got" 2>/dev/null) || return 1
+              [[ $n =~ ^[0-9]+$ ]] || return 1
+              [ "$n" -gt 0 ] || break
+              all=$(printf '%s\n%s\n' "$all" "$got" | jq -cs '.[0] + .[1]' 2>/dev/null) || return 1
+              [ "$n" -eq 100 ] || break
+              page=$((page + 1))
+            done
+            [ "$page" -le 30 ] || return 1
+            printf '%s\n' "$all"
+          }
+          config_only() { # pr head live-pr -> the approver's login; 1 when not config-only or unread
+            local files tl reviews who live
+            { [ "$FORGE" = github ] && [ -n "${CONFIG_ONLY_PR:-}" ] && [ -n "${CONFIG_ONLY_APPROVER:-}" ] &&
+              [[ $1 =~ ^[0-9]+$ ]] && [[ $2 =~ ^[0-9a-f]{40}$ ]]; } || return 1
+            files=$(co_all "/pulls/$1/files?") || return 1
+            tl=$(co_all "/issues/$1/timeline?") || return 1
+            reviews=$(co_all "/pulls/$1/reviews?") || return 1
+            printf '%s\n%s\n%s\n' "$3" "$files" "$tl" |
+              jq -se --arg h "$2" "{pr: .[0], files: .[1], events: .[2]} | .pr.head.sha == \$h and ($CONFIG_ONLY_PR) == true" >/dev/null 2>&1 ||
+              return 1
+            who=$(printf '%s\n%s\n' "$3" "$reviews" |
+                  jq -sr --arg h "$2" "{pr: .[0], reviews: .[1], head: \$h} | $CONFIG_ONLY_APPROVER" 2>/dev/null) || return 1
+            [ -n "$who" ] && [ "$who" != null ] || return 1
+            live=$(co_get "/pulls/$1") || return 1
+            printf '%s\n%s\n%s\n' "$live" "$files" "$tl" |
+              jq -se --arg h "$2" "{pr: .[0], files: .[1], events: .[2]} | .pr.head.sha == \$h and ($CONFIG_ONLY_PR) == true" >/dev/null 2>&1 ||
+              return 1
+            printf '%s\n' "$who"
+          }
+          # End of the config-only reader.
+          config=$(config_only "$pr_num" "$head" "$pr") || config=''
+          if [ -n "$config" ]; then
+            echo "PR $pr_num is a config-only change, approved by $config at $head; queue commit $QUEUE_SHA passes Code Review (codex) (ruling 443, v5.14.7)."
+            exit 0
+          fi
           all='[]' page=1
           while :; do
             got=$(get "/pulls/$pr_num/reviews?per_page=100&page=$page") || exit 3
@@ -6246,7 +6777,7 @@ jobs:
             all=$(printf '%s\n%s\n' "$all" "$got" | jq -cs '.[0] + .[1]') || fail "cannot join the review pages"
             page=$((page + 1))
           done
-          # v5.14.2 (issue 161, P1-b): THE ORDINARY GATE'S ATTEMPT AND LINEAGE
+          # v5.14.2 (P1-b): THE ORDINARY GATE'S ATTEMPT AND LINEAGE
           # CHECKS. The reviews endpoint alone let a requested re-review still
           # running, or one that failed or was cancelled with no verdict,
           # leave this check green on the older approval. The helpers below
@@ -6254,7 +6785,7 @@ jobs:
           wf=$(get "/actions/runs/${GITHUB_RUN_ID:-0}" | jq -r '.workflow_id // empty') ||
             fail "cannot read this run's workflow"
           [[ $wf =~ ^[0-9]+$ ]] || fail "cannot read this run's workflow"
-          # v5.14.2 (issue 161, P1-a and P1-b): THE ATTEMPT AND LINEAGE READERS,
+          # v5.14.2 (P1-a and P1-b): THE ATTEMPT AND LINEAGE READERS,
           # verbatim in both gates and the queue job. attempts reads this
           # workflow's runs of PR $1 into $2 on head $3 (the run-name), all of
           # them and not this run, each run's jobs through CODEX_ATTEMPT_JQ

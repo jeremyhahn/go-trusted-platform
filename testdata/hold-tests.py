@@ -1,6 +1,6 @@
 """Behavioural tests of ci-template v1.67's held pull request runs, as
 narrowed by v1.69 (HOLD_LABELS is needs-owner only) and v1.70 (a held gate
-passes only under the merge queue), and of automerge v13.6's restart.
+passes only under the merge queue), and of automerge v13.7's restart.
 
 merge-queue-tests.py M18 to M20 read the template's text. These run the
 steps themselves under bash:
@@ -20,12 +20,14 @@ steps themselves under bash:
           the hold; it runs only on a pull_request whose preflight
           succeeded with verdict held; `Fail closed on any non-success`
           runs only when it skipped and has no held branch.
-  R0-R15  automerge v13.6's `Restart a held CI run` step, with a fake gh on
+  R0-R21  automerge v13.7's `Restart a held CI run` step, with a fake gh on
           PATH: the completion path (workflow_run) re-runs a held run whose
           PR no longer holds it, a hold removed while the run was in flight
           included; the unlabeled path leaves a run in flight to it; runs
           that were not held, a refused run, a PR still held, a moved head,
-          the attempt limit and a re-run race.
+          the attempt limit and a re-run race; v13.7: a newer CI run on the
+          head stops either path, and a run that names no PR takes the one
+          open PR at its branch and commit (none or several: no re-run).
 """
 import json
 import os
@@ -264,7 +266,7 @@ FAKE_GH = r"""#!/bin/bash
 method=GET path= jqx=
 shift
 while [ $# -gt 0 ]; do
-  case "$1" in -X) method=$2; shift 2;; --jq) jqx=$2; shift 2;; *) path=$1; shift;; esac
+  case "$1" in -X) method=$2; shift 2;; --jq) jqx=$2; shift 2;; --paginate) shift;; *) path=$1; shift;; esac
 done
 echo "$method $path" >> "$FAKE_DIR/calls"
 key="${method}_$(printf '%s' "${path%%\?*}" | tr '/' '_')"
@@ -280,7 +282,7 @@ REPO = "o/r"
 HEAD = "a" * 40
 
 
-def run_restart(script, event, replies, pr="7", head=HEAD, run_id="100"):
+def run_restart(script, event, replies, pr="7", head=HEAD, run_id="100", branch="feature"):
     """Runs automerge's restart step. replies: {(method, path): [(code, body), ...]};
     the last reply repeats. Returns (output, calls)."""
     with tempfile.TemporaryDirectory() as d:
@@ -301,6 +303,7 @@ def run_restart(script, event, replies, pr="7", head=HEAD, run_id="100"):
                "REPOSITORY": REPO, "EVENT": event, "PR": pr,
                "GH_TOKEN": "<REDACTED>",
                "HEAD_SHA": head, "RUN_ID": run_id if event == "workflow_run" else "",
+               "HEAD_BRANCH": branch if event == "workflow_run" else "",
                "HOLD_LABELS": "needs-owner", "MAX_ATTEMPT": "3"}
         r = subprocess.run(["bash", "-c", script], env=env, capture_output=True, text=True)
         calls = open(os.path.join(d, "calls")).read().splitlines() if os.path.exists(os.path.join(d, "calls")) else []
@@ -325,7 +328,7 @@ def live_pr(labels=(), draft=False, state="clean", pr_state="open", head=HEAD):
 
 
 def restart_cases(am):
-    """R1-R14: automerge v13.6's `Restart a held CI run` step against a fake gh."""
+    """R1-R21: automerge v13.7's `Restart a held CI run` step against a fake gh."""
     script = step_script(am, "Re-run the head's held CI run")
     check(script is not None and "${{" not in script, "R0 the restart step's script is found and reads only env")
     if script is None:
@@ -336,8 +339,9 @@ def restart_cases(am):
     rerun = ("POST", run_api + "/rerun")
     list_api = f"repos/{REPO}/actions/workflows/ci.yml/runs"
 
-    def base(gate_step="success", attempt=1, status="completed", pr=None, **kw):
-        return {("GET", run_api): [(200, {"status": status, "run_attempt": attempt})],
+    def base(gate_step="success", attempt=1, status="completed", pr=None, runs=(100,), **kw):
+        return {("GET", list_api): [(200, {"workflow_runs": [{"id": i} for i in runs]})],
+                ("GET", run_api): [(200, {"status": status, "run_attempt": attempt})],
                 ("GET", jobs_api): [(200, jobs(gate_step, **kw))],
                 ("GET", pr_api): [(200, pr if pr is not None else live_pr())],
                 rerun: [(200, {})]}
@@ -365,8 +369,14 @@ def restart_cases(am):
     check(not reran(calls) and "not held" in out, f"R9 a refused run (held step skipped, every job skipped, gate failed) is not re-run: {out[-300:]}")
     out, calls = run_restart(script, "workflow_run", base("failure", attempt=3))
     check(not reran(calls) and "attempt 3" in out, f"R10 the completion path stops at the third attempt: {out[-300:]}")
-    out, calls = run_restart(script, "workflow_run", base("success"), pr="")
-    check(not calls and "names no pull request" in out, f"R11 a run that names no PR (a fork's) reads nothing: {calls}")
+    pulls_api = ("GET", f"repos/{REPO}/pulls")
+
+    def open_pr(n, sha=HEAD, ref="feature"):
+        return {"number": n, "head": {"sha": sha, "ref": ref}}
+
+    out, calls = run_restart(script, "workflow_run", {**base("success"), pulls_api: [(200, [open_pr(8, sha="b" * 40)])]}, pr="")
+    check(not reran(calls) and "0 open pull requests" in out and "::notice::" in out,
+          f"R11 a run that names no PR and matches no open PR is not re-run (notice): {out[-300:]}")
     lst = {("GET", list_api): [(200, {"workflow_runs": [{"id": 100}]})]}
     out, calls = run_restart(script, "pull_request_target", {**base("success", status="in_progress"), **lst})
     check(not reran(calls) and "its completion restarts it" in out, f"R12 needs-owner removed while the run is in progress leaves it to its completion: {out[-300:]}")
@@ -380,6 +390,34 @@ def restart_cases(am):
           f"R14 both paths racing: a refused re-run of a run already re-running is no warning: {out[-300:]}")
     out, calls = run_restart(script, "pull_request_target", {("GET", list_api): [(200, {"workflow_runs": []})]})
     check(not reran(calls) and "no CI run" in out, f"R15 needs-owner removed with no CI run on the head restarts nothing: {out[-300:]}")
+
+    # v13.7: only the newest CI run on the head is re-run.
+    out, calls = run_restart(script, "workflow_run", base("failure", runs=(100, 101)))
+    check(not reran(calls) and "CI run 101 is newer than held CI run 100" in out,
+          f"R16 a newer CI run on the head (draft marked ready) stops the completion path: {out[-300:]}")
+    out, calls = run_restart(script, "workflow_run", base("failure", runs=(99, 100)))
+    lst_get = f"GET {list_api}?event=pull_request&head_sha={HEAD}&per_page=100"
+    check(reran(calls) and lst_get in calls and calls.index(lst_get) < calls.index(f"POST {run_api}/rerun"),
+          f"R17 a held run that is the newest on its head, its hold clear, is re-run after the runs are listed: {calls}")
+    b = base("failure")
+    b[("GET", list_api)] = [(200, {"workflow_runs": [{"id": 100}]}), (200, {"workflow_runs": [{"id": 100}, {"id": 102}]})]
+    out, calls = run_restart(script, "pull_request_target", b)
+    check(not reran(calls) and "CI run 102 is newer" in out,
+          f"R18 the unlabeled path checks again before the re-run: a run started since is left alone: {out[-300:]}")
+    out, calls = run_restart(script, "workflow_run",
+                             {**base("failure"), pulls_api: [(200, [open_pr(7), open_pr(8, ref="other"), open_pr(9, sha="b" * 40)])]}, pr="")
+    check(reran(calls) and f"GET repos/{REPO}/pulls/7" in calls and "#7, resolved by its head" in out,
+          f"R19 a run with empty pull_requests is matched to the one open PR at its branch and commit, then re-run: {out[-300:]}")
+    out, calls = run_restart(script, "workflow_run",
+                             {**base("failure"), pulls_api: [(200, [open_pr(7), open_pr(8)])]}, pr="")
+    check(not reran(calls) and "2 open pull requests" in out and "::notice::" in out,
+          f"R20 two open PRs at the run's branch and commit: no re-run (notice): {out[-300:]}")
+    out, calls = run_restart(script, "workflow_run", {**base("failure"), pulls_api: [(500, {})]}, pr="")
+    check(not reran(calls) and "::warning::" in out and "could not be read" in out,
+          f"R21 the open PRs cannot be read: no re-run (warning): {out[-300:]}")
+    out, calls = run_restart(script, "workflow_run", {**base("failure"), ("GET", list_api): [(500, {})]})
+    check(not reran(calls) and "::warning::" in out,
+          f"R21a the head's CI runs cannot be read before the re-run: no re-run (warning): {out[-300:]}")
 
 if __name__ == "__main__":
     main()

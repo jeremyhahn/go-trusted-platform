@@ -55,6 +55,8 @@ HERE = pathlib.Path(__file__).resolve().parent
 WORKFLOW = pathlib.Path(sys.argv[1]) if len(sys.argv) > 1 else HERE.parent / "code-review.yml"
 _ENV = WORKFLOW.read_text()
 NON_CODE = re.search(r"\n  NON_CODE_PATHS: '([^']*)'\n", _ENV).group(1)
+# v5.14.7: the paths never read as no-code, which the code step and the gates read with NON_CODE_PATHS.
+REVIEWED_ENV = {k: re.search(r"\n  " + k + r": '([^']*)'\n", _ENV).group(1) for k in ("REVIEWED_PATHS", "CONFIG_ONLY_EXCLUDE")}
 ROW_BRANCH = re.search(r"\n  ROW_BRANCH: '([^']*)'\n", _ENV).group(1)
 TRUSTED_AUTHORS = re.search(r"\n  TRUSTED_AUTHORS: '([^']*)'\n", _ENV).group(1)
 TRUSTED_PR = re.search(r"\n  TRUSTED_PR: '([^']*)'\n", _ENV).group(1)
@@ -171,7 +173,7 @@ def run(script, routes, run_id="77", forge="github", **env_over):
                "FAKE_STATE": str(tmp / "state"), "FAKE_ROUTES": json.dumps(routes),
                "FAKE_BASE": API, "FORGE": forge, "REVIEWER": REVIEWER, "REPO_API": API, "PR_NUM": "7",
                "EVENT_SHA": HEAD, "BASE_SHA": BASE, "BASE_REF": "main", "GITHUB_RUN_ID": run_id,
-               "GH_API_TOKEN": FAKE_API_CRED, "NON_CODE_PATHS": NON_CODE, "ROW_BRANCH": ROW_BRANCH, "HEAD_REF": "row/1-x", "TRUSTED_AUTHORS": TRUSTED_AUTHORS, "TRUSTED_PR": TRUSTED_PR,
+               "GH_API_TOKEN": FAKE_API_CRED, "NON_CODE_PATHS": NON_CODE, **REVIEWED_ENV, "ROW_BRANCH": ROW_BRANCH, "HEAD_REF": "row/1-x", "TRUSTED_AUTHORS": TRUSTED_AUTHORS, "TRUSTED_PR": TRUSTED_PR,
                "SCOPE_SKIP": "false", "SCOPE_RESULT": "success", "REVIEW_RESULT": "skipped",
                "HANDOFF_POLL_S": "0", "HANDOFF_WAIT_S": "30"}
         env.update(env_over)
@@ -277,7 +279,9 @@ def main():
     v5130 = not version.startswith("v5.12.")
     hosted = ("\n&& (github.server_url != 'https://github.com'"
               "\n|| github.event.pull_request.head.repo.full_name != github.repository)") if v5130 else ""
-    check(block(texts["scope"], "if") == "github.event.pull_request.draft != true\n&& github.event.pull_request.state == 'open'" + hosted,
+    # v5.14.7: an `unlabeled` event runs the scope job only when needs-owner comes off.
+    unl = "\n&& (github.event.action != 'unlabeled' || github.event.label.name == 'needs-owner')" if re.search(r"^# code-review-template: v5\.(14\.([7-9]|\d\d)|(1[5-9]|[2-9]\d)\.\d+)\b", src, re.M) is not None else ""
+    check(block(texts["scope"], "if") == "github.event.pull_request.draft != true\n&& github.event.pull_request.state == 'open'" + unl + hosted,
           "S3 scope's if is the draft clause and the open state, no label filter" + (" (Gitea or a fork head)" if v5130 else ""))
     rv = block(texts["review"], "if")
     if v5130:
@@ -309,7 +313,8 @@ def main():
             a_bad.append(f"{server} {action} draft={draft} label={lab}: scope={ran['scope']} gate={ran['gate']}")
     check(not a_bad, f"A1 scope runs exactly when the gate runs, and a draft runs nothing ({n} cases; {len(a_bad)} bad: {a_bad[:2]})")
 
-    ci_only = [".github/workflows/lint.yml"]
+    # v5.14.7: CI configuration that is not a workflow (a workflow is never no-code).
+    ci_only = [".github/actionlint.yaml"]
     for lab in UNRELATED:
         labels = ("code-review", "task:ready", lab)
         c = ctx_for("labeled", False, labels, lab, skip="true")
@@ -414,12 +419,15 @@ def main():
     # exemption. Deleting the holds call before the exemption exit turns H4
     # and H5 red; H6 is the same change with no hold, which passes exempt.
     for hold in ("needs-owner",):
-        rc, out, _ = run(s1, gate_routes([".github/workflows/lint.yml"], verdict=None,
+        rc, out, _ = run(s1, gate_routes(ci_only, verdict=None,
                                          pr=pr_body(labels=("code-review", "task:ready", hold))), SCOPE_SKIP="true")
         check(rc == 3 and f"on hold ({hold})" in out and "no code changed" not in out,
               f"H5 a guard-cleared CI-only change, live {hold}: the hold precedes the exemption and refuses (rc {rc})")
-    rc, out, _ = run(s1, gate_routes([".github/workflows/lint.yml"], verdict=None), SCOPE_SKIP="true")
+    rc, out, _ = run(s1, gate_routes(ci_only, verdict=None), SCOPE_SKIP="true")
     check(rc == 0 and "no code changed" in out, f"H6 a guard-cleared CI-only change, no hold: exempt, passes (rc {rc})")
+    rc, out, _ = run(s1, gate_routes([".github/workflows/lint.yml"], verdict=None), SCOPE_SKIP="true")
+    check(rc == 3 and "no code changed" not in out,
+          f"H7 a guard-cleared workflow change, no approval: not exempt (v5.14.7, a workflow is never no-code) (rc {rc})")
 
     # G. get_all.
     two_pages = [(200, review_page("APPROVED")), (500, '{"message":"boom"}')]
@@ -449,7 +457,7 @@ def main():
     check(rc == 3 and "retargeted" in out, f"B4 retargeted after the no-review list, read with the holds: fails (rc {rc})")
     rc, out, _ = run(s1, gate_routes(["pkg/x.go"], pr=json.dumps({"head": {"sha": HEAD}, "labels": []})))
     check(rc == 3 and "no base" in out, f"B5 a live PR with no base fails closed (rc {rc})")
-    # v5.12.12 (the mutation pass on handbook PR 96): each same_base and
+    # v5.12.12 (a mutation pass): each same_base and
     # holds call is the only one that sees its read. The base is wrong, or
     # the hold is on, at one read only, and every later read is clean.
     rc, out, _ = run(s1, gate_routes(["pkg/x.go"], pr=[pr_body(base="release"), pr_body()]))

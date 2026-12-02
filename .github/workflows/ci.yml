@@ -1088,8 +1088,9 @@ jobs:
       # load code-review-v5130-tests.py, v5.12.17 loads v5.12.14's). Not
       # here: code-review-v5140-tests.py, which the handbook's CI does not
       # run. v5.14.4 and v5.14.5 adoption: their own suites as well (the
-      # handbook's docs-ci runs them at a2d7cf9).
-      - name: The code-review template's v5.12.10 to v5.13.0 and v5.14.1 to v5.14.5 tests
+      # handbook's docs-ci runs them at a2d7cf9). v5.14.7 and v5.14.8
+      # adoption: the v5.14.6 and v5.14.7 suites as well.
+      - name: The code-review template's v5.12.10 to v5.13.0 and v5.14.1 to v5.14.8 tests
         if: ${{ steps.guard.outputs.verdict != 'held' }}   # v1.67
         run: |
           python3 -I testdata/code-review-v51210-tests.py .github/workflows/code-review.yml
@@ -1107,14 +1108,11 @@ jobs:
           python3 -I testdata/code-review-v5143-tests.py .github/workflows/code-review.yml
           python3 -I testdata/code-review-v5144-tests.py .github/workflows/code-review.yml
           python3 -I testdata/code-review-v5145-tests.py .github/workflows/code-review.yml
-      # automerge v13.2 to v13.4 adoption: the approver-list check run as the
-      # workflow runs it (testdata/automerge-approvers-tests.py).
-      - name: The automerge template's approver-list tests
-        if: ${{ steps.guard.outputs.verdict != 'held' }}   # v1.67
-        run: python3 -I testdata/automerge-approvers-tests.py .github/workflows/automerge.yml
+          python3 -I testdata/code-review-v5146-tests.py .github/workflows/code-review.yml
+          python3 -I testdata/code-review-v5147-tests.py .github/workflows/code-review.yml
       # ci-template v1.69 and v1.70 adoption: the hold step, the guard and CI
       # Gate's held step run under bash (testdata/hold-tests.py), with
-      # automerge v13.6's restart of a held run.
+      # automerge v13.7's restart of a held run.
       - name: The CI template's held-run tests
         if: ${{ steps.guard.outputs.verdict != 'held' }}   # v1.67
         run: python3 -I testdata/hold-tests.py .github/workflows/ci.yml .github/workflows/automerge.yml
