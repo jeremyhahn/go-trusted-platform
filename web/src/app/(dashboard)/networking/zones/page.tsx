@@ -463,7 +463,7 @@ export default function ZonesPage() {
           const isBuiltin = BUILTIN_ZONES.has(name);
           return (
             <div className="flex items-center gap-2">
-              <span className="font-medium font-mono">{name}</span>
+              <span className="font-medium font-mono" data-testid={`zone-name-${name}`}>{name}</span>
               {isBuiltin && (
                 <Badge variant="secondary" className="text-xs">
                   built-in
