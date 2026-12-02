@@ -74,7 +74,8 @@ describe('PXEDeviceDialog', () => {
   it('finds a device by MAC', async () => {
     const sent = stubControlPlane({
       ...shared(),
-      [`GET /api/v1/pxe/devices/mac/${MAC}`]: ok({ device: DEVICE }),
+      // The SDK encodes the path segment, so the colons arrive as %3A.
+      [`GET /api/v1/pxe/devices/mac/${encodeURIComponent(MAC)}`]: ok({ device: DEVICE }),
     });
     const { dialog } = await renderDialog({ mac: MAC });
 
