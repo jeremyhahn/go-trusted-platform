@@ -326,7 +326,9 @@ test.describe('Invitations management, real server', () => {
   });
 
   test.describe('Non-Owner Access', () => {
-    // covered: should display access denied for non-owners, should not show invitation form to non-owners and should navigate back to dashboard from access denied page run as component tests in web/src/app/admin/invitations/page.test.tsx ("invitations page for a non-owner", a jwt cookie with is_tenant_owner: false); the harness signs in only its tenant owner.
+    // covered: should display access denied for non-owners: component tests in web/src/app/admin/invitations/page.test.tsx ("invitations page for a non-owner", a jwt cookie with is_tenant_owner false); the harness signs in only its tenant owner
+    // covered: should not show invitation form to non-owners: component tests in web/src/app/admin/invitations/page.test.tsx ("invitations page for a non-owner", a jwt cookie with is_tenant_owner false); the harness signs in only its tenant owner
+    // covered: should navigate back to dashboard from access denied page: component tests in web/src/app/admin/invitations/page.test.tsx ("invitations page for a non-owner", a jwt cookie with is_tenant_owner false); the harness signs in only its tenant owner
   });
 
   test.describe('Unauthenticated Access', () => {
