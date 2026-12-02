@@ -52,6 +52,11 @@ func (f *fakeKMS) GetPublicKey(ctx context.Context, keyID string) (*kms.GetPubli
 	return &kms.GetPublicKeyResponse{KeyID: keyID, PublicKey: f.publicDER}, nil
 }
 
+// GetKey reports that every key exists, as GetSigner's existence check needs.
+func (f *fakeKMS) GetKey(ctx context.Context, keyID string) (*kms.KeyInfo, error) {
+	return &kms.KeyInfo{KeyID: keyID, Name: keyID}, nil
+}
+
 func (f *fakeKMS) GenerateKey(ctx context.Context, req *kms.GenerateKeyRequest) (*kms.GenerateKeyResponse, error) {
 	return &kms.GenerateKeyResponse{KeyID: req.Name, Algorithm: req.Algorithm}, nil
 }
@@ -277,6 +282,59 @@ func TestQuicBaaSKMSKeyStore_GetDNSKEYRefusesAnotherKeysMetadata(t *testing.T) {
 
 			require.ErrorContains(t, err, "belongs to another key")
 			assert.True(t, errors.Is(err, ErrKeyMetadataMismatch))
+		})
+	}
+}
+
+func TestQuicBaaSKMSKeyStore_GetSignerReadsBackItsOwnKey(t *testing.T) {
+	k, pub := newECDSAKMS(t)
+	store := newTestKeyStore(t, k, &fakeKV{})
+	ctx := context.Background()
+
+	_, err := store.GenerateKSK(ctx, "a", "example.com.", dns.ECDSAP256SHA256)
+	require.NoError(t, err)
+
+	for _, zone := range []string{"example.com.", "example.com"} {
+		t.Run(zone, func(t *testing.T) {
+			signer, err := store.GetSigner(ctx, "a", zone, KeyTypeKSK)
+
+			require.NoError(t, err)
+			require.NotNil(t, signer)
+			got, ok := signer.Public().(*ecdsa.PublicKey)
+			require.True(t, ok, "the signer carries an ECDSA public key")
+			assert.True(t, got.Equal(pub), "the signer carries the KMS key's public half")
+		})
+	}
+}
+
+func TestQuicBaaSKMSKeyStore_GetSignerRefusesAnotherKeysMetadata(t *testing.T) {
+	cases := map[string]struct {
+		mutate func(*dnssecKeyMetadata)
+		zone   string
+	}{
+		"another tenant": {mutate: func(m *dnssecKeyMetadata) {}, zone: "example.com."},
+		"another zone": {mutate: func(m *dnssecKeyMetadata) {
+			m.TenantID = "b"
+			m.ZoneName = "other.example."
+		}, zone: "example.com."},
+		"another key type": {mutate: func(m *dnssecKeyMetadata) {
+			m.TenantID = "b"
+			m.KeyType = KeyTypeZSK
+		}, zone: "example.com."},
+		"another tenant, trailing-dot zone": {mutate: func(m *dnssecKeyMetadata) {}, zone: "example.com"},
+	}
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			store, _, _, _ := seedForeignMetadata(t, tc.mutate)
+
+			signer, err := store.GetSigner(context.Background(), "b", tc.zone, KeyTypeKSK)
+
+			require.Error(t, err)
+			assert.Nil(t, signer, "no signer for another key's metadata")
+			assert.True(t, errors.Is(err, ErrKeyMetadataMismatch))
+			var de *DNSSECError
+			require.True(t, errors.As(err, &de))
+			assert.Equal(t, "GetSigner", de.Op)
 		})
 	}
 }
