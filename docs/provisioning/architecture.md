@@ -187,8 +187,9 @@ change through a `DeviceStore` (`Put`, `Delete`, `List`):
   (`TestService_UpdateDeviceState_FailedWideningWriteRestoresQuarantineFlows`,
   `TestService_UpdateDeviceState_FailedWriteRestoresProvisioningFlows`,
   `TestService_UpdateDeviceState_FailedRestrictiveWriteKeepsQuarantineFlows`).
-- With no quicbaas DAO factory (tests, a daemon without the datastore) the
-  backend keeps devices in memory only.
+- An enabled PXE backend needs the quicbaas datastore: with no device store
+  the daemon refuses to start it (`pxeGRPCServiceWithStore` returns an error
+  for a nil store) rather than keep devices in memory only.
 
 ## What this feature deliberately does not do
 
