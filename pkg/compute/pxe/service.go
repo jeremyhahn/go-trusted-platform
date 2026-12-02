@@ -82,6 +82,20 @@ type service struct {
 	// calls cannot both run a server.
 	lifecycle sync.Mutex
 	mu        sync.RWMutex
+
+	// deviceOps holds one *sync.Mutex per device ID. Every operation that
+	// changes a device holds it from its state check through flow
+	// application to the state commit, so two operations on one device
+	// cannot interleave their flows and their recorded state.
+	deviceOps sync.Map
+}
+
+// lockDevice takes the device's operation lock and returns its unlock.
+func (s *service) lockDevice(deviceID string) func() {
+	v, _ := s.deviceOps.LoadOrStore(deviceID, &sync.Mutex{})
+	mu := v.(*sync.Mutex)
+	mu.Lock()
+	return mu.Unlock
 }
 
 // ipxeRun is one run of an iPXE server, from Start until it exits.
@@ -498,6 +512,9 @@ func (s *service) RemoveDevice(ctx context.Context, deviceID string) error {
 		return ErrServiceNotInitialized{}
 	}
 
+	unlock := s.lockDevice(deviceID)
+	defer unlock()
+
 	device, err := s.stateManager.Get(deviceID)
 	if err != nil {
 		return ErrDeviceNotFound{DeviceID: deviceID}
@@ -534,6 +551,9 @@ func (s *service) UpdateDeviceState(ctx context.Context, deviceID string, state 
 		}
 	}
 
+	unlock := s.lockDevice(deviceID)
+	defer unlock()
+
 	device, err := s.stateManager.Get(deviceID)
 	if err != nil {
 		return ErrDeviceNotFound{DeviceID: deviceID}
@@ -568,23 +588,16 @@ func (s *service) UpdateDeviceState(ctx context.Context, deviceID string, state 
 	}
 
 	// Record the VLAN the flows just put the port on, as QuarantineDevice
-	// does, so get and list --vlan report where the device really is.
+	// does, so get and list --vlan report where the device really is; it
+	// is committed with the state, never without it.
+	var setVLAN func(*DeviceInfo)
 	if s.vlanManager != nil {
 		if vlan, ok := s.vlanForState(state); ok {
-			updateErr := s.stateManager.UpdateDevice(deviceID, func(d *DeviceInfo) error {
-				d.CurrentVLAN = vlan
-				return nil
-			})
-			if updateErr != nil {
-				s.logger.Warn("Failed to update current VLAN in state",
-					"device_id", deviceID,
-					"error", updateErr.Error(),
-				)
-			}
+			setVLAN = func(d *DeviceInfo) { d.CurrentVLAN = vlan }
 		}
 	}
 
-	if err := s.stateManager.Transition(deviceID, state, reason); err != nil {
+	if err := s.stateManager.TransitionWith(deviceID, state, reason, setVLAN); err != nil {
 		return ErrProvisioningFailed{
 			DeviceID: deviceID,
 			Reason:   "failed to transition device state",
@@ -607,6 +620,9 @@ func (s *service) SetDeviceEnrolled(ctx context.Context, deviceID, certSerial st
 	if !s.initialized.Load() {
 		return ErrServiceNotInitialized{}
 	}
+
+	unlock := s.lockDevice(deviceID)
+	defer unlock()
 
 	device, err := s.stateManager.Get(deviceID)
 	if err != nil {
@@ -664,6 +680,9 @@ func (s *service) AuthorizeDevice(ctx context.Context, deviceID string, targetVL
 		}
 	}
 
+	unlock := s.lockDevice(deviceID)
+	defer unlock()
+
 	device, err := s.stateManager.Get(deviceID)
 	if err != nil {
 		return ErrDeviceNotFound{DeviceID: deviceID}
@@ -703,19 +722,13 @@ func (s *service) AuthorizeDevice(ctx context.Context, deviceID string, targetVL
 			}
 		}
 
-		updateErr = s.stateManager.UpdateDevice(deviceID, func(d *DeviceInfo) error {
-			d.CurrentVLAN = targetVLAN
-			return nil
-		})
-		if updateErr != nil {
-			s.logger.Warn("Failed to update current VLAN in state",
-				"device_id", deviceID,
-				"error", updateErr.Error(),
-			)
-		}
 	}
 
-	if err := s.stateManager.Transition(deviceID, StateAuthorized, "device authorized for production"); err != nil {
+	var setVLAN func(*DeviceInfo)
+	if s.vlanManager != nil {
+		setVLAN = func(d *DeviceInfo) { d.CurrentVLAN = targetVLAN }
+	}
+	if err := s.stateManager.TransitionWith(deviceID, StateAuthorized, "device authorized for production", setVLAN); err != nil {
 		return ErrProvisioningFailed{
 			DeviceID: deviceID,
 			Reason:   "failed to transition to authorized state",
@@ -736,6 +749,9 @@ func (s *service) QuarantineDevice(ctx context.Context, deviceID string, reason 
 	if !s.initialized.Load() {
 		return ErrServiceNotInitialized{}
 	}
+
+	unlock := s.lockDevice(deviceID)
+	defer unlock()
 
 	device, err := s.stateManager.Get(deviceID)
 	if err != nil {
@@ -764,19 +780,14 @@ func (s *service) QuarantineDevice(ctx context.Context, deviceID string, reason 
 			}
 		}
 
-		updateErr := s.stateManager.UpdateDevice(deviceID, func(d *DeviceInfo) error {
-			d.CurrentVLAN = s.config.QuarantineVLAN
-			return nil
-		})
-		if updateErr != nil {
-			s.logger.Warn("Failed to update current VLAN in state",
-				"device_id", deviceID,
-				"error", updateErr.Error(),
-			)
-		}
 	}
 
-	if err := s.stateManager.Transition(deviceID, StateQuarantined, reason); err != nil {
+	var setVLAN func(*DeviceInfo)
+	if s.vlanManager != nil {
+		quarantineVLAN := s.config.QuarantineVLAN
+		setVLAN = func(d *DeviceInfo) { d.CurrentVLAN = quarantineVLAN }
+	}
+	if err := s.stateManager.TransitionWith(deviceID, StateQuarantined, reason, setVLAN); err != nil {
 		return ErrProvisioningFailed{
 			DeviceID: deviceID,
 			Reason:   "failed to transition to quarantined state",
@@ -797,6 +808,9 @@ func (s *service) RetryDevice(ctx context.Context, deviceID string) error {
 	if !s.initialized.Load() {
 		return ErrServiceNotInitialized{}
 	}
+
+	unlock := s.lockDevice(deviceID)
+	defer unlock()
 
 	device, err := s.stateManager.Get(deviceID)
 	if err != nil {

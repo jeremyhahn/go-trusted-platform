@@ -247,6 +247,13 @@ func (sm *StateManager) List(filter *DeviceFilter) []*DeviceInfo {
 // Transition changes a device's state and emits an event.
 // Returns an error if the device is not found or the transition is invalid.
 func (sm *StateManager) Transition(deviceID string, newState ProvisioningState, reason string) error {
+	return sm.TransitionWith(deviceID, newState, reason, nil)
+}
+
+// TransitionWith is Transition with apply run on the updated device in the
+// same compare-and-swap as the state change, so fields that describe the new
+// state (CurrentVLAN) are committed only when the transition is.
+func (sm *StateManager) TransitionWith(deviceID string, newState ProvisioningState, reason string, apply func(*DeviceInfo)) error {
 	if deviceID == "" {
 		return ErrDeviceNotFound{DeviceID: deviceID}
 	}
@@ -289,6 +296,9 @@ func (sm *StateManager) Transition(deviceID string, newState ProvisioningState, 
 		updatedDevice.StateReason = reason
 		updatedDevice.UpdatedAt = now
 		updatedDevice.StateChangedAt = now
+		if apply != nil {
+			apply(updatedDevice)
+		}
 
 		// Record the transition on the device in the same swap as the
 		// state change, so GetEvents shows it. Built on every attempt:
