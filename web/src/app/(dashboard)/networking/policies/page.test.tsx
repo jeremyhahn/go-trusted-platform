@@ -11,6 +11,7 @@ import type { ReactNode } from 'react';
 const LIST_OP = 'GET /api/v1/sdn/policies';
 const CREATE_OP = 'POST /api/v1/sdn/policies/create';
 const DELETE_OP = 'DELETE /api/v1/sdn/policies/{id}';
+const GET_OP = 'GET /api/v1/sdn/policies/{id}';
 
 const { off, hook } = vi.hoisted(() => ({
   off: new Set<string>(),
@@ -66,7 +67,12 @@ vi.mock('@/components/ui/data-table-row-actions', () => ({
   DataTableRowActions: ({ row, actions }: { row: Row; actions: { label: string; op?: string; onClick: (r: Row) => void }[] }) => (
     <div>
       {actions.map((a) => (
-        <button key={a.label} data-op={a.op} onClick={() => a.onClick(row)}>
+        <button
+          key={a.label}
+          data-op={a.op}
+          disabled={a.op !== undefined && off.has(a.op)}
+          onClick={() => a.onClick(row)}
+        >
           {a.label}
         </button>
       ))}
@@ -290,5 +296,23 @@ describe('SDNPoliciesPage', () => {
     expect(open.getAttribute('title')).toBe('not-configured: sdn');
     fireEvent.click(open);
     expect(screen.queryByRole('dialog')).toBeNull();
+  });
+
+  it('withholds Details and Delete when the server does not offer their routes', async () => {
+    off.add(GET_OP);
+    off.add(DELETE_OP);
+    render(<SDNPoliciesPage />);
+
+    const row = screen.getByTestId('row-pol-1');
+    const details = within(row).getByText('Details') as HTMLButtonElement;
+    const del = within(row).getByText('Delete') as HTMLButtonElement;
+    expect(details.getAttribute('data-op')).toBe(GET_OP);
+    expect(del.getAttribute('data-op')).toBe(DELETE_OP);
+    expect(details.disabled).toBe(true);
+    expect(del.disabled).toBe(true);
+    await act(async () => {
+      fireEvent.click(details);
+    });
+    expect(hook.get).not.toHaveBeenCalled();
   });
 });

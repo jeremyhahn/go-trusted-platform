@@ -114,6 +114,15 @@ describe('SDNPortsPage port statistics', () => {
     expect(action.disabled).toBe(false);
   });
 
+  it('withholds Port Statistics when the server does not offer it', async () => {
+    off.add('GET /api/v1/sdn/bridges/{name}/ports/{port}/stats');
+    stubControlPlane(routes(ok({ stats: {} })));
+    render(withControlPlane(<PortsPage />));
+    await screen.findByText('eth0');
+    const action = screen.getByRole('button', { name: 'Port Statistics' }) as HTMLButtonElement;
+    expect(action.disabled).toBe(true);
+  });
+
   it("reads a port's counters through GET /sdn/bridges/{name}/ports/{port}/stats", async () => {
     const sent = stubControlPlane(
       routes(
