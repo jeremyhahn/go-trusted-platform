@@ -208,6 +208,19 @@ export default function DeviceLookupPage() {
   const [configMac, setConfigMac] = React.useState("");
   const [configBusy, setConfigBusy] = React.useState(false);
   const [configProfile, setConfigProfile] = React.useState<Lookup<DeviceProfile>>();
+  // The identifiers configProfile was found for: Assign sends these, never the
+  // inputs, so a profile found for one device is not bound to another.
+  const [configFor, setConfigFor] = React.useState<{ ekSerial: string; macAddress: string }>();
+  // Bumped by every Find config and every identifier edit; a reply whose
+  // generation is no longer current answers superseded identifiers and is dropped.
+  const configGeneration = React.useRef(0);
+
+  const onConfigInput = (set: (value: string) => void) => (e: React.ChangeEvent<HTMLInputElement>) => {
+    set(e.target.value);
+    configGeneration.current += 1;
+    setConfigProfile(undefined);
+    setConfigFor(undefined);
+  };
 
   const { capability } = useCapabilities();
   const { toast } = useToast();
@@ -257,30 +270,36 @@ export default function DeviceLookupPage() {
     const ekSerial = configEk.trim();
     const macAddress = configMac.trim();
     if (!ekSerial && !macAddress) return;
+    const generation = ++configGeneration.current;
     setConfigBusy(true);
-    setConfigProfile(
-      await settle<DeviceProfile>(
-        device.findConfigForDevice({ ekSerial: ekSerial || undefined, macAddress: macAddress || undefined }),
-        "profile",
-      ),
+    setConfigProfile(undefined);
+    setConfigFor(undefined);
+    const found = await settle<DeviceProfile>(
+      device.findConfigForDevice({ ekSerial: ekSerial || undefined, macAddress: macAddress || undefined }),
+      "profile",
     );
     setConfigBusy(false);
+    if (generation !== configGeneration.current) return;
+    setConfigProfile(found);
+    setConfigFor({ ekSerial, macAddress });
   };
 
-  const foundConfig = configProfile?.state === "found" ? configProfile.value : undefined;
+  const configCurrent =
+    configFor !== undefined && configFor.ekSerial === configEk.trim() && configFor.macAddress === configMac.trim();
+  const foundConfig = configCurrent && configProfile?.state === "found" ? configProfile.value : undefined;
   // The server emits uint64 profile ids as decimal strings (pkg/device/wire_id.go);
   // Number() would round one above 2^53 to another profile's id.
   const configId = foundConfig?.id;
 
   const onAssign = async () => {
-    if (!foundConfig || configId === undefined || !/^[0-9]+$/.test(configId)) return;
+    if (!foundConfig || !configFor || configId === undefined || !/^[0-9]+$/.test(configId)) return;
     if (!window.confirm(`Assign profile "${foundConfig.name}" to this device?`)) return;
     setConfigBusy(true);
     try {
       const resp = await device.assignProfileToDevice({
         profileId: configId,
-        ekSerial: configEk.trim() || undefined,
-        macAddress: configMac.trim() || undefined,
+        ekSerial: configFor.ekSerial || undefined,
+        macAddress: configFor.macAddress || undefined,
       });
       if (resp.success) toast({ title: "Profile assigned", description: foundConfig.name, variant: "success" });
       else toast({ title: "Error assigning profile", description: resp.error?.message ?? "request failed", variant: "destructive" });
@@ -421,11 +440,11 @@ export default function DeviceLookupPage() {
           <div className="grid gap-4 md:grid-cols-2">
             <div className="space-y-2">
               <Label htmlFor="config-ek">EK serial</Label>
-              <Input id="config-ek" value={configEk} onChange={(e) => setConfigEk(e.target.value)} />
+              <Input id="config-ek" value={configEk} onChange={onConfigInput(setConfigEk)} />
             </div>
             <div className="space-y-2">
               <Label htmlFor="config-mac">Config MAC address</Label>
-              <Input id="config-mac" value={configMac} onChange={(e) => setConfigMac(e.target.value)} />
+              <Input id="config-mac" value={configMac} onChange={onConfigInput(setConfigMac)} />
             </div>
           </div>
           <div className="flex flex-wrap gap-2">
@@ -448,7 +467,7 @@ export default function DeviceLookupPage() {
           </div>
           <LookupResult
             testId="device-config-result"
-            lookup={configProfile}
+            lookup={configCurrent ? configProfile : undefined}
             render={(p) => <ProfileLine profile={p} testId="device-config-profile-name" />}
           />
         </CardContent>
