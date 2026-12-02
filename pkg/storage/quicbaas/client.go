@@ -15,6 +15,12 @@ package quicbaas
 
 import (
 	"context"
+	"errors"
+	"fmt"
+	"slices"
+	"sort"
+	"strconv"
+	"strings"
 	"sync"
 	"sync/atomic"
 
@@ -38,10 +44,118 @@ type Client struct {
 	sdk     quicbaas.Client
 	service service.QuicBaaS
 
+	// facade is the qrdb data store the factory adopted; when set, List and
+	// ListEntityTypes read the migrated types (User, Registration,
+	// WebAuthn) from its slash-separated keys instead of the raw-KV API.
+	facade quicbaas.QRDBKVStore
+
 	started atomic.Bool
 	closed  atomic.Bool
 	mu      sync.RWMutex
 }
+
+// facadeEntityTypes are the entity types the factory serves from the qrdb
+// facade after the one-time raw-KV key rewrite.
+var facadeEntityTypes = []string{entityTypeRegistration, entityTypeUser, entityTypeWebAuthn}
+
+// setFacadeStore points List and ListEntityTypes at the qrdb data store for
+// the migrated entity types.
+func (c *Client) setFacadeStore(store quicbaas.QRDBKVStore) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.facade = store
+}
+
+// facadeStoreFor returns the facade store when entityType is served from it.
+func (c *Client) facadeStoreFor(entityType string) quicbaas.QRDBKVStore {
+	c.mu.RLock()
+	store := c.facade
+	c.mu.RUnlock()
+	if store == nil || !slices.Contains(facadeEntityTypes, entityType) {
+		return nil
+	}
+	return store
+}
+
+// listFacade pages entityType out of the facade store in ascending id
+// order. pageToken is the decimal id after which to resume ("" = start);
+// the returned token is "" when no record follows the page.
+func listFacade(ctx context.Context, store quicbaas.QRDBKVStore, entityType string, pageSize uint64, pageToken string) ([]*service.Entity, string, error) {
+	var after uint64
+	if pageToken != "" {
+		v, err := strconv.ParseUint(pageToken, 10, 64)
+		if err != nil {
+			return nil, "", ErrOperationFailed{Operation: "list", Cause: fmt.Errorf("invalid page token %q: %w", pageToken, err)}
+		}
+		after = v
+	}
+	if pageSize == 0 {
+		pageSize = 100
+	}
+	prefix := entityType + "/"
+	var records []qrdbRecord
+	err := store.Scan(ctx, prefix, func(key string, value []byte) error {
+		if !strings.HasPrefix(key, prefix) {
+			return nil
+		}
+		id, perr := strconv.ParseUint(strings.TrimPrefix(key, prefix), 10, 64)
+		if perr != nil || (pageToken != "" && id <= after) {
+			return nil
+		}
+		records = append(records, qrdbRecord{id: id, data: append([]byte(nil), value...)})
+		return nil
+	})
+	if err != nil {
+		return nil, "", ErrOperationFailed{Operation: "list", Cause: err}
+	}
+	sort.Slice(records, func(i, j int) bool { return records[i].id < records[j].id })
+
+	next := ""
+	if uint64(len(records)) > pageSize {
+		records = records[:pageSize]
+		next = strconv.FormatUint(records[len(records)-1].id, 10)
+	}
+	entities := make([]*service.Entity, 0, len(records))
+	for _, rec := range records {
+		entities = append(entities, &service.Entity{ID: rec.id, EntityType: entityType, Data: rec.data})
+	}
+	return entities, next, nil
+}
+
+// facadeTypesPresent returns the migrated entity types holding at least one
+// facade record.
+func (c *Client) facadeTypesPresent(ctx context.Context) ([]string, error) {
+	c.mu.RLock()
+	store := c.facade
+	c.mu.RUnlock()
+	if store == nil {
+		return nil, nil
+	}
+	var present []string
+	for _, typ := range facadeEntityTypes {
+		prefix := typ + "/"
+		found := false
+		err := store.Scan(ctx, prefix, func(key string, _ []byte) error {
+			if strings.HasPrefix(key, prefix) {
+				if _, perr := strconv.ParseUint(strings.TrimPrefix(key, prefix), 10, 64); perr == nil {
+					found = true
+					return errStopFacadeScan
+				}
+			}
+			return nil
+		})
+		if err != nil && !found && !errors.Is(err, errStopFacadeScan) {
+			return nil, ErrOperationFailed{Operation: "listEntityTypes", Cause: err}
+		}
+		if found {
+			present = append(present, typ)
+		}
+	}
+	return present, nil
+}
+
+// errStopFacadeScan ends a facade scan once a record is found.
+var errStopFacadeScan = errors.New("stop facade scan")
 
 // NewClient creates a new QuicBaaS client with the given configuration.
 // The client must be started with Start() or StartWithService() before use.
@@ -307,6 +421,10 @@ func (c *Client) Delete(ctx context.Context, entityType string, id uint64, shard
 // List retrieves entities with pagination.
 // shardID specifies which Raft shard handles this operation (0 = default shard).
 func (c *Client) List(ctx context.Context, entityType string, pageSize uint64, pageToken string, shardID uint64) ([]*service.Entity, string, error) {
+	if store := c.facadeStoreFor(entityType); store != nil {
+		return listFacade(c.ensureDeadline(ctx), store, entityType, pageSize, pageToken)
+	}
+
 	sdk := c.SDK()
 	if sdk == nil {
 		return nil, "", ErrServerNotStarted{}
@@ -407,7 +525,25 @@ func (c *Client) ListEntityTypes(ctx context.Context, pageSize int, pageToken st
 		}
 	}
 
-	return resp.EntityTypes, resp.NextPageToken, resp.TotalCount, nil
+	types, total := resp.EntityTypes, resp.TotalCount
+	if pageToken == "" {
+		present, err := c.facadeTypesPresent(ctx)
+		if err != nil {
+			return nil, "", 0, err
+		}
+		added := false
+		for _, typ := range present {
+			if !slices.Contains(types, typ) {
+				types = append(types, typ)
+				total++
+				added = true
+			}
+		}
+		if added {
+			sort.Strings(types)
+		}
+	}
+	return types, resp.NextPageToken, total, nil
 }
 
 // ensureDeadline returns a context with a deadline if the provided context doesn't have one.
