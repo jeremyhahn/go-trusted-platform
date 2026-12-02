@@ -72,6 +72,7 @@ func (f fakeSecurity) KMS() quicbaas.KMSClient { return f.kms }
 type fakeKV struct {
 	quicbaas.KVClient
 	putErr  error
+	getErr  error
 	puts    []*service.PutRequest
 	records map[uint64][]byte
 	deletes []uint64
@@ -89,6 +90,9 @@ func (f *fakeKV) Put(ctx context.Context, req *service.PutRequest) (*service.Put
 }
 
 func (f *fakeKV) Get(ctx context.Context, req *service.GetRequest) (*service.GetResponse, error) {
+	if f.getErr != nil {
+		return nil, f.getErr
+	}
 	data, ok := f.records[req.ID]
 	return &service.GetResponse{ID: req.ID, Found: ok, Data: data}, nil
 }
@@ -295,6 +299,56 @@ func TestQuicBaaSKMSKeyStore_DeleteKeyKeepsAnotherKeysMetadata(t *testing.T) {
 
 	assert.Equal(t, []uint64{ownID}, kv.deletes, "a key's own metadata is deleted")
 	assert.NotContains(t, kv.records, ownID)
+}
+
+func TestQuicBaaSKMSKeyStore_DeleteKeyKeepsMetadataWhenTheReadFails(t *testing.T) {
+	ctx := context.Background()
+	ownID := keyIDToEntityID(makeKeyID("a", "example.com.", KeyTypeKSK))
+
+	t.Run("get error", func(t *testing.T) {
+		k, _ := newECDSAKMS(t)
+		kv := &fakeKV{}
+		store := newTestKeyStore(t, k, kv)
+		_, err := store.GenerateKSK(ctx, "a", "example.com.", dns.ECDSAP256SHA256)
+		require.NoError(t, err)
+
+		getErr := errors.New("kv get failed")
+		kv.getErr = getErr
+		err = store.DeleteKey(ctx, "a", "example.com.", KeyTypeKSK)
+
+		require.Error(t, err)
+		assert.ErrorIs(t, err, getErr)
+		assert.Empty(t, kv.deletes, "metadata is not deleted after a failed read")
+		assert.Contains(t, kv.records, ownID)
+	})
+
+	t.Run("undecodable record", func(t *testing.T) {
+		k, _ := newECDSAKMS(t)
+		kv := &fakeKV{}
+		store := newTestKeyStore(t, k, kv)
+		_, err := store.GenerateKSK(ctx, "a", "example.com.", dns.ECDSAP256SHA256)
+		require.NoError(t, err)
+
+		kv.records[ownID] = []byte("{")
+		err = store.DeleteKey(ctx, "a", "example.com.", KeyTypeKSK)
+
+		require.Error(t, err)
+		assert.Empty(t, kv.deletes, "an undecodable record is not deleted")
+		assert.Contains(t, kv.records, ownID)
+	})
+}
+
+func TestQuicBaaSKMSKeyStore_DeleteKeyWithNoMetadataSucceeds(t *testing.T) {
+	k, _ := newECDSAKMS(t)
+	kv := &fakeKV{}
+	store := newTestKeyStore(t, k, kv)
+	ctx := context.Background()
+
+	_, err := store.GetDNSKEY(ctx, "a", "example.com.", KeyTypeKSK)
+	assert.ErrorIs(t, err, ErrKeyMetadataNotFound)
+
+	require.NoError(t, store.DeleteKey(ctx, "a", "example.com.", KeyTypeKSK))
+	assert.Empty(t, kv.deletes, "no KV delete when there is no record")
 }
 
 func TestQuicBaaSKMSKeyStore_UnavailablePublicKeyDeletesTheKey(t *testing.T) {
