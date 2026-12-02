@@ -230,13 +230,13 @@ def section_v(src):
 
 
 def round_block(src):
-    a = src.index("          [[ $COORDINATOR_TURNS =~ ^[0-9]+$ ]] ||")
+    a = src.index("          # THE ROUND LIMIT (v5.9.8")
     b = src.index('echo "Codex round $round of $limit on PR $PR_NUM."', a)
     b = src.index("\n", b)
     return "\n".join(l[10:] if l.startswith("          ") else l for l in src[a:b].split("\n"))
 
 
-def run_rounds(block, hist, labels, sha, turns=3):
+def run_rounds(block, hist, labels, sha):
     with tempfile.TemporaryDirectory() as tmp:
         out_file = os.path.join(tmp, "out")
         open(out_file, "w").close()
@@ -246,7 +246,7 @@ def run_rounds(block, hist, labels, sha, turns=3):
                   "api_all() { echo '[]'; }\n"
                   "api() { echo \"api called\"; exit 8; }\n" + block + "\n")
         env = {"PATH": os.environ.get("PATH", "/usr/bin:/bin"), "GITHUB_OUTPUT": out_file, "WORK": tmp,
-               "COORDINATOR_TURNS": str(turns), "labels": json.dumps(labels), "hist": json.dumps(hist),
+               "labels": json.dumps(labels), "hist": json.dumps(hist),
                "EVENT_ACTION": "synchronize", "EVENT_LABEL": "", "REVIEWER": "codex", "PR_NUM": "5",
                "EVENT_SHA": sha, "FORGE": "gitea"}
         r = subprocess.run(["bash", "-c", script], cwd=tmp, env=env, capture_output=True, text=True, timeout=60)
@@ -265,22 +265,22 @@ def verdict(rid, head, rnd, state="REQUEST_CHANGES", stands=True):
 def section_r(src):
     block = round_block(src)
     A, B = "a" * 40, "b" * 40
-    two = [verdict(1, "%040x" % 1, 1), verdict(2, A, 2)]
-    rc, out, o, rl, vf = run_rounds(block, two, ["code-review"], A)
+    # v5.14.5: the limit is five rounds; code-review-v5145-tests.py tests it.
+    at_last = [verdict(i, "%040x" % i, i) for i in range(1, 5)] + [verdict(5, A, 5)]
+    rc, out, o, rl, vf = run_rounds(block, at_last, ["code-review"], A)
     check(rc == 1 and o.get("skip") == "round-limit" and "stop" not in o and not rl and vf
           and "verdict stands" in out and "No label is set" in out and "needs-coordinator" not in out,
-          f"R1 round 2 rejected, the same head: skip=round-limit, red, the verdict stands, no label, no stop ({rc}, {o}, {rl!r})")
-    rc, out, o, rl, vf = run_rounds(block, two, ["code-review"], B)
-    check(rc == 0 and o.get("round") == "3" and "stop" not in o and not rl,
-          f"R2 round 2 rejected, the head moved: round 3, no label ({rc}, {o})")
-    at_last = [verdict(i, "%040x" % i, i) for i in range(1, 5)] + [verdict(5, A, 5)]
+          f"R1 round 5 rejected, the same head: skip=round-limit, red, the verdict stands, no label, no stop ({rc}, {o}, {rl!r})")
+    rc, out, o, rl, vf = run_rounds(block, at_last, ["code-review"], B)
+    check(rc == 0 and o.get("round") == "6" and "stop" not in o and not rl,
+          f"R2 round 5 rejected, the head moved: round 6, no label ({rc}, {o})")
     rc, out, o, rl, vf = run_rounds(block, at_last, ["code-review", "needs-coordinator"], A)
     check(rc == 1 and o.get("skip") == "round-limit" and "stop" not in o and not rl,
           f"R3 a leftover needs-coordinator at round 5, the same head: skip=round-limit, no stop, no relabel ({rc}, {o})")
     rc, out, o, rl, vf = run_rounds(block, at_last, ["code-review"], A)
     check(rc == 1 and o.get("skip") == "round-limit" and "stop" not in o and not rl,
           f"R4 five rounds, no label, the same head: skip=round-limit, no label put on ({rc}, {o}, {rl!r})")
-    dismissed = [verdict(1, "%040x" % 1, 1), verdict(2, A, 2, "APPROVED", stands=False)]
+    dismissed = at_last[:4] + [verdict(5, A, 5, "APPROVED", stands=False)]
     rc, out, o, rl, vf = run_rounds(block, dismissed, ["code-review"], A)
     check(rc == 1 and o.get("skip") == "round-limit" and "stop" not in o,
           f"R5 the latest verdict on the head dismissed at the limit: not reviewed again, no stop ({rc}, {o})")

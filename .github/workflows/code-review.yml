@@ -1,4 +1,4 @@
-# code-review-template: v5.14.4 -- the code review in Gitea or GitHub CI for a pull request
+# code-review-template: v5.14.5 -- the code review in Gitea or GitHub CI for a pull request
 # that carries `code-review` and `task:ready`, routed by its labels through
 # route-labels (labels.md §2). Codex on the `codex` runner reviews every such
 # PR; `agent:opencode` adds an advisory COMMENT review by the opencode job on
@@ -27,10 +27,31 @@
 #   vars.OLLAMA_URL           repo Actions variable: the Ollama address the
 #                             opencode review uses (required since v5.7;
 #                             unset, the opencode job fails)
-#   COORDINATOR_TURNS         the codex rounds a PR still labelled
-#                             `needs-coordinator` (by hand; v5.14.4: the
-#                             workflow never sets it) has after the two-round
-#                             stop (v5.9.8, Tenant Agent m2185); default 3
+#
+# v5.14.5 (2026-12-02, owner decisions of 12-01 and 12-02): FIVE ROUNDS,
+# NO `needs-coordinator`, AND THE GATE NAMES THE TRUE CAUSE. (1) The round
+# limit is 5 (was 2): codex reviews rounds 1 to 5 on any head, and once five
+# rounds are done an unchanged head with no standing approval ends
+# skip=round-limit, its verdict standing; a moved head is still a new round
+# by right (v5.12.12). The owner resume (owner-resume, or a person taking
+# needs-owner off after the latest verdict) is read at that limit. (2) No
+# code reads, applies or takes off `needs-coordinator`: the label no longer
+# raises the limit (COORDINATOR_TURNS is gone from the env and CUSTOMIZE),
+# no longer blocks the owner resume, and the posting step no longer takes it
+# off; `needs-owner` is the only hold. (3) A gate (both copies, verbatim)
+# that finds no verdict on the head names why, in order: the PR carries
+# task:in-progress (the review is skipped while claimed: take it off, then
+# re-apply task:ready); code-review or task:ready is missing (it names
+# which); a standing $REVIEWER rejection on another head has this head's
+# review key (skip=same-patch, computed from the compare diff as the guard
+# does: push a fix); this run's guard skip= reason (GUARD_SKIP, the review
+# job's new `skip` output for the hosted gate); else no review of the head
+# has reported (re-run it, or re-apply task:ready). A failed review job's
+# message names its guard's skip= reason. A branch that is not a row, fix
+# or revert branch keeps its message (not a SPEC row PR). Tests:
+# testdata/code-review-v5145-tests.py (and the modzip, v5.10.10, v5.12.1,
+# v5.12.2, v5.12.12 and v5.14.4 cases that pinned the old limit, the label
+# and the old message).
 #
 # v5.14.4 (2026-12-01, owner decisions of 12-01): REVIEWS ARE NEVER PARKED,
 # AND A DEPENDABOT DEPENDENCY UPDATE NEEDS NO ROUND. (1) The workflow sets
@@ -1154,12 +1175,6 @@ env:
   # base go.mod files and codex's diff all start from its merge base with
   # $EVENT_SHA, so they read one change.
   BASE_SHA: ${{ github.event.pull_request.base.sha }}
-  # CUSTOMIZE (v5.9.8, Tenant Agent m2185; sdlc.md §2b): the codex rounds a
-  # PR labelled `needs-coordinator` has after the two-round stop. The
-  # default is 3; 0 ends the rounds at round 2. v5.14.4: the workflow never
-  # sets the label and it holds nothing; a limit stops only a review of an
-  # unchanged head, and a moved head is always reviewed.
-  COORDINATOR_TURNS: 3
   # v5.14.2 (issue 161, P1-a): THE REVIEW ATTEMPT READER, jq defs over one
   # run's jobs body (GET /actions/runs/<id>/jobs). Each reader of attempts
   # (the guard's carry and reuse, both gates, the queue job) runs these, so
@@ -1944,6 +1959,8 @@ jobs:
       agent: ${{ steps.guard.outputs.agent }}
       model: ${{ steps.guard.outputs.model }}
       effort: ${{ steps.guard.outputs.effort }}
+      # v5.14.5: the guard's skip= reason, for the hosted gate's message.
+      skip: ${{ steps.guard.outputs.skip }}
     # One budget inside 75 minutes (JOB_BUDGET in lib.sh; v5.12.5: each lock
     # waits for what that budget has left, not a fixed 300 s and 600 s): the
     # refresh runs at most 130 s, codex runs at most
@@ -2708,8 +2725,7 @@ jobs:
             jq -e 'type == "array"' <<<"$names" >/dev/null 2>&1 || die "could not read the labels of PR $PR_NUM"
             jq -e 'index("needs-owner") != null' <<<"$names" >/dev/null || return 0
             # v5.14.4 (owner decision 12-01): `needs-owner` stays a hold and
-            # nothing replaces it; the workflow sets no label (v5.11.3's swap
-            # for `needs-coordinator` is gone).
+            # nothing replaces it; the workflow sets no label.
             echo "skip=needs-owner" >> "$GITHUB_OUTPUT"
             touch "$WORK/verdict"
             echo "::error::PR $PR_NUM is labelled needs-owner, a hold: codex reviews no round and reuses no approval on it until a person takes the label off."
@@ -3332,25 +3348,20 @@ jobs:
             fi
           fi
 
-          # THE TWO-ROUND STOP (v5.9.8, Tenant Agent m2179 (1) and m2185;
-          # sdlc.md §2b): codex reviews a labelled PR two rounds. A round is a
-          # codex verdict on a new review key; the marker carries its number.
-          # While a PR carries `needs-coordinator` it has COORDINATOR_TURNS
-          # more rounds after round 2. v5.14.4 (owner decision 12-01):
-          # the workflow sets no label, so the limit is 2 unless a hand put
-          # `needs-coordinator` on. An unchanged head past the limit with no
-          # standing approval ends red, skip=round-limit, posts nothing and
-          # sets no label: its verdict stands. A PR labelled `needs-owner` is
-          # not reviewed (skip=needs-owner), and stays held.
+          # THE ROUND LIMIT (v5.9.8, Tenant Agent m2179 (1); sdlc.md §2b;
+          # v5.14.5, owner decision 12-01: five rounds): codex reviews a
+          # labelled PR five rounds. A round is a codex verdict on a new
+          # review key; the marker carries its number. Rounds 1 to 5 are
+          # reviewed on any head; once five rounds are done, an unchanged head
+          # with no standing approval ends red, skip=round-limit, posts nothing
+          # and sets no label: its verdict stands. No label changes the limit.
+          # A PR labelled `needs-owner` is not reviewed (skip=needs-owner),
+          # and stays held.
           # Removing and re-adding `code-review` starts over (that run is
           # round 1 again); re-running the run that added it replays its
           # event and also starts over. A marker without round= (v5.9.6 or
           # before) counts one round per patch, or per head.
-          [[ $COORDINATOR_TURNS =~ ^[0-9]+$ ]] ||
-            die "COORDINATOR_TURNS is '$COORDINATOR_TURNS', not a number of rounds (CUSTOMIZE; the default is 3)"
-          last_round=$((2 + COORDINATOR_TURNS))
-          limit=2
-          if jq -e 'index("needs-coordinator") != null' <<<"$labels" >/dev/null; then limit=$last_round; fi
+          limit=5
           if [ "${EVENT_ACTION}:${EVENT_LABEL}" = labeled:code-review ]; then
             done_rounds=0
           else
@@ -3437,12 +3448,9 @@ jobs:
               *) die "could not decide whether the owner-resume label on PR $PR_NUM is fresh" ;;
             esac
           fi
-          # v5.10.7: THE OWNER RESUMES. A count at the last round reached
-          # `needs-owner` (the posting step swaps the labels, and the hand-on
-          # step fails red when a label does not stick). With `needs-owner`
-          # gone (read above) and no `needs-coordinator` left, the count
-          # starts over, as re-adding `code-review` does (which anyone with
-          # label rights can do already).
+          # v5.10.7: THE OWNER RESUMES. A count at the round limit starts
+          # over on the owner's evidence, as re-adding `code-review` does
+          # (which anyone with label rights can do already).
           # v5.10.8 (Tenant Agent m2349 (2), ruling 416; Codex's P1 on
           # v5.10.7 at go-qrdb #1436): ONLY ON EVIDENCE. A relabel can lose a
           # label, so `needs-owner` absent is not the owner. The count starts
@@ -3458,15 +3466,10 @@ jobs:
           # fails before that (the checkout, the login, codex, the post)
           # leaves the evidence for the next run. v5.10.10: only a fresh
           # label is evidence (above), and its marker records resume=.
-          # v5.12.1 (ruling 799): a fresh label resumes with
-          # `needs-coordinator` on too, as the stop message says; the posting
-          # step takes both labels off with the resumed round's verdict. The
-          # resume on a person's removal of `needs-owner` still needs
-          # `needs-coordinator` off.
-          coordinator=0
-          if jq -e 'index("needs-coordinator") != null' <<<"$labels" >/dev/null; then coordinator=1; fi
-          if [ "$done_rounds" -ge "$last_round" ] && [ "$latest" != APPROVED ] &&
-             { [ -n "$resume_id" ] || [ "$coordinator" = 0 ]; }; then
+          # v5.14.5 (owner decision 12-01): the resume is read at the round
+          # limit (five rounds); no label but `needs-owner` and
+          # `owner-resume` takes part in it.
+          if [ "$done_rounds" -ge "$limit" ] && [ "$latest" != APPROVED ]; then
             resumed=""
             # v5.10.10: only a fresh label (above); its addition's id goes
             # into this round's marker as resume=.
@@ -3492,7 +3495,7 @@ jobs:
               echo "The owner resumed the review after round $done_rounds ($resumed); counting from round 1."
               done_rounds=0
             else
-              echo "needs-coordinator and needs-owner are off PR $PR_NUM, but nothing records the owner resuming it (no fresh owner-resume label, no removal of needs-owner by a person after the latest verdict); the count stands."
+              echo "PR $PR_NUM is at the round limit $limit and nothing records the owner resuming it (no fresh owner-resume label, no removal of needs-owner by a person after the latest verdict); the count stands."
             fi
           fi
           if [ "$done_rounds" -ge "$limit" ] && [ "$latest" != APPROVED ] && [ "$head_moved" = 1 ]; then
@@ -3503,7 +3506,7 @@ jobs:
             # stands, no label is set, and a pushed head is reviewed.
             echo "skip=round-limit" >> "$GITHUB_OUTPUT"
             touch "$WORK/verdict"
-            echo "::error::$REVIEWER has reviewed PR $PR_NUM for $done_rounds rounds and its latest verdict, on this same head $EVENT_SHA, is ${latest:-none}, not an approval: at the round limit $limit an unchanged head is not reviewed again, so that verdict stands. No label is set (v5.14.4). Push a new head: a moved head is always reviewed as the next round."
+            echo "::error::$REVIEWER has reviewed PR $PR_NUM for $done_rounds rounds and its latest verdict, on this same head $EVENT_SHA, is ${latest:-none}, not an approval: at the round limit of $limit rounds an unchanged head is not reviewed again, so that verdict stands. No label is set (v5.14.4). Push a new head: a moved head is always reviewed as the next round."
             exit 1
           fi
           round=$((done_rounds + 1))
@@ -4326,17 +4329,10 @@ jobs:
           # fails the step (relabel). v5.10.10: the marker's resume= makes
           # such a label a leftover, which the next run's guard takes off
           # rather than resuming on it again.
+          # v5.14.5: the workflow neither sets nor takes off any other label.
           if [ "$OWNER_RESUME" = label ]; then
             relabel "" owner-resume
-            # v5.12.1 (ruling 799): the resume ends the coordinator hold too.
-            relabel "" needs-coordinator
-            echo "Took owner-resume and needs-coordinator off PR $PR_NUM: round $ROUND's verdict records the resume."
-          fi
-          # v5.12.2: an approval ends the coordinator hold, so the gate
-          # (v5.12.1) passes the approved head of a coordinator round.
-          if [ "$event" = APPROVED ]; then
-            relabel "" needs-coordinator
-            echo "Took needs-coordinator off PR $PR_NUM, if it was on: $REVIEWER approved $EVENT_SHA."
+            echo "Took owner-resume off PR $PR_NUM: round $ROUND's verdict records the resume."
           fi
 
       # ROOT. THE JOB'S STATUS IS NOT A VERDICT. A step exiting 0 says nothing
@@ -4434,7 +4430,7 @@ jobs:
           fi
           # v5.12.16: a hold label is never armed or merged here, whatever
           # GitHub reads. v5.14.4 (owner decision 12-01): `needs-owner` is the
-          # only hold; `do-not-finish` and `needs-coordinator` hold nothing.
+          # only hold; no other label holds anything.
           held=$(jq -r '[.labels[]?.name // empty | select(. == "needs-owner")] | join(", ")' <<<"$pr") ||
             skip "its labels cannot be read"
           if [ -n "$held" ]; then
@@ -4569,6 +4565,8 @@ jobs:
           # both are success or skipped, as a failure skips this step.
           SCOPE_RESULT: ${{ steps.code.conclusion }}
           REVIEW_RESULT: ${{ steps.guard.conclusion }}
+          # v5.14.5: the guard's skip= reason, which the gate names.
+          GUARD_SKIP: ${{ steps.guard.outputs.skip }}
         run: |
           set -euo pipefail
           shopt -s inherit_errexit
@@ -4621,7 +4619,7 @@ jobs:
           # after the twin read. A hold refuses every pass, an exempt change
           # too: a guard-cleared CI-only PR labelled needs-owner fails.
           # v5.14.4 (owner decision 12-01): `needs-owner` is the only hold;
-          # `needs-coordinator` and `do-not-finish` fail nothing.
+          # no other label fails anything.
           holds() {
             local labels
             pr=$(get "/pulls/$PR_NUM")
@@ -4831,6 +4829,79 @@ jobs:
             done
           }
 
+          # v5.14.5 (owner decision 12-02): THE TRUE CAUSE OF NO APPROVAL.
+          # A gate that finds no verdict names why, as the action that clears
+          # it, never a label the PR already carries. skip_cause reads a guard
+          # skip= reason (GUARD_SKIP: this run's guard, in this job or in the
+          # review job; empty when the guard did not run).
+          skip_cause() { # skip -> sentence, or nothing
+            case "$1" in
+              "") ;;
+              claimed) echo "the PR carries task:in-progress, so the Codex review is skipped while it is claimed (skip=claimed): take task:in-progress off, then re-apply task:ready (take it off and add it again) to start the review" ;;
+              same-patch) echo "$REVIEWER requested changes on an earlier head with the same patch at the same lines, so this head is not reviewed again (skip=same-patch): push a change that addresses those findings" ;;
+              round-limit) echo "the PR is at the round limit and the latest verdict on this unchanged head is not an approval (skip=round-limit): push a new head, which is reviewed as the next round" ;;
+              needs-owner) echo "the PR is labelled needs-owner, a hold (skip=needs-owner): the review resumes when a person takes the label off" ;;
+              retargeted) echo "the PR was retargeted since this run began (skip=retargeted): push a new head, or take code-review off and add it again, to review against the new base" ;;
+              stale) echo "the head moved since this run began (skip=stale): the run for the new head reviews it" ;;
+              unrequested) echo "no review was requested (skip=unrequested): label the PR code-review and task:ready" ;;
+              *) echo "this run's guard ended skip=$1 without a review" ;;
+            esac
+          }
+          # same_patch: on GitHub, the head whose standing $REVIEWER rejection
+          # the guard carries to $EVENT_SHA (skip=same-patch): the latest
+          # standing verdict on another head with this head's review key (the
+          # patch-id and the hunk lines of the change, merge base $BASE_SHA to
+          # $EVENT_SHA, as the guard computes them), when it is a rejection.
+          # No diff (over GitHub's size limit), no key, or Gitea: nothing.
+          same_patch() { # reviews -> sha, or nothing
+            local code p x
+            [ "$FORGE" = github ] && [[ $BASE_SHA =~ ^[0-9a-f]{40}$ ]] || return 0
+            code=$(curl -sS --proto '=http,https' --max-time 60 --retry 3 --retry-all-errors \
+                     -o gate-pr.diff -w '%{http_code}' -H "Authorization: token $GH_API_TOKEN" \
+                     -H 'Accept: application/vnd.github.diff' -H 'X-GitHub-Api-Version: 2022-11-28' \
+                     "$REPO_API/compare/$BASE_SHA...$EVENT_SHA") || return 0
+            case "$code" in 2??) [ -s gate-pr.diff ] || return 0 ;; *) return 0 ;; esac
+            p=$(git patch-id --verbatim < gate-pr.diff | awk 'NR == 1 {print $1}') || return 0
+            x=$(awk '/^diff --git / { f = $NF; next }
+                     /^@@ / { print f "\t" $0 }' gate-pr.diff | sha1sum | awk '{print $1}') || return 0
+            [[ $p =~ ^[0-9a-f]{40}$ ]] && [[ $x =~ ^[0-9a-f]{40}$ ]] || return 0
+            jq -r --arg u "$REVIEWER" --arg p "$p" --arg x "$x" --arg s "$EVENT_SHA" '
+                [ .[] | (if .state == "CHANGES_REQUESTED" then .state = "REQUEST_CHANGES" else . end)
+                      | select(.user.login == $u and (.dismissed | not)
+                               and (.state == "APPROVED" or .state == "REQUEST_CHANGES"))
+                      | ((.body // "") | capture("<!-- codex-review:verdict head=[0-9a-f]{40}(?<a>[^>]*)-->") // null) as $m
+                      | select($m != null and .commit_id != $s
+                               and ((($m.a | capture("\\bpatch=(?<p>[0-9a-f]{40})\\b") | .p) // "") == $p)
+                               and ((($m.a | capture("\\bctx=(?<c>[0-9a-f]{40})\\b") | .c) // "") == $x)) ]
+                | sort_by(.id) | last // {} | if .state == "REQUEST_CHANGES" then .commit_id else empty end' <<<"$1" ||
+              fail "cannot read the reviews of PR $PR_NUM"
+          }
+          # unreviewed: why $EVENT_SHA has no $REVIEWER verdict, read from the
+          # live PR ($pr, read last by holds) and the reviews $1, in order: a
+          # claim (task:in-progress), a missing request label, a standing
+          # same-patch rejection, this run's guard skip, else no review
+          # reported.
+          unreviewed() { # reviews -> sentence
+            local labels missing="" w o
+            labels=$(jq -r '.labels | if type == "array" then .[].name else error("no labels") end' <<<"$pr") ||
+              fail "cannot read the labels of PR $PR_NUM"
+            if grep -qx task:in-progress <<<"$labels"; then skip_cause claimed; return 0; fi
+            for w in code-review task:ready; do
+              grep -qx "$w" <<<"$labels" || missing="${missing:+$missing and }$w"
+            done
+            if [ -n "$missing" ]; then
+              echo "a code change needs a Codex review: label the PR $missing (ruling 589)"
+              return 0
+            fi
+            o=$(same_patch "$1") || exit 3
+            if [ -n "$o" ]; then
+              echo "$REVIEWER requested changes on $o, the same patch at the same lines as $EVENT_SHA, so this head is not reviewed again (skip=same-patch): push a change that addresses those findings"
+              return 0
+            fi
+            if [ -n "${GUARD_SKIP:-}" ]; then skip_cause "$GUARD_SKIP"; return 0; fi
+            echo "the PR carries code-review and task:ready, but no Codex review of this head has reported a verdict (a review that failed or was cancelled leaves none): re-run that review's run, or re-apply task:ready (take it off and add it again) to request one"
+          }
+
           # (b) The reviewer's latest standing verdict on this head. PENDING,
           # COMMENTED and dismissed reviews are no verdict.
           # v5.12.1: NO APPROVAL IS REUSED on a failed review or a hold. This
@@ -4847,7 +4918,7 @@ jobs:
           # and unblocked auto-merge without the requested review. skipped
           # (no review asked by this event) still reads the standing verdict.
           case "$REVIEW_RESULT" in
-            failure) fail "this run's Codex review job failed, so no earlier approval of $EVENT_SHA is reused (v5.12.1)" ;;
+            failure) fail "this run's Codex review job failed, so no earlier approval of $EVENT_SHA is reused (v5.12.1)${GUARD_SKIP:+: $(skip_cause "$GUARD_SKIP")}" ;;
             cancelled) fail "this run's Codex review job was cancelled, so no earlier approval of $EVENT_SHA is reused (v5.12.12)" ;;
           esac
           # v5.12.2: a scope job that failed or was cancelled ran no review.
@@ -4897,7 +4968,11 @@ jobs:
               fi
               echo "$REVIEWER approved $EVENT_SHA." ;;
             REQUEST_CHANGES) fail "$REVIEWER requested changes on $EVENT_SHA" ;;
-            *) fail "no $REVIEWER approval of $EVENT_SHA. A code change needs a Codex review: label the PR code-review and task:ready (ruling 589)" ;;
+            *)
+              # v5.14.5: the true cause, never a label the PR already carries.
+              reviews=$(get_all "/pulls/$PR_NUM/reviews?") || fail "cannot read the reviews of PR $PR_NUM"
+              why=$(unreviewed "$reviews") || exit 3
+              fail "no $REVIEWER approval of $EVENT_SHA: $why" ;;
           esac
 
       - name: Re-run a newer twin's failed gate on this head
@@ -5518,8 +5593,8 @@ jobs:
     # jobs.<id>.name reads github, needs, strategy, matrix, vars and inputs
     # only: the condition reads github alone.
     # v5.12.10 (header): the gate runs on EVERY non-draft event, an
-    # unrelated label (dept:*, ci:full, task:in-progress) and a hold
-    # (needs-owner, needs-coordinator) included, so every non-draft suite
+    # unrelated label (dept:*, ci:full, task:in-progress) and the hold
+    # (needs-owner) included, so every non-draft suite
     # carries `Code Review (codex)`. With scope and review skipped it reads
     # the standing verdict: an approved head passes, a twin's review in
     # flight fails at once (that twin's handoff re-runs it), a hold fails.
@@ -5568,6 +5643,8 @@ jobs:
       HEAD_REF: ${{ github.event.pull_request.head.ref }}
       SCOPE_RESULT: ${{ needs.scope.result }}
       REVIEW_RESULT: ${{ needs.review.result }}
+      # v5.14.5: the review job's guard skip= reason, which the gate names.
+      GUARD_SKIP: ${{ needs.review.outputs.skip }}
     steps:
       - name: Require a Codex approval of the head, or a no-review change
         run: |
@@ -5622,7 +5699,7 @@ jobs:
           # after the twin read. A hold refuses every pass, an exempt change
           # too: a guard-cleared CI-only PR labelled needs-owner fails.
           # v5.14.4 (owner decision 12-01): `needs-owner` is the only hold;
-          # `needs-coordinator` and `do-not-finish` fail nothing.
+          # no other label fails anything.
           holds() {
             local labels
             pr=$(get "/pulls/$PR_NUM")
@@ -5832,6 +5909,79 @@ jobs:
             done
           }
 
+          # v5.14.5 (owner decision 12-02): THE TRUE CAUSE OF NO APPROVAL.
+          # A gate that finds no verdict names why, as the action that clears
+          # it, never a label the PR already carries. skip_cause reads a guard
+          # skip= reason (GUARD_SKIP: this run's guard, in this job or in the
+          # review job; empty when the guard did not run).
+          skip_cause() { # skip -> sentence, or nothing
+            case "$1" in
+              "") ;;
+              claimed) echo "the PR carries task:in-progress, so the Codex review is skipped while it is claimed (skip=claimed): take task:in-progress off, then re-apply task:ready (take it off and add it again) to start the review" ;;
+              same-patch) echo "$REVIEWER requested changes on an earlier head with the same patch at the same lines, so this head is not reviewed again (skip=same-patch): push a change that addresses those findings" ;;
+              round-limit) echo "the PR is at the round limit and the latest verdict on this unchanged head is not an approval (skip=round-limit): push a new head, which is reviewed as the next round" ;;
+              needs-owner) echo "the PR is labelled needs-owner, a hold (skip=needs-owner): the review resumes when a person takes the label off" ;;
+              retargeted) echo "the PR was retargeted since this run began (skip=retargeted): push a new head, or take code-review off and add it again, to review against the new base" ;;
+              stale) echo "the head moved since this run began (skip=stale): the run for the new head reviews it" ;;
+              unrequested) echo "no review was requested (skip=unrequested): label the PR code-review and task:ready" ;;
+              *) echo "this run's guard ended skip=$1 without a review" ;;
+            esac
+          }
+          # same_patch: on GitHub, the head whose standing $REVIEWER rejection
+          # the guard carries to $EVENT_SHA (skip=same-patch): the latest
+          # standing verdict on another head with this head's review key (the
+          # patch-id and the hunk lines of the change, merge base $BASE_SHA to
+          # $EVENT_SHA, as the guard computes them), when it is a rejection.
+          # No diff (over GitHub's size limit), no key, or Gitea: nothing.
+          same_patch() { # reviews -> sha, or nothing
+            local code p x
+            [ "$FORGE" = github ] && [[ $BASE_SHA =~ ^[0-9a-f]{40}$ ]] || return 0
+            code=$(curl -sS --proto '=http,https' --max-time 60 --retry 3 --retry-all-errors \
+                     -o gate-pr.diff -w '%{http_code}' -H "Authorization: token $GH_API_TOKEN" \
+                     -H 'Accept: application/vnd.github.diff' -H 'X-GitHub-Api-Version: 2022-11-28' \
+                     "$REPO_API/compare/$BASE_SHA...$EVENT_SHA") || return 0
+            case "$code" in 2??) [ -s gate-pr.diff ] || return 0 ;; *) return 0 ;; esac
+            p=$(git patch-id --verbatim < gate-pr.diff | awk 'NR == 1 {print $1}') || return 0
+            x=$(awk '/^diff --git / { f = $NF; next }
+                     /^@@ / { print f "\t" $0 }' gate-pr.diff | sha1sum | awk '{print $1}') || return 0
+            [[ $p =~ ^[0-9a-f]{40}$ ]] && [[ $x =~ ^[0-9a-f]{40}$ ]] || return 0
+            jq -r --arg u "$REVIEWER" --arg p "$p" --arg x "$x" --arg s "$EVENT_SHA" '
+                [ .[] | (if .state == "CHANGES_REQUESTED" then .state = "REQUEST_CHANGES" else . end)
+                      | select(.user.login == $u and (.dismissed | not)
+                               and (.state == "APPROVED" or .state == "REQUEST_CHANGES"))
+                      | ((.body // "") | capture("<!-- codex-review:verdict head=[0-9a-f]{40}(?<a>[^>]*)-->") // null) as $m
+                      | select($m != null and .commit_id != $s
+                               and ((($m.a | capture("\\bpatch=(?<p>[0-9a-f]{40})\\b") | .p) // "") == $p)
+                               and ((($m.a | capture("\\bctx=(?<c>[0-9a-f]{40})\\b") | .c) // "") == $x)) ]
+                | sort_by(.id) | last // {} | if .state == "REQUEST_CHANGES" then .commit_id else empty end' <<<"$1" ||
+              fail "cannot read the reviews of PR $PR_NUM"
+          }
+          # unreviewed: why $EVENT_SHA has no $REVIEWER verdict, read from the
+          # live PR ($pr, read last by holds) and the reviews $1, in order: a
+          # claim (task:in-progress), a missing request label, a standing
+          # same-patch rejection, this run's guard skip, else no review
+          # reported.
+          unreviewed() { # reviews -> sentence
+            local labels missing="" w o
+            labels=$(jq -r '.labels | if type == "array" then .[].name else error("no labels") end' <<<"$pr") ||
+              fail "cannot read the labels of PR $PR_NUM"
+            if grep -qx task:in-progress <<<"$labels"; then skip_cause claimed; return 0; fi
+            for w in code-review task:ready; do
+              grep -qx "$w" <<<"$labels" || missing="${missing:+$missing and }$w"
+            done
+            if [ -n "$missing" ]; then
+              echo "a code change needs a Codex review: label the PR $missing (ruling 589)"
+              return 0
+            fi
+            o=$(same_patch "$1") || exit 3
+            if [ -n "$o" ]; then
+              echo "$REVIEWER requested changes on $o, the same patch at the same lines as $EVENT_SHA, so this head is not reviewed again (skip=same-patch): push a change that addresses those findings"
+              return 0
+            fi
+            if [ -n "${GUARD_SKIP:-}" ]; then skip_cause "$GUARD_SKIP"; return 0; fi
+            echo "the PR carries code-review and task:ready, but no Codex review of this head has reported a verdict (a review that failed or was cancelled leaves none): re-run that review's run, or re-apply task:ready (take it off and add it again) to request one"
+          }
+
           # (b) The reviewer's latest standing verdict on this head. PENDING,
           # COMMENTED and dismissed reviews are no verdict.
           # v5.12.1: NO APPROVAL IS REUSED on a failed review or a hold. This
@@ -5848,7 +5998,7 @@ jobs:
           # and unblocked auto-merge without the requested review. skipped
           # (no review asked by this event) still reads the standing verdict.
           case "$REVIEW_RESULT" in
-            failure) fail "this run's Codex review job failed, so no earlier approval of $EVENT_SHA is reused (v5.12.1)" ;;
+            failure) fail "this run's Codex review job failed, so no earlier approval of $EVENT_SHA is reused (v5.12.1)${GUARD_SKIP:+: $(skip_cause "$GUARD_SKIP")}" ;;
             cancelled) fail "this run's Codex review job was cancelled, so no earlier approval of $EVENT_SHA is reused (v5.12.12)" ;;
           esac
           # v5.12.2: a scope job that failed or was cancelled ran no review.
@@ -5898,7 +6048,11 @@ jobs:
               fi
               echo "$REVIEWER approved $EVENT_SHA." ;;
             REQUEST_CHANGES) fail "$REVIEWER requested changes on $EVENT_SHA" ;;
-            *) fail "no $REVIEWER approval of $EVENT_SHA. A code change needs a Codex review: label the PR code-review and task:ready (ruling 589)" ;;
+            *)
+              # v5.14.5: the true cause, never a label the PR already carries.
+              reviews=$(get_all "/pulls/$PR_NUM/reviews?") || fail "cannot read the reviews of PR $PR_NUM"
+              why=$(unreviewed "$reviews") || exit 3
+              fail "no $REVIEWER approval of $EVENT_SHA: $why" ;;
           esac
 
       # v5.12.7 (Codex's P1 on go-xkms #2327): THE TWIN HANDOFF REACHES THE

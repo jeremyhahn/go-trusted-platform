@@ -1,12 +1,33 @@
-# ci-template: v1.67 held PR runs, merge-queue gate and queue runner label + v1.66 balanced preflight label fix and merge_group placement + v1.65 balanced preflight + v1.64 merge queue and hosted default + v1.63 main-only runner labels + v1.62 pool overflow + v1.61 main push group per commit + v1.60 runner selection + v1.35.1 + v1.42 hermetic gate + v1.51 reviewed + v1.52 fork check + v1.53 main group, gate and vars mask + v1.53 LAN mask script + v1.60 runner-selection events (customized)
+# ci-template: v1.70 held gate under the merge queue only + v1.69 needs-owner the only hold label + v1.68 queue label replaces the pool label + v1.67 held PR runs, merge-queue gate and queue runner label + v1.66 balanced preflight label fix and merge_group placement + v1.65 balanced preflight + v1.64 merge queue and hosted default + v1.63 main-only runner labels + v1.62 pool overflow + v1.61 main push group per commit + v1.60 runner selection + v1.35.1 + v1.42 hermetic gate + v1.51 reviewed + v1.52 fork check + v1.53 main group, gate and vars mask + v1.53 LAN mask script + v1.60 runner-selection events (customized)
+# v1.70 (handbook PR 180, 02f7a05; a Codex P1 on v1.67's CI Gate): a held
+# run passes CI Gate only when the repository variable CI_MERGE_QUEUE is
+# `true`. CI Gate's held branch is its own first step, `Report a held run
+# (v1.70)` (a pull_request run whose preflight succeeded with verdict
+# `held`): HELD and pass under the queue, HELD and fail otherwise, so an
+# approved PR carrying a hold cannot merge with no job run where main
+# requires no queue. `Verify every job succeeded` (this repository's name
+# for the template's `Fail closed on any non-success`) runs only when that
+# step skipped and no longer reads a held verdict. automerge v13.6 reads the
+# step's name through the jobs API.
+# v1.69 (handbook PR 175, 61df783): the hold step's HOLD_LABELS is
+# needs-owner only; a draft or a conflicting PR is still held.
+# v1.68 (handbook PR 175, 61df783): on a merge_group run with
+# CI_QUEUE_RUNNER_LABEL set and valid, `Balanced runner pool (ruling 1137)`
+# REPLACES each self-hosted list it outputs: a host-Docker list
+# (bigdisk-docker) becomes [self-hosted, linux, x64, <label>-docker], every
+# other [self-hosted, linux, x64, <label>]. A push to main no longer takes
+# the queue label (v1.67 appended it, and no runner carried both labels).
+# Unset, empty or invalid changes nothing; a pull request and a hosted
+# selection are unchanged.
 # v1.67 (handbook PR 174, 9272cac; the Tenant Agent's orders 2026-12-01
 # 18:17Z and 19:03Z), adopted with automerge v13.4. (1) Held runs: preflight's
 # first step, `Hold a pull request run (v1.67)`, holds a pull_request run whose
 # PR is a draft, conflicts with its base (mergeable_state `dirty`) or carries
-# needs-coordinator, do-not-finish or needs-owner (the live PR read from the
+# needs-owner (v1.69: the only hold label; the live PR read from the
 # API on github.com, the event payload elsewhere). The guard's verdict is then
 # `held`: every later preflight step and every other job skips, and CI Gate
-# prints `HELD <reason>` and passes. preflight has no job-level draft `if:` any
+# prints `HELD <reason>` (v1.70: and passes only under the merge queue).
+# preflight has no job-level draft `if:` any
 # more, so a draft reaches the hold step. CUSTOMIZE (this repository): the
 # guard step moves ahead of `Balanced runner pool (ruling 1137)` (the
 # template's order: hold, guard, selection), so the selection can skip on
@@ -327,7 +348,8 @@
 # `ready_for_review` trigger (handbook v1.35.3, DS-8545) starts the PR's run
 # when a draft is marked ready, without a push. v1.67: preflight itself runs
 # on a draft and holds it (verdict `held`); every other job skips and CI Gate
-# reports HELD. DRAFT stays in the gate as the fail-closed case.
+# reports HELD (v1.70: a pass only under the merge queue). DRAFT stays in
+# the gate as the fail-closed case.
 #
 # Each tier's `if:` is spelled out per job because Gitea's workflow parser
 # does not expand YAML anchors. ci-gate passes a job that its tier skipped and
@@ -562,7 +584,7 @@ jobs:
           JOB_TOKEN: ${{ github.token }}
           EV_DRAFT: ${{ github.event.pull_request.draft }}
           EV_LABELS: ${{ toJSON(github.event.pull_request.labels.*.name) }}
-          HOLD_LABELS: 'needs-coordinator do-not-finish needs-owner'
+          HOLD_LABELS: 'needs-owner'   # v1.69: needs-owner only
         run: |
           set -uo pipefail
           draft=$EV_DRAFT state=
@@ -733,6 +755,9 @@ jobs:
       # request from this repository or a merge_group run on its queue ref
       # (v1.66), outputs the hosted default with a
       # ::notice naming why and makes no API call.
+      # v1.68: on a merge_group run, CI_QUEUE_RUNNER_LABEL replaces the pool
+      # label in each self-hosted list (<label>-docker for bigdisk-docker); a
+      # push to main never takes it.
         id: runner
         if: ${{ steps.guard.outputs.verdict != 'held' }}   # v1.67
         env:
@@ -752,35 +777,42 @@ jobs:
           POOL: ${{ vars.CI_RUNNER_POOL }}                    # v1.64
           ML: ${{ vars.CI_MAIN_RUNNER_LABEL }}                # v1.63
           MLD: ${{ vars.CI_MAIN_RUNNER_LABEL_DOCKER }}        # v1.63
-          QL: ${{ vars.CI_QUEUE_RUNNER_LABEL }}               # v1.67
+          QL: ${{ vars.CI_QUEUE_RUNNER_LABEL }}               # v1.67; v1.68 merge_group only
         run: |
           set -uo pipefail
           HOSTED='"ubuntu-latest"'
-          # v1.67 (Tenant Agent order 2026-12-01 19:03Z): on a merge_group run
-          # or a push to main, every self-hosted label list this step outputs
-          # also carries CI_QUEUE_RUNNER_LABEL (QL), so those jobs run only on
-          # the runner units that carry it and no older pull request job
-          # queues ahead of them. Unset or empty: no label, as in v1.66 (a
-          # label no runner has yet would leave the jobs waiting for ever). An
-          # invalid value: no label, with a ::warning. A pull request and a
-          # hosted selection never take it.
+          # v1.68 (it replaces v1.67's append): on a merge_group run with
+          # CI_QUEUE_RUNNER_LABEL (QL) set and valid, each self-hosted label
+          # list this step outputs is replaced by the queue label: a
+          # host-Docker list (bigdisk-docker) becomes [self-hosted, linux,
+          # x64, QL-docker], every other self-hosted list [self-hosted, linux,
+          # x64, QL]. The queue units carry those labels, so a queue job runs
+          # only there, and no pull request job, which never asks for them, can
+          # take a queue unit. A push to main never takes QL: its lists are
+          # v1.66's (main-only or the pool). Unset or empty: unchanged, as in
+          # v1.66 (a label no runner has yet would leave the jobs waiting for
+          # ever). An invalid value: unchanged, with a ::warning. A pull
+          # request and a hosted selection never take it.
           QEXTRA=
-          case "$EVENT:$REF" in
-            merge_group:* | push:refs/heads/main)
+          case "$EVENT" in
+            merge_group)
               if [ -n "${QL:-}" ]; then
                 if [[ "$QL" =~ ^[a-z0-9][a-z0-9-]{0,38}$ ]]; then
                   QEXTRA=$QL
                 else
                   shown=$(printf '%s' "$QL" | tr -c 'A-Za-z0-9._-' '?' | cut -c1-60)
-                  echo "::warning::runner selection: CI_QUEUE_RUNNER_LABEL='$shown' is not a runner label (^[a-z0-9][a-z0-9-]{0,38}\$); no queue label is added (ci-template v1.67)"
+                  echo "::warning::runner selection: CI_QUEUE_RUNNER_LABEL='$shown' is not a runner label (^[a-z0-9][a-z0-9-]{0,38}\$); the queue label is not used (ci-template v1.68)"
                 fi
               fi ;;
           esac
           selfhosted() { printf '["self-hosted","linux","x64","%s"]' "$1"; }
-          # queued <runs-on JSON>: a self-hosted list with QEXTRA appended.
+          # queued <runs-on JSON>: a self-hosted list replaced by the queue
+          # label, QEXTRA-docker for a host-Docker list (its pool label ends
+          # in -docker), QEXTRA for any other; a hosted value unchanged.
           queued() {
             case "$1" in
-              '['*) printf '%s' "${1%]}"; printf ',"%s"]' "$QEXTRA" ;;
+              '['*'-docker"]') selfhosted "$QEXTRA-docker" ;;
+              '['*) selfhosted "$QEXTRA" ;;
               *) printf '%s' "$1" ;;
             esac
           }
@@ -788,7 +820,7 @@ jobs:
             local r=$1 rd=$2
             if [ -n "$QEXTRA" ] && { [ "${r:0:1}" = "[" ] || [ "${rd:0:1}" = "[" ]; }; then
               r=$(queued "$r") rd=$(queued "$rd")
-              echo "::notice::runner selection: a ${EVENT/push/push to main} run; every self-hosted job of this run also takes the runner label $QEXTRA from CI_QUEUE_RUNNER_LABEL (ci-template v1.67)"
+              echo "::notice::runner selection: a merge_group run; every self-hosted job of this run runs only on the queue runner label $QEXTRA (host-Docker jobs: $QEXTRA-docker) from CI_QUEUE_RUNNER_LABEL, in place of its pool label (ci-template v1.68)"
             fi
             echo "runner: $r; runner_docker: $rd"
             { echo "runner=$r"; echo "runner_docker=$rd"; } >> "$GITHUB_OUTPUT"
@@ -1055,9 +1087,9 @@ jobs:
       # at 6d217fc, v5.12.10 to v5.13.0 and v5.14.1 (v5.12.10 and v5.12.13
       # load code-review-v5130-tests.py, v5.12.17 loads v5.12.14's). Not
       # here: code-review-v5140-tests.py, which the handbook's CI does not
-      # run. v5.14.4 adoption: its own suite as well (the handbook's docs-ci
-      # runs it at 673f49f).
-      - name: The code-review template's v5.12.10 to v5.13.0 and v5.14.1 to v5.14.4 tests
+      # run. v5.14.4 and v5.14.5 adoption: their own suites as well (the
+      # handbook's docs-ci runs them at a2d7cf9).
+      - name: The code-review template's v5.12.10 to v5.13.0 and v5.14.1 to v5.14.5 tests
         if: ${{ steps.guard.outputs.verdict != 'held' }}   # v1.67
         run: |
           python3 -I testdata/code-review-v51210-tests.py .github/workflows/code-review.yml
@@ -1074,11 +1106,18 @@ jobs:
           python3 -I testdata/code-review-v5142-tests.py .github/workflows/code-review.yml
           python3 -I testdata/code-review-v5143-tests.py .github/workflows/code-review.yml
           python3 -I testdata/code-review-v5144-tests.py .github/workflows/code-review.yml
+          python3 -I testdata/code-review-v5145-tests.py .github/workflows/code-review.yml
       # automerge v13.2 to v13.4 adoption: the approver-list check run as the
       # workflow runs it (testdata/automerge-approvers-tests.py).
       - name: The automerge template's approver-list tests
         if: ${{ steps.guard.outputs.verdict != 'held' }}   # v1.67
         run: python3 -I testdata/automerge-approvers-tests.py .github/workflows/automerge.yml
+      # ci-template v1.69 and v1.70 adoption: the hold step, the guard and CI
+      # Gate's held step run under bash (testdata/hold-tests.py), with
+      # automerge v13.6's restart of a held run.
+      - name: The CI template's held-run tests
+        if: ${{ steps.guard.outputs.verdict != 'held' }}   # v1.67
+        run: python3 -I testdata/hold-tests.py .github/workflows/ci.yml .github/workflows/automerge.yml
 
   # v1.30 (fix 1, parallel jobs; fix 5, gosec on the PR tier): the
   # lint-class stages, moved from the image job, in a job of their own that
@@ -3089,7 +3128,29 @@ jobs:
     if: ${{ ((github.event_name == 'merge_group' || (startsWith(github.event_name, 'pull_request') && vars.CI_MERGE_QUEUE != 'true')) && always() || !cancelled()) && (github.event_name != 'schedule' || needs.preflight.outputs.verdict != 'busy') }}
     needs: [preflight, lint, image, lint-gates, sdkjs, race, web, web-e2e, integration-image, integration, soak, fips, signatures]   # v1.34, v1.30 lint, v1.35 signatures, v1.42 no vuln
     steps:
+      # v1.70 (a Codex P1 on v1.67): a held pull request run (a draft, a
+      # conflict with the base, or a hold label; only a pull_request run is
+      # ever held, and preflight must have succeeded) passes only under a
+      # required merge queue, whose merge_group run is never held and guards
+      # main. Without CI_MERGE_QUEUE `true` it fails: a passing held gate
+      # would let an approved PR merge with no job run. automerge v13.6 reads
+      # this step's name through the jobs API to know a run was held.
+      - name: Report a held run (v1.70)
+        id: held
+        if: ${{ github.event_name == 'pull_request' && needs.preflight.result == 'success' && needs.preflight.outputs.verdict == 'held' }}
+        env:
+          HOLD_REASON: ${{ needs.preflight.outputs.hold }}
+          MERGE_QUEUE: ${{ vars.CI_MERGE_QUEUE }}
+        run: |
+          if [ "${MERGE_QUEUE}" = true ]; then
+            echo "HELD ${HOLD_REASON:-held by preflight}: no job ran; the merge queue's run builds this PR before it reaches main. The run starts again when the hold clears (ready for review, a new push, the hold label removed)."
+            exit 0
+          fi
+          echo "HELD ${HOLD_REASON:-held by preflight}: no job ran, so CI Gate is not success: this repository requires no merge queue (CI_MERGE_QUEUE is not true), and nothing else would build this PR before it merges. The run starts again when the hold clears (ready for review, a new push, the hold label removed)."
+          exit 1
+
       - name: Verify every job succeeded
+        if: ${{ steps.held.outcome == 'skipped' }}   # v1.70
         env:
           # v1.29.3: the schedule guard's verdict on a schedule run.
           SCHEDULE: ${{ github.event_name == 'schedule' }}
@@ -3106,8 +3167,6 @@ jobs:
           DRAFT: ${{ github.event.pull_request.draft == true }}
           # #1411 (ruling 297): a `main` job runs on every event but a pull request.
           PULL_REQUEST: ${{ github.event_name == 'pull_request' }}
-          # v1.67: why preflight held the run, when it did.
-          HOLD_REASON: ${{ needs.preflight.outputs.hold }}
           RESULT_PREFLIGHT: ${{ needs.preflight.result }}
           RESULT_LINT: ${{ needs.lint.result }}
           RESULT_IMAGE: ${{ needs.image.result }}
@@ -3133,13 +3192,9 @@ jobs:
           # else fails closed. A
           # draft PR fails first (v1.26): its jobs all skip, and a gate that
           # passed on those skips would let a draft merge untested.
-          # v1.67: a held pull request run (preflight's verdict `held`: a
-          # draft, a conflict with the base, or a hold label) is no failure.
-          # Only a pull_request run is ever held; preflight must have succeeded.
-          if [ "${SCHEDULE_GUARD}" = held ] && [ "${PULL_REQUEST}" = true ] && [ "${RESULT_PREFLIGHT}" = success ]; then
-            echo "HELD ${HOLD_REASON:-held by preflight}: no job ran; the run starts again when the hold clears (ready for review, a new push, the hold label removed)."
-            exit 0
-          fi
+          # v1.70: a held pull request run is `Report a held run (v1.70)`'s,
+          # and this step skips on it. A `held` verdict reaching this step
+          # (preflight failed) fails closed on its skipped jobs.
           if [ "${DRAFT}" = true ]; then
             echo "FAIL draft pull request: no CI runs on a draft. Mark it ready, then push an empty commit to start its run."
             exit 1

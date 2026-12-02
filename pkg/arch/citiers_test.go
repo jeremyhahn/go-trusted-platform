@@ -1049,53 +1049,100 @@ func runGateScript(t *testing.T, bash string, step ciStep, checks []ciGateCheck,
 	require.ErrorAs(t, runErr, &exitErr, "the gate passed:\n%s", out)
 }
 
-// TestCIGateScriptPassesAHeldPullRequest runs ci.yml's gate script on a run
-// preflight held (ci-template v1.67, verdict `held`): on a pull request with
-// preflight green it passes as HELD whatever the other jobs did, a draft
-// included; a held verdict off a pull request, or with preflight not green,
-// falls through to the checks and fails on the skips.
-func TestCIGateScriptPassesAHeldPullRequest(t *testing.T) {
+// Since ci-template v1.70 (a Codex P1 on v1.67) a held run is CI Gate's
+// first step, `Report a held run (v1.70)`: it runs only on a pull_request
+// run whose preflight succeeded with verdict `held`, and passes only when the
+// repository variable CI_MERGE_QUEUE is `true`. The check step runs only
+// when it skipped.
+const (
+	gateHeldStep   = "Report a held run (v1.70)"
+	gateHeldStepIf = "${{ github.event_name == 'pull_request' && needs.preflight.result == 'success' && needs.preflight.outputs.verdict == 'held' }}"
+	gateCheckIf    = "${{ steps.held.outcome == 'skipped' }}"
+)
+
+// gateStepNodes returns CI Gate's steps from the real ci.yml.
+func gateStepNodes(t *testing.T) []*yaml.Node {
+	t.Helper()
+	wf := loadCIWorkflow(t, repoRoot(t), ciWorkflowFile)
+	steps := mappingValue(mappingValue(mappingValue(wf.Doc, "jobs"), ciGateJobID), "steps")
+	require.NotNil(t, steps, "ci-gate has no steps")
+	return steps.Content
+}
+
+// TestCIGateReportsAHeldRunFirst pins the v1.70 layout: the held step first,
+// with its if: and its id, and the check step after it, skipped unless the
+// held step skipped.
+func TestCIGateReportsAHeldRunFirst(t *testing.T) {
+	steps := gateStepNodes(t)
+	require.GreaterOrEqual(t, len(steps), 2, "ci-gate has fewer than two steps")
+	held := steps[0]
+	require.Equal(t, gateHeldStep, mappingValue(held, "name").Value, "ci-gate's first step")
+	require.Equal(t, "held", mappingValue(held, "id").Value, "the held step's id")
+	require.Equal(t, gateHeldStepIf, mappingValue(held, "if").Value, "the held step's if:")
+	env := mappingValue(held, "env")
+	require.Equal(t, "${{ vars.CI_MERGE_QUEUE }}", mappingValue(env, "MERGE_QUEUE").Value)
+	require.Equal(t, "${{ needs.preflight.outputs.hold }}", mappingValue(env, "HOLD_REASON").Value)
+	check := steps[1]
+	require.Equal(t, gateCheckIf, mappingValue(check, "if").Value, "the check step's if:")
+	require.Contains(t, mappingValue(check, "run").Value, "check pr preflight", "the second step is not the check step")
+}
+
+// TestCIGateHeldStepPassesOnlyUnderTheMergeQueue runs the held step's script:
+// HELD and a pass with CI_MERGE_QUEUE `true`, HELD and a failure otherwise.
+func TestCIGateHeldStepPassesOnlyUnderTheMergeQueue(t *testing.T) {
+	steps := gateStepNodes(t)
+	require.NotEmpty(t, steps)
+	script := mappingValue(steps[0], "run").Value
+	bash, err := exec.LookPath("bash")
+	require.NoError(t, err)
+	for _, tc := range []struct {
+		queue    string
+		wantPass bool
+	}{
+		{"true", true},
+		{"", false},
+		{"false", false},
+		{"True", false},
+	} {
+		t.Run("CI_MERGE_QUEUE="+tc.queue, func(t *testing.T) {
+			cmd := exec.CommandContext(t.Context(), bash, "-eo", "pipefail", "-c", script)
+			cmd.Env = []string{"PATH=" + os.Getenv("PATH"), "MERGE_QUEUE=" + tc.queue, "HOLD_REASON=label needs-owner"}
+			out, runErr := cmd.CombinedOutput()
+			require.Contains(t, string(out), "HELD label needs-owner")
+			if tc.wantPass {
+				require.NoError(t, runErr, string(out))
+				return
+			}
+			var exitErr *exec.ExitError
+			require.ErrorAs(t, runErr, &exitErr, "the held step passed:\n%s", out)
+		})
+	}
+}
+
+// TestCIGateCheckStepFailsAHeldVerdict runs the check step on a held
+// verdict, as when preflight failed (the held step skipped): it reads no
+// held verdict since v1.70 and fails on the skipped jobs, a pull request
+// and a draft included.
+func TestCIGateCheckStepFailsAHeldVerdict(t *testing.T) {
 	step, checks := loadGateStep(t)
 	bash, err := exec.LookPath("bash")
 	require.NoError(t, err)
-	preflightIdx := slices.IndexFunc(checks, func(c ciGateCheck) bool { return c.Job == scheduleGuardJobID })
-	require.GreaterOrEqual(t, preflightIdx, 0, "the gate checks no %s job", scheduleGuardJobID)
-	preflightVar := checks[preflightIdx].EnvVar
-
-	results := func(preflight string) map[string]string {
-		r := map[string]string{}
-		for _, c := range checks {
-			r[c.EnvVar] = "skipped"
-		}
-		r[preflightVar] = preflight
-		return r
+	results := map[string]string{}
+	for _, c := range checks {
+		results[c.EnvVar] = "skipped"
 	}
-	cases := []struct {
-		name        string
-		pullRequest string
-		draft       string
-		preflight   string
-		wantPass    bool
-	}{
-		{"a held pull request", "true", "false", "success", true},
-		{"a held draft", "true", "true", "success", true},
-		{"a held verdict on a push", "false", "false", "success", false},
-		{"a held verdict while PULL_REQUEST did not render", "", "false", "success", false},
-		{"a held pull request whose preflight failed", "true", "false", "failure", false},
-	}
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
+	for _, draft := range []string{"false", "true"} {
+		t.Run("draft="+draft, func(t *testing.T) {
 			env := []string{
 				fullTierEnv + "=false",
 				docsOnlyEnv + "=false",
-				draftEnv + "=" + tc.draft,
+				draftEnv + "=" + draft,
 				nightlyEnv + "=false",
-				pullRequestEnv + "=" + tc.pullRequest,
+				pullRequestEnv + "=true",
 				scheduleEnv + "=false",
 				scheduleGuardEnv + "=held",
-				"HOLD_REASON=label needs-owner",
 			}
-			runGateScript(t, bash, step, checks, env, results(tc.preflight), tc.wantPass)
+			runGateScript(t, bash, step, checks, env, results, false)
 		})
 	}
 }

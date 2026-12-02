@@ -359,9 +359,9 @@ func TestRunnerSelectionScript(t *testing.T) {
 		mainPool = `["self-hosted","linux","x64","main-pool"]`
 		mainDock = `["self-hosted","linux","x64","main-pool-docker"]`
 		queueRef = "refs/heads/gh-readonly-queue/main/pr-1-0123456789abcdef0123456789abcdef01234567"
-		qNote    = "also takes the runner label merge-queue from CI_QUEUE_RUNNER_LABEL"
-		qPool    = `["self-hosted","linux","x64","bigdisk","merge-queue"]`
-		qDock    = `["self-hosted","linux","x64","bigdisk-docker","merge-queue"]`
+		qNote    = "runs only on the queue runner label merge-queue (host-Docker jobs: merge-queue-docker)"
+		qPool    = `["self-hosted","linux","x64","merge-queue"]`
+		qDock    = `["self-hosted","linux","x64","merge-queue-docker"]`
 	)
 	gh := func(event, ref, headRepo string) selEnv {
 		return selEnv{server: "https://github.com", event: event, ref: ref, headRepo: headRepo}
@@ -431,12 +431,13 @@ func TestRunnerSelectionScript(t *testing.T) {
 		{name: "a push to main with an invalid main label", env: with(mainLabels, "MLD", "Main_Pool"), jobs: hostedFull, want: selfPool, warning: true, notice: "the hosted pool is full (12 of 12)"},
 		{name: "a same-repository pull request ignores the main labels", env: with(gh("pull_request", prRef, selRepo), "ML", "main-pool", "MLD", "main-pool-docker"), jobs: hostedFull, want: selfPool},
 		{name: "a push to another branch ignores the main labels", env: with(gh("push", "refs/heads/topic", ""), "ML", "main-pool", "MLD", "main-pool-docker"), jobs: hostedFull, want: hosted, notice: refused, noCalls: true},
-		// v1.67 (part Q): on a merge_group run or a push to main every
-		// self-hosted list also carries CI_QUEUE_RUNNER_LABEL; a pull request,
-		// a hosted pick, an unset or an invalid value add nothing.
+		// v1.68 (part Q): on a merge_group run CI_QUEUE_RUNNER_LABEL replaces
+		// the pool label in every self-hosted list (<label>-docker for
+		// bigdisk-docker); a push to main, a pull request, a hosted pick, an
+		// unset or an invalid value change nothing.
 		{name: "Q a merge_group run with the queue label", env: with(gh("merge_group", queueRef, ""), "QL", "merge-queue"), jobs: hostedFull, labels: [2]string{qPool, qDock}, notice: qNote},
-		{name: "Q a push to main with the queue label", env: with(push, "QL", "merge-queue"), jobs: hostedFull, labels: [2]string{qPool, qDock}, notice: qNote},
-		{name: "Q a push to main on the main-only labels with the queue label", env: with(mainLabels, "QL", "merge-queue"), jobs: hostedFull, labels: [2]string{`["self-hosted","linux","x64","main-pool","merge-queue"]`, `["self-hosted","linux","x64","main-pool-docker","merge-queue"]`}, notice: qNote, noCalls: true},
+		{name: "Q a push to main ignores the queue label", env: with(push, "QL", "merge-queue"), jobs: hostedFull, want: selfPool, notice: "the hosted pool is full (12 of 12)"},
+		{name: "Q a push to main on the main-only labels ignores the queue label", env: with(mainLabels, "QL", "merge-queue"), jobs: hostedFull, labels: [2]string{mainPool, mainDock}, notice: v163Note, noCalls: true},
 		{name: "Q a same-repository pull request ignores the queue label", env: with(gh("pull_request", prRef, selRepo), "QL", "merge-queue"), jobs: hostedFull, want: selfPool},
 		{name: "Q a hosted pick ignores the queue label", env: with(push, "QL", "merge-queue"), jobs: slices.Concat(self, h(1, "in_progress"), s1(1, "in_progress")), want: hosted},
 		{name: "Q CI_RUNNER_POOL unset ignores the queue label", env: with(poolUnset, "QL", "merge-queue"), jobs: hostedFull, want: hosted, notice: v164Note, noCalls: true},

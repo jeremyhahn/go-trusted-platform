@@ -333,14 +333,14 @@ def posts(reqs):
 
 
 def round_block(src):
-    """The guard's round count and round limit, from THE TWO-ROUND STOP to the round line."""
-    a = src.index("          [[ $COORDINATOR_TURNS =~ ^[0-9]+$ ]] ||")
+    """The guard's round count and round limit, from THE ROUND LIMIT (v5.14.5) to the round line."""
+    a = src.index("          # THE ROUND LIMIT (v5.9.8")
     b = src.index('echo "Codex round $round of $limit on PR $PR_NUM."', a)
     b = src.index("\n", b)
     return "\n".join(l[10:] if l.startswith("          ") else l for l in src[a:b].split("\n"))
 
 
-def run_rounds(block, hist, labels, sha, turns=3):
+def run_rounds(block, hist, labels, sha):
     with tempfile.TemporaryDirectory() as tmp:
         out_file = os.path.join(tmp, "out")
         open(out_file, "w").close()
@@ -349,7 +349,7 @@ def run_rounds(block, hist, labels, sha, turns=3):
                   "api_all() { echo \"api_all called\"; exit 8; }\n"
                   "api() { echo \"api called\"; exit 8; }\n" + block + "\n")
         env = {"PATH": os.environ.get("PATH", "/usr/bin:/bin"), "GITHUB_OUTPUT": out_file, "WORK": tmp,
-               "COORDINATOR_TURNS": str(turns), "labels": json.dumps(labels), "hist": json.dumps(hist),
+               "labels": json.dumps(labels), "hist": json.dumps(hist),
                "EVENT_ACTION": "synchronize", "EVENT_LABEL": "", "REVIEWER": "codex", "PR_NUM": "5",
                "EVENT_SHA": sha, "FORGE": "gitea"}
         r = subprocess.run(["bash", "-c", script], cwd=tmp, env=env, capture_output=True, text=True, timeout=60)
@@ -489,14 +489,17 @@ def main():
     at_limit = [verdict(i, "%040x" % i, i) for i in range(1, 5)] + [verdict(5, A, 5)]
     rc, out, o = run_rounds(block, at_limit, ["code-review", "needs-coordinator"], B)
     check(rc == 0 and "round=6" in o and "new round by right" in out,
-          f"R1 at the last coordinator round, the head moved: reviewed as round 6 (got {rc}: {o.split()})")
+          f"R1 at the round limit (5), the head moved: reviewed as round 6 (got {rc}: {o.split()})")
     rc, out, o = run_rounds(block, at_limit, ["code-review", "needs-coordinator"], A)
     check(rc == 1 and "skip=round-limit" in o, f"R2 at the limit, the same head: the round limit stops it (got {rc})")
     two = [verdict(1, "%040x" % 1, 1), verdict(2, A, 2)]
     rc, out, o = run_rounds(block, two, ["code-review"], B)
-    check(rc == 0 and "round=3" in o, f"R3 round 2 rejected, no needs-coordinator, the head moved: round 3 (got {rc})")
+    check(rc == 0 and "round=3" in o, f"R3 round 2 rejected, the head moved: round 3 (got {rc})")
     rc, out, o = run_rounds(block, two, ["code-review"], A)
-    check(rc == 1 and "skip=round-limit" in o, f"R4 round 2 rejected, the same head: stopped (got {rc})")
+    check(rc == 0 and "round=3" in o and "skip=round-limit" not in o,
+          f"R4 round 2 rejected, the same head: round 3, under the limit of 5 (v5.14.5; got {rc})")
+    rc, out, o = run_rounds(block, at_limit, ["code-review"], A)
+    check(rc == 1 and "skip=round-limit" in o, f"R4b round 5 rejected, the same head, no label: stopped (got {rc})")
     rc, out, o = run_rounds(block, [verdict(1, A, 1)], ["code-review"], B)
     check(rc == 0 and "round=2" in o and "new round by right" not in out, f"R5 under the limit: round 2 as before (got {rc})")
     rc, out, o = run_rounds(block, two[:1] + [verdict(2, A, 2, "APPROVED")], ["code-review"], B)
