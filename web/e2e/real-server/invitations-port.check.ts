@@ -62,4 +62,16 @@ assert.ok(!port.includes('if (!(await expectListed('), 'the owner cases do not r
 assert.ok(port.includes("from './fixtures/wire'"), 'the port reads the unwrapped payload of the answers');
 assert.ok(port.includes("toBe('owner')"), 'the owner cases require the owner view');
 
+// Codex round 5 on #2509: the page's Revoke (and sdk.invitation.revoke) send
+// DELETE /api/v1/invitations/{id}, which removes the record; no case expects
+// a retained revoked record.
+assert.ok(
+  !port.includes('INVITATION_STATUS_REVOKED'),
+  "the page's Revoke sends DELETE, which removes the record: no case expects a REVOKED status",
+);
+assert.ok(
+  !port.includes('statusOf('),
+  "the page's Revoke sends DELETE, which removes the record: no case reads a retained record's status",
+);
+
 console.log('invitations-port.check: ok');
