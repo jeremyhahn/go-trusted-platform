@@ -1,4 +1,31 @@
-# ci-template: v1.65 balanced preflight + v1.64 merge queue and hosted default + v1.63 main-only runner labels + v1.62 pool overflow + v1.61 main push group per commit + v1.60 runner selection + v1.35.1 + v1.42 hermetic gate + v1.51 reviewed + v1.52 fork check + v1.53 main group, gate and vars mask + v1.53 LAN mask script + v1.60 runner-selection events (customized)
+# ci-template: v1.66 balanced preflight label fix and merge_group placement + v1.65 balanced preflight + v1.64 merge queue and hosted default + v1.63 main-only runner labels + v1.62 pool overflow + v1.61 main push group per commit + v1.60 runner selection + v1.35.1 + v1.42 hermetic gate + v1.51 reviewed + v1.52 fork check + v1.53 main group, gate and vars mask + v1.53 LAN mask script + v1.60 runner-selection events (customized)
+# v1.66 (2026-12-01, the Tenant Agent's order at 13:43Z, handbook issue 172,
+# Codex round 2 on go-trusted-platform 2585; the #150 defect): under
+# CI_RUNNER_POOL=balanced, preflight no longer takes the main-only label. A
+# push to main on github.com with CI_MAIN_RUNNER_LABEL and
+# CI_MAIN_RUNNER_LABEL_DOCKER both non-empty runs preflight on
+# ubuntu-latest, a known runner that no pull request job shares. v1.63-v1.65
+# spliced the raw CI_MAIN_RUNNER_LABEL into preflight's runs-on before
+# `Balanced runner pool (ruling 1137)`, which runs inside preflight, checked
+# it against ^[a-z0-9][a-z0-9-]{0,38}$: an invalid value made preflight wait
+# for a runner that does not exist, add labels, or fail fromJSON. Preflight's
+# runs-on now tests only that both are non-empty and never reads the value.
+# The selection step still validates both, and the later jobs still take the
+# main-only runners through its outputs. Every other case is v1.65's
+# (bigdisk or CI_PREFLIGHT_RUNS_ON for a same-repository pull request and a
+# push to main without the main labels; ubuntu-latest for a fork's pull
+# request and every other event, and on every event without
+# `balanced`). testdata/runner-labels-tests.py parts J2 and L and
+# testdata/merge-queue-tests.py M7 hold the cases.
+# Also v1.66 (owner item 393 a, DS-11028): under `balanced`, a merge_group
+# run is placed like a trusted same-repository pull request, in preflight's
+# runs-on (bigdisk or CI_PREFLIGHT_RUNS_ON) and in `Balanced runner pool
+# (ruling 1137)` (the balance, on its refs/heads/gh-readonly-queue/* ref).
+# A queue entry is never a fork head. A fork's pull request and every other
+# non-PR event stay hosted, and without `balanced` merge_group is hosted as
+# in v1.64. testdata/runner-select-tests.py V6, V8 and V9 hold the cases.
+# v1.65 (2026-12-01, the Tenant Agent's order at 04:54Z, handbook issue #159,
+#
 #
 # v1.65 balanced preflight (handbook PR 160, 6d217fc; handbook issue #159,
 # the v1.64 defect: a balanced repository's preflight waited in the hosted
@@ -359,7 +386,11 @@ env:
   # every PR-tier step. They are the doc-contract tests in pkg/config
   # (docs/daemon/*.md), cmd/platformd (docs/daemon/cli.md) and pkg/webservice
   # (docs/web/user.md). No go:embed reads docs/ or markdown.
-  DOCS_TESTED_PATTERN: '^docs/(daemon|web)/'
+  # CUSTOMIZE (main CI run 46355026591): this pattern is now a static floor;
+  # the main source is the list scripts/web-test-read-paths.sh derives from
+  # the Web Console unit tests (preflight's diff step), so a PR that changes
+  # a file those tests read (docs/ui/coverage-matrix.md) is not docs-only.
+  DOCS_TESTED_PATTERN: '^docs/(daemon|web|ui)/'
   # v1.26.1: the `go test` arguments of the test that proves a release still
   # builds, run alone on a docs-only PR. CUSTOMIZE: empty, this repo has no
   # releasability test yet, so the step skips.
@@ -426,10 +457,35 @@ jobs:
     # template's v1.63 expression exactly (bigdisk for a push to main and a
     # same-repository pull request, the main-only label on a push to main,
     # CI_PREFLIGHT_RUNS_ON read again), so a balanced run no longer waits in
-    # the hosted queue for its ten-second preflight. A merge_group run and
-    # every other event still take ubuntu-latest. Without `balanced`,
-    # ubuntu-latest on every event, as in v1.64.
-    runs-on: ${{ vars.CI_RUNNER_POOL == 'balanced' && (github.server_url == 'https://github.com' && github.event_name == 'push' && github.ref == 'refs/heads/main' && vars.CI_MAIN_RUNNER_LABEL && vars.CI_MAIN_RUNNER_LABEL_DOCKER && fromJSON(format('["self-hosted","linux","x64","{0}"]', vars.CI_MAIN_RUNNER_LABEL)) || github.server_url == 'https://github.com' && ((github.event_name == 'push' && github.ref == 'refs/heads/main') || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository)) && fromJSON(vars.CI_PREFLIGHT_RUNS_ON || '["self-hosted","linux","x64","bigdisk"]') || 'ubuntu-latest') || 'ubuntu-latest' }}   # v1.65
+    # the hosted queue for its ten-second preflight (v1.66 below adds a
+    # merge_group run). Without `balanced`, ubuntu-latest on every event,
+    # as in v1.64.
+    # v1.66 (Tenant Agent order 13:43Z, handbook issue 172, Codex round 2
+    # on go-trusted-platform 2585; the #150 defect): under `balanced`, a push
+    # to main with CI_MAIN_RUNNER_LABEL and CI_MAIN_RUNNER_LABEL_DOCKER both
+    # non-empty takes ubuntu-latest, a known runner that no pull request job
+    # shares, so the run still keeps off the pull request pools (v1.63's
+    # intent). v1.63-v1.65 spliced the raw CI_MAIN_RUNNER_LABEL into
+    # format('["self-hosted","linux","x64","{0}"]', ...) here, and the
+    # pattern check ^[a-z0-9][a-z0-9-]{0,38}$ in `Balanced runner pool
+    # (ruling 1137)` runs inside this job, after its runner is picked: the
+    # v1.63 note that the selection step warns on an invalid value was untrue
+    # for preflight itself. An invalid value made preflight wait for a runner
+    # that does not exist, add labels (a `"` in the value), or fail fromJSON.
+    # This runs-on no longer reads the label's value, only that both are
+    # non-empty, so the set case cannot fall through to bigdisk. The
+    # selection step still validates both and the later jobs still take the
+    # main-only runners through its outputs. Every other case is v1.65's:
+    # bigdisk or CI_PREFLIGHT_RUNS_ON for a push to main without the main
+    # labels and a same-repository pull request, ubuntu-latest for a fork's
+    # pull request and every other event, and ubuntu-latest on
+    # every event without `balanced`.
+    # Also v1.66 (owner item 393 a, DS-11028): under `balanced`, a
+    # merge_group run is placed like a trusted same-repository pull request:
+    # bigdisk or CI_PREFLIGHT_RUNS_ON. A queue entry is always a ref of this
+    # repository (refs/heads/gh-readonly-queue/...), never a fork head. A
+    # fork's pull request and every other non-PR event stay on ubuntu-latest.
+    runs-on: ${{ vars.CI_RUNNER_POOL == 'balanced' && (github.server_url == 'https://github.com' && github.event_name == 'push' && github.ref == 'refs/heads/main' && vars.CI_MAIN_RUNNER_LABEL && vars.CI_MAIN_RUNNER_LABEL_DOCKER && 'ubuntu-latest' || github.server_url == 'https://github.com' && ((github.event_name == 'push' && github.ref == 'refs/heads/main') || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository) || github.event_name == 'merge_group') && fromJSON(vars.CI_PREFLIGHT_RUNS_ON || '["self-hosted","linux","x64","bigdisk"]') || 'ubuntu-latest') || 'ubuntu-latest' }}   # v1.66
     # v1.26: a draft PR runs no CI; every job that needs this one skips with it.
     if: ${{ !github.event.pull_request.draft }}
     timeout-minutes: 10       # v1.34: the three jobs had 5 each
@@ -466,10 +522,16 @@ jobs:
       # v1.64 (owner direction 12-01): the hosted default for every event,
       # with a ::notice, unless the repository variable CI_RUNNER_POOL is
       # `balanced`; then the selection below, unchanged.
+      # Every other event is unchanged. Tests: runner-select-tests.py part F.
+      # v1.66 (owner item 393 a, DS-11028): under `balanced`, a merge_group
+      # run on refs/heads/gh-readonly-queue/* is balanced like a
+      # same-repository pull request; any other non-PR event stays hosted.
+      # Tests: runner-select-tests.py part V (V6, V8, V9).
       - name: Balanced runner pool (ruling 1137)
       # CUSTOMIZE (#2128, DS-10475, not in the template): a fork's pull
-      # request, and every event but a push to refs/heads/main or a pull
-      # request from this repository, outputs the hosted default with a
+      # request, and every event but a push to refs/heads/main, a pull
+      # request from this repository or a merge_group run on its queue ref
+      # (v1.66), outputs the hosted default with a
       # ::notice naming why and makes no API call.
         id: runner
         env:
@@ -506,7 +568,7 @@ jobs:
           # hosted_only <why>: an event no self-hosted runner takes, so the
           # default with no count and the reason shown (DS-10475).
           hosted_only() {
-            echo "::notice::runner selection: $1; only a push to refs/heads/main or a pull request from this repository may reach a self-hosted runner, so every job of this run takes the GitHub-hosted default, ubuntu-latest (DS-10475)"
+            echo "::notice::runner selection: $1; only a push to refs/heads/main, a pull request from this repository or a merge queue run may reach a self-hosted runner, so every job of this run takes the GitHub-hosted default, ubuntu-latest (DS-10475)"
             emit "$HOSTED" "$HOSTED"
             exit 0
           }
@@ -539,8 +601,15 @@ jobs:
                 emit "$HOSTED" "$HOSTED"
                 exit 0
               fi ;;
+            merge_group)
+              # v1.66 (owner item 393 a): a merge queue run on its queue ref
+              # is balanced below like a same-repository pull request.
+              case "$REF" in
+                refs/heads/gh-readonly-queue/*) ;;
+                *) hosted_only "this merge_group run is on '$REF', not a merge queue ref" ;;
+              esac ;;
             *)
-              hosted_only "the '$EVENT' event is neither a push to refs/heads/main nor a pull request from this repository" ;;
+              hosted_only "the '$EVENT' event is neither a push to refs/heads/main, a pull request from this repository nor a merge queue run" ;;
           esac
           # v1.63: a push to main takes the main-only runner units when both
           # CI_MAIN_RUNNER_LABEL (ML) and CI_MAIN_RUNNER_LABEL_DOCKER (MLD)
@@ -790,6 +859,10 @@ jobs:
       # CUSTOMIZE: a PR that changes a doc a unit test reads
       # (DOCS_TESTED_PATTERN) is not docs-only. lint_gates is always true:
       # LINT_GATES_PATTERN is not adopted (the header).
+      # CUSTOMIZE (main CI run 46355026591): a changed file that
+      # scripts/web-test-read-paths.sh lists (a file a Web Console unit test
+      # reads) sets web_changed and makes the PR not docs-only; a failure of
+      # the script fails this step.
       - name: Is every changed file docs or markdown?
         id: diff
         env:
@@ -800,13 +873,22 @@ jobs:
           docs_only=false
           web_changed=false
           if [ "$EVENT" = pull_request ]; then
+            tested=$(bash scripts/web-test-read-paths.sh)
             if files=$(git diff --name-only --no-renames "$BASE...$HEAD") && [ -n "$files" ]; then
+              web_read=false
+              if [ -n "$tested" ] && printf '%s\n' "$files" | grep -qxFf <(printf '%s\n' "$tested"); then
+                web_read=true
+              fi
               if [ "$CI_FULL_TIER" != true ] \
+                && [ "$web_read" != true ] \
                 && ! printf '%s\n' "$files" | grep -qvE "$DOCS_ONLY_PATTERN" \
                 && ! printf '%s\n' "$files" | grep -qE "$DOCS_TESTED_PATTERN"; then
                 docs_only=true
               fi
-              if printf '%s\n' "$files" | grep -qE '^(web/|pkg/api/rest/|pkg/api/daemon/|pkg/webservice/)'; then
+              # CUSTOMIZE (main CI run 46355026591): the scanner itself also sets web_changed, so its guard test runs.
+              if [ "$web_read" = true ] \
+                || printf '%s\n' "$files" | grep -qxF 'scripts/web-test-read-paths.sh' \
+                || printf '%s\n' "$files" | grep -qE '^(web/|pkg/api/rest/|pkg/api/daemon/|pkg/webservice/)'; then
                 web_changed=true
               fi
               printf '%s\n' "$files"
@@ -859,6 +941,7 @@ jobs:
           python3 -I testdata/code-review-v5130-tests.py .github/workflows/code-review.yml
           python3 -I testdata/code-review-v5141-tests.py .github/workflows/code-review.yml
           python3 -I testdata/code-review-v5142-tests.py .github/workflows/code-review.yml
+          python3 -I testdata/code-review-v5143-tests.py .github/workflows/code-review.yml
 
   # v1.30 (fix 1, parallel jobs; fix 5, gosec on the PR tier): the
   # lint-class stages, moved from the image job, in a job of their own that
@@ -1595,10 +1678,14 @@ jobs:
   #
   # Runner (ruling 999): ubuntu-latest. It still needs preflight and its if:
   # carries the guard, as it did on the bigdisk pool.
+  #
+  # CUSTOMIZE (main CI run 46355026591): on a pull request it also runs when
+  # preflight's web_changed is true (web/, the REST/daemon/webservice paths,
+  # or a file a Web Console unit test reads), as web-e2e does.
   web:
     name: Web Console
     runs-on: ${{ github.server_url == 'https://github.com' && fromJSON(needs.preflight.outputs.runner) || 'ubuntu-latest' }}   # v1.48
-    if: ${{ (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'ci:full')) && !github.event.pull_request.draft && (needs.preflight.outputs.verdict == 'run') }}
+    if: ${{ (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'ci:full') || needs.preflight.outputs.web_changed == 'true') && !github.event.pull_request.draft && (needs.preflight.outputs.verdict == 'run') }}
     needs: preflight
     timeout-minutes: 15
     env:
