@@ -32,7 +32,14 @@ async function registerApp(
   name: string,
   opts: { redirectUris?: string[]; grantTypes?: string[] } = {},
 ): Promise<string> {
-  const res = await sdk.iam.registerApp({ tenantId: tenant.id, name, ...opts });
+  // The server refuses an app with no grant type ("at least one grant type
+  // is required"): seed client_credentials unless the test names its own.
+  const res = await sdk.iam.registerApp({
+    tenantId: tenant.id,
+    name,
+    ...opts,
+    grantTypes: opts.grantTypes ?? ['client_credentials'],
+  });
   if (!res.success || !res.data) throw new Error(`[real-server] registerApp(${name}): ${JSON.stringify(res.error)}`);
   // RegisterApp answers the AppResponse itself (snake_case), not the
   // { app } wrapper the SDK type declares.
@@ -298,6 +305,7 @@ test.describe('IAM applications, real server', () => {
       const name = appName();
       const clientId = await seed(sdk, tenant, name, {
         grantTypes: ['authorization_code', 'refresh_token', 'client_credentials'],
+        redirectUris: ['https://app.example.com/callback'],
       });
       const grants = (await listedApp(sdk, tenant, clientId)).grantTypes ?? [];
       await openApps(page);

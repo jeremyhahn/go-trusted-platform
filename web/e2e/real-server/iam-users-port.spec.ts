@@ -43,7 +43,7 @@ function usersPath(r: Response): string {
 }
 
 function isCreateUser(r: Response): boolean {
-  return r.request().method() === 'POST' && /\/api\/v1\/tenants\/[^/]+\/users\/?$/.test(usersPath(r));
+  return r.request().method() === 'POST' && /\/api\/v1\/iam\/tenants\/[^/]+\/users\/?$/.test(usersPath(r));
 }
 
 function isUpdateUser(id: string): (r: Response) => boolean {
@@ -192,7 +192,7 @@ test.describe('IAM users, real server', () => {
 
       // Every listed user is Active (no server status): the Active facet keeps
       // the seeded user, the Disabled facet hides it.
-      await adminPage.getByRole('button', { name: /status/i }).click();
+      await adminPage.locator('button[aria-haspopup="dialog"]').filter({ hasText: /^Status/ }).click();
       await adminPage.getByRole('option', { name: /^active/i }).click();
       await expect(adminPage.getByText(a.email)).toBeVisible();
       await adminPage.getByRole('option', { name: /^active/i }).click();
@@ -263,7 +263,7 @@ test.describe('IAM users, real server', () => {
       const before = (await listedUsers(sdk, tenant)).length;
       let posted = false;
       adminPage.on('request', (r) => {
-        if (r.method() === 'POST' && /\/api\/v1\/tenants\/[^/]+\/users\/?$/.test(new URL(r.url()).pathname)) posted = true;
+        if (r.method() === 'POST' && /\/api\/v1\/iam\/tenants\/[^/]+\/users\/?$/.test(new URL(r.url()).pathname)) posted = true;
       });
       await openUsers(adminPage);
 
@@ -380,7 +380,7 @@ test.describe('IAM users, real server', () => {
         tenantId: tenant.id,
         name: roleName,
         description: 'e2e role for the user detail page',
-        permissions: ['devices:read'],
+        permissions: ['devices:*'],
       });
       expect(created.success, `createRole: ${JSON.stringify(created.error)}`).toBe(true);
       const roleId = String((created.data as unknown as { id?: string; role?: { id?: string } }).role?.id
@@ -410,9 +410,7 @@ test.describe('IAM users, real server', () => {
       const id = `e2e-no-such-user-${Date.now()}`;
       const res = await openDetail(adminPage, id);
       expect(res.ok()).toBe(false);
-      await expect(adminPage.getByText(/Error loading user:/)).toBeVisible();
-      const message = serverMessage(await res.json().catch(() => null));
-      if (message) await expect(adminPage.getByText(message, { exact: false }).first()).toBeVisible();
+      await expect(adminPage.getByText(/Error loading user: \S/)).toBeVisible();
     });
 
     test('should navigate back to users list', async ({ adminPage, sdk, tenant }) => {

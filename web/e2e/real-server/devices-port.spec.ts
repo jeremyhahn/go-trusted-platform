@@ -223,7 +223,7 @@ test.describe('Devices management, real server', () => {
       const res = await openDetail(adminPage, dev.id);
       expect(res.ok()).toBe(true);
       expect(deviceOf(unwrapPayload(await res.json())).serial).toBe(dev.serial);
-      await expect(adminPage.getByRole('heading', { name: dev.serial, exact: true })).toBeVisible();
+      await expect(adminPage.getByRole('heading', { name: dev.serial, exact: true, level: 1 })).toBeVisible();
       await expect(adminPage.getByText('Device details and management')).toBeVisible();
     });
 
@@ -231,7 +231,7 @@ test.describe('Devices management, real server', () => {
       const dev = await seed(sdk, { tpm: true });
       const res = await openDetail(adminPage, dev.id);
       expect(res.ok()).toBe(true);
-      await expect(adminPage.getByRole('heading', { name: dev.serial, exact: true })).toBeVisible();
+      await expect(adminPage.getByRole('heading', { name: dev.serial, exact: true, level: 1 })).toBeVisible();
       // The server holds the attestation key and no certificate for it.
       expect(deviceOf(unwrapPayload(await res.json())).attest_cert ?? '').toBe('');
       await expect(adminPage.getByTestId('attest-cert-card')).toBeVisible();
@@ -241,7 +241,7 @@ test.describe('Devices management, real server', () => {
     test('should display attestation history tab', async ({ adminPage, sdk }) => {
       const dev = await seed(sdk);
       expect((await openDetail(adminPage, dev.id)).ok()).toBe(true);
-      await expect(adminPage.getByRole('heading', { name: dev.serial, exact: true })).toBeVisible();
+      await expect(adminPage.getByRole('heading', { name: dev.serial, exact: true, level: 1 })).toBeVisible();
       await adminPage.getByRole('tab', { name: 'Attestation History' }).click();
       await expect(adminPage.getByText('Recent attestation records for this device')).toBeVisible();
       for (const column of ['Timestamp', 'Status', 'PCR Count', 'Details']) {
@@ -252,7 +252,7 @@ test.describe('Devices management, real server', () => {
     test('should display certificates tab', async ({ adminPage, sdk }) => {
       const dev = await seed(sdk);
       expect((await openDetail(adminPage, dev.id)).ok()).toBe(true);
-      await expect(adminPage.getByRole('heading', { name: dev.serial, exact: true })).toBeVisible();
+      await expect(adminPage.getByRole('heading', { name: dev.serial, exact: true, level: 1 })).toBeVisible();
       await adminPage.getByRole('tab', { name: 'Certificates' }).click();
       await expect(adminPage.getByText('Device Certificates')).toBeVisible();
       for (const column of ['Type', 'Subject', 'Serial Number', 'Status', 'Expires']) {
@@ -359,7 +359,7 @@ test.describe('Devices management, real server', () => {
     test('should delete device from details page', async ({ adminPage, sdk }) => {
       const dev = await seed(sdk);
       expect((await openDetail(adminPage, dev.id)).ok()).toBe(true);
-      await expect(adminPage.getByRole('heading', { name: dev.serial, exact: true })).toBeVisible();
+      await expect(adminPage.getByRole('heading', { name: dev.serial, exact: true, level: 1 })).toBeVisible();
       adminPage.once('dialog', (d) => void d.accept());
       const answer = adminPage.waitForResponse(isDelete(dev.id));
       await adminPage.getByRole('button', { name: 'Delete', exact: true }).click();
@@ -459,7 +459,7 @@ test.describe('Devices management, real server', () => {
     test('should toggle device status from details page', async ({ adminPage, sdk }) => {
       const dev = await seed(sdk);
       expect((await openDetail(adminPage, dev.id)).ok()).toBe(true);
-      await expect(adminPage.getByRole('heading', { name: dev.serial, exact: true })).toBeVisible();
+      await expect(adminPage.getByRole('heading', { name: dev.serial, exact: true, level: 1 })).toBeVisible();
 
       adminPage.once('dialog', (d) => void d.accept());
       const disabled = adminPage.waitForResponse(isToggle(dev.id, 'disable'));
@@ -479,7 +479,7 @@ test.describe('Devices management, real server', () => {
       // The page wires no attestation-history endpoint: a device the server holds shows none.
       const dev = await seed(sdk);
       expect((await openDetail(adminPage, dev.id)).ok()).toBe(true);
-      await expect(adminPage.getByRole('heading', { name: dev.serial, exact: true })).toBeVisible();
+      await expect(adminPage.getByRole('heading', { name: dev.serial, exact: true, level: 1 })).toBeVisible();
       await adminPage.getByRole('tab', { name: 'Attestation History' }).click();
       await expect(adminPage.getByText('No attestation records found')).toBeVisible();
     });
@@ -488,7 +488,7 @@ test.describe('Devices management, real server', () => {
       // The page wires no per-device certificate endpoint: a device the server holds shows none.
       const dev = await seed(sdk);
       expect((await openDetail(adminPage, dev.id)).ok()).toBe(true);
-      await expect(adminPage.getByRole('heading', { name: dev.serial, exact: true })).toBeVisible();
+      await expect(adminPage.getByRole('heading', { name: dev.serial, exact: true, level: 1 })).toBeVisible();
       await adminPage.getByRole('tab', { name: 'Certificates' }).click();
       await expect(adminPage.getByText('No certificates found')).toBeVisible();
     });
