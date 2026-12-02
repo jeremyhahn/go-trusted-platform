@@ -28,7 +28,7 @@ type Config struct {
 	// external surface (console, API, ACME, the OCI registry), so exposure
 	// is its purpose rather than an accident. Set an IP literal or hostname
 	// to pin it to one interface; a `/29`-scoped management-only console is
-	// `bind-host: 10.4.2.x`. The edge/surface split of what each
+	// `bind-host: 198.18.2.x`. The edge/surface split of what each
 	// listener mounts is separate work.
 	BindHost     string            `yaml:"bind-host" json:"bind_host" mapstructure:"bind-host"`
 	Certificate  Identity          `yaml:"certificate" json:"certificate" mapstructure:"certificate"`
@@ -62,6 +62,9 @@ type Config struct {
 	ReadTimeout    time.Duration `yaml:"read-timeout" json:"read_timeout" mapstructure:"read-timeout"`
 	WriteTimeout   time.Duration `yaml:"write-timeout" json:"write_timeout" mapstructure:"write-timeout"`
 	IdleTimeout    time.Duration `yaml:"idle-timeout" json:"idle_timeout" mapstructure:"idle-timeout"`
+	// BootDeliverWindow is the time from the TLS handshake to quote
+	// verification for one boot delivery; zero is 60 s (owner ruling 369 d).
+	BootDeliverWindow time.Duration `yaml:"boot-deliver-window" json:"boot_deliver_window" mapstructure:"boot-deliver-window"`
 	// MaxConnections caps concurrently accepted TCP connections per
 	// listener (HTTP/3 over UDP is not counted). Zero is unlimited on a full
 	// surface and the edge default on an edge surface.

@@ -14,6 +14,7 @@
 package store
 
 import (
+	"context"
 	"errors"
 	"os"
 	"path/filepath"
@@ -118,6 +119,32 @@ func TestFileStore_EventPutList(t *testing.T) {
 	failures, _ := s.ListEvents(EventFilter{Kind: EventKindEnrollFailure})
 	if len(failures) != 1 {
 		t.Errorf("expected 1 failure, got %d", len(failures))
+	}
+}
+
+// TestFileStore_PutEventContext_CancelledWritesNothing pins Codex round 3 P1:
+// a write whose context is done (a boot delivery deadline passed) persists
+// nothing.
+func TestFileStore_PutEventContext_CancelledWritesNothing(t *testing.T) {
+	s := newTestStore(t)
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	err := s.PutEventContext(ctx, &Event{Kind: EventKindEnrollSuccess, HostID: "h", CN: "cn-1"})
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("PutEventContext on a cancelled context: got %v, want context.Canceled", err)
+	}
+	all, err := s.ListEvents(EventFilter{})
+	if err != nil {
+		t.Fatalf("ListEvents: %v", err)
+	}
+	if len(all) != 0 {
+		t.Fatalf("a cancelled write must persist nothing, got %d events", len(all))
+	}
+	if err := s.PutEventContext(context.Background(), &Event{Kind: EventKindEnrollSuccess, HostID: "h", CN: "cn-1"}); err != nil {
+		t.Fatalf("PutEventContext on a live context: %v", err)
+	}
+	if all, _ = s.ListEvents(EventFilter{}); len(all) != 1 {
+		t.Fatalf("a live write must persist one event, got %d", len(all))
 	}
 }
 

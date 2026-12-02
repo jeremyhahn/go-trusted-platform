@@ -634,6 +634,10 @@ func processZone(zone entities.Zone, zoneDAO dao.ZoneDAO, serverType string) err
 			return &ZoneError{Op: "expand", Zone: zone.Name, Err: err}
 		}
 
+		// Drop address records left with no address (an unset public
+		// address macro), so nothing unresolved is signed or saved
+		dropUnresolvedAddressRecords(&zone)
+
 		// Sign the zone with DNSSEC if enabled
 		if err := signZoneIfEnabled(&zone); err != nil {
 			return &ZoneError{Op: "sign", Zone: zone.Name, Err: err}
@@ -644,8 +648,20 @@ func processZone(zone entities.Zone, zoneDAO dao.ZoneDAO, serverType string) err
 			return &ZoneError{Op: "save", Zone: zone.Name, Err: err}
 		}
 		log.Infof("Zone %s (%s server) saved to datastore", zone.Name, serverType)
-	} else if needsDNSSECSigning(existingZone) {
-		// The zone already exists, so the only outstanding work is signing it.
+		return nil
+	}
+
+	// The zone already exists: restore the public address records a first
+	// boot with no public address held back, then (re)sign it. SignZone
+	// clears the old DNSSEC records, so re-signing is safe.
+	pendingBefore := len(existingZone.PendingAddressRecords)
+	restored := restorePublicAddressRecords(existingZone, zone)
+	if restored {
+		// The zone data changed: a newer serial tells secondaries to
+		// transfer it again.
+		existingZone.RecordSet.SOARecord.Serial++
+	}
+	if restored || needsDNSSECSigning(existingZone) {
 		log.Infof("Zone %s (%s server) needs DNSSEC signing, signing...", zone.Name, serverType)
 
 		// Sign the existing zone
@@ -658,6 +674,12 @@ func processZone(zone entities.Zone, zoneDAO dao.ZoneDAO, serverType string) err
 			return &ZoneError{Op: "update", Zone: zone.Name, Err: err}
 		}
 		log.Infof("Zone %s (%s server) DNSSEC signed and saved", zone.Name, serverType)
+	} else if len(existingZone.PendingAddressRecords) != pendingBefore {
+		// Only the pending list changed (a pending name got a CNAME): no
+		// record data changed, so keep the serial and signatures.
+		if err := zoneDAO.Save(ctx, existingZone); err != nil {
+			return &ZoneError{Op: "update", Zone: zone.Name, Err: err}
+		}
 	}
 
 	return nil

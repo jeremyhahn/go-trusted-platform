@@ -244,7 +244,7 @@ func testPaths() Paths {
 func syncedTracking() *Tracking {
 	return &Tracking{
 		ReferenceID:      "CB00710F",
-		ReferenceName:    "10.4.200.1",
+		ReferenceName:    "203.0.113.1",
 		Stratum:          3,
 		RefTime:          time.Unix(1755000000, 0).UTC(),
 		SystemTimeOffset: -0.000012,
@@ -319,7 +319,7 @@ func TestApplyRendersEnablesAndRestartsChrony(t *testing.T) {
 	if !ok {
 		t.Fatal("chrony.conf was not written")
 	}
-	if !strings.Contains(string(rendered), "allow 10.4.200.0/24") {
+	if !strings.Contains(string(rendered), "allow 203.0.113.0/24") {
 		t.Fatalf("rendered config missing the allow-list:\n%s", rendered)
 	}
 	cert, _, keyMode := currentNTSPair(t, fs, testPaths())
@@ -497,7 +497,7 @@ func TestStatusCombinesTrackingWithSourceReachability(t *testing.T) {
 	controller := &fakeController{
 		tracking: []*Tracking{syncedTracking()},
 		sources: []Source{
-			{Address: "10.4.200.1", Reach: 377, Reachable: true, State: SourceStateSelected},
+			{Address: "203.0.113.1", Reach: 377, Reachable: true, State: SourceStateSelected},
 			{Address: "203.0.113.9", Reach: 0, Reachable: false, State: SourceStateUnreachable},
 		},
 	}
@@ -585,7 +585,7 @@ func TestStepCorrectsTheClockWhenASourceIsReachable(t *testing.T) {
 	controller := &fakeController{
 		tracking: []*Tracking{syncedTracking()},
 		sources: []Source{
-			{Address: "10.4.200.1", Reach: 377, Reachable: true},
+			{Address: "203.0.113.1", Reach: 377, Reachable: true},
 		},
 	}
 	svc := newTestService(t, consumerConfig(), controller, newFakeRunner(nil), newMemFS())
