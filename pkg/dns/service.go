@@ -1199,6 +1199,9 @@ func (s *Service) AddRecord(ctx context.Context, name string, recordType string,
 	if err := kind.add(zone, name, value, recordTTL); err != nil {
 		return &RecordError{Op: "add", Type: recordType, Name: name, Err: err}
 	}
+	// The operator now owns this name: a restart must not restore the
+	// template record a first boot held back for it.
+	clearPendingAddressRecords(zone, strings.ToUpper(recordType), name)
 
 	return s.Save(ctx, zone)
 }
@@ -1232,6 +1235,7 @@ func (s *Service) DeleteRecord(ctx context.Context, name string, recordType stri
 		return err
 	}
 	kind.remove(zone, name)
+	clearPendingAddressRecords(zone, strings.ToUpper(recordType), name)
 
 	return s.Save(ctx, zone)
 }
