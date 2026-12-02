@@ -7,9 +7,10 @@ import { unwrapPayload } from './fixtures/wire';
  * page.route mocks: each assertion compares the page with what the server
  * answered the page itself. Without an SDN service the bridges read is
  * refused and the page shows its error alert; with one, the spec checks the
- * Gated Flush flows header control, seeds its own bridge and flow, checks the
- * Gated Flow Statistics row action against the server's capabilities, and
- * removes the bridge again. It never clicks Flush.
+ * Gated Flush flows header control, creates its own bridge, seeds a flow on
+ * the bridge the page shows (the first one listed), checks that flow's Gated
+ * Flow Statistics row action against the server's capabilities, and removes
+ * the flow and bridge again. It never clicks Flush.
  */
 
 /** The reason the capability gate shows for an op the server does not list. */
@@ -91,33 +92,37 @@ test.describe('SDN flows page', () => {
     const created = await sdk.sdn.createBridge({ config: { name } });
     expect(created.success, JSON.stringify(created.error)).toBeTruthy();
     const bridgeId = created.data?.bridge?.id ?? name;
+    let target: string | undefined;
+    let flowId: string | undefined;
     try {
-      const flowName = 'e2e-f1';
-      const added = await sdk.sdn.addFlow({
-        config: {
-          bridgeId,
-          priority: 100,
-          match: {},
-          actions: [{ type: 'FLOW_ACTION_OUTPUT' }],
-          metadata: { name: flowName },
-        },
-      });
-      expect(added.success, JSON.stringify(added.error)).toBeTruthy();
-
       // The page shows the first bridge the server lists; it has no bridge
-      // picker. The row action is checked only when the seeded bridge is the
-      // selected one (read only: no write is clicked).
+      // picker. Read that bridge from the page's own answer (its own bridge
+      // makes sure there is one) and seed the flow there.
       const bridgesRes = apiResponse(adminPage, BRIDGES_PATH);
       await adminPage.goto('/networking/flows');
       const listedBridges = unwrapPayload<{ bridges?: Array<{ id: string }> }>(
         await (await bridgesRes).json(),
       ).bridges ?? [];
-      await expect(adminPage.getByRole('heading', { name: 'OpenFlow Rules' })).toBeVisible(SETTLED);
-      if (listedBridges[0]?.id !== bridgeId) {
-        return;
-      }
+      target = listedBridges[0]?.id;
+      expect(target).toBeDefined();
 
-      const row = adminPage.getByRole('row').filter({ hasText: flowName }).first();
+      // The daemon keeps no flow metadata: the page names the flow by the ID
+      // the add answers, so the row is found by that ID.
+      const added = await sdk.sdn.addFlow({
+        config: {
+          bridgeId: target!,
+          priority: 100,
+          match: {},
+          actions: [{ type: 'FLOW_ACTION_OUTPUT' }],
+        },
+      });
+      expect(added.success, JSON.stringify(added.error)).toBeTruthy();
+      flowId = added.data?.flow?.id;
+      expect(flowId).toBeTruthy();
+
+      await adminPage.reload();
+      await expect(adminPage.getByRole('heading', { name: 'OpenFlow Rules' })).toBeVisible(SETTLED);
+      const row = adminPage.getByRole('row').filter({ hasText: flowId! }).first();
       await expect(row).toBeVisible(SETTLED);
       await row.getByRole('button', { name: 'Open menu' }).click();
       await expectGated(
@@ -127,6 +132,9 @@ test.describe('SDN flows page', () => {
       );
       await adminPage.keyboard.press('Escape');
     } finally {
+      if (target && target !== bridgeId && flowId) {
+        await sdk.sdn.deleteFlow(target, flowId);
+      }
       await sdk.sdn.deleteBridge(bridgeId, true);
     }
   });
