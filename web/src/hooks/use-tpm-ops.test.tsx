@@ -90,6 +90,48 @@ describe('useTPMOps', () => {
     await waitFor(() => expect(result.current.getRandom.data?.randomBytes).toBe('AAECAwQFBgcICQoLDA0ODw=='));
   });
 
+  it('reads the TPM capabilities and platform attributes (#2068)', async () => {
+    const sent = stubControlPlane({
+      'GET /api/v1/tpm/capabilities': ok({ algorithms: ['TPM_ALG_RSA'], commands: [], eccCurves: [] }),
+      'GET /api/v1/tpm/platform': ok({ device: '/dev/tpmrm0', isFips: true }),
+    });
+    const { result } = renderTPMOps();
+
+    await act(() => result.current.getCapabilities.mutateAsync(undefined));
+    await act(() => result.current.getPlatformAttributes.mutateAsync(undefined));
+
+    expect(sent.some((r) => r.method === 'GET' && r.path === '/api/v1/tpm/capabilities')).toBe(true);
+    expect(sent.some((r) => r.method === 'GET' && r.path === '/api/v1/tpm/platform')).toBe(true);
+    await waitFor(() => expect(result.current.getCapabilities.data?.algorithms).toEqual(['TPM_ALG_RSA']));
+    await waitFor(() => expect(result.current.getPlatformAttributes.data?.device).toBe('/dev/tpmrm0'));
+  });
+
+  it('provisions, clears, creates and deletes the AK (#2068)', async () => {
+    const sent = stubControlPlane({
+      'POST /api/v1/tpm/provision': ok({ status: 'TPM_STATUS_SUCCESS' }),
+      'POST /api/v1/tpm/clear': ok({ status: 'TPM_STATUS_SUCCESS' }),
+      'POST /api/v1/tpm/ak': ok({ status: 'TPM_STATUS_SUCCESS', handle: 7 }),
+      'DELETE /api/v1/tpm/ak': ok({ status: 'TPM_STATUS_SUCCESS' }),
+    });
+    const { result } = renderTPMOps();
+
+    await act(() => result.current.provision.mutateAsync({ createEk: true, createSrk: true, createAk: false }));
+    await act(() => result.current.clear.mutateAsync({ ownerPassword: 'pw', confirm: true }));
+    await act(() => result.current.createAK.mutateAsync({ persistent: true }));
+    await act(() => result.current.deleteAK.mutateAsync({ handle: 7 }));
+
+    expect(sent).toContainEqual({
+      method: 'POST',
+      path: '/api/v1/tpm/provision',
+      body: { createEk: true, createSrk: true, createAk: false },
+    });
+    expect(sent).toContainEqual({ method: 'POST', path: '/api/v1/tpm/clear', body: { ownerPassword: 'pw', confirm: true } });
+    expect(sent).toContainEqual(
+      expect.objectContaining({ method: 'POST', path: '/api/v1/tpm/ak', body: expect.objectContaining({ persistent: true }) }),
+    );
+    expect(sent).toContainEqual({ method: 'DELETE', path: '/api/v1/tpm/ak', body: { handle: 7 } });
+  });
+
   it('leaves a refused mutation with its error set and no data', async () => {
     stubControlPlane({ [RANDOM]: refused(503, 'tpm unavailable') });
     const { result } = renderTPMOps();
