@@ -160,6 +160,46 @@ describe('RegistryPage', () => {
     await screen.findByText('v0');
   });
 
+  it('pages with the submitted repository, not the unsubmitted filter text', async () => {
+    stubControlPlane(allRoutes());
+    const inner = globalThis.fetch;
+    const fullPage = Array.from({ length: 50 }, (_, i) => ({
+      repository: 'team/app',
+      tag: `v${i}`,
+      digest: `${DIGEST}${i}`,
+      size: 1,
+      layers: 1,
+    }));
+    const lists: URLSearchParams[] = [];
+    vi.stubGlobal('fetch', async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = new URL(input instanceof Request ? input.url : String(input));
+      if (`${(init?.method ?? 'GET').toUpperCase()} ${url.pathname}` === LIST_PATH) {
+        lists.push(url.searchParams);
+        const body =
+          url.searchParams.get('offset') === '50' ? { images: [], total: 50 } : { images: fullPage, total: 50 };
+        return new Response(JSON.stringify(body), { status: 200, headers: { 'Content-Type': 'application/json' } });
+      }
+      return inner(input, init);
+    });
+    renderPage();
+
+    await screen.findByText('v49');
+    fireEvent.change(screen.getByLabelText('Repository filter'), { target: { value: 'team/app' } });
+    await click(screen.getByRole('button', { name: 'Filter' }));
+    await waitFor(() => expect(lists.some((p) => p.get('repository') === 'team/app')).toBe(true));
+    const next = screen.getByRole('button', { name: 'Next' });
+    await waitFor(() => expect(next.getAttribute('data-capability-enabled')).toBe('true'));
+
+    fireEvent.change(screen.getByLabelText('Repository filter'), { target: { value: 'team/other' } });
+    await click(next);
+
+    await screen.findByText('No images.');
+    const last = lists[lists.length - 1];
+    expect(last.get('repository')).toBe('team/app');
+    expect(last.get('offset')).toBe('50');
+    expect(lists.some((p) => p.get('repository') === 'team/other')).toBe(false);
+  });
+
   it('inspects an image and shows its signatures, scan result and tags', async () => {
     const sent = stubControlPlane(allRoutes());
     renderPage();

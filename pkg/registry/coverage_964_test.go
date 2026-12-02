@@ -218,6 +218,81 @@ func TestGRPCAdapter964_ListFiltersByRepositoryAndPages(t *testing.T) {
 	}
 }
 
+// TestRegistryList964_CrossesStoragePages lowers the storage page size so
+// Registry.List must follow the storage cursor across several pages: the
+// unlimited list and the Limit=2 pages must both see every tag row once.
+// Not parallel: it changes listManifestsPageSize.
+func TestRegistryList964_CrossesStoragePages(t *testing.T) {
+	old := listManifestsPageSize
+	listManifestsPageSize = 2
+	t.Cleanup(func() { listManifestsPageSize = old })
+
+	reg := newTestRegistry(t)
+	a := NewGRPCAdapter(reg)
+	ctx := context.Background()
+
+	for _, ref := range []struct{ repo, tag string }{
+		{"apps/web", "v1"}, {"apps/web", "v2"}, {"apps/webx", "v1"},
+	} {
+		meta := &grpcapi.RegistryPushMetadata{Repository: ref.repo, Tag: ref.tag}
+		if _, err := a.Push(ctx, &grpcapi.RegistryPushRequest{Metadata: meta, Data: pushEnvelope(t, []byte("layer"))}); err != nil {
+			t.Fatalf("Push %s:%s: %v", ref.repo, ref.tag, err)
+		}
+	}
+	// Adds a digest-keyed copy beside alpine:3.20.
+	if _, err := reg.PutManifest(ctx, "alpine", "3.20", "application/vnd.oci.image.manifest.v1+json", ociTestManifest()); err != nil {
+		t.Fatalf("PutManifest: %v", err)
+	}
+
+	refsOf := func(opts RegistryListOptions) []string {
+		t.Helper()
+		list, err := reg.List(ctx, opts)
+		if err != nil {
+			t.Fatalf("List(%+v): %v", opts, err)
+		}
+		out := make([]string, 0, len(list))
+		for _, m := range list {
+			if _, tag := splitRef(m.Reference); isHex64(tag) {
+				t.Errorf("List(%+v) shows the digest-keyed copy %s", opts, m.Reference)
+			}
+			out = append(out, m.Reference)
+		}
+		return out
+	}
+
+	all := refsOf(RegistryListOptions{})
+	want := map[string]bool{"apps/web:v1": true, "apps/web:v2": true, "apps/webx:v1": true, "alpine:3.20": true}
+	seen := map[string]bool{}
+	for _, r := range all {
+		if seen[r] {
+			t.Errorf("unlimited list has %s twice: %v", r, all)
+		}
+		seen[r] = true
+	}
+	if len(all) != len(want) {
+		t.Fatalf("unlimited list = %v, want the %d tag rows %v", all, len(want), want)
+	}
+	for r := range want {
+		if !seen[r] {
+			t.Errorf("unlimited list = %v, missing %s", all, r)
+		}
+	}
+
+	var joined []string
+	for _, off := range []int{0, 2, 4} {
+		joined = append(joined, refsOf(RegistryListOptions{Limit: 2, Offset: off})...)
+	}
+	if len(joined) != len(all) {
+		t.Fatalf("Limit 2 pages = %v, want %v", joined, all)
+	}
+	for i := range all {
+		if joined[i] != all[i] {
+			t.Errorf("Limit 2 pages = %v, want %v (in order, no overlap)", joined, all)
+			break
+		}
+	}
+}
+
 func TestReferenceHelpers964(t *testing.T) {
 	splits := []struct {
 		ref, repo, tag string
