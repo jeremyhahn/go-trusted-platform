@@ -231,6 +231,18 @@ func clearPendingAddressRecords(zone *entities.Zone, recordType, name string) {
 
 // pendingKeyMatches reports whether the pending key "<T>/<n>" has one of
 // types and an owner whose canonical name is owner.
+// ClearPendingAddressRecords drops from zone.PendingAddressRecords the
+// template entries an operator mutation of recordType ("A", "AAAA" or
+// "CNAME") at name supersedes, so a restart never restores them. Transports
+// that mutate a zone directly (the gRPC, REST and QUIC record handlers) call
+// it before Save; other record types leave the list unchanged.
+func ClearPendingAddressRecords(zone *entities.Zone, recordType, name string) {
+	if zone == nil {
+		return
+	}
+	clearPendingAddressRecords(zone, recordType, name)
+}
+
 func pendingKeyMatches(key string, types []string, owner, zoneName string) bool {
 	t, n, ok := strings.Cut(key, "/")
 	if !ok {
