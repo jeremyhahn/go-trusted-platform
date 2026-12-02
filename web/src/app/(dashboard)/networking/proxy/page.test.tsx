@@ -104,6 +104,15 @@ describe('ProxyRoutesPage', () => {
     expect(table.getByText('mtls')).toBeTruthy();
   });
 
+  it('gives each route row a stable test id', async () => {
+    stubControlPlane(shared());
+    await renderLoaded();
+
+    const row = within(screen.getByTestId('proxy-routes')).getByTestId('proxy-route-r1');
+    expect(row.tagName).toBe('TR');
+    expect(within(row).getByText('r1')).toBeTruthy();
+  });
+
   it('creates a route', async () => {
     const sent = stubControlPlane({
       ...shared(),
@@ -260,6 +269,17 @@ describe('ProxyRoutesPage', () => {
 
     await click('New route');
     expect(screen.queryByRole('heading', { name: 'New route' })).toBeNull();
+  });
+
+  it('enables the controls the server offers', async () => {
+    stubControlPlane(shared());
+    await renderLoaded();
+
+    for (const name of ['New route', 'Reload config', 'Edit r1', 'Delete r1']) {
+      const button = screen.getByRole('button', { name }) as HTMLButtonElement;
+      expect(button.disabled).toBe(false);
+      expect(button.getAttribute('data-capability-enabled')).toBe('true');
+    }
   });
 
   it('makes no proxy read when the server does not offer them', async () => {
