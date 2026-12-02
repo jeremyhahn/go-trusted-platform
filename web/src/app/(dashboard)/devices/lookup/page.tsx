@@ -338,7 +338,9 @@ export default function DeviceLookupPage() {
     try {
       const resp = await device.assignProfileToDevice({
         profileId: configId,
-        ekSerial: configFor.ekSerial || undefined,
+        // A profile already bound to an EK serial asserts it, so the server
+        // refuses a device ID whose own EK certificate names other hardware.
+        ekSerial: configFor.ekSerial || foundConfig.ek_serial || undefined,
         macAddress: configFor.macAddress || undefined,
         deviceId: assignDeviceId.trim() || undefined,
         ekCert: assignEkCert.trim() || undefined,

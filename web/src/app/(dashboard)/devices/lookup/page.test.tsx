@@ -550,7 +550,7 @@ describe('DeviceLookupPage', () => {
       expect(sent).toContainEqual({
         method: 'POST',
         path: '/api/v1/device/profiles/7/assign',
-        body: { mac_address: 'AA:BB:CC:00:00:01' },
+        body: { ek_serial: 'EK1', mac_address: 'AA:BB:CC:00:00:01' },
       }),
     );
   });
