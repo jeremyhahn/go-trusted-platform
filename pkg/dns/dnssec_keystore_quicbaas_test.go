@@ -318,6 +318,7 @@ func TestQuicBaaSKMSKeyStore_DeleteKeyKeepsMetadataWhenTheReadFails(t *testing.T
 
 		require.Error(t, err)
 		assert.ErrorIs(t, err, getErr)
+		assert.Empty(t, k.deleted, "no KMS key is deleted after a failed metadata read")
 		assert.Empty(t, kv.deletes, "metadata is not deleted after a failed read")
 		assert.Contains(t, kv.records, ownID)
 	})
@@ -333,6 +334,7 @@ func TestQuicBaaSKMSKeyStore_DeleteKeyKeepsMetadataWhenTheReadFails(t *testing.T
 		err = store.DeleteKey(ctx, "a", "example.com.", KeyTypeKSK)
 
 		require.Error(t, err)
+		assert.Empty(t, k.deleted, "no KMS key is deleted after a failed metadata read")
 		assert.Empty(t, kv.deletes, "an undecodable record is not deleted")
 		assert.Contains(t, kv.records, ownID)
 	})
