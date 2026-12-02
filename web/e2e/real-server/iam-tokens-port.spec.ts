@@ -167,13 +167,16 @@ test.describe('IAM API credentials, real server', () => {
       const secret = str(app.client_secret);
       expect(secret).not.toBe('');
       await expect(toast(adminPage, 'Application registered')).toBeVisible();
-      await expect(rowOf(adminPage, name)).toBeVisible();
       expect((await listApps(sdk, tenant)).some((a) => a.name === name)).toBe(true);
       // The page shows that secret, once, in the credentials dialog.
       const credentials = adminPage.getByRole('dialog').filter({ hasText: 'Application Credentials' });
       await expect(credentials).toBeVisible();
       await expect(credentials.getByText(secret, { exact: true })).toBeVisible();
       await expect(credentials.getByText(str(app.client_id), { exact: true })).toBeVisible();
+      // The open modal hides the table from role queries: close it, then find the row.
+      await credentials.getByRole('button', { name: 'Close', exact: true }).first().click();
+      await expect(credentials).toBeHidden();
+      await expect(rowOf(adminPage, name)).toBeVisible();
     });
 
     test('should validate application name is required', async ({ adminPage, sdk, tenant }) => {

@@ -25,6 +25,7 @@ interface Inv {
   email?: string;
   role?: string;
   token?: string;
+  status?: string;
 }
 
 const PREFIX = 'e2e-inv-';
@@ -48,6 +49,14 @@ async function serverInvitations(sdk: PlatformClient): Promise<Inv[]> {
   const res = await sdk.invitation.list();
   expect(res.success, JSON.stringify(res.error)).toBe(true);
   return ((res.data ?? {}) as { invitations?: Inv[] }).invitations ?? [];
+}
+
+/** Revoke keeps the record: the status the server lists for email's invitation. */
+const REVOKED = 'INVITATION_STATUS_REVOKED';
+async function statusOf(sdk: PlatformClient, email: string): Promise<string | undefined> {
+  const inv = (await serverInvitations(sdk)).find((i) => i.email === email);
+  expect(inv, `${email} is listed on the server`).toBeDefined();
+  return inv?.status;
 }
 
 /** Seeds one invitation; res.data is the CreateInvitationResponse payload ({ invitation }). */
@@ -246,14 +255,14 @@ test.describe('Invitations management, real server', () => {
       const view = await openOwner(adminPage);
       await expectListed(adminPage, view, inv);
       const res = await revokeThroughPage(adminPage, inv);
-      const onServer = (await serverInvitations(sdk)).some((i) => i.email === inv.email);
+      const status = await statusOf(sdk, inv.email);
       if (res.ok()) {
         await expect(adminPage.getByText('Invitation revoked successfully')).toBeVisible();
         await expect(row(adminPage, inv.email)).toHaveCount(0);
-        expect(onServer).toBe(false);
+        expect(status).toBe(REVOKED);
       } else {
         await expect(adminPage.getByText('Failed to revoke invitation', { exact: true })).toBeVisible();
-        expect(onServer).toBe(true);
+        expect(status).not.toBe(REVOKED);
       }
     });
 
@@ -287,7 +296,7 @@ test.describe('Invitations management, real server', () => {
     });
 
     test('should handle API error when revoking invitation', async ({ adminPage, sdk }) => {
-      // The invitation is gone on the server before the page revokes it.
+      // The invitation is already revoked on the server before the page revokes it.
       const inv = await seed(sdk);
       const view = await openOwner(adminPage);
       await expectListed(adminPage, view, inv);
@@ -295,12 +304,13 @@ test.describe('Invitations management, real server', () => {
       expect(gone.success, JSON.stringify(gone.error)).toBe(true);
       const res = await revokeThroughPage(adminPage, inv);
       if (res.ok()) {
-        // The server answers a DELETE of a deleted invitation with success.
+        // The server answers a second revoke of a revoked invitation with success.
         await expect(adminPage.getByText('Invitation revoked successfully')).toBeVisible();
       } else {
         await expect(adminPage.getByText('Failed to revoke invitation', { exact: true })).toBeVisible();
       }
-      expect((await serverInvitations(sdk)).some((i) => i.email === inv.email)).toBe(false);
+      // Revoke keeps the record with its revoked status; it is not deleted.
+      expect(await statusOf(sdk, inv.email)).toBe(REVOKED);
     });
 
     test('should require email input before creating invitation', async ({ adminPage, sdk }) => {
@@ -355,14 +365,18 @@ test.describe('Invitations management, real server', () => {
       await expectListed(adminPage, view, second);
       const res = await revokeThroughPage(adminPage, first);
       const onServer = await serverInvitations(sdk);
+      const firstStatus = onServer.find((i) => i.email === first.email)?.status;
       if (res.ok()) {
         await expect(row(adminPage, first.email)).toHaveCount(0);
-        expect(onServer.some((i) => i.email === first.email)).toBe(false);
+        expect(firstStatus).toBe(REVOKED);
       } else {
         await expect(adminPage.getByText('Failed to revoke invitation', { exact: true })).toBeVisible();
+        expect(firstStatus).not.toBe(REVOKED);
       }
       await expect(row(adminPage, second.email)).toBeVisible();
-      expect(onServer.some((i) => i.email === second.email)).toBe(true);
+      const secondOnServer = onServer.find((i) => i.email === second.email);
+      expect(secondOnServer).toBeDefined();
+      expect(secondOnServer?.status).not.toBe(REVOKED);
     });
   });
 

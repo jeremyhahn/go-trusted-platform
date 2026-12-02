@@ -18,7 +18,37 @@ import { unwrapPayload } from './fixtures/wire';
 interface Answer {
   status: number;
   body: Record<string, unknown>;
+  /** The test id of the page's gated state when the server lists the page's list op off (no GET was sent). */
+  off?: string;
 }
+
+interface Capability {
+  op: string;
+  kind: string;
+  enabled: boolean;
+  reason?: string;
+}
+
+type Capabilities = Map<string, Capability>;
+
+/** Whether the server lists op as off; an op the listing omits (a node without compute registers only a catch-all) is off. */
+function isOff(cap: Capability | undefined): boolean {
+  return !cap || !cap.enabled;
+}
+
+/** The server's capability list, keyed by op. */
+async function capabilityMap(sdk: PlatformClient): Promise<Capabilities> {
+  const res = await sdk.capabilities.list();
+  expect(res.success, JSON.stringify(res.error)).toBeTruthy();
+  return new Map((res.data?.capabilities ?? []).map((c) => [c.op, c]));
+}
+
+/** The state each page shows in place of its list when the server lists the list op off. */
+const OFF_STATE: Record<string, string> = {
+  '/compute/vms': 'vm-list-off',
+  '/compute/snapshots': 'snapshots-vms-off',
+  '/compute/containers': 'containers-not-enabled',
+};
 
 const NOT_AVAILABLE = /compute is not available on this node/i;
 
@@ -41,14 +71,41 @@ async function answerOf(res: Response): Promise<Answer> {
   return { status: res.status(), body };
 }
 
-/** Opens path and returns the server's answer to the page's GET of api. */
-async function open(page: Page, path: string, api: string): Promise<Answer> {
+/**
+ * Opens path and returns the server's answer to the page's GET of api. When
+ * the server lists that GET off, the page's capability gate sends no GET: the
+ * page is opened without waiting for one, and the answer is a not-configured
+ * one carrying the page's gated state.
+ */
+async function open(page: Page, sdk: PlatformClient, path: string, api: string): Promise<Answer> {
+  const listed = await capabilityMap(sdk);
+  if (isOff(listed.get(`GET ${api}`))) {
+    let sent = 0;
+    page.on('request', (r) => {
+      if (r.method() === 'GET' && new URL(r.url()).pathname === api) sent += 1;
+    });
+    await page.goto(path);
+    const off = OFF_STATE[path];
+    expect(off, `a gated state for ${path}`).toBeDefined();
+    await expect(page.getByTestId(off)).toBeVisible();
+    expect(sent, `the page withholds GET ${api}`).toBe(0);
+    return { status: 503, body: { reason: 'SERVICE_NOT_CONFIGURED' }, off };
+  }
   const res = page.waitForResponse((r) => r.request().method() === 'GET' && isPath(api)(r));
   await page.goto(path);
   return answerOf(await res);
 }
 
 const notConfigured = (a: Answer) => a.status === 503 && a.body.reason === 'SERVICE_NOT_CONFIGURED';
+
+/** Asserts the page shows compute unavailable: its gated state when the list op is off, else the 503 state. */
+async function expectUnavailable(page: Page, a: Answer) {
+  if (a.off) {
+    await expect(page.getByTestId(a.off)).toBeVisible();
+    return;
+  }
+  await expect(page.getByText(NOT_AVAILABLE)).toBeVisible();
+}
 
 interface Named {
   id?: string;
@@ -61,7 +118,7 @@ const items = (a: Answer, key: string): Named[] => (Array.isArray(a.body[key]) ?
 /** Asserts the page shows the list answer: not available, error, empty or the rows. */
 async function expectListShows(page: Page, a: Answer, key: string, errorText: RegExp, emptyText: RegExp) {
   if (notConfigured(a)) {
-    await expect(page.getByText(NOT_AVAILABLE)).toBeVisible();
+    await expectUnavailable(page, a);
     await expect(page.getByText(errorText)).not.toBeVisible();
     return;
   }
@@ -123,8 +180,8 @@ async function rowAction(page: Page, rowName: string, item: RegExp, method: stri
 
 test.describe('Compute, real server', () => {
   test.describe('VMs list', () => {
-    test('shows the VM table, or the state of the list answer', async ({ adminPage }) => {
-      const a = await open(adminPage, '/compute/vms', '/api/v1/compute/vms');
+    test('shows the VM table, or the state of the list answer', async ({ adminPage, sdk }) => {
+      const a = await open(adminPage, sdk, '/compute/vms', '/api/v1/compute/vms');
       await expect(adminPage.getByRole('heading', { name: /virtual machines/i })).toBeVisible();
       if (a.status < 400 && items(a, 'vms').length > 0) {
         for (const col of [/name/i, /status/i, /vcpus/i, /memory/i, /actions/i]) {
@@ -137,7 +194,7 @@ test.describe('Compute, real server', () => {
     test('shows each VM state as a lowercase badge', async ({ adminPage, sdk }) => {
       const id = await seedVM(sdk, unique('e2e-badge-vm'));
       try {
-        const a = await open(adminPage, '/compute/vms', '/api/v1/compute/vms');
+        const a = await open(adminPage, sdk, '/compute/vms', '/api/v1/compute/vms');
         await expectListShows(adminPage, a, 'vms', /failed to fetch vms/i, /no virtual machines found/i);
         for (const vm of items(a, 'vms').slice(0, 5)) {
           const text = badge(vm.state, 'VM_STATE_');
@@ -148,8 +205,8 @@ test.describe('Compute, real server', () => {
       }
     });
 
-    test('shows the empty, not-available or error state the server answers', async ({ adminPage }) => {
-      const a = await open(adminPage, '/compute/vms', '/api/v1/compute/vms');
+    test('shows the empty, not-available or error state the server answers', async ({ adminPage, sdk }) => {
+      const a = await open(adminPage, sdk, '/compute/vms', '/api/v1/compute/vms');
       await expectListShows(adminPage, a, 'vms', /failed to fetch vms/i, /no virtual machines found/i);
       if (a.status >= 400 && !notConfigured(a)) {
         // A refusal without the registry discriminator is an error, not compute-absent.
@@ -161,7 +218,7 @@ test.describe('Compute, real server', () => {
       const name = unique('e2e-filter-vm');
       const id = await seedVM(sdk, name);
       try {
-        const a = await open(adminPage, '/compute/vms', '/api/v1/compute/vms');
+        const a = await open(adminPage, sdk, '/compute/vms', '/api/v1/compute/vms');
         const vms = items(a, 'vms');
         if (a.status >= 400 || vms.length === 0) {
           await expectListShows(adminPage, a, 'vms', /failed to fetch vms/i, /no virtual machines found/i);
@@ -182,10 +239,10 @@ test.describe('Compute, real server', () => {
   });
 
   test.describe('Snapshots availability', () => {
-    test('shows the not-available or error state the server answers', async ({ adminPage }) => {
-      const a = await open(adminPage, '/compute/snapshots', '/api/v1/compute/vms');
+    test('shows the not-available or error state the server answers', async ({ adminPage, sdk }) => {
+      const a = await open(adminPage, sdk, '/compute/snapshots', '/api/v1/compute/vms');
       if (notConfigured(a)) {
-        await expect(adminPage.getByText(NOT_AVAILABLE)).toBeVisible();
+        await expectUnavailable(adminPage, a);
         await expect(adminPage.getByText(/error loading snapshots/i)).not.toBeVisible();
       } else if (a.status >= 400) {
         await expect(adminPage.getByText(/error loading snapshots/i).first()).toBeVisible();
@@ -197,10 +254,10 @@ test.describe('Compute, real server', () => {
   });
 
   test.describe('VM operations', () => {
-    test('opens the create VM dialog', async ({ adminPage }) => {
-      const a = await open(adminPage, '/compute/vms', '/api/v1/compute/vms');
+    test('opens the create VM dialog', async ({ adminPage, sdk }) => {
+      const a = await open(adminPage, sdk, '/compute/vms', '/api/v1/compute/vms');
       if (notConfigured(a)) {
-        await expect(adminPage.getByText(NOT_AVAILABLE)).toBeVisible();
+        await expectUnavailable(adminPage, a);
         return;
       }
       await adminPage.getByRole('button', { name: /create vm/i }).click();
@@ -209,9 +266,9 @@ test.describe('Compute, real server', () => {
     });
 
     test('creates a VM, or shows the server refusing it', async ({ adminPage, sdk }) => {
-      const a = await open(adminPage, '/compute/vms', '/api/v1/compute/vms');
+      const a = await open(adminPage, sdk, '/compute/vms', '/api/v1/compute/vms');
       if (notConfigured(a)) {
-        await expect(adminPage.getByText(NOT_AVAILABLE)).toBeVisible();
+        await expectUnavailable(adminPage, a);
         return;
       }
       const name = unique('e2e-new-vm');
@@ -246,7 +303,7 @@ test.describe('Compute, real server', () => {
         const name = unique('e2e-op-vm');
         const id = await seedVM(sdk, name, op.start);
         try {
-          const a = await open(adminPage, '/compute/vms', '/api/v1/compute/vms');
+          const a = await open(adminPage, sdk, '/compute/vms', '/api/v1/compute/vms');
           if (!id) {
             // No VM could be seeded (no hypervisor): the list shows what the server answers.
             await expectListShows(adminPage, a, 'vms', /failed to fetch vms/i, /no virtual machines found/i);
@@ -271,7 +328,7 @@ test.describe('Compute, real server', () => {
               return;
             }
             // The list the page loaded predates the start: reload it.
-            await open(adminPage, '/compute/vms', '/api/v1/compute/vms');
+            await open(adminPage, sdk, '/compute/vms', '/api/v1/compute/vms');
             await expect(adminPage.getByRole('cell', { name })).toBeVisible();
           }
           await rowAction(adminPage, name, op.item, 'POST', id, op.success);
@@ -286,7 +343,7 @@ test.describe('Compute, real server', () => {
       const id = await seedVM(sdk, name);
       let deleted = false;
       try {
-        const a = await open(adminPage, '/compute/vms', '/api/v1/compute/vms');
+        const a = await open(adminPage, sdk, '/compute/vms', '/api/v1/compute/vms');
         if (!id) {
           await expectListShows(adminPage, a, 'vms', /failed to fetch vms/i, /no virtual machines found/i);
           return;
@@ -307,8 +364,8 @@ test.describe('Compute, real server', () => {
   });
 
   test.describe('Containers', () => {
-    test('shows the container list, or the state of the list answer', async ({ adminPage }) => {
-      const a = await open(adminPage, '/compute/containers', '/api/v1/compute/containers');
+    test('shows the container list, or the state of the list answer', async ({ adminPage, sdk }) => {
+      const a = await open(adminPage, sdk, '/compute/containers', '/api/v1/compute/containers');
       await expect(adminPage.getByRole('heading', { name: /containers/i }).first()).toBeVisible();
       await expectListShows(adminPage, a, 'containers', /failed to fetch containers/i, /no containers found/i);
     });
@@ -316,7 +373,7 @@ test.describe('Compute, real server', () => {
     test('shows each container state as a lowercase badge', async ({ adminPage, sdk }) => {
       const id = await seedContainer(sdk, unique('e2e-badge-ctr'));
       try {
-        const a = await open(adminPage, '/compute/containers', '/api/v1/compute/containers');
+        const a = await open(adminPage, sdk, '/compute/containers', '/api/v1/compute/containers');
         await expectListShows(adminPage, a, 'containers', /failed to fetch containers/i, /no containers found/i);
         for (const c of items(a, 'containers').slice(0, 5)) {
           const text = badge(c.state, 'CONTAINER_STATE_');
@@ -337,7 +394,7 @@ test.describe('Compute, real server', () => {
         const name = unique('e2e-op-ctr');
         const id = await seedContainer(sdk, name, op.start);
         try {
-          const a = await open(adminPage, '/compute/containers', '/api/v1/compute/containers');
+          const a = await open(adminPage, sdk, '/compute/containers', '/api/v1/compute/containers');
           if (!id) {
             await expectListShows(adminPage, a, 'containers', /failed to fetch containers/i, /no containers found/i);
             await expect(adminPage.getByRole('cell', { name })).toHaveCount(0);
@@ -361,7 +418,7 @@ test.describe('Compute, real server', () => {
               return;
             }
             // The list the page loaded predates the start: reload it.
-            await open(adminPage, '/compute/containers', '/api/v1/compute/containers');
+            await open(adminPage, sdk, '/compute/containers', '/api/v1/compute/containers');
             await expect(adminPage.getByRole('cell', { name })).toBeVisible();
           }
           const res = await rowAction(adminPage, name, op.item, op.method, id, op.success);
@@ -386,10 +443,12 @@ test.describe('Compute, real server', () => {
           const snap = await sdk.compute.createSnapshot({ vmId, config: { name: snapName } });
           snapId = snap.data?.snapshot?.id;
         }
-        const a = await open(adminPage, '/compute/snapshots', '/api/v1/compute/vms');
+        const a = await open(adminPage, sdk, '/compute/snapshots', '/api/v1/compute/vms');
         await expect(adminPage.getByRole('heading', { name: /snapshots/i }).first()).toBeVisible();
-        if (a.status >= 400) {
-          await expect(adminPage.getByText(notConfigured(a) ? NOT_AVAILABLE : /error loading snapshots/i).first()).toBeVisible();
+        if (notConfigured(a)) {
+          await expectUnavailable(adminPage, a);
+        } else if (a.status >= 400) {
+          await expect(adminPage.getByText(/error loading snapshots/i).first()).toBeVisible();
         } else if (items(a, 'vms').length === 0) {
           await expect(adminPage.getByText(/no vms are currently running|no snapshots/i).first()).toBeVisible();
         } else if (snapId) {
@@ -416,7 +475,7 @@ test.describe('Compute, real server', () => {
             const snap = await sdk.compute.createSnapshot({ vmId, config: { name: snapName } });
             snapId = snap.data?.snapshot?.id;
           }
-          await open(adminPage, '/compute/snapshots', '/api/v1/compute/vms');
+          await open(adminPage, sdk, '/compute/snapshots', '/api/v1/compute/vms');
           if (!snapId) {
             // No VM or snapshot could be seeded: the seeded name is not listed.
             await expect(adminPage.getByText(snapName)).toHaveCount(0);
@@ -434,8 +493,8 @@ test.describe('Compute, real server', () => {
   });
 
   test.describe('Access control', () => {
-    test('lets the signed-in tenant admin view the VMs page', async ({ adminPage }) => {
-      await open(adminPage, '/compute/vms', '/api/v1/compute/vms');
+    test('lets the signed-in tenant admin view the VMs page', async ({ adminPage, sdk }) => {
+      await open(adminPage, sdk, '/compute/vms', '/api/v1/compute/vms');
       await expect(adminPage).toHaveURL(/\/compute\/vms/);
       await expect(adminPage.getByRole('heading', { name: /virtual machines/i })).toBeVisible();
     });
