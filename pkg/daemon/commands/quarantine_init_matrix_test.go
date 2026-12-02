@@ -164,7 +164,7 @@ func TestSharedZoneFlowManagerServiceScopedPairDeniesOtherTraffic(t *testing.T) 
 		switch {
 		case r.Actions == "drop" && r.Priority == deny && !strings.Contains(r.Match, "tp_dst="):
 			drops++
-		case slices.Contains(fields, "tp_dst=53") && r.Actions == "normal":
+		case slices.Contains(fields, "tp_dst=53") && r.Actions == "ct(commit),normal":
 			require.Greater(t, r.Priority, deny, "DNS permit below the destination drop: %s", r.Match)
 			dnsPermits++
 		case r.Actions != "drop":

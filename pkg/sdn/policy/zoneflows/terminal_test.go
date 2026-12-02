@@ -91,7 +91,9 @@ func TestCompileMatrixRules_Terminal(t *testing.T) {
 	require.NotEmpty(t, flows)
 	for _, f := range flows {
 		assert.NotEqual(t, "normal", f.Actions, "%s", f.Match)
-		assert.True(t, f.Actions == "drop" || strings.HasSuffix(f.Actions, "goto_table:10"), "%s -> %s", f.Match, f.Actions)
+		// A reply hand-off sends the packet through conntrack into the
+		// reply table, whose permits end in the terminal.
+		assert.True(t, f.Actions == "drop" || f.Actions == "ct(table=5)" || strings.HasSuffix(f.Actions, "goto_table:10"), "%s -> %s", f.Match, f.Actions)
 	}
 }
 
