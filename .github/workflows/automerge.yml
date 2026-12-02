@@ -1,8 +1,26 @@
-# automerge v13.1 (2026-11-08, Company Agent m2107 item 4): the fail-closed
+# automerge v13.4 (2026-12-01, the Tenant Agent's order at 18:17Z; ships with
+# ci-template v1.67): (a) when the repository variable CI_MERGE_QUEUE is
+# `true`, update_branch merges nothing into a PR that is behind its base: the
+# merge queue builds each entry on the current base, and merging main into
+# every PR re-ran their CI (go-xkms, 14:43Z: 57 PRs updated in two
+# minutes). (b) A new job, `Restart a held CI run`, on github.com only: when
+# needs-coordinator, do-not-finish or needs-owner is removed from a PR, it
+# re-runs the PR head's latest CI run if that run was held (ci-template
+# v1.67: Preflight and CI Gate succeeded and every other job skipped). The
+# re-run's hold step reads the live PR, so the removed label no longer holds
+# it. It runs no PR code and holds only `actions: write`.
+# automerge v13.3 (2026-11-13): a timeout-minutes on its job (ruling 580), so a hung run ends itself.
+# automerge v13.2 (2026-11-10, Tenant Agent m2355 item 2a): the selected
+# approver list, AUTOMERGE_APPROVERS_ONLY when set and AUTOMERGE_APPROVERS
+# otherwise, must be a non-empty JSON array of strings before any PR is
+# evaluated, or the job fails closed. v13.1 validated only the override, so a
+# scalar AUTOMERGE_APPROVERS made the approval check a substring match.
+# Regression cases: testdata/automerge-approvers-tests.py.
+# automerge v13.1 (2026-11-08, Tenant Agent m2107 item 4): the fail-closed
 # check on the domain and the reviewer list is an if; v13 wrote it as
 # `A && B || C`, which actionlint reports as shellcheck SC2015 and a lint
 # that treats findings as errors fails on. No behaviour change.
-# automerge v13 (2026-11-08, Company Agent m2101 item 2): no login or
+# automerge v13 (2026-11-08, Tenant Agent m2101 item 2): no login or
 # domain is written here. AUTOMERGE_APPROVERS (a JSON array of logins),
 # AGENT_DOMAIN and, where the agent is not agent-<repo>, AGENT_LOGIN are
 # repository Actions variables; the job fails closed when the first two are
@@ -54,7 +72,7 @@
 #    code-review label. if the label is there, then we require the
 #    review/approval, otherwise it can automerge. one less label to maintain
 #    (review-bypass)"
-#   2026-10-20 (decision 69, quoted by the Company Agent in m848) opencode is
+#   2026-10-20 (decision 69, quoted by the Tenant Agent in m848) opencode is
 #    read-only on every repository and off every approval list; Codex is the
 #    required reviewer. v12 drops `opencode` from APPROVERS below.
 #   2026-10-02 "all projects should follow the same automerge convention.
@@ -177,6 +195,9 @@ jobs:
           # is wrong.
           AGENT_LOGIN: ${{ vars.AGENT_LOGIN }}
           AGENT_DOMAIN: ${{ vars.AGENT_DOMAIN }}
+          # v13.4: `true` when main's ruleset requires the merge queue;
+          # update_branch then merges nothing into a PR.
+          CI_MERGE_QUEUE: ${{ vars.CI_MERGE_QUEUE }}
           TRAIN_BASE: main
           # A train with no CI result after this long is rebuilt.
           TRAIN_TIMEOUT_MIN: '120'
@@ -220,22 +241,26 @@ jobs:
               ${3:+-d "$3"} "$REPO_API$2"
           }
           die() { echo "::error::$*" >&2; exit 1; }
-          # EFFECTIVE_APPROVERS = APPROVERS_ONLY when set and valid, else
-          # APPROVERS (v9). Unset APPROVERS_ONLY changes nothing from v7/v8.
-          # Anything else that is not a JSON array of strings, OR an empty
-          # array (nobody could approve), FAILS CLOSED: a malformed or empty
-          # variable must never silently change who can release a
-          # `code-review` PR.
-          EFFECTIVE_APPROVERS=$(jq -nc --argjson base "$APPROVERS" --arg only "${APPROVERS_ONLY:-}" '
+          # EFFECTIVE_APPROVERS = APPROVERS_ONLY when set, else APPROVERS (v9).
+          # Unset APPROVERS_ONLY changes nothing from v7/v8. v13.2: the
+          # SELECTED list, whichever it is, must be a non-empty JSON array of
+          # strings before any PR is evaluated; anything else FAILS CLOSED. A
+          # malformed or empty variable must never silently change who can
+          # release a `code-review` PR: v13.1 checked only APPROVERS_ONLY, so
+          # a scalar APPROVERS reached `index()` below, which on a string is a
+          # substring match ("codex" admitted "code").
+          EFFECTIVE_APPROVERS=$(jq -nc --arg base "$APPROVERS" --arg only "${APPROVERS_ONLY:-}" '
               def parsed: if . == "" then "__unset__" else (try fromjson catch "__invalid__") end;
+              def checked:
+                if type != "array" then "__invalid__"
+                elif length == 0 then "__invalid__"
+                elif any(.[]; type != "string") then "__invalid__"
+                else unique end;
               ($only | parsed) as $o
-              | if $o == "__unset__" then $base
-                elif ($o | type) != "array" then "__invalid__"
-                elif ($o | length) == 0 then "__invalid__"
-                elif any($o[]; type != "string") then "__invalid__"
-                else ($o | unique) end')
+              | if $o == "__unset__" then ($base | parsed | checked)
+                else ($o | checked) end')
           [ "$EFFECTIVE_APPROVERS" != '"__invalid__"' ] ||
-            die "AUTOMERGE_APPROVERS_ONLY is set and not a non-empty JSON array of strings: ${APPROVERS_ONLY:-}"
+            die "the selected approver list (AUTOMERGE_APPROVERS_ONLY when set, else AUTOMERGE_APPROVERS) is not a non-empty JSON array of strings"
           paged() { # path out -> every page of a JSON-array endpoint, concatenated
             echo '[]' > "$2"
             local page=1 sep='?'
@@ -359,6 +384,11 @@ jobs:
             echo "$code"
           }
           update_branch() { # pr base held: merge base into the PR (never a rebase)
+            # v13.4: under the merge queue nothing is merged into a PR.
+            if [ "${CI_MERGE_QUEUE:-}" = true ]; then
+              echo "PR $1 is behind $2: CI_MERGE_QUEUE is true, so $2 is not merged into it; the merge queue builds it on $2."
+              return 0
+            fi
             code=$(api POST "/pulls/$1/update?style=merge")
             [ "$code" = "200" ] || die "PR $1 is behind $2 and $2 could not be merged into it (HTTP $code): $(cat /tmp/api.json) -- merge $2 into the branch by hand."
             note=""
@@ -765,3 +795,58 @@ jobs:
             *) die "unexpected event $EVENT" ;;
           esac
           exit "$failed"
+
+  # v13.4 (ci-template v1.67): a CI run that preflight held for a hold label
+  # starts again when the label comes off. ci.yml takes no `unlabeled` type:
+  # every label removal would start a run that cancels the PR's run in
+  # progress and posts a CI Gate over it. This job re-runs only a held run:
+  # the latest pull_request run of ci.yml on the PR's head, completed, with
+  # Preflight and CI Gate successful and every other job skipped. A refused
+  # run (CI Gate failed) and a run that ran its jobs are left alone.
+  restart-held:
+    timeout-minutes: 5
+    name: Restart a held CI run
+    if: >-
+      github.server_url == 'https://github.com' &&
+      github.event_name == 'pull_request_target' && github.event.action == 'unlabeled' &&
+      contains(fromJSON('["needs-coordinator","do-not-finish","needs-owner"]'), github.event.label.name)
+    runs-on: ubuntu-latest
+    permissions:
+      actions: write
+      contents: read
+    steps:
+      - name: Re-run the head's held CI run
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPOSITORY: ${{ github.repository }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          LABEL: ${{ github.event.label.name }}
+        run: |
+          set -uo pipefail
+          if ! run=$(gh api "repos/$REPOSITORY/actions/workflows/ci.yml/runs?event=pull_request&head_sha=$HEAD_SHA&per_page=1" \
+                       --jq '.workflow_runs[0] // {} | "\(.id // "") \(.status // "")"'); then
+            echo "::warning::the CI runs of $HEAD_SHA could not be read; push or re-run CI by hand"
+            exit 0
+          fi
+          read -r id status <<<"$run"
+          if [ -z "${id:-}" ]; then
+            echo "$LABEL removed: no CI run on $HEAD_SHA, nothing to restart"; exit 0
+          fi
+          if [ "$status" != completed ]; then
+            echo "$LABEL removed: CI run $id is $status, not held; nothing to restart"; exit 0
+          fi
+          if ! held=$(gh api "repos/$REPOSITORY/actions/runs/$id/jobs?per_page=100" --jq '.jobs
+                | (map(select(.name | startswith("Preflight"))) | length > 0 and all(.conclusion == "success"))
+                  and (map(select(.name == "CI Gate")) | length > 0 and all(.conclusion == "success"))
+                  and (map(select((.name | startswith("Preflight") | not) and .name != "CI Gate")) | all(.conclusion == "skipped"))'); then
+            echo "::warning::the jobs of CI run $id could not be read; push or re-run CI by hand"
+            exit 0
+          fi
+          if [ "$held" != true ]; then
+            echo "$LABEL removed: CI run $id ran its jobs (not held); nothing to restart"; exit 0
+          fi
+          if gh api -X POST "repos/$REPOSITORY/actions/runs/$id/rerun" >/dev/null; then
+            echo "$LABEL removed: re-running held CI run $id on $HEAD_SHA"
+          else
+            echo "::warning::CI run $id could not be re-run; push or re-run CI by hand"
+          fi

@@ -1,4 +1,33 @@
-# ci-template: v1.66 balanced preflight label fix and merge_group placement + v1.65 balanced preflight + v1.64 merge queue and hosted default + v1.63 main-only runner labels + v1.62 pool overflow + v1.61 main push group per commit + v1.60 runner selection + v1.35.1 + v1.42 hermetic gate + v1.51 reviewed + v1.52 fork check + v1.53 main group, gate and vars mask + v1.53 LAN mask script + v1.60 runner-selection events (customized)
+# ci-template: v1.67 held PR runs, merge-queue gate and queue runner label + v1.66 balanced preflight label fix and merge_group placement + v1.65 balanced preflight + v1.64 merge queue and hosted default + v1.63 main-only runner labels + v1.62 pool overflow + v1.61 main push group per commit + v1.60 runner selection + v1.35.1 + v1.42 hermetic gate + v1.51 reviewed + v1.52 fork check + v1.53 main group, gate and vars mask + v1.53 LAN mask script + v1.60 runner-selection events (customized)
+# v1.67 (handbook PR 174, 9272cac; the Tenant Agent's orders 2026-12-01
+# 18:17Z and 19:03Z), adopted with automerge v13.4. (1) Held runs: preflight's
+# first step, `Hold a pull request run (v1.67)`, holds a pull_request run whose
+# PR is a draft, conflicts with its base (mergeable_state `dirty`) or carries
+# needs-coordinator, do-not-finish or needs-owner (the live PR read from the
+# API on github.com, the event payload elsewhere). The guard's verdict is then
+# `held`: every later preflight step and every other job skips, and CI Gate
+# prints `HELD <reason>` and passes. preflight has no job-level draft `if:` any
+# more, so a draft reaches the hold step. CUSTOMIZE (this repository): the
+# guard step moves ahead of `Balanced runner pool (ruling 1137)` (the
+# template's order: hold, guard, selection), so the selection can skip on
+# `held`; this repository's own preflight steps (the testdata suites, the
+# changed-files step) take the same `if:`, and the Signatures job, which the
+# template keeps in signatures.yml, carries `verdict != 'held'` beside its
+# draft guard so a held run leaves it skipped. automerge v13.4's `Restart a
+# held CI run` re-runs a held run when a hold label comes off. (2) The fast PR
+# tier is not taken as a change: this repository's CI_FULL_TIER and its
+# full-tier jobs' `if:` already run the full tier on a pull request only when
+# it is labelled ci:full (the template's v1.41 PR/main parity was never
+# adopted here), and CI Gate already checks integration as `full`. (3) CI
+# Gate: when the repository variable CI_MERGE_QUEUE is `true`, a pull_request
+# run's gate takes !cancelled() in place of always(); the merge_group run
+# keeps always(). (4) Queue runner label: on a merge_group run or a push to
+# main, `Balanced runner pool (ruling 1137)` appends the repository variable
+# CI_QUEUE_RUNNER_LABEL (validated against ^[a-z0-9][a-z0-9-]{0,38}$; unset,
+# empty or invalid adds nothing) to every self-hosted list it outputs. The
+# Row job and `Runner labels (ruling 633)` changes are not taken: neither is
+# adopted here. pkg/arch's citiers_test.go, ci_runners_test.go and
+# ci_runner_select_test.go hold the cases.
 # v1.66 (2026-12-01, the Tenant Agent's order at 13:43Z, handbook issue 172,
 # Codex round 2 on go-trusted-platform 2585; the #150 defect): under
 # CI_RUNNER_POOL=balanced, preflight no longer takes the main-only label. A
@@ -296,7 +325,9 @@
 # Draft PRs run no CI (v1.26): every PR-reachable job's `if:` carries
 # `!github.event.pull_request.draft` and CI Gate fails on a draft. The
 # `ready_for_review` trigger (handbook v1.35.3, DS-8545) starts the PR's run
-# when a draft is marked ready, without a push.
+# when a draft is marked ready, without a push. v1.67: preflight itself runs
+# on a draft and holds it (verdict `held`); every other job skips and CI Gate
+# reports HELD. DRAFT stays in the gate as the fail-closed case.
 #
 # Each tier's `if:` is spelled out per job because Gitea's workflow parser
 # does not expand YAML anchors. ci-gate passes a job that its tier skipped and
@@ -486,12 +517,13 @@ jobs:
     # repository (refs/heads/gh-readonly-queue/...), never a fork head. A
     # fork's pull request and every other non-PR event stay on ubuntu-latest.
     runs-on: ${{ vars.CI_RUNNER_POOL == 'balanced' && (github.server_url == 'https://github.com' && github.event_name == 'push' && github.ref == 'refs/heads/main' && vars.CI_MAIN_RUNNER_LABEL && vars.CI_MAIN_RUNNER_LABEL_DOCKER && 'ubuntu-latest' || github.server_url == 'https://github.com' && ((github.event_name == 'push' && github.ref == 'refs/heads/main') || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository) || github.event_name == 'merge_group') && fromJSON(vars.CI_PREFLIGHT_RUNS_ON || '["self-hosted","linux","x64","bigdisk"]') || 'ubuntu-latest') || 'ubuntu-latest' }}   # v1.66
-    # v1.26: a draft PR runs no CI; every job that needs this one skips with it.
-    if: ${{ !github.event.pull_request.draft }}
+    # v1.67: no job-level `if:`. A draft's run reaches the hold step, which
+    # holds it (verdict `held`), so CI Gate reports it held, not failed.
     timeout-minutes: 10       # v1.34: the three jobs had 5 each
     permissions:
       actions: read
       contents: read
+      pull-requests: read     # v1.67: the hold step reads the live PR
     env:
       OBJSTORE_SEAMS: ''      # CUSTOMIZE: no seam here
     outputs:
@@ -503,6 +535,7 @@ jobs:
       web_changed: ${{ steps.diff.outputs.web_changed }}
       verdict: ${{ steps.guard.outputs.verdict }}
       proof: ${{ steps.guard.outputs.proof }}   # v1.30
+      hold: ${{ steps.hold.outputs.reason }}     # v1.67: why a run is held
       # v1.48 (ruling 1024): runs-on JSON for the two hosted-capable classes,
       # read as fromJSON(needs.preflight.outputs.runner_docker) by every job
       # that builds or runs images and fromJSON(needs.preflight.outputs.runner)
@@ -511,6 +544,173 @@ jobs:
       runner: ${{ steps.runner.outputs.runner }}
       runner_docker: ${{ steps.runner.outputs.runner_docker }}
     steps:
+      # v1.67 (Tenant Agent order 2026-12-01 18:17Z): a pull_request run is
+      # held, and ends here, when the PR is a draft, conflicts with its base
+      # (mergeable_state `dirty`) or carries a hold label. On github.com the
+      # live PR is read from the API, so a re-run after a hold label comes off
+      # (automerge's `Restart a held CI run`) sees the label gone; `unknown`
+      # is read again, twice, 5 s apart. A reply that is not 200 leaves the
+      # event payload's draft and labels and no conflict check: any doubt
+      # runs the tier. It checks nothing out and runs no repository code.
+      # merge_group, push, schedule and workflow_dispatch are never held.
+      - name: Hold a pull request run (v1.67)
+        id: hold
+        if: ${{ github.event_name == 'pull_request' }}
+        env:
+          SERVER: ${{ github.server_url }}
+          PR_API: ${{ github.api_url }}/repos/${{ github.repository }}/pulls/${{ github.event.pull_request.number }}
+          JOB_TOKEN: ${{ github.token }}
+          EV_DRAFT: ${{ github.event.pull_request.draft }}
+          EV_LABELS: ${{ toJSON(github.event.pull_request.labels.*.name) }}
+          HOLD_LABELS: 'needs-coordinator do-not-finish needs-owner'
+        run: |
+          set -uo pipefail
+          draft=$EV_DRAFT state=
+          labels=$(jq -r '.[]?' <<<"$EV_LABELS" 2>/dev/null) || labels=
+          if [ "$SERVER" = https://github.com ]; then
+            for try in 1 2 3; do
+              code=$(curl -sS --max-time 30 -o "$RUNNER_TEMP/pr.json" -w '%{http_code}' \
+                -H @<(printf 'Authorization: Bearer %s\n' "$JOB_TOKEN") \
+                -H 'Accept: application/vnd.github+json' "$PR_API") || code="curl exit $?"
+              if [ "$code" != 200 ]; then
+                echo "::warning::the PR read got HTTP $code: the event payload's draft and labels decide, and no conflict check is made"
+                state=
+                break
+              fi
+              draft=$(jq -r '.draft' "$RUNNER_TEMP/pr.json")
+              labels=$(jq -r '.labels[]?.name' "$RUNNER_TEMP/pr.json")
+              state=$(jq -r '.mergeable_state // "unknown"' "$RUNNER_TEMP/pr.json")
+              [ "$state" = unknown ] || break
+              [ "$try" = 3 ] || sleep 5
+            done
+          fi
+          reason=
+          if [ "$draft" = true ]; then reason="draft"; fi
+          if [ "$state" = dirty ]; then reason="${reason:+$reason, }conflicts with the base (mergeable_state dirty)"; fi
+          for l in $HOLD_LABELS; do
+            if grep -qxF -- "$l" <<<"$labels"; then reason="${reason:+$reason, }label $l"; fi
+          done
+          echo "draft: $draft; mergeable_state: ${state:-not read}; labels: $(tr '\n' ' ' <<<"$labels")"
+          if [ -n "$reason" ]; then echo "::notice::held: $reason; every job skips and CI Gate reports HELD"; fi
+          echo "reason=$reason" >> "$GITHUB_OUTPUT"
+
+      # v1.67 (CUSTOMIZE, the template's order): the guard runs before the
+      # selection, so the selection and every later step skip on `held`.
+      - name: Is a main push run of this workflow in flight?
+        id: guard
+        env:
+          HOLD: ${{ steps.hold.outputs.reason }}   # v1.67
+          EVENT: ${{ github.event_name }}
+          SERVER: ${{ github.server_url }}
+          REF: ${{ github.ref }}
+          HEAD_REF: ${{ github.head_ref }}
+          SHA: ${{ github.sha }}
+          # This workflow's own file: the route counts its runs only.
+          RUNS_API: ${{ github.server_url }}/api/v1/repos/${{ github.repository }}/actions/workflows/ci.yml/runs
+          REPO_API: ${{ github.server_url }}/api/v1/repos/${{ github.repository }}
+          JOB_TOKEN: ${{ github.token }}
+          # v1.30: a push to main reads the tree proof with it as well.
+          BOT: ${{ (github.event_name == 'schedule' || (github.event_name == 'push' && github.ref == 'refs/heads/main')) && secrets.AGENT_TOKEN || '' }}
+        run: |
+          set -uo pipefail
+          # runs <token>: sets N to the number of this workflow's push runs
+          # on main in progress or waiting. It returns 1, with the answer in
+          # CODE, when a reply is not 200 with a count. The token reaches
+          # curl as a header from a file descriptor, never on its command line.
+          runs() {
+            local st n
+            N=0
+            # v1.29.4: waiting is read before in_progress. A run only moves
+            # waiting, then in_progress, then done, so one waiting at the
+            # first query is still waiting, in progress or done at the
+            # second, and counted or finished. The other order lets a run
+            # start between the two queries and be counted by neither.
+            for st in waiting in_progress; do
+              CODE=$(curl -sS --max-time 30 -o "$RUNNER_TEMP/runs.json" -w '%{http_code}' \
+                -H @<(printf 'Authorization: token %s\n' "$1") \
+                "$RUNS_API?event=push&branch=main&status=$st&limit=1") || CODE="curl exit $?"
+              [ "$CODE" = 200 ] || return 1
+              n=$(jq -er '.total_count | numbers' "$RUNNER_TEMP/runs.json") || { CODE="200 with no count"; return 1; }
+              echo "$st: $n"
+              N=$((N + n))
+            done
+          }
+          # get <token> <url> <file>: 0 on a 200 reply, saved in <file>.
+          get() {
+            [ "$(curl -sS --max-time 30 -o "$3" -w '%{http_code}' \
+              -H @<(printf 'Authorization: token %s\n' "$1") "$2")" = 200 ]
+          }
+          # v1.30: proof <token>: sets PROOF to the id of the newest of this
+          # workflow's last 20 successful runs whose head commit has this
+          # commit's tree and whose Integration jobs all succeeded (at least
+          # one). It returns 1 when a reply is not 200, and 0 with PROOF
+          # empty when no run proves the tree.
+          proof() {
+            local tree id sha t
+            PROOF=
+            get "$1" "$REPO_API/git/commits/$SHA" "$RUNNER_TEMP/c.json" || return 1
+            tree=$(jq -er '.commit.tree.sha' "$RUNNER_TEMP/c.json") || return 1
+            get "$1" "$RUNS_API?status=success&limit=20" "$RUNNER_TEMP/ok.json" || return 1
+            while read -r id sha; do
+              get "$1" "$REPO_API/git/commits/$sha" "$RUNNER_TEMP/c.json" || continue
+              t=$(jq -r '.commit.tree.sha' "$RUNNER_TEMP/c.json")
+              [ "$t" = "$tree" ] || continue
+              get "$1" "$REPO_API/actions/runs/$id/jobs?limit=100" "$RUNNER_TEMP/j.json" || continue
+              if jq -e '[.jobs[] | select(.name | startswith("Integration"))] | length > 0 and all(.conclusion == "success")' \
+                   "$RUNNER_TEMP/j.json" >/dev/null; then
+                PROOF=$id
+                echo "tree $tree: run $id (head $sha) has a green full tier"
+                return 0
+              fi
+            done < <(jq -r '.workflow_runs[]? | "\(.id) \(.head_sha)"' "$RUNNER_TEMP/ok.json")
+            echo "tree $tree: no green full-tier run among the last 20 successful runs"
+          }
+          verdict=run N=0 PROOF=
+          # v1.30 (fixes 3 and 5): the refusals come first.
+          if [ "$EVENT" = workflow_dispatch ] && [ "$REF" != refs/heads/main ]; then
+            verdict=refused
+            echo "::error::workflow_dispatch on $REF: the full tier runs on main only, never on a PR branch (ci-template v1.30); every job skips and CI Gate fails"
+          elif [ "$EVENT" = pull_request ] && [ "${HEAD_REF#lane-ckpt/}" != "$HEAD_REF" ]; then
+            verdict=refused
+            echo "::error::a pull request from checkpoint branch $HEAD_REF: a checkpoint branch never opens a PR (ci-template v1.30); every job skips and CI Gate fails"
+          elif [ "$EVENT" = pull_request ] && [ -n "$HOLD" ]; then
+            # v1.67: held (the hold step's reason); every job skips and CI Gate passes as HELD.
+            verdict=held
+          fi
+          if [ "$verdict" != run ]; then
+            :
+          elif [ "$EVENT" != schedule ]; then
+            echo "not a schedule run: no check"
+          elif [ "$SERVER" = https://github.com ]; then
+            echo "on github.com the guard makes no API call: no check"
+          elif [ -n "$JOB_TOKEN" ] && runs "$JOB_TOKEN"; then
+            echo "read with the job token"
+          elif job="${CODE:-no job token}"; [ -n "$BOT" ] && runs "$BOT"; then
+            echo "read with AGENT_TOKEN; the job token got: $job"
+          else
+            bot="not set"; [ -z "$BOT" ] || bot="$CODE"
+            verdict=unreadable
+            echo "::error::the Actions API gave no count (job token: $job; AGENT_TOKEN: $bot), so every bigdisk job skips and CI Gate fails"
+          fi
+          if [ "$verdict" = run ] && [ "$N" -gt 0 ]; then
+            verdict=busy
+            echo "::notice::$N push run(s) of this workflow on main in flight: this schedule run skips its bigdisk jobs, and CI Gate posts skipped"
+          fi
+          # v1.30 (fix 2): the tree proof, on a push to main on the forge only.
+          if [ "$verdict" = run ] && [ "$EVENT" = push ] && [ "$REF" = refs/heads/main ] && [ "$SERVER" != https://github.com ]; then
+            if { [ -n "$JOB_TOKEN" ] && proof "$JOB_TOKEN"; } || { [ -n "$BOT" ] && proof "$BOT"; }; then
+              if [ -n "$PROOF" ]; then
+                verdict=proven
+                echo "::notice::this tree already has a green full tier in run $PROOF: the bigdisk jobs skip, and CI Gate passes on it"
+              fi
+            else
+              echo "::warning::the tree proof could not be read: the full tier runs"
+            fi
+          fi
+          echo "verdict: $verdict${PROOF:+ (proof: run $PROOF)}"
+          echo "verdict=$verdict" >> "$GITHUB_OUTPUT"
+          echo "proof=$PROOF" >> "$GITHUB_OUTPUT"
+
       # v1.60: the less-used pool, hosted (CI_HOSTED_SHARE) or self-hosted
       # (CI_SELF_HOSTED_BIGDISK, CI_SELF_HOSTED_BIGDISK_DOCKER); forks and
       # events the self-hosted runners refuse stay hosted.
@@ -534,6 +734,7 @@ jobs:
       # (v1.66), outputs the hosted default with a
       # ::notice naming why and makes no API call.
         id: runner
+        if: ${{ steps.guard.outputs.verdict != 'held' }}   # v1.67
         env:
           SERVER: ${{ github.server_url }}
           EVENT: ${{ github.event_name }}
@@ -551,13 +752,46 @@ jobs:
           POOL: ${{ vars.CI_RUNNER_POOL }}                    # v1.64
           ML: ${{ vars.CI_MAIN_RUNNER_LABEL }}                # v1.63
           MLD: ${{ vars.CI_MAIN_RUNNER_LABEL_DOCKER }}        # v1.63
+          QL: ${{ vars.CI_QUEUE_RUNNER_LABEL }}               # v1.67
         run: |
           set -uo pipefail
           HOSTED='"ubuntu-latest"'
+          # v1.67 (Tenant Agent order 2026-12-01 19:03Z): on a merge_group run
+          # or a push to main, every self-hosted label list this step outputs
+          # also carries CI_QUEUE_RUNNER_LABEL (QL), so those jobs run only on
+          # the runner units that carry it and no older pull request job
+          # queues ahead of them. Unset or empty: no label, as in v1.66 (a
+          # label no runner has yet would leave the jobs waiting for ever). An
+          # invalid value: no label, with a ::warning. A pull request and a
+          # hosted selection never take it.
+          QEXTRA=
+          case "$EVENT:$REF" in
+            merge_group:* | push:refs/heads/main)
+              if [ -n "${QL:-}" ]; then
+                if [[ "$QL" =~ ^[a-z0-9][a-z0-9-]{0,38}$ ]]; then
+                  QEXTRA=$QL
+                else
+                  shown=$(printf '%s' "$QL" | tr -c 'A-Za-z0-9._-' '?' | cut -c1-60)
+                  echo "::warning::runner selection: CI_QUEUE_RUNNER_LABEL='$shown' is not a runner label (^[a-z0-9][a-z0-9-]{0,38}\$); no queue label is added (ci-template v1.67)"
+                fi
+              fi ;;
+          esac
           selfhosted() { printf '["self-hosted","linux","x64","%s"]' "$1"; }
+          # queued <runs-on JSON>: a self-hosted list with QEXTRA appended.
+          queued() {
+            case "$1" in
+              '['*) printf '%s' "${1%]}"; printf ',"%s"]' "$QEXTRA" ;;
+              *) printf '%s' "$1" ;;
+            esac
+          }
           emit() {
-            echo "runner: $1; runner_docker: $2"
-            { echo "runner=$1"; echo "runner_docker=$2"; } >> "$GITHUB_OUTPUT"
+            local r=$1 rd=$2
+            if [ -n "$QEXTRA" ] && { [ "${r:0:1}" = "[" ] || [ "${rd:0:1}" = "[" ]; }; then
+              r=$(queued "$r") rd=$(queued "$rd")
+              echo "::notice::runner selection: a ${EVENT/push/push to main} run; every self-hosted job of this run also takes the runner label $QEXTRA from CI_QUEUE_RUNNER_LABEL (ci-template v1.67)"
+            fi
+            echo "runner: $r; runner_docker: $rd"
+            { echo "runner=$r"; echo "runner_docker=$rd"; } >> "$GITHUB_OUTPUT"
           }
           # hosted <why>: no count, so the default, with the reason shown.
           hosted() {
@@ -738,120 +972,11 @@ jobs:
             echo "::notice::runner selection: $why; this run's jobs take the GitHub-hosted default, ubuntu-latest (ci-template v1.54, ruling 1137)"
             emit "$HOSTED" "$HOSTED"
           fi
-      - name: Is a main push run of this workflow in flight?
-        id: guard
-        env:
-          EVENT: ${{ github.event_name }}
-          SERVER: ${{ github.server_url }}
-          REF: ${{ github.ref }}
-          HEAD_REF: ${{ github.head_ref }}
-          SHA: ${{ github.sha }}
-          # This workflow's own file: the route counts its runs only.
-          RUNS_API: ${{ github.server_url }}/api/v1/repos/${{ github.repository }}/actions/workflows/ci.yml/runs
-          REPO_API: ${{ github.server_url }}/api/v1/repos/${{ github.repository }}
-          JOB_TOKEN: ${{ github.token }}
-          # v1.30: a push to main reads the tree proof with it as well.
-          BOT: ${{ (github.event_name == 'schedule' || (github.event_name == 'push' && github.ref == 'refs/heads/main')) && secrets.AGENT_TOKEN || '' }}
-        run: |
-          set -uo pipefail
-          # runs <token>: sets N to the number of this workflow's push runs
-          # on main in progress or waiting. It returns 1, with the answer in
-          # CODE, when a reply is not 200 with a count. The token reaches
-          # curl as a header from a file descriptor, never on its command line.
-          runs() {
-            local st n
-            N=0
-            # v1.29.4: waiting is read before in_progress. A run only moves
-            # waiting, then in_progress, then done, so one waiting at the
-            # first query is still waiting, in progress or done at the
-            # second, and counted or finished. The other order lets a run
-            # start between the two queries and be counted by neither.
-            for st in waiting in_progress; do
-              CODE=$(curl -sS --max-time 30 -o "$RUNNER_TEMP/runs.json" -w '%{http_code}' \
-                -H @<(printf 'Authorization: token %s\n' "$1") \
-                "$RUNS_API?event=push&branch=main&status=$st&limit=1") || CODE="curl exit $?"
-              [ "$CODE" = 200 ] || return 1
-              n=$(jq -er '.total_count | numbers' "$RUNNER_TEMP/runs.json") || { CODE="200 with no count"; return 1; }
-              echo "$st: $n"
-              N=$((N + n))
-            done
-          }
-          # get <token> <url> <file>: 0 on a 200 reply, saved in <file>.
-          get() {
-            [ "$(curl -sS --max-time 30 -o "$3" -w '%{http_code}' \
-              -H @<(printf 'Authorization: token %s\n' "$1") "$2")" = 200 ]
-          }
-          # v1.30: proof <token>: sets PROOF to the id of the newest of this
-          # workflow's last 20 successful runs whose head commit has this
-          # commit's tree and whose Integration jobs all succeeded (at least
-          # one). It returns 1 when a reply is not 200, and 0 with PROOF
-          # empty when no run proves the tree.
-          proof() {
-            local tree id sha t
-            PROOF=
-            get "$1" "$REPO_API/git/commits/$SHA" "$RUNNER_TEMP/c.json" || return 1
-            tree=$(jq -er '.commit.tree.sha' "$RUNNER_TEMP/c.json") || return 1
-            get "$1" "$RUNS_API?status=success&limit=20" "$RUNNER_TEMP/ok.json" || return 1
-            while read -r id sha; do
-              get "$1" "$REPO_API/git/commits/$sha" "$RUNNER_TEMP/c.json" || continue
-              t=$(jq -r '.commit.tree.sha' "$RUNNER_TEMP/c.json")
-              [ "$t" = "$tree" ] || continue
-              get "$1" "$REPO_API/actions/runs/$id/jobs?limit=100" "$RUNNER_TEMP/j.json" || continue
-              if jq -e '[.jobs[] | select(.name | startswith("Integration"))] | length > 0 and all(.conclusion == "success")' \
-                   "$RUNNER_TEMP/j.json" >/dev/null; then
-                PROOF=$id
-                echo "tree $tree: run $id (head $sha) has a green full tier"
-                return 0
-              fi
-            done < <(jq -r '.workflow_runs[]? | "\(.id) \(.head_sha)"' "$RUNNER_TEMP/ok.json")
-            echo "tree $tree: no green full-tier run among the last 20 successful runs"
-          }
-          verdict=run N=0 PROOF=
-          # v1.30 (fixes 3 and 5): the refusals come first.
-          if [ "$EVENT" = workflow_dispatch ] && [ "$REF" != refs/heads/main ]; then
-            verdict=refused
-            echo "::error::workflow_dispatch on $REF: the full tier runs on main only, never on a PR branch (ci-template v1.30); every job skips and CI Gate fails"
-          elif [ "$EVENT" = pull_request ] && [ "${HEAD_REF#lane-ckpt/}" != "$HEAD_REF" ]; then
-            verdict=refused
-            echo "::error::a pull request from checkpoint branch $HEAD_REF: a checkpoint branch never opens a PR (ci-template v1.30); every job skips and CI Gate fails"
-          fi
-          if [ "$verdict" != run ]; then
-            :
-          elif [ "$EVENT" != schedule ]; then
-            echo "not a schedule run: no check"
-          elif [ "$SERVER" = https://github.com ]; then
-            echo "on github.com the guard makes no API call: no check"
-          elif [ -n "$JOB_TOKEN" ] && runs "$JOB_TOKEN"; then
-            echo "read with the job token"
-          elif job="${CODE:-no job token}"; [ -n "$BOT" ] && runs "$BOT"; then
-            echo "read with AGENT_TOKEN; the job token got: $job"
-          else
-            bot="not set"; [ -z "$BOT" ] || bot="$CODE"
-            verdict=unreadable
-            echo "::error::the Actions API gave no count (job token: $job; AGENT_TOKEN: $bot), so every bigdisk job skips and CI Gate fails"
-          fi
-          if [ "$verdict" = run ] && [ "$N" -gt 0 ]; then
-            verdict=busy
-            echo "::notice::$N push run(s) of this workflow on main in flight: this schedule run skips its bigdisk jobs, and CI Gate posts skipped"
-          fi
-          # v1.30 (fix 2): the tree proof, on a push to main on the forge only.
-          if [ "$verdict" = run ] && [ "$EVENT" = push ] && [ "$REF" = refs/heads/main ] && [ "$SERVER" != https://github.com ]; then
-            if { [ -n "$JOB_TOKEN" ] && proof "$JOB_TOKEN"; } || { [ -n "$BOT" ] && proof "$BOT"; }; then
-              if [ -n "$PROOF" ]; then
-                verdict=proven
-                echo "::notice::this tree already has a green full tier in run $PROOF: the bigdisk jobs skip, and CI Gate passes on it"
-              fi
-            else
-              echo "::warning::the tree proof could not be read: the full tier runs"
-            fi
-          fi
-          echo "verdict: $verdict${PROOF:+ (proof: run $PROOF)}"
-          echo "verdict=$verdict" >> "$GITHUB_OUTPUT"
-          echo "proof=$PROOF" >> "$GITHUB_OUTPUT"
 
       # v1.34: the full history on a PR run for the changed-files diff, one
       # commit otherwise. No credential is left in the checkout.
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        if: ${{ steps.guard.outputs.verdict != 'held' }}   # v1.67
         with:
           fetch-depth: ${{ (github.event_name == 'pull_request' && env.CI_FULL_TIER != 'true') && '0' || '1' }}
           persist-credentials: false
@@ -865,6 +990,7 @@ jobs:
       # the script fails this step.
       - name: Is every changed file docs or markdown?
         id: diff
+        if: ${{ steps.guard.outputs.verdict != 'held' }}   # v1.67
         env:
           BASE: ${{ github.event.pull_request.base.sha }}
           HEAD: ${{ github.event.pull_request.head.sha }}
@@ -905,11 +1031,14 @@ jobs:
       # registry address (testdata/job-output-handoff-tests.py), both run
       # against this repository's copy.
       - name: The CI template's LAN mask tests
+        if: ${{ steps.guard.outputs.verdict != 'held' }}   # v1.67
         run: python3 -I testdata/ci-mask-lan-tests.py
       - name: The CI template's job output handoff tests
+        if: ${{ steps.guard.outputs.verdict != 'held' }}   # v1.67
         run: python3 -I testdata/job-output-handoff-tests.py .github/workflows/ci.yml
 
       - name: No direct go-objstore import outside the storage seam
+        if: ${{ steps.guard.outputs.verdict != 'held' }}   # v1.67
         run: |
           if [ "$(sed -n 's/^module //p' go.mod)" = github.com/jeremyhahn/go-objstore ]; then
             echo "OK: this is go-objstore"; exit 0
@@ -926,8 +1055,10 @@ jobs:
       # at 6d217fc, v5.12.10 to v5.13.0 and v5.14.1 (v5.12.10 and v5.12.13
       # load code-review-v5130-tests.py, v5.12.17 loads v5.12.14's). Not
       # here: code-review-v5140-tests.py, which the handbook's CI does not
-      # run.
-      - name: The code-review template's v5.12.10 to v5.13.0 and v5.14.1 to v5.14.2 tests
+      # run. v5.14.4 adoption: its own suite as well (the handbook's docs-ci
+      # runs it at 673f49f).
+      - name: The code-review template's v5.12.10 to v5.13.0 and v5.14.1 to v5.14.4 tests
+        if: ${{ steps.guard.outputs.verdict != 'held' }}   # v1.67
         run: |
           python3 -I testdata/code-review-v51210-tests.py .github/workflows/code-review.yml
           python3 -I testdata/code-review-v51211-tests.py .github/workflows/code-review.yml
@@ -942,6 +1073,12 @@ jobs:
           python3 -I testdata/code-review-v5141-tests.py .github/workflows/code-review.yml
           python3 -I testdata/code-review-v5142-tests.py .github/workflows/code-review.yml
           python3 -I testdata/code-review-v5143-tests.py .github/workflows/code-review.yml
+          python3 -I testdata/code-review-v5144-tests.py .github/workflows/code-review.yml
+      # automerge v13.2 to v13.4 adoption: the approver-list check run as the
+      # workflow runs it (testdata/automerge-approvers-tests.py).
+      - name: The automerge template's approver-list tests
+        if: ${{ steps.guard.outputs.verdict != 'held' }}   # v1.67
+        run: python3 -I testdata/automerge-approvers-tests.py .github/workflows/automerge.yml
 
   # v1.30 (fix 1, parallel jobs; fix 5, gosec on the PR tier): the
   # lint-class stages, moved from the image job, in a job of their own that
@@ -2825,7 +2962,9 @@ jobs:
     name: Signatures
     runs-on: ${{ github.server_url == 'https://github.com' && fromJSON(needs.preflight.outputs.runner) || 'ubuntu-latest' }}   # v1.48
     needs: preflight   # v1.48: its runs-on reads the runner selection
-    if: ${{ !github.event.pull_request.draft }}
+    # v1.67: never on a held run (preflight's verdict `held`), whose runner
+    # selection is skipped.
+    if: ${{ !github.event.pull_request.draft && needs.preflight.outputs.verdict != 'held' }}
     timeout-minutes: 5
     permissions:
       contents: read
@@ -2943,7 +3082,11 @@ jobs:
     # check counts as passed, so a cancelled PR run must post a failing gate.
     # v1.64: a merge_group run keeps always() as a pull request does: the
     # queue must read a failing gate, never a skip, from a cancelled run.
-    if: ${{ ((startsWith(github.event_name, 'pull_request') || github.event_name == 'merge_group') && always() || !cancelled()) && (github.event_name != 'schedule' || needs.preflight.outputs.verdict != 'busy') }}
+    # v1.67 (Tenant Agent order 2026-12-01 18:17Z): when the repository
+    # variable CI_MERGE_QUEUE is `true`, a pull request takes !cancelled():
+    # the queue's merge_group run, still on always(), is what guards main, so
+    # a cancelled PR run posts no gate and leaves nothing waiting.
+    if: ${{ ((github.event_name == 'merge_group' || (startsWith(github.event_name, 'pull_request') && vars.CI_MERGE_QUEUE != 'true')) && always() || !cancelled()) && (github.event_name != 'schedule' || needs.preflight.outputs.verdict != 'busy') }}
     needs: [preflight, lint, image, lint-gates, sdkjs, race, web, web-e2e, integration-image, integration, soak, fips, signatures]   # v1.34, v1.30 lint, v1.35 signatures, v1.42 no vuln
     steps:
       - name: Verify every job succeeded
@@ -2958,9 +3101,13 @@ jobs:
           DOCS_ONLY: ${{ needs.preflight.outputs.docs_only }}
           # v1.24: a `nightly` job runs on schedule and workflow_dispatch only.
           NIGHTLY: ${{ github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' }}
+          # v1.67: a draft is held by preflight first; this stays as the
+          # fail-closed case for a draft that preflight did not hold.
           DRAFT: ${{ github.event.pull_request.draft == true }}
           # #1411 (ruling 297): a `main` job runs on every event but a pull request.
           PULL_REQUEST: ${{ github.event_name == 'pull_request' }}
+          # v1.67: why preflight held the run, when it did.
+          HOLD_REASON: ${{ needs.preflight.outputs.hold }}
           RESULT_PREFLIGHT: ${{ needs.preflight.result }}
           RESULT_LINT: ${{ needs.lint.result }}
           RESULT_IMAGE: ${{ needs.image.result }}
@@ -2986,6 +3133,13 @@ jobs:
           # else fails closed. A
           # draft PR fails first (v1.26): its jobs all skip, and a gate that
           # passed on those skips would let a draft merge untested.
+          # v1.67: a held pull request run (preflight's verdict `held`: a
+          # draft, a conflict with the base, or a hold label) is no failure.
+          # Only a pull_request run is ever held; preflight must have succeeded.
+          if [ "${SCHEDULE_GUARD}" = held ] && [ "${PULL_REQUEST}" = true ] && [ "${RESULT_PREFLIGHT}" = success ]; then
+            echo "HELD ${HOLD_REASON:-held by preflight}: no job ran; the run starts again when the hold clears (ready for review, a new push, the hold label removed)."
+            exit 0
+          fi
           if [ "${DRAFT}" = true ]; then
             echo "FAIL draft pull request: no CI runs on a draft. Mark it ready, then push an empty commit to start its run."
             exit 1

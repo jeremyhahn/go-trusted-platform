@@ -201,7 +201,15 @@ const (
 	// hosted label for both outputs and exits, before the event case, the
 	// v1.63 main-only labels or any API call.
 	selectionPoolGate = `if [ "${POOL:-}" != balanced ]; then`
-	selectionPoolEnv  = "${{ vars.CI_RUNNER_POOL }}"
+	// ci-template v1.67: preflight's first step holds a pull request run
+	// (a draft, a conflict with the base, a hold label); the guard follows
+	// it and sets `held`, and the selection, after both, skips on `held`.
+	holdStep         = "Hold a pull request run (v1.67)"
+	holdStepIf       = "${{ github.event_name == 'pull_request' }}"
+	guardStep        = "Is a main push run of this workflow in flight?"
+	selectionHeldIf  = "${{ steps.guard.outputs.verdict != 'held' }}"
+	selectionQueueQL = "${{ vars.CI_QUEUE_RUNNER_LABEL }}"
+	selectionPoolEnv = "${{ vars.CI_RUNNER_POOL }}"
 	// withdrawnPreflightRunsOn is preflight's runs-on before ci-template
 	// v1.64 (v1.60, #2387): the bigdisk pool, or CI_PREFLIGHT_RUNS_ON, on a
 	// push to main or a same-repository pull request, whatever the pool.
@@ -353,19 +361,53 @@ func selectionProblems(body []byte) []string {
 	if p := mapValue(mapValue(preflight, "permissions"), "actions"); p == nil || p.Value != "read" {
 		problems = append(problems, "preflight lacks actions: read")
 	}
+	if p := mapValue(mapValue(preflight, "permissions"), "pull-requests"); p == nil || p.Value != "read" {
+		problems = append(problems, "preflight lacks pull-requests: read, which the v1.67 hold step reads the live PR with")
+	}
 	steps := mapValue(preflight, "steps")
 	if steps == nil || len(steps.Content) == 0 {
 		return append(problems, "preflight has no steps")
 	}
-	first := steps.Content[0]
-	if n := mapValue(first, "name"); n == nil || n.Value != selectionStep {
-		problems = append(problems, "preflight's first step, before any checkout, is not "+strconv.Quote(selectionStep))
+	// v1.67: hold, guard, selection, then the first checkout.
+	stepAt := func(name string) int {
+		for i, st := range steps.Content {
+			if n := mapValue(st, "name"); n != nil && n.Value == name {
+				return i
+			}
+		}
+		return -1
 	}
-	if id := mapValue(first, "id"); id == nil || id.Value != "runner" {
+	checkout := len(steps.Content)
+	for i, st := range steps.Content {
+		if u := mapValue(st, "uses"); u != nil && strings.HasPrefix(u.Value, "actions/checkout@") {
+			checkout = i
+			break
+		}
+	}
+	hold, guard, sel := stepAt(holdStep), stepAt(guardStep), stepAt(selectionStep)
+	if hold != 0 {
+		problems = append(problems, "preflight's first step is not "+strconv.Quote(holdStep)+" (ci-template v1.67)")
+	} else if v := mapValue(steps.Content[0], "if"); v == nil || v.Value != holdStepIf {
+		problems = append(problems, "the hold step's if: is not "+holdStepIf)
+	}
+	if sel < 0 {
+		return append(problems, "preflight has no step "+strconv.Quote(selectionStep))
+	}
+	if guard < 0 || guard > sel || sel > checkout {
+		problems = append(problems, "the selection step does not follow the guard and come before any checkout (ci-template v1.67)")
+	}
+	selNode := steps.Content[sel]
+	if v := mapValue(selNode, "if"); v == nil || v.Value != selectionHeldIf {
+		problems = append(problems, "the selection step's if: is not "+selectionHeldIf+": a held run makes no selection (ci-template v1.67)")
+	}
+	if v := mapValue(mapValue(selNode, "env"), "QL"); v == nil || v.Value != selectionQueueQL {
+		problems = append(problems, "the selection step's env QL is not "+selectionQueueQL+" (ci-template v1.67)")
+	}
+	if id := mapValue(selNode, "id"); id == nil || id.Value != "runner" {
 		problems = append(problems, "the selection step's id is not runner")
 	}
 	run := ""
-	if r := mapValue(first, "run"); r != nil {
+	if r := mapValue(selNode, "run"); r != nil {
 		run = r.Value
 	}
 	for _, want := range []string{selectionEventCase, selectionMainGuard, selectionForkGuard, selectionOtherEvents, selectionQueueGuard, selectionTie, `emit "$(selfhosted bigdisk)" "$(selfhosted bigdisk-docker)"`} {
@@ -373,7 +415,7 @@ func selectionProblems(body []byte) []string {
 			problems = append(problems, "the selection step's run lacks "+strconv.Quote(want))
 		}
 	}
-	if v := mapValue(mapValue(first, "env"), "POOL"); v == nil || v.Value != selectionPoolEnv {
+	if v := mapValue(mapValue(selNode, "env"), "POOL"); v == nil || v.Value != selectionPoolEnv {
 		problems = append(problems, "the selection step's env POOL is not "+selectionPoolEnv+" (ci-template v1.64)")
 	}
 	if pool, event := strings.Index(run, selectionPoolGate), strings.Index(run, selectionEventCase); pool < 0 || event < 0 || pool > event {
@@ -484,7 +526,18 @@ func TestSelectionProblems_Mutations(t *testing.T) {
 		}, "lacks"},
 		{"a tie back to hosted", func(b string) string { return strings.Replace(b, selectionTie, `[ "$SQ" -lt "$HQ" ] && pick=self`, 1) }, "lacks"},
 		{"the fork guard dropped", func(b string) string { return strings.Replace(b, selectionForkGuard, "if false; then", 1) }, "lacks"},
-		{"the step renamed", func(b string) string { return strings.Replace(b, "name: "+selectionStep, "name: Runner", 1) }, "first step"},
+		{"the step renamed", func(b string) string { return strings.Replace(b, "name: "+selectionStep, "name: Runner", 1) }, "preflight has no step"},
+		// ci-template v1.67: the hold step first, the selection skips on held.
+		{"the hold step renamed", func(b string) string { return strings.Replace(b, "name: "+holdStep, "name: Hold", 1) }, "first step is not"},
+		{"the selection without its held guard", func(b string) string {
+			return inSelectionStep(t, b, "if: "+selectionHeldIf, "if: ${{ true }}")
+		}, "the selection step's if: is not"},
+		{"the queue runner label from another variable", func(b string) string {
+			return inSelectionStep(t, b, "QL: "+selectionQueueQL, "QL: ${{ vars.CI_QUEUE_LABEL }}")
+		}, "env QL is not"},
+		{"preflight without pull-requests: read", func(b string) string {
+			return strings.Replace(b, "      pull-requests: read     # v1.67: the hold step reads the live PR\n", "", 1)
+		}, "lacks pull-requests: read"},
 		// ci-template v1.64: preflight hosted on every event, the hosted
 		// default unless CI_RUNNER_POOL is balanced.
 		{"preflight back on the v1.60 placement", func(b string) string {

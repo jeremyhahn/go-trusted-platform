@@ -26,8 +26,8 @@ method. Nothing reaches the network.
      completed read; past the bound the step fails (exit 5, ::error::) with
      no re-run; a newer run that reviews the head itself is left to its own
      gate at once; an API error in the poll is a warning, exit 0.
-  H. THE HOLD: the live PR's needs-owner or needs-coordinator fails an
-     approved head; a live PR that answers no label list fails closed; the
+  H. THE HOLD: the live PR's needs-owner fails an approved head (v5.14.4:
+     needs-coordinator and do-not-finish hold nothing); a live PR that answers no label list fails closed; the
      gate never reads the event payload's labels.
   G. get_all: a failed page (HTTP 500) or a page that is not a list fails
      the gate, on the reviews (GitHub) and the files (Gitea), never passes
@@ -322,7 +322,7 @@ def main():
         result = evaluate(scope_result_expr, {"needs": needs})[0]
         rc, out, _ = run(s1, gate_routes(ci_only, verdict=None, pr=pr_body(labels=labels)),
                          SCOPE_SKIP="" if skip is None else str(skip), SCOPE_RESULT=str(result))
-        hold = lab.startswith("needs-")
+        hold = lab == "needs-owner"  # v5.14.4: the only hold
         if hold:
             check(ok_jobs and skip == "true" and rc == 3 and f"on hold ({lab})" in out and "no code changed" not in out,
                   f"A2 labeled {lab}: scope runs, review does not, the gate reads skip={skip}, and the live hold, read before the exemption, refuses the guard-cleared CI-only PR (rc {rc})")
@@ -393,22 +393,27 @@ def main():
     check(rc == 0 and not posts(reqs) and "::error::" not in out and "::warning::" in out and "still running" in out,
           f"P10 a newer gate still running past the bound: a warning, never a red step (rc {rc})")
 
-    # H. The hold, from the live PR.
-    for hold in ("needs-owner", "needs-coordinator"):
+    # H. The hold, from the live PR. v5.14.4 (owner decision 12-01):
+    # needs-owner is the only hold; needs-coordinator and do-not-finish
+    # refuse nothing.
+    for hold in ("needs-owner",):
         rc, out, _ = run(s1, gate_routes(["pkg/x.go"], pr=pr_body(labels=("code-review", "task:ready", hold))))
         check(rc == 3 and f"on hold ({hold})" in out, f"H1 code approved at the head, live {hold}: the gate refuses (rc {rc})")
+    for lab in ("needs-coordinator", "do-not-finish"):
+        rc, out, _ = run(s1, gate_routes(["pkg/x.go"], pr=pr_body(labels=("code-review", "task:ready", lab))))
+        check(rc == 0 and "on hold" not in out, f"H1 code approved at the head, live {lab}: no hold, passes (v5.14.4) (rc {rc})")
     rc, out, _ = run(s1, gate_routes(["pkg/x.go"], pr=pr_body(no_labels=True)))
     check(rc == 3 and "cannot read the labels" in out, f"H2 a live PR with no label list fails closed (rc {rc})")
     rc, out, _ = run(s1, gate_routes(["pkg/x.go"]))
     check(rc == 0, f"H3 code approved at the head, no hold: passes (rc {rc})")
-    for hold in ("needs-owner", "needs-coordinator"):
+    for hold in ("needs-owner",):
         rc, out, _ = run(s1, gate_routes(["docs/x.md"], verdict=None, pr=pr_body(labels=("code-review", "task:ready", hold))))
         check(rc == 3 and f"on hold ({hold})" in out, f"H4 a docs-only change, live {hold}: the hold precedes the exemption and refuses (rc {rc})")
     # v5.12.12 (Codex's P1 on go-trusted-platform #2227): each hold with a
     # CI-only change InfoSec's guard cleared (SCOPE_SKIP=true), the other
     # exemption. Deleting the holds call before the exemption exit turns H4
     # and H5 red; H6 is the same change with no hold, which passes exempt.
-    for hold in ("needs-owner", "needs-coordinator"):
+    for hold in ("needs-owner",):
         rc, out, _ = run(s1, gate_routes([".github/workflows/lint.yml"], verdict=None,
                                          pr=pr_body(labels=("code-review", "task:ready", hold))), SCOPE_SKIP="true")
         check(rc == 3 and f"on hold ({hold})" in out and "no code changed" not in out,
@@ -454,7 +459,7 @@ def main():
                                      gitea=True), forge="gitea")
     check(rc == 3 and "retargeted" in out and "no code changed" not in out,
           f"B7 Gitea: retargeted at the files path read only: fails, not exempt (rc {rc})")
-    for hold in ("needs-owner", "needs-coordinator"):
+    for hold in ("needs-owner",):
         held = pr_body(labels=("code-review", "task:ready", hold))
         rc, out, _ = run(s1, gate_routes(["pkg/x.go"], pr=[pr_body(), pr_body(), held]))
         check(rc == 3 and f"on hold ({hold})" in out,

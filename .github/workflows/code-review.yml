@@ -1,4 +1,4 @@
-# code-review-template: v5.14.3 -- the code review in Gitea or GitHub CI for a pull request
+# code-review-template: v5.14.4 -- the code review in Gitea or GitHub CI for a pull request
 # that carries `code-review` and `task:ready`, routed by its labels through
 # route-labels (labels.md §2). Codex on the `codex` runner reviews every such
 # PR; `agent:opencode` adds an advisory COMMENT review by the opencode job on
@@ -27,9 +27,32 @@
 #   vars.OLLAMA_URL           repo Actions variable: the Ollama address the
 #                             opencode review uses (required since v5.7;
 #                             unset, the opencode job fails)
-#   COORDINATOR_TURNS         the codex rounds the project coordinator has
-#                             on a `needs-coordinator` PR after the two-round
+#   COORDINATOR_TURNS         the codex rounds a PR still labelled
+#                             `needs-coordinator` (by hand; v5.14.4: the
+#                             workflow never sets it) has after the two-round
 #                             stop (v5.9.8, Tenant Agent m2185); default 3
+#
+# v5.14.4 (2026-12-01, owner decisions of 12-01): REVIEWS ARE NEVER PARKED,
+# AND A DEPENDABOT DEPENDENCY UPDATE NEEDS NO ROUND. (1) The workflow sets
+# no label: the round limit (skip=round-limit) and `needs-owner`
+# (skip=needs-owner) no longer hand the PR to `needs-coordinator`, and the
+# hand-on step is gone. The limit only keeps codex off an unchanged head,
+# whose verdict stands; a moved head is a new round by right (v5.12.12).
+# `needs-owner` is the only hold (both gates, the queue job, the re-arm
+# step); `needs-coordinator` and `do-not-finish` hold nothing. (2) A PR
+# whose live author is DEPENDENCY_BOT (login and id), head in this
+# repository, every commit (pulls/<n>/commits, all pages, as many as the PR
+# counts) authored by DEPENDENCY_BOT (login, id) and committed and signed by
+# GitHub (DEPENDENCY_COMMITTER web-flow, verified, reason valid), and every
+# changed file (the API's list) in DEPENDENCY_PATHS or a workflow whose
+# changed lines only move `uses:` refs, a 40-hex pin staying one
+# (DEPENDENCY_UPDATE), is a no-review change: the code step outputs
+# deps=true, the guard (after the needs-owner hold) ends it like a trusted
+# no-code PR, the post step approves saying why, and both gates pass it
+# saying so. Anything else is a normal review; CI Gate stays
+# required. Tests: testdata/code-review-v5144-tests.py (and the modzip,
+# v5.10.10, v5.12.1, v5.12.11, v5.12.16, v5.14.0 and v5.14.1 cases that
+# pinned the old holds and the hand-on).
 #
 # v5.14.3 (2026-12-01, Tenant Agent order 13:43Z, handbook issue 172;
 # Codex round 2 on go-trusted-platform 2585): A REQUESTED REVIEW CANCELLED
@@ -1089,6 +1112,25 @@ env:
   TRUSTED_AUTHORS: '^(jeremyhahn|[A-Za-z0-9-]+-agent\[bot\])$'
   # A live PR (jq) whose no-code change needs no review: its head in this repository, its author trusted.
   TRUSTED_PR: '(env.TRUSTED_AUTHORS | length > 0) and .head.repo.full_name != null and .head.repo.full_name == .base.repo.full_name and ((.user.login // "") | test(env.TRUSTED_AUTHORS))'
+  # v5.14.4: the one author whose dependency update needs no review (the live PR's user.login, never a label).
+  DEPENDENCY_BOT: 'dependabot[bot]'
+  # v5.14.4: that account's user id, and the committer GitHub records on every commit Dependabot makes: GitHub
+  # itself (web-flow, commit.committer "GitHub" <noreply@github.com>, signed with GitHub's key, reason valid).
+  # A commit signed with a user's key carries that user as committer.
+  DEPENDENCY_BOT_ID: '49699333'
+  DEPENDENCY_COMMITTER: 'web-flow'
+  DEPENDENCY_COMMITTER_ID: '19864447'
+  # v5.14.4: the dependency manifests and locks (an extended regex over a whole path) such an update may change.
+  DEPENDENCY_PATHS: '^(.+/)?(go\.mod|go\.sum|go\.work|go\.work\.sum|package\.json|package-lock\.json|[^/]*\.lockfile|gradle/[^/]+\.versions\.toml)$'
+  # v5.14.4: a dependency update (jq, input {pr: <live PR>, files: <the API's changed files>, commits: <every
+  # commit of the PR, null when unread>}): on GitHub, the author DEPENDENCY_BOT (login and id), the head in this
+  # repository, every commit (as many as the PR counts) authored by DEPENDENCY_BOT (login, id, type Bot) and
+  # committed by DEPENDENCY_COMMITTER (login, id, noreply@github.com) with a signature GitHub verified (valid), and
+  # every file a DEPENDENCY_PATHS path, or a modified .github/workflows/ file whose changed lines are `uses:`
+  # lines that pair up, removed with added, on the same action and change only its ref after the @ (a ref
+  # pinned to a 40-hex commit stays pinned to one, as InfoSec's Y-7 asks). A file
+  # without a patch, a commit list unread or over the limit, or anything else, is a normal review.
+  DEPENDENCY_UPDATE: 'env.FORGE == "github" and (env.DEPENDENCY_BOT | length > 0) and (env.DEPENDENCY_PATHS | length > 0) and (.pr.user.login // "") == env.DEPENDENCY_BOT and ((.pr.user.id // 0) | tostring) == env.DEPENDENCY_BOT_ID and .pr.head.repo.full_name != null and .pr.head.repo.full_name == .pr.base.repo.full_name and (.commits | type == "array" and length > 0) and (.pr.commits | type == "number") and (.commits | length) == .pr.commits and (env.DEPENDENCY_BOT_ID | test("^[0-9]+$")) and (env.DEPENDENCY_COMMITTER_ID | test("^[0-9]+$")) and all(.commits[]; (.author.login? // "") == env.DEPENDENCY_BOT and ((.author.id? // 0) | tostring) == env.DEPENDENCY_BOT_ID and .author.type? == "Bot" and (.committer.login? // "") == env.DEPENDENCY_COMMITTER and ((.committer.id? // 0) | tostring) == env.DEPENDENCY_COMMITTER_ID and .commit.committer.email? == "noreply@github.com" and .commit.verification.verified? == true and .commit.verification.reason? == "valid") and (.files | type == "array" and length > 0) and all(.files[]; ([.filename, (.previous_filename // empty)] | all(type == "string" and test(env.DEPENDENCY_PATHS))) or (.status == "modified" and (.previous_filename == null) and (.filename | type == "string" and test("^\\.github/workflows/[^/]+\\.ya?ml$")) and (.patch | type == "string") and ([.patch | split("\n")[] | select(test("^[-+]"))] as $c | [$c[] | select(startswith("-")) | .[1:]] as $o | [$c[] | select(startswith("+")) | .[1:]] as $n | ($o | length) > 0 and ($o | length) == ($n | length) and all($c[]; test("^[-+]\\s*(-\\s+)?uses:\\s*[^\\s@#]+@[^\\s#]+\\s*(#.*)?$")) and all(range($o | length); ($o[.] | sub("@.*"; "")) == ($n[.] | sub("@.*"; "")) and (($o[.] | test("@[0-9a-f]{40}(\\s|$)") | not) or ($n[.] | test("@[0-9a-f]{40}(\\s|$)")))))))'
   # Root's (0711: uid 1000 may pass through to its codex-home/, never list):
   # the token header, the prompt, the findings, the log of errors, all 0600.
   # Outside the checkout, so nothing here can be mistaken for the change.
@@ -1112,12 +1154,11 @@ env:
   # base go.mod files and codex's diff all start from its merge base with
   # $EVENT_SHA, so they read one change.
   BASE_SHA: ${{ github.event.pull_request.base.sha }}
-  # CUSTOMIZE (v5.9.8, Tenant Agent m2185; sdlc.md §2b): the codex rounds the
-  # project coordinator has on a PR labelled `needs-coordinator` after the
-  # two-round stop. The default is 3; 0 ends the rounds at round 2. After
-  # the last one the PR stays `needs-coordinator`, and the coordinator takes
-  # it to the Tenant Agent (v5.11.2, ruling 673). The coordinator reads its
-  # budget here.
+  # CUSTOMIZE (v5.9.8, Tenant Agent m2185; sdlc.md §2b): the codex rounds a
+  # PR labelled `needs-coordinator` has after the two-round stop. The
+  # default is 3; 0 ends the rounds at round 2. v5.14.4: the workflow never
+  # sets the label and it holds nothing; a limit stops only a review of an
+  # unchanged head, and a moved head is always reviewed.
   COORDINATOR_TURNS: 3
   # v5.14.2 (issue 161, P1-a): THE REVIEW ATTEMPT READER, jq defs over one
   # run's jobs body (GET /actions/runs/<id>/jobs). Each reader of attempts
@@ -1308,6 +1349,7 @@ jobs:
       code: ${{ steps.code.outputs.code }}
       row: ${{ steps.code.outputs.row }}
       trusted: ${{ steps.code.outputs.trusted }}
+      deps: ${{ steps.code.outputs.deps }}
     steps:
       - name: Does the change touch code, and is it a SPEC row PR?
         id: code
@@ -1360,8 +1402,31 @@ jobs:
           if [ "$samerepo" = true ] && [ -n "${FIX_BRANCH:-}" ] && [[ $HEAD_REF =~ $FIX_BRANCH ]]; then
             row=true
           fi
-          { echo "code=$code"; echo "row=$row"; echo "trusted=$trusted"; } >> "$GITHUB_OUTPUT"
-          echo "code=$code row=$row trusted=$trusted ($seen files, branch $HEAD_REF)"
+          # v5.14.4: a Dependabot dependency update (DEPENDENCY_UPDATE), read from the live PR's author, its
+          # commits and the API's file list, one page: a list of 100 files or more is no such update.
+          deps=false
+          if [ -n "${DEPENDENCY_BOT:-}" ] && [ -n "${DEPENDENCY_UPDATE:-}" ] &&
+             [ "$(jq -r '.user.login // empty' <<<"$pr")" = "$DEPENDENCY_BOT" ]; then
+            files=$(get "/pulls/$PR_NUM/files?$size&page=1")
+            # Every commit of the PR, all pages (GitHub lists at most 250); unread or more: null, a normal review.
+            commits='[]' page=1
+            while [ "$page" -le 3 ]; do
+              got=$(get "/pulls/$PR_NUM/commits?per_page=100&page=$page") || { commits=null; break; }
+              n_c=$(jq 'if type == "array" then length else error("not a list") end' <<<"$got" 2>/dev/null) || { commits=null; break; }
+              [ "$n_c" -gt 0 ] || break
+              commits=$(printf '%s\n%s\n' "$commits" "$got" | jq -cs '.[0] + .[1]') || { commits=null; break; }
+              [ "$n_c" -eq 100 ] || break
+              page=$((page + 1))
+            done
+            # Three full pages: more than GitHub lists, so the list is not all of them.
+            [ "$page" -le 3 ] || commits=null
+            if printf '%s\n%s\n%s\n' "$pr" "$files" "$commits" |
+                 jq -se "{pr: .[0], files: .[1], commits: .[2]} | (.files | type == \"array\" and length < 100) and ($DEPENDENCY_UPDATE) == true" >/dev/null; then
+              deps=true
+            fi
+          fi
+          { echo "code=$code"; echo "row=$row"; echo "trusted=$trusted"; echo "deps=$deps"; } >> "$GITHUB_OUTPUT"
+          echo "code=$code row=$row trusted=$trusted deps=$deps ($seen files, branch $HEAD_REF)"
       # Owner ruling 443 (2026-11-10): a pull request that changes only workflow
       # files gets no review, and only when InfoSec's guard passes (Y-1 to Y-8,
       # Y-10). FIRST, before the guard and any checkout: the step reads the event
@@ -2038,8 +2103,31 @@ jobs:
           if [ "$samerepo" = true ] && [ -n "${FIX_BRANCH:-}" ] && [[ $HEAD_REF =~ $FIX_BRANCH ]]; then
             row=true
           fi
-          { echo "code=$code"; echo "row=$row"; echo "trusted=$trusted"; } >> "$GITHUB_OUTPUT"
-          echo "code=$code row=$row trusted=$trusted ($seen files, branch $HEAD_REF)"
+          # v5.14.4: a Dependabot dependency update (DEPENDENCY_UPDATE), read from the live PR's author, its
+          # commits and the API's file list, one page: a list of 100 files or more is no such update.
+          deps=false
+          if [ -n "${DEPENDENCY_BOT:-}" ] && [ -n "${DEPENDENCY_UPDATE:-}" ] &&
+             [ "$(jq -r '.user.login // empty' <<<"$pr")" = "$DEPENDENCY_BOT" ]; then
+            files=$(get "/pulls/$PR_NUM/files?$size&page=1")
+            # Every commit of the PR, all pages (GitHub lists at most 250); unread or more: null, a normal review.
+            commits='[]' page=1
+            while [ "$page" -le 3 ]; do
+              got=$(get "/pulls/$PR_NUM/commits?per_page=100&page=$page") || { commits=null; break; }
+              n_c=$(jq 'if type == "array" then length else error("not a list") end' <<<"$got" 2>/dev/null) || { commits=null; break; }
+              [ "$n_c" -gt 0 ] || break
+              commits=$(printf '%s\n%s\n' "$commits" "$got" | jq -cs '.[0] + .[1]') || { commits=null; break; }
+              [ "$n_c" -eq 100 ] || break
+              page=$((page + 1))
+            done
+            # Three full pages: more than GitHub lists, so the list is not all of them.
+            [ "$page" -le 3 ] || commits=null
+            if printf '%s\n%s\n%s\n' "$pr" "$files" "$commits" |
+                 jq -se "{pr: .[0], files: .[1], commits: .[2]} | (.files | type == \"array\" and length < 100) and ($DEPENDENCY_UPDATE) == true" >/dev/null; then
+              deps=true
+            fi
+          fi
+          { echo "code=$code"; echo "row=$row"; echo "trusted=$trusted"; echo "deps=$deps"; } >> "$GITHUB_OUTPUT"
+          echo "code=$code row=$row trusted=$trusted deps=$deps ($seen files, branch $HEAD_REF)"
 
       - name: Is the change CI/SDLC-only and inside InfoSec's guard?
         id: scope
@@ -2442,6 +2530,7 @@ jobs:
           || startsWith(github.event.label.name, 'effort:'))
           && (((steps.code.outputs.code || needs.scope.outputs.code) == 'false'
           && (steps.code.outputs.trusted || needs.scope.outputs.trusted) == 'true')
+          || (steps.code.outputs.deps || needs.scope.outputs.deps) == 'true'
           || (contains(github.event.pull_request.labels.*.name, 'code-review')
           && contains(github.event.pull_request.labels.*.name, 'task:ready')
           && !contains(github.event.pull_request.labels.*.name, 'task:in-progress')
@@ -2454,6 +2543,8 @@ jobs:
           # v5.9.7: the job's own token, for the twin wait.
           ACTIONS_TOKEN: ${{ github.token }}
           CODE: ${{ steps.code.outputs.code || needs.scope.outputs.code }}
+          # v5.14.4: a Dependabot dependency update (the code step's DEPENDENCY_UPDATE).
+          DEPS: ${{ steps.code.outputs.deps || needs.scope.outputs.deps }}
           # v5.13.0: the job's start (the clock step), on GitHub.
           JOB_START: ${{ steps.clock.outputs.start }}
         run: |
@@ -2616,11 +2707,12 @@ jobs:
             [ -n "$names" ] || names=$(api GET "/pulls/$PR_NUM" | jq -c '[.labels[]?.name]')
             jq -e 'type == "array"' <<<"$names" >/dev/null 2>&1 || die "could not read the labels of PR $PR_NUM"
             jq -e 'index("needs-owner") != null' <<<"$names" >/dev/null || return 0
-            # v5.11.3 (owner ruling 732): the owner is out of the PR loop. The
-            # hand-on step swaps `needs-owner` for `needs-coordinator`.
-            { echo "skip=needs-owner"; echo "stop=needs-coordinator"; } >> "$GITHUB_OUTPUT"
+            # v5.14.4 (owner decision 12-01): `needs-owner` stays a hold and
+            # nothing replaces it; the workflow sets no label (v5.11.3's swap
+            # for `needs-coordinator` is gone).
+            echo "skip=needs-owner" >> "$GITHUB_OUTPUT"
             touch "$WORK/verdict"
-            echo "::error::PR $PR_NUM is labelled needs-owner, which no PR carries since owner ruling 732: codex reviews no round and reuses no approval on it. The PR goes to needs-coordinator, and the coordinator escalates to the Tenant Agent (sdlc.md §2b)."
+            echo "::error::PR $PR_NUM is labelled needs-owner, a hold: codex reviews no round and reuses no approval on it until a person takes the label off."
             exit 1
           }
           # FAIL CLOSED on the credential: no token, no review, and no other
@@ -2759,9 +2851,18 @@ jobs:
             echo "::error::PR $PR_NUM was retargeted to ${base_live:-unknown} since this run was created for $BASE_REF. Push a new head, or take code-review off and add it again, to review against the new base."
             exit 1
           fi
+          # v5.14.4 (Software's review of #176): a needs-owner hold is read before the no-review exits, so
+          # no approval is posted on a held PR.
+          owner_hold "$(jq -c '[.labels[]?.name]' <<<"$pr")"
           # No code changed on a trusted live PR: the post step approves the head; Codex does not run.
           if [ "$CODE" = false ] && jq -e "($TRUSTED_PR) == true" <<<"$pr" >/dev/null; then
             { echo "requested=true"; echo "nocode=true"; } >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          # v5.14.4: a Dependabot dependency update, its author read again from the live PR, ends the same
+          # way: the post step approves the head, saying why; Codex does not run.
+          if [ "${DEPS:-}" = true ] && [ -n "${DEPENDENCY_BOT:-}" ] && [ "$(jq -r '.user.login // empty' <<<"$pr")" = "$DEPENDENCY_BOT" ]; then
+            { echo "requested=true"; echo "nocode=true"; echo "deps=true"; } >> "$GITHUB_OUTPUT"
             exit 0
           fi
           labels=$(jq -c '[.labels[]?.name]' <<<"$pr")
@@ -3234,15 +3335,13 @@ jobs:
           # THE TWO-ROUND STOP (v5.9.8, Tenant Agent m2179 (1) and m2185;
           # sdlc.md §2b): codex reviews a labelled PR two rounds. A round is a
           # codex verdict on a new review key; the marker carries its number.
-          # A round 2 that requests changes labels the PR `needs-coordinator`
-          # (the posting step, then the hand-on step): the lane ends and the
-          # project coordinator has COORDINATOR_TURNS more rounds, one per head
-          # it pushes, while the label is on. The last of them, rejected,
-          # keeps `needs-coordinator` (v5.11.2, ruling 673). A head past the
-          # limit with no standing approval ends red, skip=round-limit, posts
-          # nothing, and gets `needs-coordinator`. A PR labelled `needs-owner` is
-          # not reviewed (skip=needs-owner); v5.11.3 hands it on to
-          # needs-coordinator (owner ruling 732).
+          # While a PR carries `needs-coordinator` it has COORDINATOR_TURNS
+          # more rounds after round 2. v5.14.4 (owner decision 12-01):
+          # the workflow sets no label, so the limit is 2 unless a hand put
+          # `needs-coordinator` on. An unchanged head past the limit with no
+          # standing approval ends red, skip=round-limit, posts nothing and
+          # sets no label: its verdict stands. A PR labelled `needs-owner` is
+          # not reviewed (skip=needs-owner), and stays held.
           # Removing and re-adding `code-review` starts over (that run is
           # round 1 again); re-running the run that added it replays its
           # event and also starts over. A marker without round= (v5.9.6 or
@@ -3269,8 +3368,8 @@ jobs:
           # reviewed as the next round, past the limit, with no owner-resume:
           # 79 PRs sat at the limit with fixes pushed. A same-patch head never
           # reaches here (the SAME PATCH carry above), so a rebase is not a
-          # new round. needs-coordinator still goes on at the limit, so the
-          # coordinator sees the PR. The check is below the owner resume.
+          # new round. v5.14.4: no label goes on at the limit. The check is
+          # below the owner resume.
           last_head=$(jq -r 'if length == 0 then "" else (last | .head // "") end' <<<"$hist")
           head_moved=0
           if [ -n "$last_head" ] && [ "$last_head" != "$EVENT_SHA" ]; then head_moved=1; fi
@@ -3351,8 +3450,7 @@ jobs:
           # after the post), or, on GitHub, when the issue timeline records
           # `needs-owner` taken off after the latest verdict by a person: not
           # a bot, not the reviewer, not an agent principal (a login that starts `agent-`). Otherwise
-          # the count stands, and the PR goes back to `needs-coordinator`
-          # below (v5.11.2).
+          # the count stands (v5.14.4: and no label is set).
           # v5.10.9 (Tenant Agent m2355 (1), ruling 418; Codex's P1 at go-qrdb
           # #1436): the guard only READS `owner-resume`. It stays on until the
           # posting step has filed the restarted round's verdict (its marker
@@ -3400,11 +3498,12 @@ jobs:
           if [ "$done_rounds" -ge "$limit" ] && [ "$latest" != APPROVED ] && [ "$head_moved" = 1 ]; then
             echo "The head moved from $last_head to $EVENT_SHA since $REVIEWER's latest verdict: a pushed fix is a new round by right (v5.12.12, ruling 1087), past the round limit $limit."
           elif [ "$done_rounds" -ge "$limit" ] && [ "$latest" != APPROVED ]; then
-            # v5.11.2 (ruling 673): every stop goes to the coordinator.
-            stop=needs-coordinator
-            { echo "skip=round-limit"; echo "stop=$stop"; } >> "$GITHUB_OUTPUT"
+            # v5.14.4 (owner decision 12-01): reviews are never parked. The
+            # limit only keeps codex off an unchanged head: its verdict
+            # stands, no label is set, and a pushed head is reviewed.
+            echo "skip=round-limit" >> "$GITHUB_OUTPUT"
             touch "$WORK/verdict"
-            echo "::error::$REVIEWER has reviewed PR $PR_NUM for $done_rounds rounds and the latest verdict is ${latest:-none}, not an approval: the round limit is $limit (sdlc.md §2b). The PR goes to $stop; the coordinator escalates it to the Tenant Agent, which may restart the count with owner-resume (v5.11.3, owner ruling 732)."
+            echo "::error::$REVIEWER has reviewed PR $PR_NUM for $done_rounds rounds and its latest verdict, on this same head $EVENT_SHA, is ${latest:-none}, not an approval: at the round limit $limit an unchanged head is not reviewed again, so that verdict stands. No label is set (v5.14.4). Push a new head: a moved head is always reviewed as the next round."
             exit 1
           fi
           round=$((done_rounds + 1))
@@ -4097,6 +4196,7 @@ jobs:
           # starts on, recorded in the marker as resume=.
           OWNER_RESUME_ID: ${{ steps.guard.outputs.owner_resume_id }}
           NOCODE: ${{ steps.guard.outputs.nocode }}
+          DEPS: ${{ steps.guard.outputs.deps }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
         run: |
           # shellcheck source=/dev/null
@@ -4104,8 +4204,12 @@ jobs:
           [ "$FORGE" != github ] || load_token
 
           if [ "$NOCODE" = true ]; then
-            event=APPROVED stop=""
-            echo "No code changed; code review not required." > "$WORK/body.md"
+            event=APPROVED
+            if [ "${DEPS:-}" = true ]; then
+              echo "Dependency update by $DEPENDENCY_BOT: every changed file is a dependency manifest or lock, or a workflow's action version; no Codex round is required (code-review v5.14.4)." > "$WORK/body.md"
+            else
+              echo "No code changed; code review not required." > "$WORK/body.md"
+            fi
             mine=$(my_verdicts)
             if jq -e 'any(.[]; .state == "APPROVED")' <<<"$mine" >/dev/null; then
               echo "$REVIEWER already approved $EVENT_SHA."
@@ -4149,15 +4253,10 @@ jobs:
               [[ $OWNER_RESUME_ID =~ ^[0-9]+$ ]] || die "the guard resumed on owner-resume but gave no timeline id for it"
               resume=$OWNER_RESUME_ID
             fi
-            # v5.9.8: a rejection at the round limit hands the PR on (THE
-            # TWO-ROUND STOP in the guard); the hand-on step sets the label.
-            stop=""
-            if [ "$event" = REQUEST_CHANGES ] && [ "$ROUND" -ge "$LIMIT" ]; then
-              # v5.11.2 (ruling 673): the last round stays with the coordinator.
-              stop=needs-coordinator
-            fi
+            # v5.14.4: a rejection at the round limit hands the PR to nobody
+            # and sets no label; a pushed fix is the next round by right.
             jq -r --arg e "$event" --arg s "$EVENT_SHA" --arg m "$MODEL" --arg f "$EFFORT" --arg u "$RUN_URL" \
-                  --arg p "$PATCH_ID" --arg x "$HUNK_CTX" --arg r "$ROUND" --arg t "$stop" --arg o "$resume" --arg n "$unread" '
+                  --arg p "$PATCH_ID" --arg x "$HUNK_CTX" --arg r "$ROUND" --arg o "$resume" --arg n "$unread" '
                 def where: if .file == "" then "" elif .line > 0 then " (`\(.file):\(.line)`)" else " (`\(.file)`)" end;
                 def item: "- **\(.priority)** \(.title)\(where)\n\n  \(.body | gsub("\n"; "\n  "))\n";
                 (if $e == "APPROVED" then "Approve" else "Request changes" end) as $v
@@ -4166,8 +4265,7 @@ jobs:
                   + (if (.findings | length) == 0 then "No findings.\n"
                      else "### Findings\n\n" + (.findings | sort_by(.priority) | map(item) | join("\n")) end)
                   + (if $n == "" then "" else "\n### Not read in full\n\nThe next round reads these changed files: \($n | split("\n") | map("`\(.)`") | join(", ")).\n" end)
-                  + "\nP0 and P1 request changes; P2 and P3 are advisory.\n"
-                  + (if $t == "" then "" else "\nRound \($r) is the round limit: this pull request goes to `\($t)` (sdlc.md §2b).\n" end)' \
+                  + "\nP0 and P1 request changes; P2 and P3 are advisory.\n"' \
               "$WORK/findings.json" > "$WORK/body.md"
             # LEAK CHECK: a review is public, and codex could read its login.
             ! leaks "$WORK/body.md" ||
@@ -4220,7 +4318,7 @@ jobs:
           [ "$state" = "$want" ] || die "$FORGE filed the review as '${state:-nothing}', not $want"
           who=$(jq -r '.user.login // empty' <<<"$posted")
           [ "$who" = "$REVIEWER" ] || die "$FORGE filed the review as '${who:-unknown}', not $REVIEWER"
-          { echo "review_id=$(jq -r '.id' <<<"$posted")"; echo "verdict=$event"; echo "stop=$stop"; } >> "$GITHUB_OUTPUT"
+          { echo "review_id=$(jq -r '.id' <<<"$posted")"; echo "verdict=$event"; } >> "$GITHUB_OUTPUT"
           echo "Posted $event on $EVENT_SHA as $REVIEWER."
           # v5.10.9 (ruling 418): the restarted round's verdict is filed, and
           # its marker (round=1) now records the owner's resume, so the
@@ -4334,9 +4432,10 @@ jobs:
             echo "PR $PR_NUM is a draft; the factory arms it when it is marked ready."
             exit 0
           fi
-          # v5.12.16: a hold label (the ones LANE_ARM_PR=0 respects) is never
-          # armed or merged here, whatever GitHub reads.
-          held=$(jq -r '[.labels[]?.name // empty | select(. == "do-not-finish" or . == "needs-owner" or . == "needs-coordinator")] | join(", ")' <<<"$pr") ||
+          # v5.12.16: a hold label is never armed or merged here, whatever
+          # GitHub reads. v5.14.4 (owner decision 12-01): `needs-owner` is the
+          # only hold; `do-not-finish` and `needs-coordinator` hold nothing.
+          held=$(jq -r '[.labels[]?.name // empty | select(. == "needs-owner")] | join(", ")' <<<"$pr") ||
             skip "its labels cannot be read"
           if [ -n "$held" ]; then
             echo "PR $PR_NUM carries $held; auto-merge is not armed and the PR is not merged here (code-review v5.12.16)."
@@ -4404,69 +4503,28 @@ jobs:
             skip "GitHub read it clean but refused the squash merge at $EVENT_SHA: $(jq -r '.message // empty' <<<"$out" 2>/dev/null | head -c 300)"
           echo "PR $PR_NUM squash-merged at $EVENT_SHA as $(jq -r '.sha // "?"' <<<"$out"): GitHub read it clean, so auto-merge could not be armed (ruling 742 (3))."
 
-      # ROOT. THE HAND-ON (v5.9.8, Tenant Agent m2185; sdlc.md §2b): a loop
-      # that reached its round limit without an approval goes to the project
-      # coordinator (`needs-coordinator`), also after the coordinator's
-      # rounds (v5.11.2, ruling 673: the coordinator takes it to the Tenant
-      # Agent; the workflow never sets `needs-owner`). A failure here is
-      # reported on the PR by the next step. v5.11.3 (owner ruling 732;
-      # Codex's P2 at handbook #49): the confirm step's stop too, so a
-      # `needs-owner` its live re-read finds is swapped for `needs-coordinator`.
-      - name: Hand a stopped review loop on
-        if: >-
-          always() && steps.guard.outputs.requested == 'true' &&
-          (steps.guard.outputs.stop != '' || steps.post.outputs.stop != '' ||
-          steps.confirm.outputs.stop != '')
-        env:
-          STOP: ${{ steps.confirm.outputs.stop || steps.post.outputs.stop || steps.guard.outputs.stop }}
-        run: |
-          # shellcheck source=/dev/null
-          . "$WORK/lib.sh"
-          [ "$FORGE" != github ] || load_token
-          # v5.10.8 (Tenant Agent m2349 (2), ruling 416; Codex's P1 on
-          # v5.10.7 at go-quicraft #717): the label goes on the head this run
-          # counted. A stale run, whose head the PR has left, labels nothing;
-          # the run for the new head counts its own rounds.
-          live=$(api GET "/pulls/$PR_NUM" | jq -r '.head.sha // empty')
-          if [ "$live" != "$EVENT_SHA" ]; then
-            echo "PR $PR_NUM moved to ${live:-an unknown head} since this run was created for $EVENT_SHA; $STOP is not set from this run."
-            exit 0
-          fi
-          printf '%s\n' "$STOP" > "$WORK/stop-error"
-          case "$STOP" in
-            # v5.11.3 (owner ruling 732): a leftover `needs-owner` comes off.
-            needs-coordinator) relabel needs-coordinator needs-owner ;;
-            *) die "no hand-on label '$STOP'" ;;
-          esac
-          rm -f "$WORK/stop-error"
-          echo "PR $PR_NUM is labelled $STOP (sdlc.md §2b)."
+      # v5.14.4 (owner decision 12-01): the hand-on step is gone. No loop is
+      # handed on and the workflow sets no label: a round-limit or
+      # `needs-owner` stop is the guard's red verdict alone.
 
       # ROOT. A pipeline error is a comment, never a review: an unreviewed PR
       # must not read as reviewed, and a crash is not a rejection either. A
       # failure that IS the verdict (a codex rejection) leaves $WORK/verdict
-      # and is not reported here, unless the hand-on step then failed (v5.9.8);
-      # every other failure is, in one comment per head, edited by a later
-      # failure on the same head.
+      # and is not reported here; every other failure is, in one comment per
+      # head, edited by a later failure on the same head.
       - name: Report a pipeline error on the pull request
         if: failure() && steps.guard.outputs.requested == 'true'
         run: |
           # shellcheck source=/dev/null
           . "$WORK/lib.sh"
-          stop=$(head -c 64 "$WORK/stop-error" 2>/dev/null | head -n 1) || stop=""
-          [ ! -e "$WORK/verdict" ] || [ -n "$stop" ] || exit 0
+          [ ! -e "$WORK/verdict" ] || exit 0
           [ "$FORGE" != github ] || load_token
           marker="<!-- codex-review:error head=$EVENT_SHA -->"
           reason=$(cat "$WORK/error" 2>/dev/null || echo "see the Code Review job log")
-          jq -n --arg m "$marker" --arg r "$reason" --arg s "$EVENT_SHA" --arg t "$stop" '{body: (
-              if $t == "" then
+          jq -n --arg m "$marker" --arg r "$reason" --arg s "$EVENT_SHA" '{body: (
                 "\($m)\nCodex review of `\($s)` did not complete, so no verdict was posted and this pull request is unreviewed.\n\n"
                 + "```\n\($r)\n```\n\n"
-                + "Fix the cause, then push a new commit or remove and re-add the `code-review` label."
-              else
-                "\($m)\nCodex review of `\($s)` reached the round limit, but the `\($t)` label could not be set.\n\n"
-                + "```\n\($r)\n```\n\n"
-                + "Set `\($t)` by hand (sdlc.md §2b, labels.md)."
-              end)}' \
+                + "Fix the cause, then push a new commit or remove and re-add the `code-review` label.")}' \
             > "$WORK/comment.json"
           # Gitea's issue-comments endpoint has no page/limit parameters and
           # returns every comment in one response, so api_all would never see
@@ -4562,16 +4620,16 @@ jobs:
           # PR's base and holds, read before the exemption exit and again
           # after the twin read. A hold refuses every pass, an exempt change
           # too: a guard-cleared CI-only PR labelled needs-owner fails.
+          # v5.14.4 (owner decision 12-01): `needs-owner` is the only hold;
+          # `needs-coordinator` and `do-not-finish` fail nothing.
           holds() {
-            local labels hold
+            local labels
             pr=$(get "/pulls/$PR_NUM")
             same_base "$pr"
             labels=$(jq -r '.labels | if type == "array" then .[].name else error("no labels") end' <<<"$pr") ||
               fail "cannot read the labels of PR $PR_NUM"
-            for hold in needs-owner needs-coordinator; do
-              ! grep -qx "$hold" <<<"$labels" ||
-                fail "PR $PR_NUM is on hold ($hold): neither an exempt change nor an approval of $EVENT_SHA passes the gate until the label comes off (v5.12.1, v5.12.11)"
-            done
+            ! grep -qx needs-owner <<<"$labels" ||
+              fail "PR $PR_NUM is on hold (needs-owner): neither an exempt change nor an approval of $EVENT_SHA passes the gate until the label comes off (v5.12.1, v5.12.11)"
           }
           pr=$(get "/pulls/$PR_NUM")
           same_base "$pr"
@@ -4604,8 +4662,36 @@ jobs:
               if get "/pulls/$PR_NUM" | jq -e "($TRUSTED_PR) == true" >/dev/null; then exempt=1; fi
             fi
           fi
+          # v5.14.4 (owner decision 12-01): a Dependabot dependency update
+          # (DEPENDENCY_UPDATE over the live PR holds just read, its author
+          # and commits, and this change's files) is a no-review change too;
+          # anything else is reviewed.
+          deps=0
+          if [ "$exempt" = 0 ] && [ -n "${DEPENDENCY_UPDATE:-}" ] && [ -n "${DEPENDENCY_BOT:-}" ] && [ "$n" -gt 0 ] && [ "$n" -lt 300 ] &&
+             [ "$(jq -r '.user.login // empty' <<<"$pr")" = "$DEPENDENCY_BOT" ]; then
+            # Every commit of the PR, all pages (GitHub lists at most 250); unread or more: null, a normal review.
+            commits='[]' page=1
+            while [ "$page" -le 3 ]; do
+              got=$(get "/pulls/$PR_NUM/commits?per_page=100&page=$page") || { commits=null; break; }
+              n_c=$(jq 'if type == "array" then length else error("not a list") end' <<<"$got" 2>/dev/null) || { commits=null; break; }
+              [ "$n_c" -gt 0 ] || break
+              commits=$(printf '%s\n%s\n' "$commits" "$got" | jq -cs '.[0] + .[1]') || { commits=null; break; }
+              [ "$n_c" -eq 100 ] || break
+              page=$((page + 1))
+            done
+            # Three full pages: more than GitHub lists, so the list is not all of them.
+            [ "$page" -le 3 ] || commits=null
+            if printf '%s\n%s\n%s\n' "$pr" "$files" "$commits" |
+                 jq -se "{pr: .[0], files: .[1], commits: .[2]} | ($DEPENDENCY_UPDATE) == true" >/dev/null; then
+              exempt=1 deps=1
+            fi
+          fi
           if [ "$exempt" = 1 ]; then
-            echo "All $n changed files are documentation or configuration: no code changed, so no code review is required."
+            if [ "$deps" = 1 ]; then
+              echo "PR $PR_NUM is a dependency update by $DEPENDENCY_BOT: all $n changed files are dependency manifests or locks, or workflow action versions, so no Codex round is required (v5.14.4)."
+            else
+              echo "All $n changed files are documentation or configuration: no code changed, so no code review is required."
+            fi
             exit 0
           fi
           live_pr=$(get "/pulls/$PR_NUM") || fail "cannot read PR $PR_NUM"
@@ -5535,16 +5621,16 @@ jobs:
           # PR's base and holds, read before the exemption exit and again
           # after the twin read. A hold refuses every pass, an exempt change
           # too: a guard-cleared CI-only PR labelled needs-owner fails.
+          # v5.14.4 (owner decision 12-01): `needs-owner` is the only hold;
+          # `needs-coordinator` and `do-not-finish` fail nothing.
           holds() {
-            local labels hold
+            local labels
             pr=$(get "/pulls/$PR_NUM")
             same_base "$pr"
             labels=$(jq -r '.labels | if type == "array" then .[].name else error("no labels") end' <<<"$pr") ||
               fail "cannot read the labels of PR $PR_NUM"
-            for hold in needs-owner needs-coordinator; do
-              ! grep -qx "$hold" <<<"$labels" ||
-                fail "PR $PR_NUM is on hold ($hold): neither an exempt change nor an approval of $EVENT_SHA passes the gate until the label comes off (v5.12.1, v5.12.11)"
-            done
+            ! grep -qx needs-owner <<<"$labels" ||
+              fail "PR $PR_NUM is on hold (needs-owner): neither an exempt change nor an approval of $EVENT_SHA passes the gate until the label comes off (v5.12.1, v5.12.11)"
           }
           pr=$(get "/pulls/$PR_NUM")
           same_base "$pr"
@@ -5577,8 +5663,36 @@ jobs:
               if get "/pulls/$PR_NUM" | jq -e "($TRUSTED_PR) == true" >/dev/null; then exempt=1; fi
             fi
           fi
+          # v5.14.4 (owner decision 12-01): a Dependabot dependency update
+          # (DEPENDENCY_UPDATE over the live PR holds just read, its author
+          # and commits, and this change's files) is a no-review change too;
+          # anything else is reviewed.
+          deps=0
+          if [ "$exempt" = 0 ] && [ -n "${DEPENDENCY_UPDATE:-}" ] && [ -n "${DEPENDENCY_BOT:-}" ] && [ "$n" -gt 0 ] && [ "$n" -lt 300 ] &&
+             [ "$(jq -r '.user.login // empty' <<<"$pr")" = "$DEPENDENCY_BOT" ]; then
+            # Every commit of the PR, all pages (GitHub lists at most 250); unread or more: null, a normal review.
+            commits='[]' page=1
+            while [ "$page" -le 3 ]; do
+              got=$(get "/pulls/$PR_NUM/commits?per_page=100&page=$page") || { commits=null; break; }
+              n_c=$(jq 'if type == "array" then length else error("not a list") end' <<<"$got" 2>/dev/null) || { commits=null; break; }
+              [ "$n_c" -gt 0 ] || break
+              commits=$(printf '%s\n%s\n' "$commits" "$got" | jq -cs '.[0] + .[1]') || { commits=null; break; }
+              [ "$n_c" -eq 100 ] || break
+              page=$((page + 1))
+            done
+            # Three full pages: more than GitHub lists, so the list is not all of them.
+            [ "$page" -le 3 ] || commits=null
+            if printf '%s\n%s\n%s\n' "$pr" "$files" "$commits" |
+                 jq -se "{pr: .[0], files: .[1], commits: .[2]} | ($DEPENDENCY_UPDATE) == true" >/dev/null; then
+              exempt=1 deps=1
+            fi
+          fi
           if [ "$exempt" = 1 ]; then
-            echo "All $n changed files are documentation or configuration: no code changed, so no code review is required."
+            if [ "$deps" = 1 ]; then
+              echo "PR $PR_NUM is a dependency update by $DEPENDENCY_BOT: all $n changed files are dependency manifests or locks, or workflow action versions, so no Codex round is required (v5.14.4)."
+            else
+              echo "All $n changed files are documentation or configuration: no code changed, so no code review is required."
+            fi
             exit 0
           fi
           live_pr=$(get "/pulls/$PR_NUM") || fail "cannot read PR $PR_NUM"
@@ -5967,9 +6081,8 @@ jobs:
           [[ $head =~ ^[0-9a-f]{40}$ ]] || fail "cannot read the head of PR $pr_num"
           labels=$(jq -r '.labels | if type == "array" then .[].name else error("no labels") end' <<<"$pr") ||
             fail "cannot read the labels of PR $pr_num"
-          for hold in needs-owner needs-coordinator; do
-            ! grep -qx "$hold" <<<"$labels" || fail "PR $pr_num is on hold ($hold)"
-          done
+          # v5.14.4 (owner decision 12-01): `needs-owner` is the only hold.
+          ! grep -qx needs-owner <<<"$labels" || fail "PR $pr_num is on hold (needs-owner)"
           all='[]' page=1
           while :; do
             got=$(get "/pulls/$pr_num/reviews?per_page=100&page=$page") || exit 3

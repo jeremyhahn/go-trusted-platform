@@ -209,10 +209,12 @@ func TestCodeReviewGateRefusesAnApprovalOnOwnerHold(t *testing.T) {
 		// endpoint is not paginated (Gitea) never loops (Codex P1, #1921).
 		{"an approval without the hold", `[{"name":"code-review"},{"name":"task:ready"}]`, "", "", "", jobs{}, pr{}, "", true, "codex approved"},
 		{"an approval on owner hold", `[{"name":"code-review"},{"name":"needs-owner"}]`, "", "", "", jobs{}, pr{}, "", false, "on hold (needs-owner)"},
-		// The review job swaps needs-owner for needs-coordinator (v5.11.3);
-		// the hold carries over, so the swap never releases an approval
-		// (Codex P1 round 2, #1986).
-		{"an approval on coordinator hold", `[{"name":"code-review"},{"name":"needs-coordinator"}]`, "", "", "", jobs{}, pr{}, "", false, "on hold (needs-coordinator)"},
+		// v5.14.4 (owner decision 12-01): needs-owner is the only hold;
+		// needs-coordinator and do-not-finish hold nothing, so an approval
+		// of the head on such a PR passes.
+		{"an approval on a needs-coordinator PR", `[{"name":"code-review"},{"name":"needs-coordinator"}]`, "", "", "", jobs{}, pr{}, "", true, "codex approved"},
+		{"an approval on a do-not-finish PR", `[{"name":"code-review"},{"name":"do-not-finish"}]`, "", "", "", jobs{}, pr{}, "", true, "codex approved"},
+		{"an approval on owner hold beside needs-coordinator", `[{"name":"needs-coordinator"},{"name":"needs-owner"}]`, "", "", "", jobs{}, pr{}, "", false, "on hold (needs-owner)"},
 		{"a code change with no approval", `[{"name":"code-review"}]`, "", "", "", jobs{}, pr{}, `[]`, false, "no codex approval"},
 		{"a code change with changes requested", `[{"name":"code-review"}]`, "", "", "", jobs{}, pr{}, changesRequested, false, "codex requested changes"},
 		// v5.12.14: no code changed on a trusted PR needs no review; the
@@ -249,9 +251,9 @@ func TestCodeReviewGateRefusesAnApprovalOnOwnerHold(t *testing.T) {
 		{"an approval after the scope job was cancelled", `[{"name":"code-review"}]`, "", "", "", jobs{scopeResult: "cancelled"}, pr{}, "", false, "scope job ended cancelled"},
 		// v5.12.11: a hold refuses an exempt change too (DS-10102).
 		{"a docs-only change on owner hold", `[{"name":"needs-owner"}]`, docsOnly, "", "", jobs{}, pr{}, "", false, "on hold (needs-owner)"},
-		{"a docs-only change on coordinator hold", `[{"name":"needs-coordinator"}]`, docsOnly, "", "", jobs{}, pr{}, "", false, "on hold (needs-coordinator)"},
+		{"a docs-only change on a needs-coordinator PR", `[{"name":"needs-coordinator"}]`, docsOnly, "", "", jobs{}, pr{}, "", true, "no code review is required"},
 		{"a CI-only change on owner hold", `[{"name":"needs-owner"}]`, ciOnly, "", "", jobs{}, pr{}, `[]`, false, "on hold (needs-owner)"},
-		{"a CI-only change on coordinator hold", `[{"name":"needs-coordinator"}]`, ciOnly, "", "", jobs{}, pr{}, `[]`, false, "on hold (needs-coordinator)"},
+		{"a CI-only change on a needs-coordinator PR", `[{"name":"needs-coordinator"}]`, ciOnly, "", "", jobs{}, pr{}, `[]`, true, "no code review is required"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
