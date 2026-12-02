@@ -80,8 +80,11 @@ export interface EABCredentialSummary {
  * Create EAB credential request
  */
 export interface CreateEABCredentialRequest {
-  /** Profile ID to associate with */
-  profileId: number;
+  /**
+   * Profile ID to associate with (uint64). A decimal string is preferred; an
+   * ID above 2^53 must be a string, since a JavaScript number loses digits.
+   */
+  profileId: string | number;
   /** Tenant identifier */
   tenantId: string;
   /** Expiration time in seconds (optional) */

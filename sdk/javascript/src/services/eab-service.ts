@@ -72,8 +72,18 @@ export class EABService extends BaseService {
    * @param request - Credential creation request
    * @returns Created credential with HMAC key
    */
-  async create(request: CreateEABCredentialRequest): Promise<ApiResponse<CreateEABCredentialResponse>> {
-    return this.client.post<CreateEABCredentialResponse>(this.buildUrl('/credentials'), request);
+  async create(
+    request: CreateEABCredentialRequest
+  ): Promise<ApiResponse<CreateEABCredentialResponse>> {
+    if (typeof request.profileId === 'number' && !Number.isSafeInteger(request.profileId)) {
+      throw new Error(
+        `EAB profileId ${request.profileId} is not a safe integer; pass a uint64 above 2^53 as a decimal string`
+      );
+    }
+    return this.client.post<CreateEABCredentialResponse>(this.buildUrl('/credentials'), {
+      ...request,
+      profileId: String(request.profileId),
+    });
   }
 
   /**
@@ -106,7 +116,9 @@ export class EABService extends BaseService {
    * @param request - List request with filters
    * @returns List of credentials
    */
-  async list(request?: ListEABCredentialsRequest): Promise<ApiResponse<ListEABCredentialsResponse>> {
+  async list(
+    request?: ListEABCredentialsRequest
+  ): Promise<ApiResponse<ListEABCredentialsResponse>> {
     // Query names and status values as ListCredentials reads them
     // (pkg/webservice/v1/rest/eab/handlers.go listCredentialsRequestFromQuery).
     const filters: Record<string, string | number | boolean | undefined> = {};
@@ -122,10 +134,12 @@ export class EABService extends BaseService {
     if (request?.pageSize !== undefined) {
       filters.page_size = request.pageSize;
     }
-    return this.client.get<ListEABCredentialsResponse>(this.buildUrl('/credentials', {
-      page: request?.page,
-      filters,
-    }));
+    return this.client.get<ListEABCredentialsResponse>(
+      this.buildUrl('/credentials', {
+        page: request?.page,
+        filters,
+      })
+    );
   }
 
   /**
@@ -147,7 +161,9 @@ export class EABService extends BaseService {
    * @param request - Validation request with keyId and hmacKey
    * @returns Validation result
    */
-  async validate(request: ValidateEABCredentialRequest): Promise<ApiResponse<ValidateEABCredentialResponse>> {
+  async validate(
+    request: ValidateEABCredentialRequest
+  ): Promise<ApiResponse<ValidateEABCredentialResponse>> {
     return this.client.post<ValidateEABCredentialResponse>(
       this.buildUrl('/credentials/validate'),
       request
@@ -200,9 +216,15 @@ export class EABService extends BaseService {
    * @param path - Enrolment path to append to the URL (optional)
    * @returns Enrollment URL with expiration
    */
-  async getEnrollmentURL(id: EABCredentialId, path?: string): Promise<ApiResponse<GetEnrollmentURLResponse>> {
+  async getEnrollmentURL(
+    id: EABCredentialId,
+    path?: string
+  ): Promise<ApiResponse<GetEnrollmentURLResponse>> {
     return this.client.get<GetEnrollmentURLResponse>(
-      this.buildUrl(`/credentials/${encodeURIComponent(String(id))}/url`, path ? { filters: { path } } : undefined)
+      this.buildUrl(
+        `/credentials/${encodeURIComponent(String(id))}/url`,
+        path ? { filters: { path } } : undefined
+      )
     );
   }
 }

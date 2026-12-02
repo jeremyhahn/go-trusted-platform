@@ -26,6 +26,8 @@ interface CreateEABCredentialWireResponse {
   credential?: CreatedEABCredentialWire;
 }
 
+const PROFILE_ID_PATTERN = /^[1-9][0-9]*$/;
+
 export default function NewEABCredentialPage() {
   const { create } = useEAB();
   const { toast } = useToast();
@@ -39,9 +41,15 @@ export default function NewEABCredentialPage() {
     event.preventDefault();
     setCreated(null);
     try {
+      // profileId is a uint64: keep it a decimal string so IDs above 2^53
+      // reach the server unrounded.
+      const profileIdTrimmed = profileId.trim();
+      if (!PROFILE_ID_PATTERN.test(profileIdTrimmed)) {
+        throw new Error("Profile ID must be a positive whole number");
+      }
       const expiryTrimmed = expiry.trim();
       const response = (await create.mutateAsync({
-        profileId: Number(profileId),
+        profileId: profileIdTrimmed,
         tenantId: tenantId.trim(),
         ...(expiryTrimmed ? { expiresInSeconds: Number(expiryTrimmed) } : {}),
       })) as unknown as CreateEABCredentialWireResponse | undefined;
@@ -84,8 +92,9 @@ export default function NewEABCredentialPage() {
               <Label htmlFor="eab-profile-id">Profile ID</Label>
               <Input
                 id="eab-profile-id"
-                type="number"
-                min={1}
+                type="text"
+                inputMode="numeric"
+                pattern="[1-9][0-9]*"
                 required
                 value={profileId}
                 onChange={(e) => setProfileId(e.target.value)}
