@@ -350,6 +350,61 @@ describe('DeviceLookupPage', () => {
     expect(button('Unassign').disabled).toBe(false);
   });
 
+  it('after Unassign clears a conflicting binding, Assign binds the profile to the looked-up identifiers', async () => {
+    vi.stubGlobal('confirm', vi.fn(() => true));
+    const bound = { id: '7', name: 'config-profile', assigned: true, ek_serial: 'EK1', mac_address: 'aa:bb:cc:00:00:01' };
+    const unassigned = { id: '7', name: 'config-profile', assigned: false };
+    const { sent } = await findConfig({
+      ['GET /api/v1/device/profiles/find-config']: ok(bound),
+      ['POST /api/v1/device/profiles/7/unassign']: ok(unassigned),
+      ['POST /api/v1/device/profiles/7/assign']: ok({
+        ...unassigned,
+        assigned: true,
+        ek_serial: 'EK1',
+        mac_address: 'aa:bb:cc:dd:ee:ff',
+      }),
+    });
+
+    await waitEnabled('Unassign');
+    expect(button('Assign').disabled).toBe(true);
+    await screen.findByTestId('device-config-conflict');
+    await click('Unassign');
+    await findToast('Profile unassigned');
+
+    await waitFor(() => expect(button('Assign').disabled).toBe(false));
+    expect(screen.queryByTestId('device-config-conflict')).toBeNull();
+    expect(inputOf('EK serial').value).toBe('EK1');
+    expect(inputOf('Config MAC address').value).toBe('aa:bb:cc:dd:ee:ff');
+    expect(screen.getByTestId('device-config-result').textContent).toContain('config-profile');
+
+    await click('Assign');
+    await waitFor(() =>
+      expect(sent).toContainEqual({
+        method: 'POST',
+        path: '/api/v1/device/profiles/7/assign',
+        body: { ek_serial: 'EK1', mac_address: 'aa:bb:cc:dd:ee:ff' },
+      }),
+    );
+    await findToast('Profile assigned');
+  });
+
+  it('a failed Unassign keeps Assign blocked', async () => {
+    vi.stubGlobal('confirm', vi.fn(() => true));
+    const bound = { id: '7', name: 'config-profile', assigned: true, ek_serial: 'EK1', mac_address: 'aa:bb:cc:00:00:01' };
+    await findConfig({
+      ['GET /api/v1/device/profiles/find-config']: ok(bound),
+      ['POST /api/v1/device/profiles/7/unassign']: refused(500, 'boom'),
+    });
+
+    await waitEnabled('Unassign');
+    await click('Unassign');
+    await findToast('Error unassigning profile');
+
+    await waitEnabled('Unassign');
+    expect(button('Assign').disabled).toBe(true);
+    expect(screen.getByTestId('device-config-conflict')).toBeTruthy();
+  });
+
   it('keeps Assign for a profile bound to the same identifiers', async () => {
     vi.stubGlobal('confirm', vi.fn(() => true));
     const same = { id: '7', name: 'config-profile', assigned: true, ek_serial: 'EK1', mac_address: 'AA:BB:CC:DD:EE:FF' };
