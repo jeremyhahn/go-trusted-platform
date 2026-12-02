@@ -286,6 +286,26 @@ func TestKMSGetKey_BadReplyIsAnUnmarshalError(t *testing.T) {
 	}
 }
 
+// The server's DeleteKey reply carries the key ID, its numeric KeyStatus and
+// the deletion date and timestamp; the transport fills DeleteKeyResponse with
+// them, the numeric status as key_status (#646).
+func TestKMSDeleteKey_ReplyFillsTheResponse(t *testing.T) {
+	a, _ := kmsAdapter(t, `{"key_id":"k1","status":4,"deletion_date":1764633600,"timestamp":1764633601}`)
+	resp := &platformv1.DeleteKeyResponse{}
+	err := a.Connection().Invoke(context.Background(), platformv1.KeyManagementService_DeleteKey_FullMethodName,
+		&platformv1.DeleteKeyRequest{KeyId: "k1"}, resp)
+	if err != nil {
+		t.Fatalf("Invoke: %v", err)
+	}
+	if resp.GetKeyId() != "k1" || resp.GetKeyStatus() != platformv1.KeyStatus_KEY_STATUS_DESTROYED ||
+		resp.GetDeletionDate() != 1764633600 || resp.GetTimestamp() != 1764633601 {
+		t.Fatalf("DeleteKeyResponse = %v", resp)
+	}
+	if _, err := decodeKMSDeleteKey([]byte(`not json`)); !errors.As(err, new(ErrUnmarshalFailed)) {
+		t.Fatalf("decode err = %v, want ErrUnmarshalFailed", err)
+	}
+}
+
 // TestKMSGenerateKey_UnknownAlgorithmNameAndMalformedReply: an algorithm name
 // the SDK does not know decodes as UNSPECIFIED; a reply that is not JSON is an
 // error, not an empty key.

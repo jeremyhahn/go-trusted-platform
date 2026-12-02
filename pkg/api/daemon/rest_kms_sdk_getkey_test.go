@@ -26,11 +26,40 @@ import (
 	platformv1 "github.com/jeremyhahn/go-trusted-platform/sdk/go/gen"
 )
 
-// getKeyKMS answers GetKey with one fixed key; every other method is the
+// getKeyKMS answers GetKey and GetKeyMetadata with one fixed key and
+// DeleteKey by recording the ID it deletes; every other method is the
 // embedded nil Client's.
 type getKeyKMS struct {
 	kmsclient.Client
 	created, rotated time.Time
+	deleted          *string
+}
+
+// GetKeyMetadata answers the metadata of the same key GetKey returns: the
+// GetKey handler completes its record with it.
+func (f getKeyKMS) GetKeyMetadata(_ context.Context, keyID string) (*kmsclient.KeyMetadataResponse, error) {
+	return &kmsclient.KeyMetadataResponse{
+		KeyID:              keyID,
+		Name:               "one",
+		Description:        "signing key",
+		Algorithm:          kmsclient.AlgorithmECDSAP256,
+		Status:             kmsclient.KeyStatusEnabled,
+		Usage:              []kmsclient.KeyUsage{kmsclient.KeyUsageSign},
+		Version:            3,
+		Exportable:         true,
+		DeletionProtection: true,
+		CreatedAt:          f.created,
+		UpdatedAt:          f.rotated,
+		Tags:               map[string]string{"env": "test"},
+		Owner:              "alice",
+	}, nil
+}
+
+func (f getKeyKMS) DeleteKey(_ context.Context, keyID string) error {
+	if f.deleted != nil {
+		*f.deleted = keyID
+	}
+	return nil
 }
 
 func (f getKeyKMS) GetKey(_ context.Context, keyID string) (*kmsclient.KeyInfo, error) {
@@ -76,4 +105,34 @@ func TestSDKGetKey_ThroughTheMountedKMSRouter(t *testing.T) {
 	assert.Equal(t, []platformv1.KeyUsage{platformv1.KeyUsage_KEY_USAGE_SIGN}, meta.GetUsage())
 	assert.Equal(t, uint64(3), meta.GetVersion())
 	assert.Equal(t, fake.rotated.Unix(), meta.GetUpdatedAt())
+	assert.Equal(t, platformv1.KeyStatus_KEY_STATUS_ENABLED, meta.GetStatus())
+	assert.Equal(t, "signing key", meta.GetDescription())
+	assert.Equal(t, "alice", meta.GetOwner())
+	assert.Equal(t, map[string]string{"env": "test"}, meta.GetTags())
+	assert.True(t, meta.GetExportable())
+	assert.True(t, meta.GetDeletionProtection())
+}
+
+// The SDK's DeleteKey through the daemon route table: the mounted KMS router
+// answers DELETE /api/v1/kms/keys/{id} with the key ID, its destroyed status,
+// the deletion date and the timestamp the daemon's earlier DeleteKey route
+// answered, and the SDK REST transport fills DeleteKeyResponse from them
+// (#646).
+func TestSDKDeleteKey_ThroughTheMountedKMSRouter(t *testing.T) {
+	var deleted string
+	fake := getKeyKMS{deleted: &deleted}
+	s, _ := daemonRouteTableWithKMS(t, restapi.NewScopeGuard(tenantTokenValidator{}, nil, nil), fake)
+	a := connectPhase35REST(t, s.Router())
+	a.SetToken("tenant-a")
+
+	before := time.Now().Unix()
+	resp, err := platformv1.NewKeyManagementServiceClient(a.Connection()).DeleteKey(context.Background(),
+		&platformv1.DeleteKeyRequest{KeyId: "k1"})
+	require.NoError(t, err)
+
+	assert.Equal(t, "k1", deleted, "the router deletes the key the path names")
+	assert.Equal(t, "k1", resp.GetKeyId())
+	assert.Equal(t, platformv1.KeyStatus_KEY_STATUS_DESTROYED, resp.GetKeyStatus())
+	assert.GreaterOrEqual(t, resp.GetDeletionDate(), before)
+	assert.GreaterOrEqual(t, resp.GetTimestamp(), before)
 }

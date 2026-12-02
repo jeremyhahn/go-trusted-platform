@@ -498,11 +498,18 @@ func (h *Handlers) DeleteKey(w http.ResponseWriter, r *http.Request) {
 	}
 	ctx, cancel := h.ctx(r)
 	defer cancel()
-	if err := h.kms.DeleteKey(ctx, h.name(r)); err != nil {
+	name := h.name(r)
+	if err := h.kms.DeleteKey(ctx, name); err != nil {
 		h.fail(w, r, err)
 		return
 	}
-	h.success200(w, r, struct{}{})
+	now := time.Now().Unix()
+	h.success200(w, r, &DeleteKeyResponse{
+		KeyID:        name,
+		Status:       int32(platformv1.KeyStatus_KEY_STATUS_DESTROYED),
+		DeletionDate: now,
+		Timestamp:    now,
+	})
 }
 
 // RotateKey handles POST /api/v1/kms/keys/{name}/rotate.

@@ -179,6 +179,17 @@ type RevokeKeyRequest struct {
 	Reason string `json:"reason,omitempty"`
 }
 
+// DeleteKeyResponse confirms a key deletion with the fields the daemon's
+// DELETE /api/v1/kms/keys/{id} route has always answered: the key ID, its
+// status as the platform.v1 KeyStatus number (KEY_STATUS_DESTROYED), and the
+// deletion date and timestamp in Unix seconds.
+type DeleteKeyResponse struct {
+	KeyID        string `json:"key_id"`
+	Status       int32  `json:"status"`
+	DeletionDate int64  `json:"deletion_date,omitempty"`
+	Timestamp    int64  `json:"timestamp"`
+}
+
 // RevokeKeyResponse confirms a key revocation.
 type RevokeKeyResponse struct {
 	KeyID     string    `json:"key_id"`

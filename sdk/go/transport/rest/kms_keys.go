@@ -73,6 +73,34 @@ func init() {
 		wireDecoder(platformv1.KeyManagementService_GetKey_FullMethodName, decodeKMSGetKey)
 	restResponseDecoders[platformv1.KeyManagementService_ListKeys_FullMethodName] =
 		wireDecoder(platformv1.KeyManagementService_ListKeys_FullMethodName, decodeKMSListKeys)
+	restResponseDecoders[platformv1.KeyManagementService_DeleteKey_FullMethodName] =
+		wireDecoder(platformv1.KeyManagementService_DeleteKey_FullMethodName, decodeKMSDeleteKey)
+}
+
+// kmsDeleteKeyReply is the server's DELETE /api/v1/kms/keys/{name} reply:
+// status is the platform.v1 KeyStatus number, the dates Unix seconds.
+type kmsDeleteKeyReply struct {
+	KeyID        string `json:"key_id"`
+	Status       int32  `json:"status"`
+	DeletionDate int64  `json:"deletion_date"`
+	Timestamp    int64  `json:"timestamp"`
+}
+
+// decodeKMSDeleteKey fills DeleteKeyResponse from the server's reply. The
+// reply's numeric status is the key's status (key_status), not the
+// response's Status message, which the default protojson decoding would
+// refuse.
+func decodeKMSDeleteKey(raw []byte) (*platformv1.DeleteKeyResponse, error) {
+	var reply kmsDeleteKeyReply
+	if err := json.Unmarshal(raw, &reply); err != nil {
+		return nil, ErrUnmarshalFailed{Err: err}
+	}
+	return &platformv1.DeleteKeyResponse{
+		KeyId:        reply.KeyID,
+		KeyStatus:    platformv1.KeyStatus(reply.Status),
+		DeletionDate: reply.DeletionDate,
+		Timestamp:    reply.Timestamp,
+	}, nil
 }
 
 // encodeKMSGenerateKey flattens the key spec onto the route's top-level
