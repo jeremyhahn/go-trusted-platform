@@ -37,6 +37,11 @@ func (f *listOnlyUserManager) CreateUser(_ context.Context, u User, _ *memguard.
 	return u.Slot, nil
 }
 
+func (f *listOnlyUserManager) SetUserEnabled(context.Context, uint8, bool) error {
+	f.writes = append(f.writes, "enable")
+	return nil
+}
+
 func (f *listOnlyUserManager) SetUserPassword(context.Context, uint8, *memguard.MemoryEnclave) error {
 	f.writes = append(f.writes, "password")
 	return nil
