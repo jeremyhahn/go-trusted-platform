@@ -117,4 +117,63 @@ describe('DeviceActivateCard', () => {
     expect(toast.textContent).toContain('no matching profile');
     expect(onChecked).not.toHaveBeenCalled();
   });
+
+  // Codex round 4 (#2364): a result belongs to the serial and MAC it checked.
+  it('clears the result when the serial prop changes', async () => {
+    stubControlPlane(routes());
+    const onChecked = vi.fn();
+    const { rerender } = render(withControlPlane(<DeviceActivateCard serial="SN-1" onChecked={onChecked} />));
+
+    await typeMacAndActivate();
+    await screen.findByTestId('device-activate-result');
+
+    rerender(withControlPlane(<DeviceActivateCard serial="SN-2" onChecked={onChecked} />));
+
+    await waitFor(() => expect((screen.getByLabelText('Serial') as HTMLInputElement).value).toBe('SN-2'));
+    expect(screen.queryByTestId('device-activate-result')).toBeNull();
+  });
+
+  it('clears the result when the MAC is edited, and drops a reply for superseded inputs', async () => {
+    stubControlPlane(routes());
+    const answered = globalThis.fetch;
+    let release: () => void = () => undefined;
+    const held = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    let calls = 0;
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = new URL(input instanceof Request ? input.url : String(input));
+        if ((init?.method ?? 'GET').toUpperCase() === 'POST' && url.pathname === '/api/v1/device/activate-json') {
+          calls += 1;
+          if (calls === 2) await held;
+        }
+        return answered(input, init);
+      })
+    );
+    const onChecked = vi.fn();
+    render(withControlPlane(<DeviceActivateCard serial="SN-1" onChecked={onChecked} />));
+
+    // A first check shows a result; editing the MAC clears it.
+    await typeMacAndActivate();
+    await screen.findByTestId('device-activate-result');
+    fireEvent.change(screen.getByLabelText('MAC address'), { target: { value: '02:00:00:00:00:02' } });
+    expect(screen.queryByTestId('device-activate-result')).toBeNull();
+
+    // A second check is held; the MAC changes before its answer arrives.
+    await waitFor(() => expect(activate().hasAttribute('disabled')).toBe(false));
+    await act(async () => {
+      fireEvent.click(activate());
+    });
+    await waitFor(() => expect(calls).toBe(2));
+    fireEvent.change(screen.getByLabelText('MAC address'), { target: { value: '02:00:00:00:00:03' } });
+    await act(async () => {
+      release();
+      await held;
+    });
+
+    await waitFor(() => expect(activate().hasAttribute('disabled')).toBe(false));
+    expect(screen.queryByTestId('device-activate-result')).toBeNull();
+  });
 });
