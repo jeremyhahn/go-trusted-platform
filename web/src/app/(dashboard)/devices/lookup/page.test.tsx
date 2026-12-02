@@ -273,6 +273,64 @@ describe('DeviceLookupPage', () => {
     ]);
   });
 
+  function button(name: string): HTMLButtonElement {
+    return screen.getByRole('button', { name }) as HTMLButtonElement;
+  }
+
+  // Codex round 3 (#2515): a found profile belongs to the identifiers it was
+  // found for; Assign must not send it with another device's EK serial or MAC.
+  it('editing the EK serial after Find config disables Assign and clears the result', async () => {
+    vi.stubGlobal('confirm', vi.fn(() => true));
+    const { sent } = await findConfig({ ['POST /api/v1/device/profiles/7/assign']: ok(configProfile) });
+    await waitEnabled('Assign');
+    await waitFor(() => expect(button('Assign').disabled).toBe(false));
+
+    fireEvent.change(inputOf('EK serial'), { target: { value: 'EK2' } });
+
+    await waitFor(() => expect(button('Assign').disabled).toBe(true));
+    expect(button('Unassign').disabled).toBe(true);
+    expect(screen.queryByTestId('device-config-result')).toBeNull();
+    await click('Assign');
+    expect(sent.some((r) => r.method === 'POST' && /\/assign$/.test(r.path))).toBe(false);
+  });
+
+  it('a config reply for superseded identifiers does not enable Assign', async () => {
+    stubControlPlane({ [CAPS_PATH]: caps(), [FIND_CONFIG]: ok(configProfile) });
+    const answer = globalThis.fetch;
+    let release: () => void = () => {};
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    let findConfigDone = false;
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = new URL(input instanceof Request ? input.url : String(input));
+        if (url.pathname !== '/api/v1/device/profiles/find-config') return answer(input, init);
+        await gate;
+        const resp = await answer(input, init);
+        findConfigDone = true;
+        return resp;
+      }),
+    );
+    renderPage();
+    await screen.findByTestId('device-config-card');
+    fireEvent.change(inputOf('EK serial'), { target: { value: 'EK1' } });
+    await waitEnabled('Find config');
+    await click('Find config');
+
+    fireEvent.change(inputOf('EK serial'), { target: { value: 'EK2' } });
+    await act(async () => {
+      release();
+    });
+    await waitFor(() => expect(findConfigDone).toBe(true));
+    await waitFor(() => expect(screen.queryByTestId('lookup-loading')).toBeNull());
+
+    expect(screen.queryByTestId('device-config-result')).toBeNull();
+    expect(button('Assign').disabled).toBe(true);
+    expect(button('Unassign').disabled).toBe(true);
+  });
+
   it('does not assign or unassign when the confirm is declined', async () => {
     vi.stubGlobal('confirm', vi.fn(() => false));
     const { sent } = await findConfig({});
