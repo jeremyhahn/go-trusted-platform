@@ -300,7 +300,10 @@ func (v *DeviceQuoteVerifier) Verify(ctx context.Context, deviceID string, evide
 	// deadline cannot cancel, and the delivery is still refused after it.
 	// That late verdict is recorded as a failure (not cryptographic): a
 	// passing verdict would reach the attestation observers for a delivery
-	// this call refuses.
+	// this call refuses. An on-time verdict, a TOFU pass included, is
+	// recorded on the caller's context: the recorder writes the baseline
+	// audit on a context the deadline cannot cancel, and writes and
+	// dispatches a pass only while the deadline holds.
 	const lateReason = "verification did not finish before its deadline"
 	late := v.pastDeadline(ctx)
 	if late != nil && !dv.BaselineCaptured {
@@ -313,11 +316,7 @@ func (v *DeviceQuoteVerifier) Verify(ctx context.Context, deviceID string, evide
 		v.record(context.WithoutCancel(ctx), dv)
 		return nil, ErrAttestationFailed{Reason: lateReason, Err: late}
 	}
-	if dv.BaselineCaptured {
-		v.record(context.WithoutCancel(ctx), dv)
-	} else {
-		v.record(ctx, dv)
-	}
+	v.record(ctx, dv)
 
 	return result, nil
 }

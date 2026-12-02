@@ -50,8 +50,11 @@ func (s *Service) RecordDeviceVerdict(ctx context.Context, v verdict.DeviceVerdi
 		meta["baseline_source"] = v.BaselineSource
 	}
 
+	// The capture audit of a committed baseline is written on a context the
+	// caller's deadline cannot cancel: the baseline is permanent whether or
+	// not the verdict below is still wanted.
 	if v.BaselineCaptured {
-		if err := s.putEvent(ctx, &store.Event{
+		if err := s.putEvent(context.WithoutCancel(ctx), &store.Event{
 			Kind:     store.EventKindPCRBaselineCaptured,
 			HostID:   v.HostID,
 			CN:       v.HostID,
@@ -77,6 +80,8 @@ func (s *Service) RecordDeviceVerdict(ctx context.Context, v verdict.DeviceVerdi
 	if err := s.putEvent(ctx, ev); err != nil {
 		return err
 	}
+	// The verdict event above is written on the caller's context, so a pass
+	// is written and dispatched only while the caller's deadline holds.
 	// The write may have outlived the caller's deadline (a store without
 	// PutEventContext, or a slow rename). Only a passing verdict is withheld
 	// then: a pass whose caller has given up reaches no observer, so a
