@@ -1102,6 +1102,127 @@ func TestHTTPServer_handleProxy_ConfiguredInternalBootAsset(t *testing.T) {
 	assert.Equal(t, before, hits.Load())
 }
 
+// proxyPathFor turns an https URL into the proxy path handleProxy serves.
+func proxyPathFor(t *testing.T, server *HTTPServer, target string) string {
+	t.Helper()
+	path := strings.TrimPrefix(server.proxyURL(target), server.config.ExternalURL)
+	if !strings.HasPrefix(path, "/proxy/https/") {
+		t.Fatalf("URL %q is not proxied", target)
+	}
+	return path
+}
+
+func proxyGet(server *HTTPServer, path string) (int, string) {
+	w := httptest.NewRecorder()
+	server.handleProxy(w, httptest.NewRequest("GET", path, nil))
+	resp := w.Result()
+	body, _ := io.ReadAll(resp.Body)
+	resp.Body.Close()
+	return resp.StatusCode, string(body)
+}
+
+func TestHTTPServer_handleProxy_FollowsHTTPSRedirect(t *testing.T) {
+	upstream := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/moved" {
+			w.Write([]byte("kernel-bytes"))
+			return
+		}
+		http.Redirect(w, r, "/moved", http.StatusFound)
+	}))
+	defer upstream.Close()
+
+	pool := x509.NewCertPool()
+	pool.AddCert(upstream.Certificate())
+	cfg := DefaultServerConfig()
+	cfg.ProxyCACertPool = pool
+	cfg.proxyAllowPrivateDestinations = true
+	server := newTestHTTPServer(t, cfg)
+
+	status, body := proxyGet(server, proxyPathFor(t, server, upstream.URL+"/vmlinuz"))
+	assert.Equal(t, http.StatusOK, status)
+	assert.Equal(t, "kernel-bytes", body)
+}
+
+func TestHTTPServer_handleProxy_RedirectHopRecheckedForPrivate(t *testing.T) {
+	var otherHits atomic.Int64
+	upstream := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/vmlinuz":
+			http.Redirect(w, r, "/initrd", http.StatusFound)
+		case "/initrd":
+			w.Write([]byte("initrd-bytes"))
+		case "/kernel-old":
+			http.Redirect(w, r, "/other", http.StatusFound)
+		default:
+			otherHits.Add(1)
+			w.Write([]byte("internal secret"))
+		}
+	}))
+	defer upstream.Close()
+
+	pool := x509.NewCertPool()
+	pool.AddCert(upstream.Certificate())
+	cfg := DefaultServerConfig()
+	cfg.ProxyCACertPool = pool
+	cfg.BootEntries = []BootEntry{
+		{Name: "a", Kernel: upstream.URL + "/vmlinuz", Initrd: upstream.URL + "/initrd"},
+		{Name: "b", Kernel: upstream.URL + "/kernel-old", Initrd: upstream.URL + "/initrd"},
+	}
+	server := newTestHTTPServer(t, cfg)
+
+	// A hop to another configured asset on the internal server is followed.
+	status, body := proxyGet(server, proxyPathFor(t, server, upstream.URL+"/vmlinuz"))
+	assert.Equal(t, http.StatusOK, status)
+	assert.Equal(t, "initrd-bytes", body)
+
+	// A hop to an unconfigured internal URL is refused before it is fetched.
+	status, _ = proxyGet(server, proxyPathFor(t, server, upstream.URL+"/kernel-old"))
+	assert.Equal(t, http.StatusBadGateway, status)
+	assert.Equal(t, int64(0), otherHits.Load())
+}
+
+func TestHTTPServer_handleProxy_ISOURLDerivedBootAssets(t *testing.T) {
+	upstream := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/images/os/vmlinuz-lts":
+			w.Write([]byte("kernel-bytes"))
+		case "/images/os/initramfs-lts":
+			w.Write([]byte("initrd-bytes"))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer upstream.Close()
+
+	pool := x509.NewCertPool()
+	pool.AddCert(upstream.Certificate())
+	cfg := DefaultServerConfig()
+	cfg.ProxyCACertPool = pool
+	entry := BootEntry{Name: "iso", ISOURL: upstream.URL + "/images/os.iso", Args: "console=ttyS0"}
+	cfg.BootEntries = []BootEntry{entry}
+	server := newTestHTTPServer(t, cfg)
+
+	urls := map[string]string{}
+	for _, line := range strings.Split(server.generateNetbootScript(&entry), "\n") {
+		if fields := strings.Fields(line); len(fields) == 3 && fields[0] == "set" {
+			urls[fields[1]] = fields[2]
+		}
+	}
+	for name, want := range map[string]string{"kernel_url": "kernel-bytes", "initrd_url": "initrd-bytes"} {
+		path := strings.TrimPrefix(urls[name], server.config.ExternalURL)
+		if !strings.HasPrefix(path, "/proxy/https/") {
+			t.Fatalf("%s %q is not proxied", name, urls[name])
+		}
+		status, body := proxyGet(server, path)
+		assert.Equal(t, http.StatusOK, status, name)
+		assert.Equal(t, want, body, name)
+	}
+
+	// The ISO's directory is not opened up beyond the derived assets.
+	status, _ := proxyGet(server, proxyPathFor(t, server, upstream.URL+"/images/os/other"))
+	assert.Equal(t, http.StatusBadGateway, status)
+}
+
 func TestProxyDestinationBlocked(t *testing.T) {
 	tests := []struct {
 		ip      string
