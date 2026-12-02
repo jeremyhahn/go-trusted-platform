@@ -704,10 +704,6 @@ func (r *Registry) referencedBlobs(ctx context.Context) (map[string]struct{}, er
 // underlying QuicBaaSStorage performs the prefix-scan and pagination;
 // IncludeEncrypted is honored at the storage layer (Phase 5 ignores
 // it since encryption is deferred).
-// listManifestsPageSize is the storage page size Registry.List asks for
-// on each ListManifests call. A var so tests can force several pages.
-var listManifestsPageSize = 500
-
 func (r *Registry) List(ctx context.Context, opts RegistryListOptions) ([]*ImageManifest, error) {
 	if err := r.checkState(); err != nil {
 		return nil, err
@@ -735,7 +731,7 @@ func (r *Registry) List(ctx context.Context, opts RegistryListOptions) ([]*Image
 		res, err := r.storage.ListManifests(ctx, ListOptions{
 			Repository:  opts.Repository,
 			Prefix:      opts.TagPrefix,
-			Limit:       listManifestsPageSize,
+			Limit:       500,
 			Cursor:      cursor,
 			IncludeTags: true,
 		})

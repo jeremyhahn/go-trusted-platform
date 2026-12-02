@@ -218,30 +218,70 @@ func TestGRPCAdapter964_ListFiltersByRepositoryAndPages(t *testing.T) {
 	}
 }
 
-// TestRegistryList964_CrossesStoragePages lowers the storage page size so
-// Registry.List must follow the storage cursor across several pages: the
-// unlimited list and the Limit=2 pages must both see every tag row once.
-// Not parallel: it changes listManifestsPageSize.
-func TestRegistryList964_CrossesStoragePages(t *testing.T) {
-	old := listManifestsPageSize
-	listManifestsPageSize = 2
-	t.Cleanup(func() { listManifestsPageSize = old })
+// pagedStorageClient caps every List page at max keys and records each
+// cursor it is asked for, so Registry.List must walk several storage
+// pages without changing its own page size.
+type pagedStorageClient struct {
+	*mockStorageClient
+	max     int
+	cursors []string
+}
 
-	reg := newTestRegistry(t)
+func (p *pagedStorageClient) List(ctx context.Context, entityType, prefix string, limit int, cursor string) ([]string, string, bool, error) {
+	p.mu.Lock()
+	p.cursors = append(p.cursors, cursor)
+	p.mu.Unlock()
+	if limit <= 0 || limit > p.max {
+		limit = p.max
+	}
+	return p.mockStorageClient.List(ctx, entityType, prefix, limit, cursor)
+}
+
+func (p *pagedStorageClient) nonEmptyCursors() int {
+	p.mu.RLock()
+	defer p.mu.RUnlock()
+	n := 0
+	for _, c := range p.cursors {
+		if c != "" {
+			n++
+		}
+	}
+	return n
+}
+
+// TestRegistry964_ListWalksEveryStoragePage lists through a storage
+// client that answers two keys per page: the unlimited list, the Limit=2
+// pages and the repository filter must each see every tag row once and
+// no digest-keyed copy, which a walk that stops after the first storage
+// page cannot produce.
+func TestRegistry964_ListWalksEveryStoragePage(t *testing.T) {
+	client := &pagedStorageClient{mockStorageClient: newMockStorageClient(), max: 2}
+	storage, err := NewQuicBaaSStorage(client)
+	if err != nil {
+		t.Fatalf("NewQuicBaaSStorage: %v", err)
+	}
+	reg, err := NewRegistry(validTestConfig(), testLogger(), WithStorage(storage))
+	if err != nil {
+		t.Fatalf("NewRegistry: %v", err)
+	}
+	t.Cleanup(func() { _ = reg.Close() })
 	a := NewGRPCAdapter(reg)
 	ctx := context.Background()
 
-	for _, ref := range []struct{ repo, tag string }{
-		{"apps/web", "v1"}, {"apps/web", "v2"}, {"apps/webx", "v1"},
-	} {
-		meta := &grpcapi.RegistryPushMetadata{Repository: ref.repo, Tag: ref.tag}
-		if _, err := a.Push(ctx, &grpcapi.RegistryPushRequest{Metadata: meta, Data: pushEnvelope(t, []byte("layer"))}); err != nil {
-			t.Fatalf("Push %s:%s: %v", ref.repo, ref.tag, err)
+	pushed := []string{"apps/api:v1", "apps/api:v2", "apps/web:v1", "apps/web:v2", "apps/web:v3"}
+	for _, ref := range pushed {
+		repo, tag := splitRef(ref)
+		meta := &grpcapi.RegistryPushMetadata{Repository: repo, Tag: tag}
+		if _, err := a.Push(ctx, &grpcapi.RegistryPushRequest{Metadata: meta, Data: pushEnvelope(t, []byte("layer "+ref))}); err != nil {
+			t.Fatalf("Push %s: %v", ref, err)
 		}
 	}
-	// Adds a digest-keyed copy beside alpine:3.20.
-	if _, err := reg.PutManifest(ctx, "alpine", "3.20", "application/vnd.oci.image.manifest.v1+json", ociTestManifest()); err != nil {
-		t.Fatalf("PutManifest: %v", err)
+	// Digest-keyed copies sit between the tag keys across page boundaries.
+	for _, ref := range []string{"apps/api:v1", "apps/web:v2"} {
+		repo, tag := splitRef(ref)
+		if _, err := reg.PutManifest(ctx, repo, tag, "application/vnd.oci.image.manifest.v1+json", ociTestManifest()); err != nil {
+			t.Fatalf("PutManifest %s: %v", ref, err)
+		}
 	}
 
 	refsOf := func(opts RegistryListOptions) []string {
@@ -261,7 +301,9 @@ func TestRegistryList964_CrossesStoragePages(t *testing.T) {
 	}
 
 	all := refsOf(RegistryListOptions{})
-	want := map[string]bool{"apps/web:v1": true, "apps/web:v2": true, "apps/webx:v1": true, "alpine:3.20": true}
+	if got := client.nonEmptyCursors(); got < 2 {
+		t.Errorf("unlimited List reached %d non-empty storage cursors, want at least 2 (cursors %q)", got, client.cursors)
+	}
 	seen := map[string]bool{}
 	for _, r := range all {
 		if seen[r] {
@@ -269,10 +311,10 @@ func TestRegistryList964_CrossesStoragePages(t *testing.T) {
 		}
 		seen[r] = true
 	}
-	if len(all) != len(want) {
-		t.Fatalf("unlimited list = %v, want the %d tag rows %v", all, len(want), want)
+	if len(all) != len(pushed) {
+		t.Fatalf("unlimited list = %v, want the %d tag rows %v", all, len(pushed), pushed)
 	}
-	for r := range want {
+	for _, r := range pushed {
 		if !seen[r] {
 			t.Errorf("unlimited list = %v, missing %s", all, r)
 		}
@@ -280,7 +322,11 @@ func TestRegistryList964_CrossesStoragePages(t *testing.T) {
 
 	var joined []string
 	for _, off := range []int{0, 2, 4} {
-		joined = append(joined, refsOf(RegistryListOptions{Limit: 2, Offset: off})...)
+		page := refsOf(RegistryListOptions{Limit: 2, Offset: off})
+		if off == 4 && len(page) != 1 {
+			t.Errorf("last Limit 2 page = %v, want one row", page)
+		}
+		joined = append(joined, page...)
 	}
 	if len(joined) != len(all) {
 		t.Fatalf("Limit 2 pages = %v, want %v", joined, all)
@@ -289,6 +335,16 @@ func TestRegistryList964_CrossesStoragePages(t *testing.T) {
 		if joined[i] != all[i] {
 			t.Errorf("Limit 2 pages = %v, want %v (in order, no overlap)", joined, all)
 			break
+		}
+	}
+
+	web := refsOf(RegistryListOptions{Repository: "apps/web"})
+	if len(web) != 3 {
+		t.Fatalf("Repository apps/web = %v, want its three rows", web)
+	}
+	for _, r := range web {
+		if repo, _ := splitRef(r); repo != "apps/web" {
+			t.Errorf("Repository apps/web lists %s", r)
 		}
 	}
 }
