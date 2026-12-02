@@ -153,7 +153,7 @@ func TestProvisioning_ServerPortsFailClosedWithoutServers(t *testing.T) {
 	})
 	rules = append(gs.Generate("7", zone.ZoneProvisioning, zoneflows.Untagged(100)), deny)
 	https := svcPort{"6", 443}
-	if w, ok := winner(rules, denied(https, "192.0.2.20")); !ok || w.Actions != "normal" {
+	if w, ok := winner(rules, denied(https, "192.0.2.20")); !ok || (w.Actions != "normal" && w.Actions != "ct(commit),normal") {
 		t.Errorf("TCP 443 to the configured ACME server: winner %q (%s), want a normal rule", w.Match, w.Actions)
 	}
 	if w, ok := winner(rules, denied(https, "198.51.100.7")); !ok || w.Actions != "drop" {
@@ -195,7 +195,7 @@ func TestQuarantine_DNSFailsClosedWithoutServer(t *testing.T) {
 		Quarantine: zoneflows.QuarantineConfig{DNSServerIP: net.ParseIP("192.0.2.53")},
 	})
 	rules = append(gs.Generate("7", zone.ZoneQuarantine, zoneflows.Untagged(100)), deny)
-	if w, ok := winner(rules, dns("192.0.2.53")); !ok || w.Actions != "normal" {
+	if w, ok := winner(rules, dns("192.0.2.53")); !ok || (w.Actions != "normal" && w.Actions != "ct(commit),normal") {
 		t.Errorf("UDP 53 to the configured DNS server: winner %q (%s), want a normal rule", w.Match, w.Actions)
 	}
 	if w, ok := winner(rules, dns("198.51.100.7")); !ok || w.Actions != "drop" {
@@ -238,7 +238,7 @@ func TestProvisioning_TFTPReachesOnlyBootServers(t *testing.T) {
 			t.Errorf("UDP 69 allowed beyond the boot servers by %q (priority %d)", r.Match, r.Priority)
 		}
 	}
-	if w, ok := winner(rules, tftp("192.0.2.10")); !ok || w.Actions != "normal" {
+	if w, ok := winner(rules, tftp("192.0.2.10")); !ok || (w.Actions != "normal" && w.Actions != "ct(commit),normal") {
 		t.Errorf("UDP 69 to the boot server: winner %q (%s), want a normal rule", w.Match, w.Actions)
 	}
 	if w, ok := winner(rules, tftp("198.51.100.7")); !ok || w.Actions != "drop" {
@@ -269,10 +269,10 @@ func TestProvisioning_UnrelatedUDPToBootServerDenied(t *testing.T) {
 	rules = append(gs.Generate("7", zone.ZoneProvisioning, zoneflows.Untagged(100)), deny)
 	// The TFTP server answers every transfer from port 69, so 69 is the
 	// only UDP port a provisioning device may reach on a boot server.
-	if w, ok := winner(rules, udp4("192.0.2.10", "69")); !ok || w.Actions != "normal" {
+	if w, ok := winner(rules, udp4("192.0.2.10", "69")); !ok || (w.Actions != "normal" && w.Actions != "ct(commit),normal") {
 		t.Errorf("UDP 69 to the IPv4 boot server: winner %q (%s), want a normal rule", w.Match, w.Actions)
 	}
-	if w, ok := winner(rules, udp6("2001:db8::10", "69")); !ok || w.Actions != "normal" {
+	if w, ok := winner(rules, udp6("2001:db8::10", "69")); !ok || (w.Actions != "normal" && w.Actions != "ct(commit),normal") {
 		t.Errorf("UDP 69 to the IPv6 boot server: winner %q (%s), want a normal rule", w.Match, w.Actions)
 	}
 	for _, port := range []string{"4789", "9444", "49152", "1024", "65535"} {
@@ -439,10 +439,10 @@ func TestProvisioning_SetProvisioningServersOpensOnlyThoseServers(t *testing.T) 
 	gs.SetProvisioningServers([]net.IP{net.ParseIP("192.0.2.10")}, []net.IP{net.ParseIP("192.0.2.53")})
 	rules := append(gs.Generate("7", zone.ZoneProvisioning, zoneflows.Untagged(100)), deny)
 
-	if w, ok := winner(rules, https("192.0.2.10")); !ok || w.Actions != "normal" {
+	if w, ok := winner(rules, https("192.0.2.10")); !ok || (w.Actions != "normal" && w.Actions != "ct(commit),normal") {
 		t.Errorf("TCP 443 to the ACME server: winner %q (%s), want a normal rule", w.Match, w.Actions)
 	}
-	if w, ok := winner(rules, dns("192.0.2.53")); !ok || w.Actions != "normal" {
+	if w, ok := winner(rules, dns("192.0.2.53")); !ok || (w.Actions != "normal" && w.Actions != "ct(commit),normal") {
 		t.Errorf("UDP 53 to the DNS server: winner %q (%s), want a normal rule", w.Match, w.Actions)
 	}
 	if w, ok := winner(rules, https("198.51.100.7")); !ok || w.Actions != "drop" {

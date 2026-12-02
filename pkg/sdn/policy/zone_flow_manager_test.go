@@ -372,7 +372,9 @@ func newPartialInstallZFMWith(t *testing.T, cfg ZoneFlowManagerConfig) (*partial
 	cfg.BridgeName = "br0"
 	cfg.FlowController = ctrl
 	cfg.PortController = ctrl
-	cfg.Plan = testPlan(t)
+	if cfg.Plan == nil {
+		cfg.Plan = testPlan(t)
+	}
 	m, err := NewZoneFlowManager(cfg)
 	require.NoError(t, err)
 	return ctrl, m
