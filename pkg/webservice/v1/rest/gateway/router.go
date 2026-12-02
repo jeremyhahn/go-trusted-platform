@@ -320,14 +320,14 @@ func (r *GatewayRouter) getPerfDatapath(w http.ResponseWriter, req *http.Request
 }
 
 // getPerfConntrack summarizes the conntrack table for ?zone= (absent:
-// every zone). A zone that is not a uint32 answers 400.
+// every zone). A zone that is not a uint16 (0-65535) answers 400.
 func (r *GatewayRouter) getPerfConntrack(w http.ResponseWriter, req *http.Request) {
 	if !r.ensure(w, req) {
 		return
 	}
 	pbReq := &platformv1.GetPerfConntrackRequest{}
 	if z := req.URL.Query().Get("zone"); z != "" {
-		v, err := strconv.ParseUint(z, 10, 32)
+		v, err := strconv.ParseUint(z, 10, 16)
 		if err != nil {
 			r.respWriter.Error400(w, req, err)
 			return
