@@ -85,7 +85,8 @@ function errorText(err: unknown): string {
   return err instanceof Error ? err.message : String(err);
 }
 
-export function GatewayVIPsCard() {
+// refreshKey: each change re-reads the VIP list (the page Refresh action).
+export function GatewayVIPsCard({ refreshKey }: { refreshKey?: number } = {}) {
   const gateway = useGateway();
   const auth = useOptionalAuth();
   const isAdmin = auth?.user?.roles.includes('admin') ?? false;
@@ -159,7 +160,7 @@ export function GatewayVIPsCard() {
     return () => {
       mounted.current = false;
     };
-  }, [load]);
+  }, [load, refreshKey]);
 
   // Runs one write; on success re-reads the list once.
   const write = async (send: () => Promise<{ error?: { message?: string } | null }>): Promise<boolean> => {

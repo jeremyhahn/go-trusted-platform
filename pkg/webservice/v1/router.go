@@ -753,6 +753,17 @@ func (v1Router *Router) gatewayRoutes() {
 		// BGP announce and withdraw, IPAM allocate and release, gateway
 		// mode. These are operator controls over routing and addressing;
 		// an anonymous announce is a route hijack.
+		//
+		// The load balancer, NAT64 and perf routes are one shared gateway
+		// whose VIP keys carry no tenant: the admin gate first, then the
+		// system tenant, as proxyRoutes does. Without the guard those
+		// routes answer 403.
+		if _, guard, err := v1Router.authorization(); err != nil {
+			v1Router.logger.Error(err,
+				"Gateway load balancer routes fail closed: the RBAC guard could not be built")
+		} else {
+			r.SetSystemTenantGuard(guard.RequireTenant(v1Router.restHandlerRegistry.TenantID()))
+		}
 		r.RegisterRoutes(v1Router.gated(common.ROLE_ADMIN))
 
 		// Full IPAM pool CRUD under /sdn/gateway/ipam — the WebUI's

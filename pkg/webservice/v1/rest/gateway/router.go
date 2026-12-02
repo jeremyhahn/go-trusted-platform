@@ -34,7 +34,29 @@ type GatewayRouter struct {
 	logger     *logging.Logger
 	server     platformv1.GatewayServiceServer
 	respWriter response.HttpWriter
+	// systemTenant admits only the system tenant. The shared load balancer,
+	// NAT64 and perf controls carry no tenant identity, so no other tenant
+	// may reach them (#2163 Codex).
+	systemTenant func(http.Handler) http.Handler
 	router.WebServiceRouter
+}
+
+// SetSystemTenantGuard sets the guard that admits only the system tenant to
+// the shared load balancer, NAT64 and perf routes. Without it those routes
+// answer 403.
+func (r *GatewayRouter) SetSystemTenantGuard(guard func(http.Handler) http.Handler) {
+	r.systemTenant = guard
+}
+
+// systemOnly wraps h in the system tenant guard, failing closed (403) when
+// no guard is set.
+func (r *GatewayRouter) systemOnly(h http.HandlerFunc) http.Handler {
+	if r.systemTenant == nil {
+		return http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			http.Error(w, http.StatusText(http.StatusForbidden), http.StatusForbidden)
+		})
+	}
+	return r.systemTenant(h)
 }
 
 // NewGatewayRouter creates a router.
@@ -82,22 +104,23 @@ func (r *GatewayRouter) RegisterRoutes(parent *mux.Router) {
 	sr.HandleFunc("/ipam/allocations", r.listAllocations).Methods("GET")
 	sr.HandleFunc("/ipam/allocations", r.allocateIP).Methods("POST")
 	sr.HandleFunc("/ipam/allocations", r.releaseIP).Methods("DELETE")
-	// Load balancer (#2052).
-	sr.HandleFunc("/lb/vips", r.listVIPs).Methods("GET")
-	sr.HandleFunc("/lb/vips/{protocol}/{address}/{port}", r.getVIP).Methods("GET")
-	sr.HandleFunc("/lb/vips", r.addVIP).Methods("POST")
-	sr.HandleFunc("/lb/vips/{protocol}/{address}/{port}", r.removeVIP).Methods("DELETE")
-	sr.HandleFunc("/lb/vips/{protocol}/{address}/{port}/backends", r.setVIPBackends).Methods("PUT")
-	sr.HandleFunc("/lb/status", r.getLBStatus).Methods("GET")
+	// Load balancer (#2052). The VIP keys carry no tenant, so these shared
+	// controls admit only the system tenant.
+	sr.Handle("/lb/vips", r.systemOnly(r.listVIPs)).Methods("GET")
+	sr.Handle("/lb/vips/{protocol}/{address}/{port}", r.systemOnly(r.getVIP)).Methods("GET")
+	sr.Handle("/lb/vips", r.systemOnly(r.addVIP)).Methods("POST")
+	sr.Handle("/lb/vips/{protocol}/{address}/{port}", r.systemOnly(r.removeVIP)).Methods("DELETE")
+	sr.Handle("/lb/vips/{protocol}/{address}/{port}/backends", r.systemOnly(r.setVIPBackends)).Methods("PUT")
+	sr.Handle("/lb/status", r.systemOnly(r.getLBStatus)).Methods("GET")
 	// NAT64 translator status. The daemon keeps /api/v1/sdn/gateway/nat64;
 	// the webservice serves the read here in protojson (#2052).
-	sr.HandleFunc("/nat64/status", r.getNAT64Status).Methods("GET")
+	sr.Handle("/nat64/status", r.systemOnly(r.getNAT64Status)).Methods("GET")
 	// GetPerfFlows installs and removes temporary flows in OpenFlow table
 	// 250, so it is a POST (a write), never a GET.
-	sr.HandleFunc("/perf/flows", r.getPerfFlows).Methods("POST")
+	sr.Handle("/perf/flows", r.systemOnly(r.getPerfFlows)).Methods("POST")
 	// The datapath and conntrack counters are only read, so both are GETs.
-	sr.HandleFunc("/perf/datapath", r.getPerfDatapath).Methods("GET")
-	sr.HandleFunc("/perf/conntrack", r.getPerfConntrack).Methods("GET")
+	sr.Handle("/perf/datapath", r.systemOnly(r.getPerfDatapath)).Methods("GET")
+	sr.Handle("/perf/conntrack", r.systemOnly(r.getPerfConntrack)).Methods("GET")
 }
 
 func (r *GatewayRouter) ensure(w http.ResponseWriter, req *http.Request) bool {

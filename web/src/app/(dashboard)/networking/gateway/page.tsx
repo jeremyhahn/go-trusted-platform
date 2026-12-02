@@ -171,7 +171,11 @@ export default function APIGatewayPage() {
   const announcedPrefixes = prefixesData?.prefixes || [];
   const ipamPools = ipamPoolsData?.pools || [];
 
+  // Bumped by every Refresh so the VIPs card re-reads its list.
+  const [vipsRefresh, setVipsRefresh] = React.useState(0);
+
   const fetchData = () => {
+    setVipsRefresh((n) => n + 1);
     void fetchReportedGateways();
     refetchStatus();
     refetchBGPStatus();
@@ -462,7 +466,7 @@ export default function APIGatewayPage() {
 
       <GatewayPerfFlowsCard />
 
-      <GatewayVIPsCard />
+      <GatewayVIPsCard refreshKey={vipsRefresh} />
       <GatewayLBNAT64StatusCard />
       <GatewayPerfCountersCard />
     </div>

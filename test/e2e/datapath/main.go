@@ -54,7 +54,10 @@ func run(socket string) error {
 	if err != nil {
 		return err
 	}
-	fmt.Fprintln(os.Stdout, "datapath: serving on", socket)
+	if _, err := fmt.Fprintln(os.Stdout, "datapath: serving on", socket); err != nil {
+		stop()
+		return err
+	}
 	sig := make(chan os.Signal, 1)
 	signal.Notify(sig, syscall.SIGTERM, syscall.SIGINT)
 	<-sig
