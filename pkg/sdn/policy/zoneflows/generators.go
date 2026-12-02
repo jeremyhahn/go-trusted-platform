@@ -740,7 +740,7 @@ func (gs *GeneratorSet) quarantine(portID string, in Ingress) []FlowRule {
 			Table:    0,
 			Priority: prioDNS,
 			Match:    matchInVLAN(portID, in, f.ipMatch("nw_proto=17", f.toDst(cfg.DNSServerIP.String()), fmt.Sprintf("tp_dst=%d", portDNS))),
-			Actions:  "normal",
+			Actions:  "ct(commit),normal",
 		})
 	}
 
@@ -756,7 +756,7 @@ func (gs *GeneratorSet) quarantine(portID string, in Ingress) []FlowRule {
 				Table:    0,
 				Priority: prioRemediation,
 				Match:    matchInVLAN(portID, in, f.ipMatch("nw_proto=6", f.toDst(ip.String()), fmt.Sprintf("tp_dst=%d", p))),
-				Actions:  "normal",
+				Actions:  "ct(commit),normal",
 			})
 		}
 	}
@@ -768,7 +768,7 @@ func (gs *GeneratorSet) quarantine(portID string, in Ingress) []FlowRule {
 			Table:    0,
 			Priority: prioScanning,
 			Match:    matchInVLAN(portID, in, f.ipMatch(f.toDst(ip.String()))),
-			Actions:  "normal",
+			Actions:  "ct(commit),normal",
 		})
 	}
 
@@ -780,7 +780,7 @@ func (gs *GeneratorSet) quarantine(portID string, in Ingress) []FlowRule {
 				Table:    0,
 				Priority: prioNotification,
 				Match:    matchInVLAN(portID, in, f.ipMatch("nw_proto=6", f.toDst(cfg.NotificationServerIP.String()), fmt.Sprintf("tp_dst=%d", p))),
-				Actions:  "normal",
+				Actions:  "ct(commit),normal",
 			})
 		}
 	}
@@ -848,7 +848,8 @@ func (gs *GeneratorSet) provisioning(portID string, in Ingress) []FlowRule {
 	// to a boot server in its own family. A destination-unrestricted allow
 	// at this priority would outrank the matrix deny at prioMatrixDeny, so
 	// the ports are open only to the boot server, and with no boot server
-	// they stay closed.
+	// they stay closed. The permit commits the connection so the reply
+	// hand-off's table 5 sees its reply as established.
 	for _, p := range cfg.BootHTTPPorts {
 		for _, ip := range cfg.BootServerIPs {
 			f := familyOf(ip)
@@ -856,7 +857,7 @@ func (gs *GeneratorSet) provisioning(portID string, in Ingress) []FlowRule {
 				Table:    0,
 				Priority: prioTFTP,
 				Match:    matchInVLAN(portID, in, f.ipMatch("nw_proto=6", f.toDst(ip.String()), fmt.Sprintf("tp_dst=%d", p))),
-				Actions:  "normal",
+				Actions:  "ct(commit),normal",
 			})
 		}
 	}
@@ -899,7 +900,9 @@ func (gs *GeneratorSet) provisioning(portID string, in Ingress) []FlowRule {
 // only. With no server addresses configured it emits nothing: the ports stay
 // closed (fail closed, like the boot ports), because a destination-unrestricted
 // allow at these priorities would outrank the inter-zone denies at
-// prioMatrixDeny and forward traffic to a zone the matrix denies.
+// prioMatrixDeny and forward traffic to a zone the matrix denies. Each permit
+// commits the connection so the reply hand-off's table 5 sees its reply as
+// established.
 func (gs *GeneratorSet) serverRules(portID string, in Ingress, priority int, proto string, servers []net.IP, ports []uint16) []FlowRule {
 	if len(servers) == 0 {
 		return nil
@@ -912,7 +915,7 @@ func (gs *GeneratorSet) serverRules(portID string, in Ingress, priority int, pro
 				Table:    0,
 				Priority: priority,
 				Match:    matchInVLAN(portID, in, f.ipMatch(proto, f.toDst(ip.String()), fmt.Sprintf("tp_dst=%d", p))),
-				Actions:  "normal",
+				Actions:  "ct(commit),normal",
 			})
 		}
 	}
