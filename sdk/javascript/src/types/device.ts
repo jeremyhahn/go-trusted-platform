@@ -259,6 +259,8 @@ export interface DeviceProfile {
   config?: Record<string, unknown>;
   /** Endorsement key serial number */
   ek_serial?: string;
+  /** Prestaged EK certificate (PEM); config delivery refuses a profile without one */
+  ek_cert?: string;
   /** MAC address */
   mac_address?: string;
   /** Whether the profile is assigned to a device */
@@ -946,8 +948,10 @@ export interface AssignProfileToDeviceRequest {
   ekSerial?: string;
   /** MAC address */
   macAddress?: string;
-  /** Device ID */
+  /** Device ID; the server derives the EK serial and certificate from the registered device */
   deviceId?: string;
+  /** EK certificate (PEM) to prestage; config delivery verifies the device against it */
+  ekCert?: string;
 }
 
 // =============================================================================

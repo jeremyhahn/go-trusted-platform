@@ -497,13 +497,19 @@ describe('DeviceLookupPage', () => {
 
   it('warns when the assigned profile has no EK certificate', async () => {
     vi.stubGlobal('confirm', vi.fn(() => true));
-    await findConfig({ ['POST /api/v1/device/profiles/7/assign']: ok(configProfile) });
+    // A name of its own: toasts from earlier cases stay in the shared store.
+    const bare = { id: '7', name: 'bare-config-profile' };
+    await findConfig({ [FIND_CONFIG]: ok(bare), ['POST /api/v1/device/profiles/7/assign']: ok(bare) });
     fireEvent.change(inputOf('Device ID'), { target: { value: '12' } });
     await waitFor(() => expect(button('Assign').disabled).toBe(false));
     await click('Assign');
 
     await findToast('Profile assigned without an EK certificate');
-    expect(screen.getAllByTestId('toast').some((t) => t.textContent?.startsWith('Profile assigned:'))).toBe(false);
+    expect(
+      screen
+        .getAllByTestId('toast')
+        .some((t) => t.textContent?.startsWith('Profile assigned:') && t.textContent.includes('bare-config-profile')),
+    ).toBe(false);
   });
 
   const boundHere = {

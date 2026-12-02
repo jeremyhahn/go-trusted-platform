@@ -594,6 +594,9 @@ export class DeviceService extends BaseService {
     if (request.deviceId) {
       body.device_id = request.deviceId;
     }
+    if (request.ekCert) {
+      body.ek_cert = request.ekCert;
+    }
     return this.client.post<DeviceProfile>(
       this.singularUrl(`/profiles/${request.profileId}/assign`),
       body
