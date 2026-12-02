@@ -67,7 +67,7 @@ func serveVPNREST(router http.Handler, token, method, target string) *httptest.R
 // a caller bound to no tenant cannot list by omitting tenant_id; a request
 // with no caller is unauthorized.
 func TestVPNREST_ListDefaultsToCallerTenantItemRoutesNeedTenant(t *testing.T) {
-	ctx := context.Background()
+	ctx := operatorContext()
 	server, _ := newVPNTestServer(t)
 	for _, peer := range []*platformv1.VPNPeer{
 		{TenantId: "acme", DeviceId: "laptop-1"},
