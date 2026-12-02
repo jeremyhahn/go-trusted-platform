@@ -270,7 +270,7 @@ func eventArms(run string) []string {
 // withdrawnPreflightRunsOn expression); image keeps its ruling 999 oversize
 // waiver.
 var selectionRunsOn = map[string]string{
-	"preflight":  poolPreflightRunsOn,
+	"preflight":  hostedRunner, // v1.76: poolPreflightRunsOn withdrawn
 	"lint":       selectionDocker,
 	"image":      "bigdisk-docker",
 	"lint-gates": selectionRunner,
@@ -551,10 +551,10 @@ func TestSelectionProblems_Mutations(t *testing.T) {
 		{"preflight back on the v1.60 placement", func(b string) string {
 			return replaceJobRunner(t, b, "preflight", withdrawnPreflightRunsOn)
 		}, "job preflight runs on"},
-		// ci-template v1.65: the v1.64 literal again would put a balanced
-		// repository's preflight back in the hosted queue.
-		{"preflight back on the v1.64 literal", func(b string) string {
-			return replaceJobRunner(t, b, "preflight", hostedRunner)
+		// ci-template v1.76 (item 412): preflight runs on ubuntu-latest on
+		// every event; the v1.65/v1.66 balanced expression is withdrawn.
+		{"preflight back on the v1.66 balanced expression", func(b string) string {
+			return replaceJobRunner(t, b, "preflight", poolPreflightRunsOn)
 		}, "job preflight runs on"},
 		{"the hosted default dropped", func(b string) string {
 			return inSelectionStep(t, b, selectionPoolGate, "if false; then")
