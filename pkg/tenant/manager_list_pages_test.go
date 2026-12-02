@@ -16,6 +16,7 @@ package tenant
 import (
 	"context"
 	"fmt"
+	"math"
 	"strconv"
 	"testing"
 
@@ -151,4 +152,16 @@ func TestListTenants_ReadsTheWholeEmbeddedList(t *testing.T) {
 	if ps := embedded.lastReq.PageSize; ps != 0 && ps < 51 {
 		t.Errorf("last request PageSize = %d, want 0 or at least 51", ps)
 	}
+}
+
+// A limit of math.MaxInt asks for everything from offset on; adding it to the
+// offset must not wrap and panic the slice.
+func TestListTenants_MaxIntLimitReturnsTheRest(t *testing.T) {
+	embedded := &embeddedIAMClient{mockIAMClient: newMockIAMClient(), ordered: orderedTenants(51)}
+	manager := newListManager(t, embedded, embedded.mockIAMClient)
+	checkListCases(t, manager, 51, []listCase{
+		{math.MaxInt, 1, 50, "t-001"},
+		{math.MaxInt, 0, 51, "t-000"},
+		{math.MaxInt - 1, 50, 1, "t-050"},
+	})
 }
