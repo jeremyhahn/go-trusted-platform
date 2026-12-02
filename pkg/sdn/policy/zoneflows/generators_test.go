@@ -344,7 +344,7 @@ func TestMatrixServiceRules_ScopedToDestinationZone(t *testing.T) {
 		{"DHCPv6 client multicast", udp6("ff02::1:2", "547"), "normal"},
 	} {
 		w, ok := winner(rules, tc.pkt)
-		if !ok || w.Actions != tc.want {
+		if !ok || (w.Actions != tc.want && w.Actions != "ct(commit),"+tc.want) {
 			t.Errorf("%s: winner %q (%s, priority %d), want %s", tc.name, w.Match, w.Actions, w.Priority, tc.want)
 		}
 	}
@@ -528,7 +528,7 @@ func TestMatrixServiceRules_Q6ServicePortMappings(t *testing.T) {
 						drops++
 						continue
 					}
-					if f.Actions != "normal" {
+					if f.Actions != "ct(commit),normal" {
 						continue
 					}
 					for i, w := range tc.wants {

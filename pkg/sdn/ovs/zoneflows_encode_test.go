@@ -57,6 +57,37 @@ func TestConvertToOpenFlow_ZoneFlowRules(t *testing.T) {
 	}
 }
 
+// TestConvertToOpenFlow_MatrixReplyRules feeds the matrix rules, with the
+// conntrack reply hand-offs, the committing service permits and the reply
+// table, through the encoder (#1694).
+func TestConvertToOpenFlow_MatrixReplyRules(t *testing.T) {
+	zones := []zone.ZoneConfig{
+		{Name: zone.ZoneProvisioning, Isolate: true, AllowTo: []zone.ZonePath{{Zone: zone.ZoneStorage, Services: []string{"dns"}}}},
+		{Name: zone.ZoneStorage, Isolate: true},
+		{Name: zone.ZoneBackup, Isolate: true},
+	}
+	rules := zoneflows.CompileMatrixRules(zoneflows.MatrixRuleConfig{
+		Matrix: zone.CompileMatrix(zones),
+		Zones:  zones,
+		NetworksByZone: map[zone.Zone]zoneflows.NetworkSummary{
+			zone.ZoneProvisioning: {VLAN: 201, Subnet: "192.0.2.0/24", Subnet6: "2001:db8:1::/64"},
+			zone.ZoneStorage:      {VLAN: 202, Subnet: "198.51.100.0/24", Subnet6: "2001:db8:2::/64"},
+			zone.ZoneBackup:       {VLAN: 203, Subnet: "203.0.113.0/24", Subnet6: "2001:db8:3::/64"},
+		},
+	})
+	require.NotEmpty(t, rules)
+	for _, r := range rules {
+		_, err := convertToOpenFlow(&FlowMod{
+			Table:    r.Table,
+			Priority: r.Priority,
+			Match:    r.Match,
+			Actions:  r.Actions,
+			Cookie:   r.Cookie,
+		})
+		assert.NoError(t, err, "rule table=%d match=%q actions=%q", r.Table, r.Match, r.Actions)
+	}
+}
+
 // TestParseMatchString_VLANTCI: vlan_tci's VID and CFI bits are OXM
 // VLAN_VID (CFI is OFPVID_PRESENT), so the access-port spelling
 // vlan_tci=0x0000/0x1fff is VLAN_VID=OFPVID_NONE; a full PCP mask on a

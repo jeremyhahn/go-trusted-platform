@@ -573,7 +573,7 @@ func TestCompileMatrixRules_AllowedWithServices_DNS(t *testing.T) {
 	// Expect at least one flow with UDP/TCP port 53 (DNS).
 	found := false
 	for _, f := range flows {
-		if strings.Contains(f.Match, "53") && f.Actions == "normal" {
+		if strings.Contains(f.Match, "53") && f.Actions == "ct(commit),normal" {
 			found = true
 			break
 		}
@@ -623,7 +623,7 @@ func TestCompileMatrixRules_ServiceScopedPairDeniesOtherTraffic(t *testing.T) {
 			drops++
 		case strings.Contains(f.Match, "tp_dst="):
 			assert.Greater(t, f.Priority, deny, "DNS permit must sit above the destination drop: %s", f.Match)
-			assert.Equal(t, "normal", f.Actions)
+			assert.Equal(t, "ct(commit),normal", f.Actions)
 			permits++
 		default:
 			t.Errorf("unexpected rule to the service-scoped destination: %+v", f)
@@ -666,7 +666,7 @@ func TestCompileMatrixRules_UnmappedServicePairKeepsAllowance(t *testing.T) {
 			continue
 		}
 		assert.NotEqual(t, "drop", f.Actions, "unmapped backup must keep its allowance, got drop: %+v", f)
-		if slices.Contains(fields, "tp_dst=53") && f.Actions == "normal" {
+		if slices.Contains(fields, "tp_dst=53") && f.Actions == "ct(commit),normal" {
 			dnsPermits++
 		}
 	}
@@ -718,7 +718,7 @@ func TestCompileMatrixRules_AllMappedServicePairKeepsDestinationDeny(t *testing.
 			if to6 {
 				drops6++
 			}
-		case "normal":
+		case "ct(commit),normal":
 			assert.Greater(t, f.Priority, deny, "permit must sit above the destination drop: %s", f.Match)
 		}
 	}
@@ -753,7 +753,7 @@ func TestCompileMatrixRules_AllowedWithServices_ACME(t *testing.T) {
 	// Expect at least one HTTPS flow (443).
 	found := false
 	for _, f := range flows {
-		if strings.Contains(f.Match, "443") && f.Actions == "normal" {
+		if strings.Contains(f.Match, "443") && f.Actions == "ct(commit),normal" {
 			found = true
 			break
 		}
@@ -788,7 +788,7 @@ func TestCompileMatrixRules_AllowedWithServices_DHCP(t *testing.T) {
 	// Expect at least one flow with port 67 (DHCP server).
 	found := false
 	for _, f := range flows {
-		if strings.Contains(f.Match, "67") && f.Actions == "normal" {
+		if strings.Contains(f.Match, "67") && f.Actions == "ct(commit),normal" {
 			found = true
 			break
 		}
