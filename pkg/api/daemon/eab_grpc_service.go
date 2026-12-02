@@ -639,25 +639,6 @@ func (s *EABGRPCService) CleanupExpiredCredentials(
 // tenant, or of every tenant when tenantID is empty, and returns how many
 // it deleted. The gRPC and MCP surfaces share it so a tenant-scoped
 // cleanup never touches another tenant's credentials on either.
-// authorizeEABCredential fetches a credential by ID and admits the caller
-// only when authorizeIAMTenant admits it for the credential's tenant, so a
-// tenant-bound caller never reads or changes another tenant's credential.
-// An unbound caller is admitted without the extra fetch (cred is nil), so
-// its calls behave exactly as before (#2006 decides unbound callers).
-func (s *EABGRPCService) authorizeEABCredential(ctx context.Context, id uint64) (*eab.Credential, error) {
-	if _, bound := callerTenant(ctx); !bound {
-		return nil, nil
-	}
-	cred, err := s.service.Get(ctx, id)
-	if err != nil {
-		return nil, eabErrorToStatus(err)
-	}
-	if err := authorizeIAMTenant(ctx, cred.TenantID); err != nil {
-		return nil, err
-	}
-	return cred, nil
-}
-
 func cleanupExpiredEABCredentials(ctx context.Context, svc EABServicer, tenantID string) (int, error) {
 	if tenantID == "" {
 		return svc.CleanupExpired(ctx)

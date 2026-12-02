@@ -30,10 +30,6 @@ import (
 
 // newEABQUICHandler builds a QUIC handler backed by an EABGRPCService
 // over the shared fakes. A nil servicer exercises the unavailable guard.
-// eabQUICScopes are the EAB scopes a tenant-bound QUIC caller's token grants
-// for the round trips below (the per-operation guard, #767).
-var eabQUICScopes = []string{"eab:read", "eab:write", "eab:delete"}
-
 func newEABQUICHandler(t *testing.T, configured bool) (*QUICServiceHandler, *fakeEABService, *fakeEABDelivery) {
 	t.Helper()
 	handler := newTestQUICServiceHandler(nil)
