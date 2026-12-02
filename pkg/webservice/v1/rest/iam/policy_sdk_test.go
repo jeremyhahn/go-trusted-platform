@@ -19,9 +19,11 @@ import (
 // TestPolicyMethodsOverSDKREST_RoundTrip drives the seven IAM policy RPCs
 // through the SDK's REST transport against the built router (#1958): each
 // reaches its tenant-scoped route, spec_yaml travels as YAML text on the
-// requests, and every reply decodes into its proto response. The backend's
-// replies carry no YAML here: the pinned go-quicbaas sdk/go v0.12.0-alpha
-// returns policies without SpecYAML or Rules, so replies are not YAML-checked.
+// requests, and every reply decodes into its proto response. The mock
+// backend replies with spec_yaml, so Create, List, Get and Update replies
+// must carry the exact YAML bytes through the router; the pinned backend's
+// own limitation (no SpecYAML in its replies) is covered by
+// TestPolicyMethodsOverSDKREST_ProductionAdapter.
 func TestPolicyMethodsOverSDKREST_RoundTrip(t *testing.T) {
 	t.Parallel()
 	const spec = "rules:\n  - effect: allow\n    actions: [read]\n"
@@ -29,6 +31,7 @@ func TestPolicyMethodsOverSDKREST_RoundTrip(t *testing.T) {
 	policy := func(name string) *PolicyResponse {
 		return &PolicyResponse{
 			Name: name, TenantID: "tenant-a", Description: "readers", Priority: 5,
+			SpecYAML:  spec,
 			Labels:    map[string]string{"team": "docs"},
 			CreatedAt: &created, UpdatedAt: &created,
 		}
@@ -87,7 +90,7 @@ func TestPolicyMethodsOverSDKREST_RoundTrip(t *testing.T) {
 		assert.Equal(t, "tenant-a", got.GetTenantId())
 		assert.Equal(t, "readers", got.GetDescription())
 		assert.Equal(t, int32(5), got.GetPriority())
-		assert.Empty(t, got.GetSpecYaml(), "the pinned backend replies without spec_yaml")
+		assert.Equal(t, spec, string(got.GetSpecYaml()), "policy %s: spec_yaml reply", name)
 		assert.Equal(t, "docs", got.GetLabels()["team"])
 		assert.True(t, got.GetCreatedAt().AsTime().Equal(created))
 	}
