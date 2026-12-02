@@ -350,7 +350,7 @@ func TestRunnerSelectionScript(t *testing.T) {
 		main     = "refs/heads/main"
 		prRef    = "refs/pull/1/merge"
 		forkNote = "head repository is not this repository (a fork)"
-		refused  = "only a push to refs/heads/main or a pull request from this repository may reach a self-hosted runner"
+		refused  = "only a push to refs/heads/main, a pull request from this repository or a merge queue run may reach a self-hosted runner"
 		v164Note = "(ci-template v1.64; CI_RUNNER_POOL=balanced restores the self-hosted balance)"
 		v163Note = "this run's jobs run on the main-only runners"
 		mainPool = `["self-hosted","linux","x64","main-pool"]`
@@ -410,7 +410,12 @@ func TestRunnerSelectionScript(t *testing.T) {
 		{name: "CI_RUNNER_POOL another value: hosted, no call", env: vars("POOL", "Balanced"), jobs: hostedFull, want: hosted, notice: v164Note, noCalls: true},
 		{name: "CI_RUNNER_POOL empty, both main labels set: hosted, no call", env: with(mainLabels, "POOL", ""), jobs: hostedFull, want: hosted, notice: v164Note, noCalls: true},
 		{name: "CI_RUNNER_POOL unset, a same-repository pull request: hosted, no call", env: func() selEnv { e := gh("pull_request", prRef, selRepo); e.unset = []string{"POOL"}; return e }(), jobs: hostedFull, want: hosted, notice: v164Note, noCalls: true},
-		{name: "CI_RUNNER_POOL=balanced, a merge_group run: hosted by the event allow-list", env: gh("merge_group", "refs/heads/gh-readonly-queue/main/pr-1-0123456789abcdef0123456789abcdef01234567", ""), jobs: hostedFull, want: hosted, notice: refused, noCalls: true},
+		// v1.66 (owner item 393 a): a merge_group run on its queue ref is
+		// balanced like a same-repository pull request and never takes the
+		// main-only labels; off a queue ref it stays hosted with no call.
+		{name: "CI_RUNNER_POOL=balanced, a merge_group run on its queue ref: balanced", env: gh("merge_group", "refs/heads/gh-readonly-queue/main/pr-1-0123456789abcdef0123456789abcdef01234567", ""), jobs: hostedFull, want: selfPool},
+		{name: "a merge_group run ignores the main labels", env: with(gh("merge_group", "refs/heads/gh-readonly-queue/main/pr-1-0123456789abcdef0123456789abcdef01234567", ""), "ML", "main-pool", "MLD", "main-pool-docker"), jobs: hostedFull, want: selfPool},
+		{name: "a merge_group run off a queue ref: hosted by the event allow-list", env: gh("merge_group", main, ""), jobs: hostedFull, want: hosted, notice: "not a merge queue ref", noCalls: true},
 		// v1.63: a push to main with both main-only labels valid takes them,
 		// with no count; one unset balances silently, one invalid with a
 		// ::warning; no other event reads them.

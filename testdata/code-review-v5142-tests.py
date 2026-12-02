@@ -10,7 +10,7 @@ the gates do.
      `Code Review (codex)`: queued or reviewing is live; a gate step that
      started is done; a skipped guard is no attempt; a review step that
      failed or was cancelled, or a job that ended before its gate step, is
-     failed; the hosted gate of the same name is no attempt; step times with
+     failed (v5.14.3: a job cancelled before its guard started too); the hosted gate of the same name is no attempt; step times with
      an offset compare by instant.
   A. Placement: the attempt and lineage readers are byte for byte the same in
      the hosted gate, the folded gate step and the queue job; both gates read
@@ -161,7 +161,13 @@ def section_j():
         ("J8 a skipped guard (no review asked): none", body(folded("skipped")), "", "none"),
         ("J9 a review step that failed: failed", body(folded("failed")), "", "failed"),
         ("J10 a review step that was cancelled: failed", body(folded("cancelled")), "", "failed"),
-        ("J11 a job cancelled before it started (no guard): none", body(folded("cancelled-queued")), "", "none"),
+        # v5.14.3 (issue 172): a requested review cancelled before its guard
+        # started is a failed attempt (fail closed), dated by the job.
+        ("J11 a job cancelled before it started (no guard): failed", body(folded("cancelled-queued")), "", "failed"),
+        ("J11b ... cancelled after an approval posted before it: failed",
+         body(folded("cancelled-queued", at="2026-12-01T02:00:00Z")), "2026-12-01T01:00:00Z", "failed"),
+        ("J11c ... with an approval posted after it: no longer counts",
+         body(folded("cancelled-queued", at="2026-12-01T02:00:00Z")), "2026-12-01T03:00:00Z", "none"),
         ("J12 the hosted gate of the same name, red, no codex label: none", body(hosted_gate()), "", "none"),
         ("J13 the folded job without the codex label is the hosted gate: none",
          body(folded("queued", labels=("ubuntu-latest",))), "", "none"),

@@ -193,7 +193,9 @@ const (
 	selectionEventCase   = "case \"$EVENT\" in\n"
 	selectionMainGuard   = `if [ "$REF" != refs/heads/main ]; then`
 	selectionOtherEvents = "  *)\n    hosted_only "
-	selectionTie         = `[ "$SQ" -le "$HQ" ] && pick=self`
+	// v1.66: a merge_group run reaches the balance only on its queue ref.
+	selectionQueueGuard = "refs/heads/gh-readonly-queue/*) ;;\n"
+	selectionTie        = `[ "$SQ" -le "$HQ" ] && pick=self`
 	// selectionPoolGate is ci-template v1.64's hosted default: unless the
 	// repository variable CI_RUNNER_POOL is `balanced` the step emits the
 	// hosted label for both outputs and exits, before the event case, the
@@ -206,21 +208,22 @@ const (
 	// v1.65 reads it only under CI_RUNNER_POOL=balanced (poolPreflightRunsOn);
 	// the bare expression is kept here only so the mutation tests prove it
 	// is refused if it comes back.
-	// poolPreflightRunsOn is preflight's runs-on since ci-template v1.65
-	// (handbook #159/#160, the v1.64 defect): when CI_RUNNER_POOL is
-	// `balanced`, the template's v1.63 expression exactly (the main-only
-	// label on a push to main with both main-only labels set, otherwise
-	// bigdisk or CI_PREFLIGHT_RUNS_ON for a push to main and a
-	// same-repository pull request, ubuntu-latest for every other event,
-	// merge_group and a fork pull request included); without `balanced`,
-	// ubuntu-latest on every event, as in v1.64. Only preflight may carry it.
-	poolPreflightRunsOn      = `${{ vars.CI_RUNNER_POOL == 'balanced' && (github.server_url == 'https://github.com' && github.event_name == 'push' && github.ref == 'refs/heads/main' && vars.CI_MAIN_RUNNER_LABEL && vars.CI_MAIN_RUNNER_LABEL_DOCKER && fromJSON(format('["self-hosted","linux","x64","{0}"]', vars.CI_MAIN_RUNNER_LABEL)) || github.server_url == 'https://github.com' && ((github.event_name == 'push' && github.ref == 'refs/heads/main') || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository)) && fromJSON(vars.CI_PREFLIGHT_RUNS_ON || '["self-hosted","linux","x64","bigdisk"]') || 'ubuntu-latest') || 'ubuntu-latest' }}`
+	// poolPreflightRunsOn is preflight's runs-on since ci-template v1.66
+	// (handbook #172): when CI_RUNNER_POOL is `balanced`, ubuntu-latest on a
+	// push to main with both main-only labels non-empty (v1.65 spliced the
+	// raw label in; v1.66 never reads the value), otherwise bigdisk or
+	// CI_PREFLIGHT_RUNS_ON for a push to main, a same-repository pull request
+	// and a merge_group run, ubuntu-latest for every other event and a fork
+	// pull request; without `balanced`, ubuntu-latest on every event, as in
+	// v1.64. Only preflight may carry it.
+	poolPreflightRunsOn      = `${{ vars.CI_RUNNER_POOL == 'balanced' && (github.server_url == 'https://github.com' && github.event_name == 'push' && github.ref == 'refs/heads/main' && vars.CI_MAIN_RUNNER_LABEL && vars.CI_MAIN_RUNNER_LABEL_DOCKER && 'ubuntu-latest' || github.server_url == 'https://github.com' && ((github.event_name == 'push' && github.ref == 'refs/heads/main') || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository) || github.event_name == 'merge_group') && fromJSON(vars.CI_PREFLIGHT_RUNS_ON || '["self-hosted","linux","x64","bigdisk"]') || 'ubuntu-latest') || 'ubuntu-latest' }}`
 	withdrawnPreflightRunsOn = `${{ github.server_url == 'https://github.com' && ((github.event_name == 'push' && github.ref == 'refs/heads/main') || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository)) && fromJSON(vars.CI_PREFLIGHT_RUNS_ON || '["self-hosted","linux","x64","bigdisk"]') || 'ubuntu-latest' }}`
 )
 
 // selectionEventArms are the arms of the selection step's event case, in
-// order: nothing but a push and a pull request may reach the API count.
-var selectionEventArms = []string{"push", "pull_request", "*"}
+// order: nothing but a push, a pull request and (ci-template v1.66) a
+// merge_group run on its queue ref may reach the API count.
+var selectionEventArms = []string{"push", "pull_request", "merge_group", "*"}
 
 // eventArms returns the patterns of the arms of the `case "$EVENT" in` block
 // of run, an arm being a line at the case's indent plus two that ends its
@@ -365,7 +368,7 @@ func selectionProblems(body []byte) []string {
 	if r := mapValue(first, "run"); r != nil {
 		run = r.Value
 	}
-	for _, want := range []string{selectionEventCase, selectionMainGuard, selectionForkGuard, selectionOtherEvents, selectionTie, `emit "$(selfhosted bigdisk)" "$(selfhosted bigdisk-docker)"`} {
+	for _, want := range []string{selectionEventCase, selectionMainGuard, selectionForkGuard, selectionOtherEvents, selectionQueueGuard, selectionTie, `emit "$(selfhosted bigdisk)" "$(selfhosted bigdisk-docker)"`} {
 		if !strings.Contains(run, want) {
 			problems = append(problems, "the selection step's run lacks "+strconv.Quote(want))
 		}
@@ -379,7 +382,7 @@ func selectionProblems(body []byte) []string {
 		problems = append(problems, "the selection step's v1.64 hosted default does not emit the hosted label and exit")
 	}
 	if arms := eventArms(run); !slices.Equal(arms, selectionEventArms) {
-		problems = append(problems, fmt.Sprintf("the selection step's event case has the arms %q, want %q: only a push to refs/heads/main or a pull request from this repository may reach a self-hosted runner (DS-10475)", arms, selectionEventArms))
+		problems = append(problems, fmt.Sprintf("the selection step's event case has the arms %q, want %q: only a push to refs/heads/main, a pull request from this repository or a merge queue run may reach a self-hosted runner (DS-10475, v1.66)", arms, selectionEventArms))
 	}
 	return problems
 }
@@ -515,6 +518,10 @@ func TestSelectionProblems_Mutations(t *testing.T) {
 		{"pull_request_target let through with the fork check", func(b string) string {
 			return inSelectionStep(t, b, "pull_request)\n", "pull_request|pull_request_target)\n")
 		}, "event case has the arms"},
+		// v1.66: a merge_group run off its queue ref stays hosted.
+		{"the merge_group queue-ref guard dropped", func(b string) string {
+			return inSelectionStep(t, b, "refs/heads/gh-readonly-queue/*) ;;\n", "refs/heads/gh-readonly-queue/* | *) ;;\n")
+		}, "lacks"},
 		{"the other events no longer hosted", func(b string) string {
 			return inSelectionStep(t, b, "*)\n              hosted_only ", "*)\n              : hosted_only ")
 		}, "lacks"},
