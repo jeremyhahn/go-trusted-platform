@@ -62,6 +62,8 @@ import {
 } from '@/components/ui/dropdown-menu';
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert';
 import { useToast, useDeviceTemplates } from '@/hooks';
+import { useCapabilities } from '@/hooks/use-capabilities';
+import { Gated } from '@/components/features/capabilities/gated';
 import type { DeviceRole, DeviceTemplate } from 'trusted-platform-sdk';
 import {
   ASSIGNABLE_DEVICE_ROLES,
@@ -126,7 +128,16 @@ export default function DeviceTemplatesPage() {
   const [isCreateDialogOpen, setIsCreateDialogOpen] = useState(false);
   const [filters, setFilters] = useState<TemplateFilters>({});
 
-  const { templates, isLoading, error, refetch, create, remove } = useDeviceTemplates();
+  const { capability, loading: capsLoading } = useCapabilities();
+  const listCap = capability('GET /api/v1/device/templates');
+  // Ask for the list only once the server says it offers the op.
+  const { templates, isLoading, error, refetch, create, remove } = useDeviceTemplates(undefined, undefined, {
+    enabled: !capsLoading && listCap.enabled,
+  });
+  const createCap = capability('POST /api/v1/device/templates');
+  const updateCap = capability('PUT /api/v1/device/templates/{id:[0-9]+}');
+  const deleteCap = capability('DELETE /api/v1/device/templates/{id:[0-9]+}');
+  const listOff = !capsLoading && !listCap.enabled;
 
   // Filtered templates
   const filteredTemplates = useMemo(() => {
@@ -159,10 +170,12 @@ export default function DeviceTemplatesPage() {
   };
 
   const handleEditTemplate = (template: DeviceTemplate) => {
+    if (!updateCap.enabled) return;
     router.push(`/devices/templates/${template.id}/edit`);
   };
 
   const handleDuplicateTemplate = async (template: DeviceTemplate) => {
+    if (!createCap.enabled) return;
     try {
       await create.mutateAsync({
         name: `${template.name} (Copy)`,
@@ -187,6 +200,7 @@ export default function DeviceTemplatesPage() {
   };
 
   const handleDeleteTemplate = async (template: DeviceTemplate) => {
+    if (!deleteCap.enabled) return;
     if (!confirm(`Are you sure you want to delete "${template.name}"?`)) {
       return;
     }
@@ -234,7 +248,7 @@ export default function DeviceTemplatesPage() {
     }
   };
 
-  if (error) {
+  if (error && !listOff) {
     return (
       <div className="container mx-auto py-6">
         <Alert variant="destructive">
@@ -242,14 +256,16 @@ export default function DeviceTemplatesPage() {
           <AlertTitle>Error Loading Templates</AlertTitle>
           <AlertDescription>
             {error.message}
-            <Button
-              variant="outline"
-              size="sm"
-              className="ml-4"
-              onClick={() => refetch()}
-            >
-              Retry
-            </Button>
+            <Gated op="GET /api/v1/device/templates">
+              <Button
+                variant="outline"
+                size="sm"
+                className="ml-4"
+                onClick={() => refetch()}
+              >
+                Retry
+              </Button>
+            </Gated>
           </AlertDescription>
         </Alert>
       </div>
@@ -267,17 +283,21 @@ export default function DeviceTemplatesPage() {
           </p>
         </div>
         <div className="flex items-center gap-2">
-          <Button variant="outline" onClick={() => refetch()} disabled={isLoading}>
-            <RefreshCw className={`mr-2 h-4 w-4 ${isLoading ? 'animate-spin' : ''}`} />
-            Refresh
-          </Button>
+          <Gated op="GET /api/v1/device/templates">
+            <Button variant="outline" onClick={() => refetch()} disabled={isLoading}>
+              <RefreshCw className={`mr-2 h-4 w-4 ${isLoading ? 'animate-spin' : ''}`} />
+              Refresh
+            </Button>
+          </Gated>
           <Dialog open={isCreateDialogOpen} onOpenChange={setIsCreateDialogOpen}>
-            <DialogTrigger asChild>
-              <Button>
-                <Plus className="mr-2 h-4 w-4" />
-                Create Template
-              </Button>
-            </DialogTrigger>
+            <Gated op="POST /api/v1/device/templates">
+              <DialogTrigger asChild>
+                <Button>
+                  <Plus className="mr-2 h-4 w-4" />
+                  Create Template
+                </Button>
+              </DialogTrigger>
+            </Gated>
             <DialogContent className="max-w-lg">
               <DialogHeader>
                 <DialogTitle>Create Device Template</DialogTitle>
@@ -329,12 +349,14 @@ export default function DeviceTemplatesPage() {
                   >
                     Cancel
                   </Button>
-                  <Button type="submit" disabled={create.isLoading}>
-                    {create.isLoading && (
+                  <Gated op="POST /api/v1/device/templates">
+                    <Button type="submit" disabled={create.isLoading}>
+                      {create.isLoading && (
                       <Loader2 className="mr-2 h-4 w-4 animate-spin" />
                     )}
-                    Create Template
-                  </Button>
+                      Create Template
+                    </Button>
+                  </Gated>
                 </DialogFooter>
               </form>
             </DialogContent>
@@ -342,6 +364,17 @@ export default function DeviceTemplatesPage() {
         </div>
       </div>
 
+      {listOff ? (
+        <Card data-testid="templates-not-enabled">
+          <CardHeader>
+            <CardTitle>Device templates are not enabled on this server</CardTitle>
+          </CardHeader>
+          <CardContent>
+            <p className="text-sm text-muted-foreground">{listCap.reason}</p>
+          </CardContent>
+        </Card>
+      ) : (
+      <>
       {/* Statistics Cards */}
       <div className="grid gap-4 md:grid-cols-2 lg:grid-cols-4">
         <Card>
@@ -432,7 +465,7 @@ export default function DeviceTemplatesPage() {
       </div>
 
       {/* Templates Table */}
-      {isLoading ? (
+      {isLoading || capsLoading ? (
         <div className="flex items-center justify-center py-12">
           <div className="text-center">
             <Loader2 className="h-8 w-8 animate-spin mx-auto" />
@@ -494,17 +527,27 @@ export default function DeviceTemplatesPage() {
                             <Eye className="mr-2 h-4 w-4" />
                             View Details
                           </DropdownMenuItem>
-                          <DropdownMenuItem onClick={() => handleEditTemplate(template)}>
+                          <DropdownMenuItem
+                            onClick={() => handleEditTemplate(template)}
+                            disabled={!updateCap.enabled}
+                            title={updateCap.enabled ? undefined : updateCap.reason}
+                          >
                             <Pencil className="mr-2 h-4 w-4" />
                             Edit Template
                           </DropdownMenuItem>
-                          <DropdownMenuItem onClick={() => handleDuplicateTemplate(template)}>
+                          <DropdownMenuItem
+                            onClick={() => handleDuplicateTemplate(template)}
+                            disabled={!createCap.enabled}
+                            title={createCap.enabled ? undefined : createCap.reason}
+                          >
                             <Copy className="mr-2 h-4 w-4" />
                             Duplicate
                           </DropdownMenuItem>
                           <DropdownMenuSeparator />
                           <DropdownMenuItem
                             onClick={() => handleDeleteTemplate(template)}
+                            disabled={!deleteCap.enabled}
+                            title={deleteCap.enabled ? undefined : deleteCap.reason}
                             className="text-destructive"
                           >
                             <Trash2 className="mr-2 h-4 w-4" />
@@ -519,6 +562,8 @@ export default function DeviceTemplatesPage() {
             </TableBody>
           </Table>
         </div>
+      )}
+      </>
       )}
     </div>
   );
