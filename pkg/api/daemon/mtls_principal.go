@@ -35,8 +35,13 @@ type CertificatePrincipal struct {
 	Subject string
 	// TenantID is the tenant the principal was resolved in.
 	TenantID string
-	// Roles are the role ids IAM assigns the principal.
+	// Roles are the role ids IAM assigns the principal; the policy decision
+	// point is asked with them.
 	Roles []string
+	// RoleNames are the names of those roles, in the same order: the
+	// authenticated caller's roles, which role guards such as the REST
+	// "admin" check compare (a role without a name keeps its id).
+	RoleNames []string
 	// Scopes are the "resource:action" permissions those roles carry.
 	Scopes []string
 }
@@ -143,6 +148,7 @@ func (p *iamCertificatePrincipals) ResolveCertificatePrincipal(ctx context.Conte
 
 	candidates := make([]string, 0)
 	seen := make(map[string]struct{})
+	roleNames := make([]string, 0, len(user.Roles))
 	for _, roleID := range user.Roles {
 		role, roleErr := p.roles.Get(lookupCtx, tenantID, roleID)
 		if roleErr != nil {
@@ -150,6 +156,13 @@ func (p *iamCertificatePrincipals) ResolveCertificatePrincipal(ctx context.Conte
 		}
 		if role == nil {
 			continue
+		}
+		// IAM stores role ids (a tenant's built-in roles have UUIDs); the
+		// REST role guards compare names, as the login path publishes.
+		if name := strings.TrimSpace(role.Name); name != "" {
+			roleNames = append(roleNames, name)
+		} else {
+			roleNames = append(roleNames, roleID)
 		}
 		for _, permission := range role.Permissions {
 			if _, dup := seen[permission]; dup || strings.TrimSpace(permission) == "" {
@@ -204,10 +217,11 @@ func (p *iamCertificatePrincipals) ResolveCertificatePrincipal(ctx context.Conte
 		}
 	}
 	return &CertificatePrincipal{
-		Subject:  user.ID,
-		TenantID: tenantID,
-		Roles:    append([]string(nil), user.Roles...),
-		Scopes:   scopes,
+		Subject:   user.ID,
+		TenantID:  tenantID,
+		Roles:     append([]string(nil), user.Roles...),
+		RoleNames: roleNames,
+		Scopes:    scopes,
 	}, nil
 }
 

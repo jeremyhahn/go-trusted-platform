@@ -278,7 +278,9 @@ func (a mtlsPeerAuthenticator) AuthenticatePeer(ctx context.Context, chain []*x5
 		Username: identity.Name,
 		TenantID: principal.TenantID,
 		Scopes:   principal.Scopes,
-		Roles:    principal.Roles,
+		// Role names, not ids: the transports' role guards compare names,
+		// as they do for a login token (#1906 Codex).
+		Roles: principal.RoleNames,
 	}, nil
 }
 
