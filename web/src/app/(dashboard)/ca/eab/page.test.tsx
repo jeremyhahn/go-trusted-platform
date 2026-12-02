@@ -731,6 +731,84 @@ describe('EABCredentialsPage', () => {
     expect((screen.getByRole('button', { name: 'Mark used' }) as HTMLButtonElement).disabled).toBe(false);
   });
 
+  // Answers the first GET /eab/credentials/5 at once and holds the second until
+  // released; returns the release and the stub that records every request.
+  function holdSecondView(extra: Record<string, Answer>): { release: () => void; calls: string[] } {
+    stubControlPlane(routes({ 'GET /api/v1/eab/credentials/5': ok({ credential }), ...extra }));
+    let release!: () => void;
+    const held = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const answer = globalThis.fetch;
+    const calls: string[] = [];
+    let views = 0;
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = input instanceof Request ? input.url : String(input);
+        const verb = (init?.method ?? (input instanceof Request ? input.method : 'GET')).toUpperCase();
+        const path = new URL(url, 'http://localhost').pathname;
+        calls.push(`${verb} ${path}`);
+        if (verb === 'GET' && path.endsWith('/credentials/5') && ++views === 2) await held;
+        return answer(input, init);
+      }),
+    );
+    return { release, calls };
+  }
+
+  it('a View that answers ACTIVE after Revoke completed leaves the panel REVOKED and Mark used disabled', async () => {
+    vi.spyOn(window, 'confirm').mockReturnValue(true);
+    const { release, calls } = holdSecondView({
+      'POST /api/v1/eab/credentials/5/revoke': ok({ status: { success: true, message: 'revoked' } }),
+      'POST /api/v1/eab/credentials/5/used': ok({ status: { success: true, message: 'used' } }),
+    });
+    renderPage();
+
+    await screen.findByText('kid-five');
+    await waitEnabled('View kid-five');
+    await click('View kid-five');
+    await waitFor(() => expect(screen.getByTestId('eab-detail').textContent).toContain('ACTIVE'));
+    // The second View captures ACTIVE and is held past the revocation.
+    await click('View kid-five');
+    await waitEnabled('Revoke kid-five');
+    await click('Revoke kid-five');
+    await screen.findByText(/^Credential revoked/);
+    await waitFor(() => expect(screen.getByTestId('eab-detail').textContent).toContain('REVOKED'));
+
+    await releaseLate(release);
+    expect(screen.getByTestId('eab-detail').textContent).toContain('REVOKED');
+    expect(screen.getByTestId('eab-detail').textContent).not.toContain('ACTIVE');
+    const markUsed = screen.getByRole('button', { name: 'Mark used' }) as HTMLButtonElement;
+    expect(markUsed.disabled).toBe(true);
+    await act(async () => {
+      fireEvent.click(markUsed);
+    });
+    expect(calls.some((c) => c.endsWith('/used'))).toBe(false);
+  });
+
+  it('disables Revoke on the open row while its Mark used is pending', async () => {
+    vi.spyOn(window, 'confirm').mockReturnValue(true);
+    const release = holdTwoCredentials('/credentials/5/used', {
+      'POST /api/v1/eab/credentials/5/used': ok({ status: { success: true, message: 'used' } }),
+    });
+    renderPage();
+
+    await screen.findByText('kid-five');
+    await waitEnabled('View kid-five');
+    await click('View kid-five');
+    await waitFor(() => expect(screen.getByTestId('eab-detail').textContent).toContain('kid-five'));
+    await waitEnabled('Revoke kid-five');
+    expect((screen.getByRole('button', { name: 'Revoke kid-five' }) as HTMLButtonElement).disabled).toBe(false);
+    await waitEnabled('Mark used');
+    await click('Mark used');
+    await waitFor(() =>
+      expect((screen.getByRole('button', { name: 'Revoke kid-five' }) as HTMLButtonElement).disabled).toBe(true),
+    );
+
+    await releaseLate(release);
+    await screen.findByText(/^Credential marked used/);
+  });
+
   const DELETED_FIVE = { 'DELETE /api/v1/eab/credentials/5': ok({ status: { success: true, message: 'deleted' } }) };
 
   it('keeps the credential opened last when an earlier Delete answers late', async () => {
