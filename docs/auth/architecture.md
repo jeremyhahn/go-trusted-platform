@@ -1267,6 +1267,18 @@ owes, each with the place that shows the gap today:
   PEP imports go-qrdb's SDK and go-quicbaas `pkg/iam` directly
   (`pkg/api/daemon/iam_policy_engine_pep.go:21-22`) instead of evaluating
   through the go-quicbaas SDK.
+- **KMS route tenant binding through the SDK (Codex round 6; upstream;
+  awaiting the owner).** The daemon's mounted KMS router binds the caller's
+  tenant into go-quicbaas `pkg/iam`'s context key as well as the SDK
+  transport's (`restScopeAuthorization.bindTenant`,
+  `pkg/api/daemon/rest_scope.go`), because the pinned embedded transport
+  forwards the context unchanged and its services read only the `pkg/iam`
+  key. Dropping that binding would run tenant calls system-wide, so it stays
+  until the go-quicbaas embedded transport carries
+  `transport.ContextWithTenant` into the IAM tenant (or the SDK exports a
+  binding seam) and a tagged bump lands here. This departure came after
+  ruling 1234 and is not covered by it: it needs the owner's approval as an
+  interim departure or that upstream seam.
 - **A per-request PEP decision (F10; this repo, later on the row).** The PEP
   decides once per authentication, over the fixed catalog
   (`pkg/api/daemon/mtls_principal.go:181-222`), not per request at each
