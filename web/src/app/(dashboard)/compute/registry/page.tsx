@@ -230,8 +230,9 @@ export default function RegistryPage() {
 
   const onFilter = (e: React.FormEvent) => {
     e.preventDefault();
-    setAppliedFilter(filter);
-    showImages(filter, 0);
+    const value = filter.trim();
+    setAppliedFilter(value);
+    showImages(value, 0);
   };
   const [repository, setRepository] = React.useState("");
   const [pending, setPending] = React.useState<string | null>(null);
