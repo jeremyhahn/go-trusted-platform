@@ -1376,7 +1376,13 @@ func (m *Manager) listFromIAM(ctx context.Context, limit, offset int) ([]iam.Ten
 	if limit <= 0 || offset >= total {
 		return nil, total, nil
 	}
-	return all[offset:min(offset+limit, total)], total, nil
+	// Compare limit with what is left before adding it to offset: a huge
+	// limit (math.MaxInt) would wrap offset+limit negative.
+	end := total
+	if limit < total-offset {
+		end = offset + limit
+	}
+	return all[offset:end], total, nil
 }
 
 func (m *Manager) updateInIAM(ctx context.Context, entity *TenantEntity) error {
