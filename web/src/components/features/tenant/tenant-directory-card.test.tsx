@@ -158,6 +158,34 @@ describe('TenantDirectoryCard', () => {
     );
   });
 
+  // Codex P1 on PR #2372 (round 31): the server suspends only an active tenant, so a
+  // tenant in any other state (here created, as after a daemon restart) gets no live Suspend.
+  it('offers no live Suspend for a tenant that is not active', async () => {
+    const sent = stubControlPlane({
+      'GET /api/v1/capabilities': caps(),
+      'GET /api/v1/tenants': ok({
+        tenants: [
+          { id: 't1', name: 'acme', state: 'TENANT_STATE_ACTIVE' },
+          { id: 't4', name: 'hooli', state: 'TENANT_STATE_CREATED' },
+        ],
+        total: 2,
+      }),
+      'POST /api/v1/tenants/t4/suspend': ok({}),
+    });
+    renderCard();
+
+    const t1 = await screen.findByTestId('tenant-row-t1');
+    await enabledButton('Suspend', t1);
+    const t4 = screen.getByTestId('tenant-row-t4');
+    expect(within(t4).queryByRole('button', { name: 'Resume' })).toBeNull();
+    const suspend = within(t4).getByRole('button', { name: 'Suspend' }) as HTMLButtonElement;
+    expect(suspend.disabled).toBe(true);
+    expect(suspend.title).toBe('Only an active tenant can be suspended (state: TENANT_STATE_CREATED)');
+    fireEvent.click(suspend);
+    await new Promise((r) => setTimeout(r, 20));
+    expect(sent.some((r) => r.method === 'POST' && r.path === '/api/v1/tenants/t4/suspend')).toBe(false);
+  });
+
   // Codex P1 on PR #2372: a tenant past the first page must be reachable.
   const PAGE_ONE = ok({
     tenants: [
