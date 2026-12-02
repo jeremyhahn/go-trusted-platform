@@ -20,6 +20,7 @@
 package daemon
 
 import (
+	"context"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -53,7 +54,7 @@ func TestVPNGRPCService_SetPosturePolicyWithoutOPAIsUnavailable(t *testing.T) {
 func TestVPNGRPCService_SetPosturePolicyWithoutOPAUnboundCallerIsDenied(t *testing.T) {
 	server, _ := newVPNTestServer(t)
 
-	_, err := server.SetPosturePolicy(operatorContext(), &platformv1.SetVPNPosturePolicyRequest{
+	_, err := server.SetPosturePolicy(context.Background(), &platformv1.SetVPNPosturePolicyRequest{
 		Policy: &platformv1.VPNPosturePolicy{TenantId: "acme", Name: "corp", Module: vpnTestPolicy},
 	})
 	assert.Equal(t, codes.PermissionDenied, status.Code(err), "got %v", err)

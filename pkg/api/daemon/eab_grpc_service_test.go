@@ -827,16 +827,28 @@ func TestEABGRPCService_CallerTenantIsEnforced(t *testing.T) {
 
 		_, err = service.ListCredentials(tenantA, &platformv1.ListEABCredentialsRequest{TenantId: "tenant-b"})
 		denied(t, "ListCredentials tenant-b", err)
-		_, err = service.ListCredentials(tenantA, &platformv1.ListEABCredentialsRequest{ProfileId: 1})
-		denied(t, "ListCredentials profile without tenant", err)
+		// #2557: a bound caller that names no tenant is scoped to its own
+		// tenant (eabTenantScope), so the list carries no tenant-b credential.
+		scoped, err := service.ListCredentials(tenantA, &platformv1.ListEABCredentialsRequest{ProfileId: 1})
+		if err != nil {
+			t.Errorf("ListCredentials profile without tenant: %v", err)
+		}
+		for _, cred := range scoped.GetCredentials() {
+			if cred.GetTenantId() != "tenant-a" {
+				t.Errorf("ListCredentials profile without tenant returned tenant %q", cred.GetTenantId())
+			}
+		}
 
 		expired, _ := svc.Generate(context.Background(), eab.GenerateParams{ProfileID: 1, TenantID: "tenant-b"})
 		expired.ExpiresAt = time.Now().Add(-time.Hour)
 		svc.cleanupCount = 3
 		_, err = service.CleanupExpiredCredentials(tenantA, &platformv1.CleanupExpiredEABCredentialsRequest{TenantId: "tenant-b"})
 		denied(t, "CleanupExpiredCredentials tenant-b", err)
-		_, err = service.CleanupExpiredCredentials(tenantA, &platformv1.CleanupExpiredEABCredentialsRequest{})
-		denied(t, "CleanupExpiredCredentials empty tenant", err)
+		// #2557: an empty tenant scopes the cleanup to tenant-a; the expired
+		// tenant-b credential must survive it (checked below).
+		if _, err = service.CleanupExpiredCredentials(tenantA, &platformv1.CleanupExpiredEABCredentialsRequest{}); err != nil {
+			t.Errorf("CleanupExpiredCredentials empty tenant: %v", err)
+		}
 		if _, getErr := svc.Get(context.Background(), expired.ID); getErr != nil {
 			t.Error("a refused cleanup deleted another tenant's credential")
 		}
