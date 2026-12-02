@@ -155,6 +155,7 @@ describe('GroupDetailClient members', () => {
     expect(screen.getByText('u-1')).toBeTruthy();
     expect(screen.getByText('u-2')).toBeTruthy();
     expect(screen.getAllByRole('button', { name: 'Remove' })).toHaveLength(2);
+    expect(screen.queryByTestId('iam-group-members-listing-unavailable')).toBeNull();
 
     h.refetch.mockImplementation(() => {
       h.answer = { id: 'g1', tenant_id: 't-1', name: 'admins', members: ['u-1', 'u-2', 'u-9'] };
@@ -166,6 +167,22 @@ describe('GroupDetailClient members', () => {
 
     expect(screen.getByText('u-9')).toBeTruthy();
     expect(screen.getAllByRole('button', { name: 'Remove' })).toHaveLength(3);
+  });
+
+  it('an unavailable member listing shows the reason, not an empty group', () => {
+    // GET group answers 200 with members_unavailable when ListGroupMembers
+    // fails (Codex round 10 P1): the page must not render "0 members".
+    h.answer = { id: 'g1', tenant_id: 't-1', name: 'admins', members_unavailable: 'iam: list members: unavailable' };
+    render(<GroupDetailClient />);
+
+    expect(screen.getByText('admins')).toBeTruthy();
+    expect(screen.getByTestId('iam-group-members-listing-unavailable').textContent).toContain(
+      'iam: list members: unavailable',
+    );
+    expect(screen.queryByText('0 members')).toBeNull();
+    expect(screen.queryByText('No members')).toBeNull();
+    expect(screen.getByText('members unavailable')).toBeTruthy();
+    expect(button('Add member').disabled).toBe(false);
   });
 
   it('an empty User ID sends no add', async () => {
