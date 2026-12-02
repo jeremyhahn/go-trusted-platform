@@ -125,7 +125,7 @@ describe('DeviceService profile write bodies', () => {
       mac_address: 'aa:bb',
       device_id: 'd-1',
     });
-    const body = vi.mocked(mockClient.post).mock.calls[0][1] as Record<string, unknown>;
+    const body = vi.mocked(mockClient.post).mock.calls[0]?.[1] as Record<string, unknown>;
     for (const key of ['profileId', 'ekSerial', 'macAddress', 'deviceId']) {
       expect(body).not.toHaveProperty(key);
     }

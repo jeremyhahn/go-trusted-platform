@@ -26,6 +26,7 @@ import {
 } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
+import { Textarea } from "@/components/ui/textarea";
 import { Label } from "@/components/ui/label";
 import { Loader2 } from "lucide-react";
 import { Gated } from "@/components/features/capabilities/gated";
@@ -97,8 +98,11 @@ function bindingConflict(
   const mac = profile.mac_address ?? "";
   const bound = profile.assigned === true || ek !== "" || mac !== "";
   if (!bound) return undefined;
-  const ekDiffers = ek !== "" && ek !== sent.ekSerial;
-  const macDiffers = mac !== "" && mac.toLowerCase() !== sent.macAddress.toLowerCase();
+  // Only the identifiers the lookup supplied can conflict: the server keeps
+  // the ones Assign omits (AssignToDeviceWithEK) and matches both
+  // case-insensitively (strings.EqualFold in the profile DAO).
+  const ekDiffers = sent.ekSerial !== "" && ek !== "" && ek.toLowerCase() !== sent.ekSerial.toLowerCase();
+  const macDiffers = sent.macAddress !== "" && mac !== "" && mac.toLowerCase() !== sent.macAddress.toLowerCase();
   if (!ekDiffers && !macDiffers) return undefined;
   const held = [ek && `EK serial ${ek}`, mac && `MAC ${mac}`].filter(Boolean).join(", ");
   return `Profile "${profile.name}" is bound to another device (${held}): Unassign it first`;
@@ -236,6 +240,11 @@ export default function DeviceLookupPage() {
   // Bumped by every Find config and every identifier edit; a reply whose
   // generation is no longer current answers superseded identifiers and is dropped.
   const configGeneration = React.useRef(0);
+  // Assignment inputs, not lookup identifiers: editing them keeps the found
+  // profile. Config delivery needs a prestaged EK certificate; the server
+  // derives it from a registered device ID or takes it as PEM.
+  const [assignDeviceId, setAssignDeviceId] = React.useState("");
+  const [assignEkCert, setAssignEkCert] = React.useState("");
 
   const onConfigInput = (set: (value: string) => void) => (e: React.ChangeEvent<HTMLInputElement>) => {
     set(e.target.value);
@@ -315,9 +324,15 @@ export default function DeviceLookupPage() {
   // A found profile bound to another device is never re-bound by Assign.
   const configConflict = foundConfig && configFor ? bindingConflict(foundConfig, configFor) : undefined;
 
+  // Config delivery refuses a profile with no prestaged EK certificate
+  // (verifyEKBinding): unless the found profile carries one, Assign needs a
+  // registered device ID or the certificate itself.
+  const configNeedsEk =
+    foundConfig !== undefined && !foundConfig.ek_cert && !/^[0-9]+$/.test(assignDeviceId.trim()) && !assignEkCert.trim();
+
   const onAssign = async () => {
     if (!foundConfig || !configFor || configId === undefined || !/^[0-9]+$/.test(configId)) return;
-    if (configConflict) return;
+    if (configConflict || configNeedsEk) return;
     if (!window.confirm(`Assign profile "${foundConfig.name}" to this device?`)) return;
     setConfigBusy(true);
     try {
@@ -325,9 +340,22 @@ export default function DeviceLookupPage() {
         profileId: configId,
         ekSerial: configFor.ekSerial || undefined,
         macAddress: configFor.macAddress || undefined,
+        deviceId: assignDeviceId.trim() || undefined,
+        ekCert: assignEkCert.trim() || undefined,
       });
-      if (resp.success) toast({ title: "Profile assigned", description: foundConfig.name, variant: "success" });
-      else toast({ title: "Error assigning profile", description: resp.error?.message ?? "request failed", variant: "destructive" });
+      if (resp.success) {
+        const data = resp.data as Record<string, unknown> | undefined;
+        const answered = data && typeof data.profile === "object" ? data.profile : data;
+        const hasCert =
+          !!answered && typeof answered === "object" && !!(answered as DeviceProfile).ek_cert;
+        if (hasCert) toast({ title: "Profile assigned", description: foundConfig.name, variant: "success" });
+        else
+          toast({
+            title: "Profile assigned without an EK certificate",
+            description: `${foundConfig.name}: config delivery will refuse this device`,
+            variant: "destructive",
+          });
+      } else toast({ title: "Error assigning profile", description: resp.error?.message ?? "request failed", variant: "destructive" });
     } catch (err) {
       toast({ title: "Error assigning profile", description: errorMessage(err), variant: "destructive" });
     }
@@ -489,6 +517,16 @@ export default function DeviceLookupPage() {
               <Input id="config-mac" value={configMac} onChange={onConfigInput(setConfigMac)} />
             </div>
           </div>
+          <div className="grid gap-4 md:grid-cols-2">
+            <div className="space-y-2">
+              <Label htmlFor="config-device-id">Device ID</Label>
+              <Input id="config-device-id" value={assignDeviceId} onChange={(e) => setAssignDeviceId(e.target.value)} />
+            </div>
+            <div className="space-y-2">
+              <Label htmlFor="config-ek-cert">EK certificate (PEM)</Label>
+              <Textarea id="config-ek-cert" value={assignEkCert} onChange={(e) => setAssignEkCert(e.target.value)} />
+            </div>
+          </div>
           <div className="flex flex-wrap gap-2">
             <Gated op={FIND_CONFIG_OP}>
               <Button onClick={onFindConfig} disabled={(!configEk.trim() && !configMac.trim()) || configBusy}>
@@ -497,7 +535,11 @@ export default function DeviceLookupPage() {
               </Button>
             </Gated>
             <Gated op={ASSIGN_OP}>
-              <Button variant="outline" onClick={onAssign} disabled={!foundConfig || !!configConflict || configBusy}>
+              <Button
+                variant="outline"
+                onClick={onAssign}
+                disabled={!foundConfig || !!configConflict || configNeedsEk || configBusy}
+              >
                 Assign
               </Button>
             </Gated>
@@ -507,6 +549,12 @@ export default function DeviceLookupPage() {
               </Button>
             </Gated>
           </div>
+          {configNeedsEk && (
+            <p data-testid="device-config-needs-ek" className="text-sm text-muted-foreground">
+              Config delivery needs the device&apos;s EK certificate: give a registered device ID or its EK certificate
+              (PEM)
+            </p>
+          )}
           {configConflict && (
             <p data-testid="device-config-conflict" className="text-sm text-destructive">
               {configConflict}
