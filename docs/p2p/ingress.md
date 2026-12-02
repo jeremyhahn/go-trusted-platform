@@ -1,7 +1,7 @@
 # P2P control plane — Anycast ingress
 
-> **Status: NORMATIVE** · Scope: row `anycast-ingress` (*proposed*, `future`) · Last verified: 2026-12-01
-> Conflicts with this document are defects. Fix them here first.
+> **Status: PROPOSED (not normative)** · Scope: row `anycast-ingress` (*proposed*, `future`) · Last verified: 2026-12-01
+> Proposed design under architect review; not a specification. Nothing on this page is approved, and no code may be written for it until the owner approves the design and SPEC rows carry it.
 > Design only: nothing on this page is built. See [README.md](README.md) for ownership and seams.
 > The feature folder is: [README.md](README.md) · [modes.md](modes.md) · [claims.md](claims.md) · [ingress.md](ingress.md) · [launch-stages.md](launch-stages.md).
 

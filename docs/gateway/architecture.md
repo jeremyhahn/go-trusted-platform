@@ -607,10 +607,8 @@ an unreadable section is **omitted and logged** rather than guessed — are in
 - **It does not serve the composed platform SDK.** Gateways terminate and route.
 - **It does not decide token authorization.** It validates broker tokens offline.
 - **It does not implement the P2P trusted network.** `pkg/sdn/gateway/p2p/` is
-  libp2p peer discovery behind the `platform_p2p` build tag, removed when the
-  directory backend lands. The P2P control plane is design only
-  ([docs/p2p/](../p2p/README.md)); its gateway part is anycast ingress
-  ([ingress](../p2p/ingress.md)).
+  libp2p peer discovery behind the `platform_p2p` build tag. The P2P/DHT
+  designs are planned work with no implementation; do not build against them.
 - **It does not own the port authentication state machine.** That is SDN —
   [`docs/sdn/`](../sdn/).
 - **It is not configured by `GatewayMode`.** See above.

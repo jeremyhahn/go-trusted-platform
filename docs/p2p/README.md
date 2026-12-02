@@ -1,7 +1,7 @@
 # P2P control plane
 
-> **Status: NORMATIVE** · Scope: the platform side of the peer-to-peer control plane; SPEC row `dht` (future) · Last verified: 2026-12-01
-> Conflicts with this document are defects. Fix them here first.
+> **Status: PROPOSED (not normative)** · Scope: the platform side of the peer-to-peer control plane; SPEC row `dht` (future) · Last verified: 2026-12-01
+> Proposed design under architect review; not a specification. Nothing on this page is approved, and no code may be written for it until the owner approves the design and SPEC rows carry it.
 > Design only: nothing on these pages is built. Every row named here is `future`; row names marked *proposed* are not yet in [SPEC.md](../SPEC.md).
 > The feature folder is: [README.md](README.md) · [modes.md](modes.md) · [claims.md](claims.md) · [ingress.md](ingress.md) · [launch-stages.md](launch-stages.md).
 

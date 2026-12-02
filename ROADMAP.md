@@ -76,7 +76,7 @@ The trusted-computing platform product and control plane: provisioning, node and
 - **sev-snp** — the DL380 as the CI runner for the SEV-SNP suites; not started — [SPEC Features](docs/SPEC.md#features) — blocked: waits for the HPE DL380 Gen10 Plus v2 to arrive
 
 ## Future
-- **dht** — the peer-to-peer control plane: Local, Hybrid and P2P modes, device claims, network search, roles and score, anycast ingress and launch stages over lower-layer rows reached through the go-quicbaas SDK; design only — [docs/p2p/](docs/p2p/) — open
+- **dht** — trusted DHT for the public peer-to-peer hosting platform; design only — [docs/dht/](docs/dht/) — open
 - **android-ota** — Android and secure OTA updates; design only — [docs/firmware/android.md](docs/firmware/android.md) — open
 - **hosted-control-plane** — hosted control plane; not started — [SPEC Features](docs/SPEC.md#features) — open
 - **hsm-device-lifecycle** — provisioning and attestation of HSM devices, the NXP FRDM-IMX95-PRO first; not started — [#884](../../issues/884) — open
