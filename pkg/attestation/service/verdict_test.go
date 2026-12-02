@@ -194,6 +194,31 @@ func TestRecordDeviceVerdict_DeadlinePassedBlocksPersistAndDispatch(t *testing.T
 	})
 }
 
+// TestRecordDeviceVerdict_BaselineAuditOutlivesTheDeadline: the audit of a
+// committed TOFU baseline is written even when the caller's deadline has
+// passed, while the passing verdict itself is neither written nor
+// dispatched (Codex round 6 P1).
+func TestRecordDeviceVerdict_BaselineAuditOutlivesTheDeadline(t *testing.T) {
+	svc, obs := newVerdictService(t)
+	verdicts := &recordedVerdicts{}
+	svc.RegisterDeviceVerdictObserver(verdicts)
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+
+	pass := verdict.DeviceVerdict{DeviceID: 7, HostID: "node-7", Serial: "SN7", Passed: true, BaselineCaptured: true, BaselineSource: "tofu"}
+	err := svc.RecordDeviceVerdict(ctx, pass)
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("got %v, want context.Canceled", err)
+	}
+	kinds := eventKinds(t, svc, "node-7")
+	if len(kinds) != 1 || kinds[0] != store.EventKindPCRBaselineCaptured {
+		t.Fatalf("only the baseline capture audit must be stored, got %v", kinds)
+	}
+	if len(verdicts.got) != 0 || len(obs.failed) != 0 || len(obs.passed) != 0 {
+		t.Fatalf("a pass past its deadline must reach no observer, got verdicts=%d failed=%v passed=%v", len(verdicts.got), obs.failed, obs.passed)
+	}
+}
+
 // A failure whose event was written before the caller's context ended still
 // reaches every observer: withholding it would leave a rejected device
 // unquarantined.
