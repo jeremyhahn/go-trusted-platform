@@ -85,7 +85,7 @@ describe('TPMService request enum names', () => {
       expect(mockClient.post).toHaveBeenCalledWith('/v1/tpm/ak', {
         attributes: { cn: 'ak', algorithm: protoName },
         parentHandle: 1,
-      });
+      }, { retry: { enabled: false } });
     });
 
     it('sends an empty body when no request is given', async () => {
@@ -105,7 +105,7 @@ describe('TPMService request enum names', () => {
         createEk: true,
         ekAttributes: { cn: 'ek', algorithm: 'KEY_ALGORITHM_RSA_2048' },
         akAttributes: { cn: 'ak', algorithm: 'KEY_ALGORITHM_ECDSA_P256' },
-      });
+      }, { retry: { enabled: false } });
     });
   });
 
