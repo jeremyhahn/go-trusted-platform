@@ -79,6 +79,16 @@ vi.mock("@/contexts/AuthContext", async (importOriginal) => ({
   useAuth: () => authResult,
 }));
 
+// #2033: every capability on, so these cases see the page's full controls.
+vi.mock("@/hooks/use-capabilities", () => ({
+  useCapabilities: () => ({
+    loading: false,
+    error: undefined,
+    capability: () => ({ enabled: true }),
+    reload: () => {},
+  }),
+}));
+
 vi.mock("@/hooks", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/hooks")>()),
   useToast: () => toastResult,
