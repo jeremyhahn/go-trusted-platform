@@ -66,12 +66,24 @@ func TestDeviceGRPCService_AssignProfileToDevice_ByDeviceID(t *testing.T) {
 	assert.Equal(t, uint64(3351835265417288672), resolved.ID)
 	assert.Equal(t, "compute.example.internal", resolved.TLSServerName)
 
-	// Explicit values win over the derived ones.
-	resp, err = svc.AssignProfileToDevice(ctx, &platformv1.AssignProfileToDeviceRequest{
+	// An explicit serial that contradicts the device's own certificate is
+	// refused: storing it with the derived certificate would mix hardware.
+	_, err = svc.AssignProfileToDevice(ctx, &platformv1.AssignProfileToDeviceRequest{
 		ProfileId: 3351835265417288672, DeviceId: dev.ID, EkSerial: "EXPLICIT", MacAddress: "aa:bb:cc:dd:ee:ff",
 	})
+	require.Error(t, err)
+	assert.Equal(t, codes.FailedPrecondition, status.Code(err))
+	assert.Contains(t, err.Error(), "unassign the profile")
+	stored, err := profiles.Get(ctx, 3351835265417288672)
 	require.NoError(t, err)
-	assert.Equal(t, "EXPLICIT", resp.GetProfile().GetEkSerial())
+	assert.Equal(t, wantSerial, stored.EKSerial, "a refused assign leaves the bound serial unchanged")
+
+	// An explicit serial naming the device's own EK, with a MAC, binds.
+	resp, err = svc.AssignProfileToDevice(ctx, &platformv1.AssignProfileToDeviceRequest{
+		ProfileId: 3351835265417288672, DeviceId: dev.ID, EkSerial: wantSerial, MacAddress: "aa:bb:cc:dd:ee:ff",
+	})
+	require.NoError(t, err)
+	assert.Equal(t, wantSerial, resp.GetProfile().GetEkSerial())
 	assert.Equal(t, "aa:bb:cc:dd:ee:ff", resp.GetProfile().GetMacAddress())
 }
 

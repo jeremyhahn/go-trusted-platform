@@ -13,7 +13,11 @@
 
 package device
 
-import "github.com/jeremyhahn/go-trusted-platform/pkg/device/entities"
+import (
+	"strings"
+
+	"github.com/jeremyhahn/go-trusted-platform/pkg/device/entities"
+)
 
 // DeviceBinding is the identity a profile is bound to by
 // AssignToDeviceWithEK: the EK serial, an optional MAC address and the
@@ -51,6 +55,17 @@ func BindingFromDevice(dev *entities.Device, ekSerial, mac, ekCertPEM string) (D
 			return DeviceBinding{}, err
 		}
 		binding.EKSerial = serial
+	} else if binding.EKCert == "" {
+		// The certificate will come from the device, so the caller's serial
+		// must name that same hardware: a contradicting serial would store a
+		// binding whose serial and certificate belong to different devices.
+		serial, err := entities.EKSerialFromCertPEM(dev.EKCert)
+		if err != nil {
+			return DeviceBinding{}, err
+		}
+		if !strings.EqualFold(serial, binding.EKSerial) {
+			return DeviceBinding{}, ErrDeviceEKSerialMismatch{DeviceID: dev.ID, DeviceSerial: serial, Requested: binding.EKSerial}
+		}
 	}
 	if binding.EKCert == "" {
 		binding.EKCert = dev.EKCert
