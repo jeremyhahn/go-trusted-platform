@@ -191,11 +191,14 @@ export default function RegistryPage() {
       ? "The registry is read-only"
       : "The registry status is not confirmed";
   const [filter, setFilter] = React.useState("");
+  // The repository of the last submitted Filter; Previous/Next page with it,
+  // never with the input draft the user has not submitted.
+  const [appliedFilter, setAppliedFilter] = React.useState("");
   const [offset, setOffset] = React.useState(0);
 
-  const showImages = (nextOffset: number) => {
+  const showImages = (repo: string, nextOffset: number) => {
     setOffset(nextOffset);
-    void listImages(filter, { limit: REGISTRY_IMAGE_PAGE, offset: nextOffset });
+    void listImages(repo, { limit: REGISTRY_IMAGE_PAGE, offset: nextOffset });
   };
 
   // The Previous/Next row; an empty page past the first keeps it so the user
@@ -207,7 +210,7 @@ export default function RegistryPage() {
           variant="outline"
           size="sm"
           disabled={offset === 0}
-          onClick={() => showImages(Math.max(0, offset - REGISTRY_IMAGE_PAGE))}
+          onClick={() => showImages(appliedFilter, Math.max(0, offset - REGISTRY_IMAGE_PAGE))}
         >
           Previous
         </Button>
@@ -217,7 +220,7 @@ export default function RegistryPage() {
           variant="outline"
           size="sm"
           disabled={count < REGISTRY_IMAGE_PAGE}
-          onClick={() => showImages(offset + REGISTRY_IMAGE_PAGE)}
+          onClick={() => showImages(appliedFilter, offset + REGISTRY_IMAGE_PAGE)}
         >
           Next
         </Button>
@@ -227,7 +230,8 @@ export default function RegistryPage() {
 
   const onFilter = (e: React.FormEvent) => {
     e.preventDefault();
-    showImages(0);
+    setAppliedFilter(filter);
+    showImages(filter, 0);
   };
   const [repository, setRepository] = React.useState("");
   const [pending, setPending] = React.useState<string | null>(null);
