@@ -326,9 +326,7 @@ test.describe('Invitations management, real server', () => {
   });
 
   test.describe('Non-Owner Access', () => {
-    // gap: should display access denied for non-owners: needs a tenant-member session (no is_tenant_owner claim); the harness signs in only its tenant owner. openInvitations asserts the Access Denied card whenever the real session carries no owner claim
-    // gap: should not show invitation form to non-owners: needs a tenant-member session; the harness signs in only its tenant owner
-    // gap: should navigate back to dashboard from access denied page: needs a tenant-member session; the harness signs in only its tenant owner ("should navigate back to dashboard" drives the same button on the view the real session gets)
+    // covered: should display access denied for non-owners, should not show invitation form to non-owners and should navigate back to dashboard from access denied page run as component tests in web/src/app/admin/invitations/page.test.tsx ("invitations page for a non-owner", a jwt cookie with is_tenant_owner: false); the harness signs in only its tenant owner.
   });
 
   test.describe('Unauthenticated Access', () => {
