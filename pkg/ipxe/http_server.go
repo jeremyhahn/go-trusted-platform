@@ -618,7 +618,10 @@ func (s *HTTPServer) handleProxy(w http.ResponseWriter, r *http.Request) {
 	}
 	// Internal destinations stay refused unless the operator named this
 	// exact URL as a boot asset; a host or prefix match is not enough.
-	allowPrivate := s.config.proxyAllowPrivateDestinations || s.configuredBootAssetURL(targetURL)
+	// The exception is recomputed for every redirect hop, so a configured
+	// asset cannot lead the proxy to an internal URL nobody named.
+	var allowPrivate atomic.Bool
+	allowPrivate.Store(s.config.proxyAllowPrivateDestinations || s.configuredBootAssetURL(targetURL))
 	dialer := &net.Dialer{
 		Timeout: 30 * time.Second,
 		// Control runs for every resolved address, so names that resolve inside are refused too.
@@ -631,7 +634,7 @@ func (s *HTTPServer) handleProxy(w http.ResponseWriter, r *http.Request) {
 			if ip == nil {
 				return fmt.Errorf("proxy destination %q is not an IP address", address)
 			}
-			if !allowPrivate && proxyDestinationBlocked(ip) {
+			if !allowPrivate.Load() && proxyDestinationBlocked(ip) {
 				return fmt.Errorf("proxy destination %s is not allowed", ip)
 			}
 			return nil
@@ -642,9 +645,18 @@ func (s *HTTPServer) handleProxy(w http.ResponseWriter, r *http.Request) {
 		Transport: &http.Transport{
 			TLSClientConfig: tlsCfg,
 			DialContext:     dialer.DialContext,
+			// Every hop dials afresh, so each one passes the destination check.
+			DisableKeepAlives: true,
 		},
-		CheckRedirect: func(req *http.Request, _ []*http.Request) error {
-			return fmt.Errorf("proxy refuses redirect to %s", req.URL.Redacted())
+		CheckRedirect: func(req *http.Request, via []*http.Request) error {
+			if len(via) >= maxProxyRedirects {
+				return fmt.Errorf("proxy stopped after %d redirects", len(via))
+			}
+			if req.URL.Scheme != "https" {
+				return fmt.Errorf("proxy refuses redirect to %s", req.URL.Redacted())
+			}
+			allowPrivate.Store(s.config.proxyAllowPrivateDestinations || s.configuredBootAssetURL(req.URL.String()))
+			return nil
 		},
 	}
 
@@ -673,6 +685,9 @@ func (s *HTTPServer) handleProxy(w http.ResponseWriter, r *http.Request) {
 
 // sharedAddressSpace is the 100.64.0.0/10 carrier-grade NAT range.
 var sharedAddressSpace = &net.IPNet{IP: net.IPv4(100, 64, 0, 0).To4(), Mask: net.CIDRMask(10, 32)}
+
+// maxProxyRedirects bounds the HTTPS redirect hops a boot-asset fetch follows.
+const maxProxyRedirects = 10
 
 // proxyDestinationBlocked reports whether the proxy must not dial ip.
 func proxyDestinationBlocked(ip net.IP) bool {
@@ -718,25 +733,7 @@ prompt
 chain menu.ipxe
 `
 
-	// Build kernel/initrd URLs from ISO URL base
-	baseURL := strings.TrimSuffix(entry.ISOURL, ".iso")
-	if strings.Contains(entry.ISOURL, "alpine") {
-		// Alpine specific netboot URLs
-		baseURL = strings.Replace(entry.ISOURL, "/releases/", "/netboot/", 1)
-		baseURL = strings.Replace(baseURL, "-standard-", "-netboot-", 1)
-		baseURL = strings.TrimSuffix(baseURL, ".iso")
-	}
-
-	kernelURL := fmt.Sprintf("%s/vmlinuz-lts", strings.TrimSuffix(baseURL, "-lts"))
-	initrdURL := fmt.Sprintf("%s/initramfs-lts", strings.TrimSuffix(baseURL, "-lts"))
-
-	// If custom kernel/initrd paths provided, use those
-	if entry.Kernel != "" && strings.HasPrefix(entry.Kernel, "http") {
-		kernelURL = entry.Kernel
-	}
-	if entry.Initrd != "" && strings.HasPrefix(entry.Initrd, "http") {
-		initrdURL = entry.Initrd
-	}
+	kernelURL, initrdURL := netbootAssetURLs(entry)
 
 	// Convert HTTPS URLs to proxy URLs since iPXE doesn't support HTTPS
 	kernelURL = s.proxyURL(kernelURL)
@@ -755,6 +752,33 @@ chain menu.ipxe
 	}
 
 	return fmt.Sprintf(tmpl, entry.Description, entry.ISOURL, kernelURL, initrdURL, args)
+}
+
+// netbootAssetURLs returns the kernel and initrd URLs an ISO boot entry
+// boots: derived from ISOURL unless the entry names its own. The script
+// generator and the proxy's private-address exception share it, so the
+// exception covers exactly the URLs the script hands out.
+func netbootAssetURLs(entry *BootEntry) (kernelURL, initrdURL string) {
+	// Build kernel/initrd URLs from ISO URL base
+	baseURL := strings.TrimSuffix(entry.ISOURL, ".iso")
+	if strings.Contains(entry.ISOURL, "alpine") {
+		// Alpine specific netboot URLs
+		baseURL = strings.Replace(entry.ISOURL, "/releases/", "/netboot/", 1)
+		baseURL = strings.Replace(baseURL, "-standard-", "-netboot-", 1)
+		baseURL = strings.TrimSuffix(baseURL, ".iso")
+	}
+
+	kernelURL = fmt.Sprintf("%s/vmlinuz-lts", strings.TrimSuffix(baseURL, "-lts"))
+	initrdURL = fmt.Sprintf("%s/initramfs-lts", strings.TrimSuffix(baseURL, "-lts"))
+
+	// If custom kernel/initrd paths provided, use those
+	if entry.Kernel != "" && strings.HasPrefix(entry.Kernel, "http") {
+		kernelURL = entry.Kernel
+	}
+	if entry.Initrd != "" && strings.HasPrefix(entry.Initrd, "http") {
+		initrdURL = entry.Initrd
+	}
+	return kernelURL, initrdURL
 }
 
 // generateKernelScript generates a boot script for direct kernel boot.
@@ -805,6 +829,12 @@ func (s *HTTPServer) configuredBootAssetURL(target string) bool {
 		entry := &s.config.BootEntries[i]
 		if entry.Kernel == target || entry.Initrd == target {
 			return true
+		}
+		if entry.ISOURL != "" {
+			kernelURL, initrdURL := netbootAssetURLs(entry)
+			if kernelURL == target || initrdURL == target {
+				return true
+			}
 		}
 		args := entry.Args
 		for {
