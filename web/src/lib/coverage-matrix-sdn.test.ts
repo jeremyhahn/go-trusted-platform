@@ -41,11 +41,13 @@ describe('coverage matrix: SDNService bridge and port rows (#2064)', () => {
   });
 
   it('names files that exist', () => {
-    for (const p of [sdnPage, portsPage]) {
-      expect(fs.existsSync(path.resolve(process.cwd(), 'src/app', p)), p).toBe(true);
-    }
-    for (const s of [portActionsSpec, bridgesSpec]) {
-      expect(fs.existsSync(path.resolve(process.cwd(), 'e2e', s)), s).toBe(true);
-    }
+    const sdnPagePath = path.resolve(process.cwd(), 'src/app/(dashboard)/networking/sdn/page.tsx');
+    expect(fs.existsSync(sdnPagePath), sdnPage).toBe(true);
+    const portsPagePath = path.resolve(process.cwd(), 'src/app/(dashboard)/networking/ports/page.tsx');
+    expect(fs.existsSync(portsPagePath), portsPage).toBe(true);
+    const portActionsSpecPath = path.resolve(process.cwd(), 'e2e/real-server/sdn-port-actions.spec.ts');
+    expect(fs.existsSync(portActionsSpecPath), portActionsSpec).toBe(true);
+    const bridgesSpecPath = path.resolve(process.cwd(), 'e2e/real-server/sdn-bridges.spec.ts');
+    expect(fs.existsSync(bridgesSpecPath), bridgesSpec).toBe(true);
   });
 });
