@@ -11,27 +11,30 @@ const zonePage = '`(dashboard)/networking/dns/[zone]/page.tsx`';
 const realSpec = '`real-server/dns.spec.ts`';
 // The matrix credits the zone list operations to the mocked networking spec.
 const bothSpecs = '`networking.spec.ts`';
+// The zone and record write rows name the real-server test that drives them.
+const writesSpec = realSpec + ' ("DNS zone and record writes")';
 
-const rows: Array<[string, string, string, string]> = [
-  ['CreateZone', 'POST /zones', listPage, bothSpecs],
-  ['DeleteZone', 'DELETE /zones/{zone}', listPage, bothSpecs],
-  ['ListZones', 'GET /zones', listPage, bothSpecs],
-  ['Resolve', 'GET /resolve', listPage, realSpec],
-  ['Register', 'POST /register', listPage, realSpec],
-  ['GetZone', 'GET /zones/{zone}', zonePage, realSpec],
-  ['UpdateZone', 'PUT /zones/{zone}', zonePage + '<br>' + listPage + ' (read-only)', realSpec],
-  ['AddRecord', 'POST /zones/{zone}/records', zonePage, realSpec],
-  ['DeleteRecord', 'DELETE /zones/{zone}/records/{type}/{name}', zonePage, realSpec],
-  ['UpdateRecord', 'PUT /zones/{zone}/records', zonePage, realSpec],
-  ['ListRecords', 'GET /zones/{zone}/records', zonePage, realSpec],
-  ['SignZone', 'POST /zones/{zone}/sign', zonePage, realSpec],
-  ['GetDNSSECStatus', 'GET /zones/{zone}/dnssec', zonePage, realSpec],
+// [operation, REST, Web page, Playwright spec, status]
+const rows: Array<[string, string, string, string, string]> = [
+  ['CreateZone', 'POST /zones', listPage, bothSpecs, 'covered'],
+  ['DeleteZone', 'DELETE /zones/{zone}', listPage, bothSpecs, 'covered'],
+  ['ListZones', 'GET /zones', listPage, bothSpecs, 'covered'],
+  ['Resolve', 'GET /resolve', listPage, realSpec, 'covered'],
+  ['Register', 'POST /register', listPage, realSpec, 'covered'],
+  ['GetZone', 'GET /zones/{zone}', zonePage, writesSpec, 'covered'],
+  ['UpdateZone', 'PUT /zones/{zone}', zonePage + '<br>' + listPage + ' (read-only)', '-', 'partial'],
+  ['AddRecord', 'POST /zones/{zone}/records', zonePage, writesSpec, 'covered'],
+  ['DeleteRecord', 'DELETE /zones/{zone}/records/{type}/{name}', zonePage, writesSpec, 'covered'],
+  ['UpdateRecord', 'PUT /zones/{zone}/records', zonePage, writesSpec, 'covered'],
+  ['ListRecords', 'GET /zones/{zone}/records', zonePage, realSpec, 'covered'],
+  ['SignZone', 'POST /zones/{zone}/sign', zonePage, realSpec, 'covered'],
+  ['GetDNSSECStatus', 'GET /zones/{zone}/dnssec', zonePage, realSpec, 'covered'],
 ];
 
 describe('coverage matrix: DNSService', () => {
-  it('lists each DNSService operation the DNS pages perform as covered by the real-server spec', () => {
-    for (const [op, route, page, spec] of rows) {
-      const want = `| \`DNSService.${op}\` | \`${route}\` | ${page} | - | ${spec} | covered |`;
+  it('lists each DNSService operation the DNS pages perform with its spec and status', () => {
+    for (const [op, route, page, spec, status] of rows) {
+      const want = `| \`DNSService.${op}\` | \`${route}\` | ${page} | - | ${spec} | ${status} |`;
       expect(lines.filter((l) => l === want), `DNSService.${op}`).toHaveLength(1);
     }
     const missing = lines.filter(
@@ -41,9 +44,14 @@ describe('coverage matrix: DNSService', () => {
   });
 
   it('names files that exist', () => {
-    expect(fs.existsSync(path.resolve(process.cwd(), 'src/app/(dashboard)/networking/dns/page.tsx'))).toBe(true);
-    expect(fs.existsSync(path.resolve(process.cwd(), 'src/app/(dashboard)/networking/dns/[zone]/page.tsx'))).toBe(true);
-    expect(fs.existsSync(path.resolve(process.cwd(), 'e2e/real-server/dns.spec.ts'))).toBe(true);
+    const files = [
+      path.resolve(process.cwd(), '..', 'web', 'src/app/(dashboard)/networking/dns/page.tsx'),
+      path.resolve(process.cwd(), '..', 'web', 'src/app/(dashboard)/networking/dns/[zone]/page.tsx'),
+      path.resolve(process.cwd(), '..', 'web', 'e2e/real-server/dns.spec.ts'),
+    ];
+    for (const f of files) {
+      expect(fs.existsSync(f), f).toBe(true);
+    }
   });
 });
 

@@ -52,11 +52,15 @@ describe('coverage matrix: KeyManagementService rows (#2057)', () => {
   });
 
   it('names files that exist', () => {
-    for (const p of [kmsPage, keyPage, dataKeysPage]) {
-      expect(fs.existsSync(path.resolve(process.cwd(), 'src/app', p)), p).toBe(true);
-    }
-    for (const p of [kmsSpec, keySpec]) {
-      expect(fs.existsSync(path.resolve(process.cwd(), 'e2e', p)), p).toBe(true);
+    const files = [
+      path.resolve(process.cwd(), '..', 'web', 'src/app/(dashboard)/kms/page.tsx'),
+      path.resolve(process.cwd(), '..', 'web', 'src/app/(dashboard)/kms/[id]/page.tsx'),
+      path.resolve(process.cwd(), '..', 'web', 'src/app/(dashboard)/kms/data-keys/page.tsx'),
+      path.resolve(process.cwd(), '..', 'web', 'e2e/real-server/kms.spec.ts'),
+      path.resolve(process.cwd(), '..', 'web', 'e2e/real-server/kms-key-detail.spec.ts'),
+    ];
+    for (const f of files) {
+      expect(fs.existsSync(f), f).toBe(true);
     }
   });
 });

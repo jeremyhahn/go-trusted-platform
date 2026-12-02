@@ -64,12 +64,20 @@ describe('coverage matrix: TPMService slice 31 and the shipped GatewayService ro
   }
 
   it('names files that exist', () => {
-    const pages = [provisionPage, quotePage, keysPage, statusPage, gatewayPage, ipamPage];
-    for (const p of pages) {
-      expect(fs.existsSync(path.resolve(process.cwd(), 'src/app', p)), p).toBe(true);
-    }
-    for (const s of [provisionSpec, keysSpec, snapshotsSpec, gatewaySpec]) {
-      expect(fs.existsSync(path.resolve(process.cwd(), 'e2e', s)), s).toBe(true);
+    const files = [
+      path.resolve(process.cwd(), '..', 'web', 'src/app/(dashboard)/tpm/provision/page.tsx'),
+      path.resolve(process.cwd(), '..', 'web', 'src/app/(dashboard)/tpm/quote/page.tsx'),
+      path.resolve(process.cwd(), '..', 'web', 'src/app/(dashboard)/tpm/keys/page.tsx'),
+      path.resolve(process.cwd(), '..', 'web', 'src/app/(dashboard)/tpm/status/page.tsx'),
+      path.resolve(process.cwd(), '..', 'web', 'src/app/(dashboard)/networking/gateway/page.tsx'),
+      path.resolve(process.cwd(), '..', 'web', 'src/app/(dashboard)/networking/gateway/ipam/page.tsx'),
+      path.resolve(process.cwd(), '..', 'web', 'e2e/real-server/tpm-provision-quote.spec.ts'),
+      path.resolve(process.cwd(), '..', 'web', 'e2e/real-server/tpm-keys.spec.ts'),
+      path.resolve(process.cwd(), '..', 'web', 'e2e/real-server/gateway-snapshots.spec.ts'),
+      path.resolve(process.cwd(), '..', 'web', 'e2e/real-server/gateway.spec.ts'),
+    ];
+    for (const f of files) {
+      expect(fs.existsSync(f), f).toBe(true);
     }
   });
 });

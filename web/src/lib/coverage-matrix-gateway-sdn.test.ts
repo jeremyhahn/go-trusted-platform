@@ -65,11 +65,18 @@ describe('coverage matrix: GatewayService and SDNService rows (#2051, #2064)', (
   });
 
   it('names files that exist', () => {
-    for (const p of [gatewayPage, ipamPage, flowsPage, policiesPage]) {
-      expect(fs.existsSync(path.resolve(process.cwd(), 'src/app', p)), p).toBe(true);
-    }
-    for (const s of [vtepsSpec, ipamSpec, flowsSpec, policiesSpec]) {
-      expect(fs.existsSync(path.resolve(process.cwd(), 'e2e', s)), s).toBe(true);
+    const files = [
+      path.resolve(process.cwd(), '..', 'web', 'src/app/(dashboard)/networking/gateway/page.tsx'),
+      path.resolve(process.cwd(), '..', 'web', 'src/app/(dashboard)/networking/ipam/page.tsx'),
+      path.resolve(process.cwd(), '..', 'web', 'src/app/(dashboard)/networking/flows/page.tsx'),
+      path.resolve(process.cwd(), '..', 'web', 'src/app/(dashboard)/networking/policies/page.tsx'),
+      path.resolve(process.cwd(), '..', 'web', 'e2e/real-server/gateway-admitted-vteps.spec.ts'),
+      path.resolve(process.cwd(), '..', 'web', 'e2e/real-server/ipam-pools.spec.ts'),
+      path.resolve(process.cwd(), '..', 'web', 'e2e/real-server/sdn-flows.spec.ts'),
+      path.resolve(process.cwd(), '..', 'web', 'e2e/real-server/sdn-policies.spec.ts'),
+    ];
+    for (const f of files) {
+      expect(fs.existsSync(f), f).toBe(true);
     }
   });
 });
