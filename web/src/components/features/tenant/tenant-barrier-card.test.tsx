@@ -1,4 +1,4 @@
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { ok, refused, stubControlPlane, withControlPlane, type Answer } from '@/test/control-plane-fetch';
@@ -40,6 +40,39 @@ async function enabledButton(name: string) {
   const button = screen.getByRole('button', { name });
   await waitFor(() => expect((button as HTMLButtonElement).disabled).toBe(false));
   return button;
+}
+
+// holdStatusReads holds each status GET until the test answers it, in the order the card sent them.
+function holdStatusReads(): ((answer: Answer) => void)[] {
+  const held: ((answer: Answer) => void)[] = [];
+  const passOn = globalThis.fetch;
+  vi.stubGlobal(
+    'fetch',
+    vi.fn((input: RequestInfo | URL, init?: RequestInit) => {
+      const url = new URL(input instanceof Request ? input.url : String(input));
+      if ((init?.method ?? 'GET').toUpperCase() === 'GET' && url.pathname === '/api/v1/tenants/t1/barrier') {
+        return new Promise<Response>((resolve) => {
+          held.push((answer) =>
+            resolve(
+              new Response(JSON.stringify(answer.body), {
+                status: answer.status,
+                headers: { 'Content-Type': 'application/json' },
+              })
+            )
+          );
+        });
+      }
+      return passOn(input, init);
+    })
+  );
+  return held;
+}
+
+async function answerAndSettle(answerRead: (answer: Answer) => void, answer: Answer) {
+  await act(async () => {
+    answerRead(answer);
+    await new Promise((resolve) => setTimeout(resolve, 20));
+  });
 }
 
 describe('TenantBarrierCard', () => {
@@ -180,6 +213,53 @@ describe('TenantBarrierCard', () => {
 
     const alert = await screen.findByRole('alert');
     expect(alert.textContent).toContain('barrier already sealed');
+  });
+
+  it('keeps the latest status when an earlier read answers last', async () => {
+    stubControlPlane({
+      'GET /api/v1/capabilities': caps(),
+      'POST /api/v1/tenants/t1/barrier/unseal': ok({ status: { code: 0 } }),
+    });
+    const held = holdStatusReads();
+    renderCard();
+
+    await waitFor(() => expect(held).toHaveLength(1));
+    fireEvent.change(screen.getByLabelText('Unseal key'), { target: { value: 'a2V5' } });
+    fireEvent.click(await enabledButton('Unseal'));
+    await waitFor(() => expect(held).toHaveLength(2));
+
+    const status = screen.getByTestId('tenant-barrier-status');
+    held[1](barrier({ sealed: false, initialized: true }));
+    await waitFor(() => expect(status.textContent).toMatch(/^Unsealed/));
+    await answerAndSettle(held[0], barrier({ sealed: true, initialized: true }));
+    expect(status.textContent).toMatch(/^Unsealed/);
+  });
+
+  it('keeps Initialize, Unseal and Seal disabled until the refresh after a mutation answers', async () => {
+    stubControlPlane({
+      'GET /api/v1/capabilities': caps(),
+      'POST /api/v1/tenants/t1/barrier/seal': ok({ status: { code: 0 } }),
+    });
+    const held = holdStatusReads();
+    renderCard();
+
+    await waitFor(() => expect(held).toHaveLength(1));
+    held[0](barrier({ sealed: false, initialized: true }));
+    fireEvent.change(screen.getByTestId('tenant-barrier-init-passphrase'), { target: { value: 'operator-pass' } });
+    fireEvent.change(screen.getByLabelText('Unseal key'), { target: { value: 'a2V5' } });
+    fireEvent.click(await enabledButton('Seal'));
+    await waitFor(() => expect(held).toHaveLength(2));
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    });
+
+    for (const name of ['Initialize', 'Unseal', 'Seal']) {
+      expect((screen.getByRole('button', { name }) as HTMLButtonElement).disabled).toBe(true);
+    }
+    held[1](barrier({ sealed: true, initialized: true }));
+    for (const name of ['Initialize', 'Unseal', 'Seal']) {
+      await enabledButton(name);
+    }
   });
 
   it('withholds Initialize, Unseal and Seal with the server reason when their ops are not offered', async () => {
