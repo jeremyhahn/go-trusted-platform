@@ -434,7 +434,9 @@ func listKeysPage(total, limit int, cursor string) (start, end int, next string,
 		start = total
 	}
 	end = total
-	if limit > 0 && start+limit < total {
+	// limit is compared with the room left, never added to start first:
+	// both come from the query, so start+limit can overflow (Codex, #1906).
+	if limit > 0 && limit < total-start {
 		end = start + limit
 		more = true
 		next = strconv.Itoa(end)
