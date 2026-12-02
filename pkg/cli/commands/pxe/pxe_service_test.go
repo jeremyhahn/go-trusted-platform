@@ -339,3 +339,50 @@ func TestList_VLANFilterRange(t *testing.T) {
 		t.Errorf("list without --vlan: filter vlan = %d, want 0 (no filter)", got)
 	}
 }
+
+// TestList_NegativePageBoundsRefusedBeforeOpen: a negative --limit or --offset
+// is refused before the client opens. gRPC and Unix would otherwise ignore the
+// bound (an unlimited list or the first page) while REST refuses it, so the
+// answer would change with the transport.
+func TestList_NegativePageBoundsRefusedBeforeOpen(t *testing.T) {
+	for _, tc := range []struct {
+		flag, value string
+	}{
+		{"--limit", "-1"},
+		{"--offset", "-1"},
+		{"--limit", "-2147483648"},
+	} {
+		fake := &fakePXEClient{}
+		opens := 0
+		flags := &cli.CommonFlags{OutputFormat: cli.OutputFormatTable, NoColor: true}
+		open := func(*cli.CommonFlags) (platformv1.PXEServiceClient, func() error, error) {
+			opens++
+			return fake, func() error { return nil }, nil
+		}
+		cmd := newCommandWith(func() *cli.CommonFlags { return flags }, open)
+		var out bytes.Buffer
+		cmd.SetOut(&out)
+		cmd.SetErr(&out)
+		cmd.SetArgs([]string{"list", tc.flag, tc.value})
+		err := cmd.Execute()
+		var pErr *ErrInvalidPageBound
+		if !errors.As(err, &pErr) {
+			t.Errorf("%s %s: err = %v, want *ErrInvalidPageBound", tc.flag, tc.value, err)
+		} else if pErr.Flag != tc.flag {
+			t.Errorf("%s %s: error names %q", tc.flag, tc.value, pErr.Flag)
+		}
+		if opens != 0 || fake.calls != 0 {
+			t.Errorf("%s %s: %d opens, %d RPCs, want none", tc.flag, tc.value, opens, fake.calls)
+		}
+	}
+	fake := &fakePXEClient{}
+	if _, err := run(t, fake, "list", "--limit", "0", "--offset", "0"); err != nil {
+		t.Fatalf("zero bounds: %v", err)
+	}
+	if _, err := run(t, fake, "list", "--limit", "25", "--offset", "50"); err != nil {
+		t.Fatalf("positive bounds: %v", err)
+	}
+	if f := fake.listReq.GetFilter(); f.GetLimit() != 25 || f.GetOffset() != 50 {
+		t.Errorf("filter limit/offset = %d/%d, want 25/50", f.GetLimit(), f.GetOffset())
+	}
+}
