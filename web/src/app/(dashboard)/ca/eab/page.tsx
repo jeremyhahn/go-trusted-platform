@@ -128,6 +128,10 @@ export default function EABCredentialsPage() {
   // while a request is in flight, so an answer is applied only while it still
   // belongs to this credential: a late one never swaps the panel back.
   const selected = React.useRef<number | undefined>(undefined);
+  // Counts detail reads. A lifecycle write (Revoke, Mark used) bumps it, so a
+  // View still in flight that captured the state before the write is dropped
+  // and never puts an ACTIVE status back over REVOKED or USED.
+  const detailRead = React.useRef(0);
   const [cleanupTenant, setCleanupTenant] = React.useState("");
   const [cleaned, setCleaned] = React.useState<number | undefined>(undefined);
 
@@ -174,9 +178,10 @@ export default function EABCredentialsPage() {
     setQRCode(undefined);
     setEnrollmentURL(undefined);
     selected.current = id;
+    const seq = ++detailRead.current;
     try {
       const resp = await getCredential.mutateAsync(id);
-      if (selected.current === id) setDetail(resp.credential);
+      if (selected.current === id && detailRead.current === seq) setDetail(resp.credential);
     } catch (err) {
       fail("GetCredential failed", err);
     }
@@ -221,6 +226,7 @@ export default function EABCredentialsPage() {
 
   const onRevoke = async (c: EABCredentialSummary) => {
     if (!window.confirm(`Revoke EAB credential ${c.keyId}? ACME clients can no longer bind with it.`)) return;
+    detailRead.current++;
     try {
       await revoke.mutateAsync(c.id);
       toast({ title: "Credential revoked", variant: "success" });
@@ -235,6 +241,7 @@ export default function EABCredentialsPage() {
 
   const onMarkUsed = async (c: EABCredentialSummary) => {
     if (!window.confirm(`Mark EAB credential ${c.keyId} used? ACME clients can no longer bind with it.`)) return;
+    detailRead.current++;
     try {
       await markUsed.mutateAsync(c.id);
       toast({ title: "Credential marked used", variant: "success" });
@@ -384,7 +391,7 @@ export default function EABCredentialsPage() {
                           size="sm"
                           aria-label={`Revoke ${c.keyId}`}
                           onClick={() => onRevoke(c)}
-                          disabled={c.status !== "ACTIVE" || revoke.isLoading}
+                          disabled={c.status !== "ACTIVE" || revoke.isLoading || markUsed.isLoading}
                         >
                           Revoke
                         </Button>
@@ -502,7 +509,7 @@ export default function EABCredentialsPage() {
                   variant="outline"
                   size="sm"
                   onClick={() => onMarkUsed(detail)}
-                  disabled={detail.status !== "ACTIVE" || markUsed.isLoading}
+                  disabled={detail.status !== "ACTIVE" || markUsed.isLoading || revoke.isLoading}
                 >
                   Mark used
                 </Button>
