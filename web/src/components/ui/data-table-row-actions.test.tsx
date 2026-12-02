@@ -1,4 +1,5 @@
 import { cleanup, fireEvent, render, screen } from '@testing-library/react';
+import type * as React from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { DataTableRowActions } from './data-table-row-actions';
@@ -18,6 +19,51 @@ vi.mock('@/hooks/use-capabilities', () => ({
   }),
 }));
 
+// The Radix menu itself is replaced by pass-through parts, as the page
+// capability-gate tests do: opened in jsdom, its popper kept the worker's
+// event loop busy for the whole file (70 s for three tests in CI), which
+// starved the vitest worker RPC ("Timeout calling onTaskUpdate"). The item
+// stand-in keeps Radix's contract for a disabled item: it carries
+// aria-disabled and data-disabled and withholds onSelect.
+vi.mock('@/components/ui/dropdown-menu', async (importOriginal) => {
+  const Pass = ({ children }: { children?: React.ReactNode }) => <>{children}</>;
+  const Item = ({
+    children,
+    onSelect,
+    disabled,
+    title,
+    className,
+    ...rest
+  }: {
+    children?: React.ReactNode;
+    onSelect?: (event: Event) => void;
+    disabled?: boolean;
+    title?: string;
+    className?: string;
+  }) => (
+    <div
+      {...rest}
+      role="menuitem"
+      title={title}
+      className={className}
+      aria-disabled={disabled ? 'true' : undefined}
+      data-disabled={disabled ? '' : undefined}
+      onClick={() => {
+        if (!disabled) onSelect?.(new Event('select'));
+      }}
+    >
+      {children}
+    </div>
+  );
+  return {
+    ...(await importOriginal<typeof import('@/components/ui/dropdown-menu')>()),
+    DropdownMenu: Pass,
+    DropdownMenuTrigger: Pass,
+    DropdownMenuContent: ({ children }: { children?: React.ReactNode }) => <div role="menu">{children}</div>,
+    DropdownMenuItem: Item,
+  };
+});
+
 type Row = { id: string };
 
 const details = vi.fn();
@@ -35,15 +81,17 @@ function renderMenu() {
       ]}
     />,
   );
-  const trigger = screen.getByRole('button', { name: 'Open menu' });
+  const trigger = screen.getByText('Open menu').closest('button')!;
   fireEvent.pointerDown(trigger, { button: 0, ctrlKey: false });
-  if (!screen.queryByRole('menu')) {
+  if (!document.querySelector('[role="menu"]')) {
     fireEvent.keyDown(trigger, { key: 'Enter' });
   }
 }
 
 function item(name: string): HTMLElement {
-  return screen.getByRole('menuitem', { name });
+  const el = screen.getByText(name).closest('[role="menuitem"]');
+  expect(el).not.toBeNull();
+  return el as HTMLElement;
 }
 
 beforeEach(() => {
