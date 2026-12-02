@@ -47,7 +47,8 @@ def main():
     check(re.match(r"# code-review-template: (v5\.12\.(1[7-9]|[2-9][0-9])|v5\.(1[3-9]|[2-9]\d)\.\d+) ", src) is not None,
           "V the template is v5.12.17 or later")
     fix_branch = env_value(src, "FIX_BRANCH")
-    base_env = {"NON_CODE_PATHS": env_value(src, "NON_CODE_PATHS"), "ROW_BRANCH": env_value(src, "ROW_BRANCH"),
+    base_env = {"NON_CODE_PATHS": env_value(src, "NON_CODE_PATHS"), "REVIEWED_PATHS": env_value(src, "REVIEWED_PATHS"),
+                "CONFIG_ONLY_EXCLUDE": env_value(src, "CONFIG_ONLY_EXCLUDE"), "ROW_BRANCH": env_value(src, "ROW_BRANCH"),
                 "FIX_BRANCH": fix_branch, "TRUSTED_AUTHORS": env_value(src, "TRUSTED_AUTHORS"),
                 "TRUSTED_PR": env_value(src, "TRUSTED_PR")}
 
