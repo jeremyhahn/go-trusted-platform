@@ -403,10 +403,14 @@ export default function VMDetailPage() {
               <VMMigrateButton
                 vmId={vmId}
                 disabled={actionLoading}
-                // Fail closed: an unknown TPM state counts as a vTPM, which
-                // the server refuses to migrate (ErrMigrationVTPMUnsupported).
+                // GetVM sets config.tpm only for a vTPM guest and protojson
+                // omits enabled:false, so a loaded config whose tpm is absent,
+                // null or {} is a guest without a vTPM. Fail closed when the
+                // config itself is missing: an unknown TPM state counts as a
+                // vTPM, which the server refuses to migrate
+                // (ErrMigrationVTPMUnsupported).
                 unsupportedReason={
-                  vm.config?.tpm?.enabled === false
+                  vm.config && vm.config.tpm?.enabled !== true
                     ? undefined
                     : 'Live migration of a guest with a vTPM is not supported'
                 }
