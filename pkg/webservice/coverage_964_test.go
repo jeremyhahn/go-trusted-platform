@@ -25,6 +25,7 @@ import (
 	"github.com/gorilla/mux"
 	xkmssdk "github.com/jeremyhahn/go-quicbaas/sdk/go/xkms"
 	trustedca "github.com/jeremyhahn/go-quicbaas/sdk/go/xkms/acme"
+	"github.com/jeremyhahn/go-trusted-platform/pkg/attestation/channelbind"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/bootstrap"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/webserver/embed"
 	v1 "github.com/jeremyhahn/go-trusted-platform/pkg/webservice/v1"
@@ -689,4 +690,29 @@ func TestCoverage964_ProvisioningZoneMissingNamesItsCause(t *testing.T) {
 
 	assert.Contains(t, err.Error(), `"prov"`)
 	assert.Contains(t, err.Error(), "no zone")
+}
+
+// Owner ruling 369 d over HTTP/3: the QUIC connection is the boot
+// connection, so its first stream claims the delivery and a second stream on
+// the same connection is refused.
+func TestCoverage964_HTTP3ConnectionCarriesOneBootDelivery(t *testing.T) {
+	server, _, url, transport := startHTTP3Server964(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if _, err := channelbind.ClaimDeliver(r.Context()); err != nil {
+			http.Error(w, err.Error(), http.StatusForbidden)
+			return
+		}
+		_, _ = io.WriteString(w, "claimed")
+	}))
+	t.Cleanup(func() {
+		require.NoError(t, transport.Close())
+		server.Shutdown()
+	})
+
+	first := <-getHTTP3964(transport, url)
+	require.NoError(t, first.err)
+	assert.Equal(t, "claimed", first.body)
+
+	second := <-getHTTP3964(transport, url)
+	require.NoError(t, second.err)
+	assert.Contains(t, second.body, channelbind.ErrBootDeliverRepeated.Error())
 }
