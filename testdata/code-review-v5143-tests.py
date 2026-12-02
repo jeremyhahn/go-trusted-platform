@@ -1,5 +1,5 @@
 """code-review-v5143-tests.py -- the regression tests for code-review.yml
-v5.14.3 (handbook issue 172, Codex round 2 on go-trusted-platform 2585,
+v5.14.3 (Codex round 2 on go-trusted-platform 2585,
 Tenant Agent order 13:43Z): a requested review whose folded job was
 cancelled before its guard started is a failed attempt, not nothing.
 
@@ -92,7 +92,7 @@ def section_v():
     m = re.match(r"# code-review-template: v5\.(14\.(\d+)|(1[5-9]|[2-9]\d)\.\d+) ", SRC)
     check(m is not None and (m.group(2) is None or int(m.group(2)) >= 3), "V1 line 1 is v5.14.3 or later")
     head = SRC.split("\njobs:\n", 1)[0]
-    check("\n# v5.14.3 (" in head and "issue 172" in head, "V2 the header has the v5.14.3 changelog entry")
+    check("\n# v5.14.3 (" in head and "code-review-v5143-tests.py" in head, "V2 the header has the v5.14.3 changelog entry")
 
 
 # --- J --------------------------------------------------------------------
