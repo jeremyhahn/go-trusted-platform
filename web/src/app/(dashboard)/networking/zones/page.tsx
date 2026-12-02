@@ -29,6 +29,17 @@ import {
   SelectValue,
 } from '@/components/ui/select';
 import { useToast } from '@/hooks/use-toast';
+import { useCapabilities } from '@/hooks/use-capabilities';
+import type { CapabilityAnswer } from '@/hooks/use-capabilities';
+import { Gated } from '@/components/features/capabilities/gated';
+
+// Row actions and dialog buttons take the gate as disabled + title (#2065).
+function gateProps(gate: CapabilityAnswer) {
+  return {
+    disabled: !gate.enabled,
+    title: gate.enabled ? undefined : gate.reason,
+  };
+}
 
 // The nine built-in underlay zones of the reference network, at fixed
 // offsets x00-x08 of every environment block. Their policy can be tuned;
@@ -233,6 +244,12 @@ function AllowToRow({
 
 export default function ZonesPage() {
   const { toast } = useToast();
+  const { loading: capsLoading, capability } = useCapabilities();
+  const listCap = capability('GET /api/v1/sdn/zones');
+  const createCap = capability('POST /api/v1/sdn/zones');
+  const updateCap = capability('PUT /api/v1/sdn/zones/{name}');
+  const deleteCap = capability('DELETE /api/v1/sdn/zones/{name}');
+  const listOff = !capsLoading && !listCap.enabled;
 
   const [zones, setZones] = React.useState<ZoneResponse[]>([]);
   const [loading, setLoading] = React.useState(true);
@@ -244,6 +261,7 @@ export default function ZonesPage() {
   const [isolateFromInput, setIsolateFromInput] = React.useState('');
   const [servicesInput, setServicesInput] = React.useState('');
   const [submitting, setSubmitting] = React.useState(false);
+  const submitCap = editTarget ? updateCap : createCap;
 
   const [deleteTarget, setDeleteTarget] = React.useState<ZoneResponse | null>(null);
   const [deleteConfirmOpen, setDeleteConfirmOpen] = React.useState(false);
@@ -274,8 +292,18 @@ export default function ZonesPage() {
   }, []);
 
   React.useEffect(() => {
+    if (capsLoading || !listCap.enabled) return;
+    // Start the read just after the effect, not inside its body
+    // (react-hooks/set-state-in-effect: fetchZones sets the spinner).
+    void Promise.resolve().then(fetchZones);
+  }, [fetchZones, capsLoading, listCap.enabled]);
+
+  // Every refetch after a mutation, and Retry/Refresh, goes through here so
+  // the zones are never read while the server withholds the list op.
+  const refreshZones = React.useCallback(() => {
+    if (capsLoading || !listCap.enabled) return;
     void fetchZones();
-  }, [fetchZones]);
+  }, [capsLoading, listCap.enabled, fetchZones]);
 
   const zoneNames = React.useMemo(() => zones.map((z) => z.name), [zones]);
 
@@ -349,7 +377,7 @@ export default function ZonesPage() {
         toast({ title: 'Zone created', variant: 'success' });
       }
       setFormOpen(false);
-      void fetchZones();
+      refreshZones();
     } catch (err) {
       toast({
         title: editTarget ? 'Failed to update zone' : 'Failed to create zone',
@@ -359,7 +387,7 @@ export default function ZonesPage() {
     } finally {
       setSubmitting(false);
     }
-  }, [form, editTarget, fetchZones, toast]);
+  }, [form, editTarget, refreshZones, toast]);
 
   const openDeleteConfirm = React.useCallback((zone: ZoneResponse) => {
     setDeleteTarget(zone);
@@ -386,13 +414,13 @@ export default function ZonesPage() {
       toast({ title: 'Zone deleted', variant: 'success' });
       setDeleteConfirmOpen(false);
       setDeleteTarget(null);
-      void fetchZones();
+      refreshZones();
     } catch (err) {
       setDeleteError(err instanceof Error ? err.message : 'Unknown error');
     } finally {
       setDeleting(false);
     }
-  }, [deleteTarget, fetchZones, toast]);
+  }, [deleteTarget, refreshZones, toast]);
 
   // isolate_from helpers
   const addIsolateFrom = React.useCallback(() => {
@@ -567,20 +595,28 @@ export default function ZonesPage() {
                 {
                   label: isBuiltin ? 'Override (Edit)' : 'Edit',
                   onClick: openEdit,
+                  ...gateProps(updateCap),
                 },
-                {
-                  label: 'Delete',
-                  onClick: openDeleteConfirm,
-                  variant: 'destructive',
-                  separator: true,
-                },
+                // A built-in zone takes a policy override only; it is never
+                // deleted from the console.
+                ...(isBuiltin
+                  ? []
+                  : [
+                      {
+                        label: 'Delete',
+                        onClick: openDeleteConfirm,
+                        variant: 'destructive' as const,
+                        separator: true,
+                        ...gateProps(deleteCap),
+                      },
+                    ]),
               ]}
             />
           );
         },
       },
     ],
-    [openEdit, openDeleteConfirm]
+    [openEdit, openDeleteConfirm, updateCap, deleteCap]
   );
 
   const stats = React.useMemo(
@@ -607,7 +643,7 @@ export default function ZonesPage() {
               variant="outline"
               size="sm"
               className="ml-4"
-              onClick={fetchZones}
+              onClick={refreshZones}
             >
               Retry
             </Button>
@@ -617,7 +653,7 @@ export default function ZonesPage() {
     );
   }
 
-  if (loading && zones.length === 0) {
+  if (!listOff && loading && zones.length === 0) {
     return (
       <div className="container mx-auto py-6">
         <Card>
@@ -640,19 +676,24 @@ export default function ZonesPage() {
           </p>
         </div>
         <div className="flex gap-2">
-          <Button
-            type="button"
-            variant="outline"
-            size="icon"
-            onClick={fetchZones}
-            disabled={loading}
-          >
-            <RefreshCw className={`h-4 w-4 ${loading ? 'animate-spin' : ''}`} />
-          </Button>
-          <Button type="button" onClick={openCreate} data-testid="zone-create">
-            <Plus className="mr-2 h-4 w-4" />
-            Create Zone
-          </Button>
+          <Gated op="GET /api/v1/sdn/zones">
+            <Button
+              type="button"
+              variant="outline"
+              size="icon"
+              aria-label="Refresh"
+              onClick={refreshZones}
+              disabled={loading && !listOff}
+            >
+              <RefreshCw className={`h-4 w-4 ${loading && !listOff ? 'animate-spin' : ''}`} />
+            </Button>
+          </Gated>
+          <Gated op="POST /api/v1/sdn/zones">
+            <Button type="button" onClick={openCreate} data-testid="zone-create">
+              <Plus className="mr-2 h-4 w-4" />
+              Create Zone
+            </Button>
+          </Gated>
         </div>
       </div>
 
@@ -679,7 +720,17 @@ export default function ZonesPage() {
         </div>
       </div>
 
-      <Card>
+      {listOff ? (
+        <Card data-testid="zones-not-enabled">
+          <CardHeader>
+            <CardTitle>Network zones are not enabled on this server</CardTitle>
+          </CardHeader>
+          <CardContent>
+            <p className="text-sm text-muted-foreground">{listCap.reason}</p>
+          </CardContent>
+        </Card>
+      ) : (
+      <Card data-testid="zones-table">
         <CardHeader>
           <CardTitle className="flex items-center gap-2">
             <Shield className="h-5 w-5" />
@@ -709,6 +760,7 @@ export default function ZonesPage() {
           />
         </CardContent>
       </Card>
+      )}
 
       {/* Create / Edit dialog */}
       <Dialog open={formOpen} onOpenChange={setFormOpen}>
@@ -960,7 +1012,8 @@ export default function ZonesPage() {
             </Button>
             <Button
               type="button"
-              disabled={(!editTarget && !form.name.trim()) || submitting}
+              disabled={(!editTarget && !form.name.trim()) || submitting || !submitCap.enabled}
+              title={submitCap.enabled ? undefined : submitCap.reason}
               onClick={handleSubmit}
               data-testid="zone-submit"
             >
@@ -986,9 +1039,7 @@ export default function ZonesPage() {
           <DialogHeader>
             <DialogTitle>Delete Zone: {deleteTarget?.name}</DialogTitle>
             <DialogDescription>
-              {deleteTarget && BUILTIN_ZONES.has(deleteTarget.name)
-                ? 'Deleting a built-in zone omits it from this environment. fabric, provisioning, quarantine and control-plane cannot be removed.'
-                : 'The zone is removed at the next daemon restart. This action cannot be undone.'}
+              The zone is removed at the next daemon restart. This action cannot be undone.
             </DialogDescription>
           </DialogHeader>
           {deleteError && (
@@ -1014,7 +1065,8 @@ export default function ZonesPage() {
               type="button"
               variant="destructive"
               onClick={handleDelete}
-              disabled={deleting}
+              disabled={deleting || !deleteCap.enabled}
+              title={deleteCap.enabled ? undefined : deleteCap.reason}
               data-testid="zone-delete-confirm"
             >
               {deleting && <Loader2 className="mr-2 h-4 w-4 animate-spin" />}
