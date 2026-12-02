@@ -183,12 +183,14 @@ test.describe('Tenant directory (real server)', () => {
       const createRes = responseOf(adminPage, 'POST', '/api/v1/tenants');
       await adminPage.getByRole('button', { name: 'Create tenant', exact: true }).click();
       const created = await createRes;
-      if (!created.ok()) {
+      if (created.status() === 403) {
         // CreateTenant is the system tenant's: the refusal is shown.
         await expect(adminPage.getByRole('alert').filter({ hasText: /\S/ })).toBeVisible();
-        test.skip(true, `the server refused CreateTenant (${created.status()})`);
+        test.skip(true, "CreateTenant is the system tenant's: the session got 403");
         return;
       }
+      // Any other refusal (a 500, a 503) is a failure, not a skip.
+      expect(created.ok(), `CreateTenant answered ${created.status()}`).toBeTruthy();
       const { tenant: made } = unwrapPayload<{ tenant?: TenantRecord }>(await created.json());
       createdId = made?.id;
       expect(createdId).toBeTruthy();
@@ -262,10 +264,12 @@ test.describe('Tenant directory (real server)', () => {
     try {
       // A throwaway tenant so the directory has at least two tenants.
       const created = await adminPage.request.post('/api/v1/tenants', { data: { name: `e2e-page-${Date.now()}` } });
-      if (!created.ok()) {
-        test.skip(true, `the server refused CreateTenant (${created.status()})`);
+      if (created.status() === 403) {
+        test.skip(true, "CreateTenant is the system tenant's: the session got 403");
         return;
       }
+      // Any other refusal (a 500, a 503) is a failure, not a skip.
+      expect(created.ok(), `CreateTenant answered ${created.status()}`).toBeTruthy();
       createdId = unwrapPayload<{ tenant?: TenantRecord }>(await created.json()).tenant?.id;
       expect(createdId).toBeTruthy();
 

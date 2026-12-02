@@ -40,6 +40,9 @@ interface TenantRow {
 }
 
 const SUSPENDED = 'TENANT_STATE_SUSPENDED';
+// The server suspends only an active tenant (pkg/tenant/state.go); any other state
+// gets a disabled Suspend with the reason.
+const ACTIVE = 'TENANT_STATE_ACTIVE';
 
 export function TenantDirectoryCard({ pageSize = 50 }: { pageSize?: number } = {}) {
   const tenants = useTenant();
@@ -94,6 +97,8 @@ export function TenantDirectoryCard({ pageSize = 50 }: { pageSize?: number } = {
   }, [tenants, listCap.enabled, pageSize, offset]);
 
   useEffect(() => {
+    // load sets state only after its awaited list read, never synchronously in the effect.
+    // eslint-disable-next-line react-hooks/set-state-in-effect
     void load();
   }, [load]);
 
@@ -248,7 +253,17 @@ export function TenantDirectoryCard({ pageSize = 50 }: { pageSize?: number } = {
                   </Gated>
                 ) : (
                   <Gated op="POST /api/v1/tenants/{id}/suspend">
-                    <Button size="sm" variant="outline" disabled={busy} onClick={() => run(() => tenants.suspendTenant(t.id))}>
+                    <Button
+                      size="sm"
+                      variant="outline"
+                      disabled={busy || t.state !== ACTIVE}
+                      title={
+                        t.state === ACTIVE
+                          ? undefined
+                          : `Only an active tenant can be suspended (state: ${t.state ?? 'TENANT_STATE_UNSPECIFIED'})`
+                      }
+                      onClick={() => run(() => tenants.suspendTenant(t.id))}
+                    >
                       Suspend
                     </Button>
                   </Gated>
