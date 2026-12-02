@@ -108,6 +108,23 @@ func TestSDNService_PortActionsReachPortsOnlyOVSKnows(t *testing.T) {
 	assert.Equal(t, codes.NotFound, status.Code(err))
 }
 
+// The port state dialog reads the port before it enables Apply: a port OVS
+// lists but this process never created (created elsewhere, or before a daemon
+// restart) is found by its UUID or name, not answered NotFound.
+func TestSDNService_GetPortReachesPortsOnlyOVSKnows(t *testing.T) {
+	svc := newPortStatusTestService(map[string]string{"p-up": "up", "p-down": "down"})
+	ctx := context.Background()
+
+	for _, portID := range []string{"uuid-p-up", "p-up"} {
+		got, err := svc.GetPort(ctx, &platformv1.GetPortRequest{BridgeId: "br0-uuid", PortId: portID})
+		require.NoError(t, err, "GetPort %s", portID)
+		assert.Equal(t, platformv1.PortStatus_PORT_STATUS_UP, got.GetPort().GetStatus(), "GetPort %s", portID)
+	}
+
+	_, err := svc.GetPort(ctx, &platformv1.GetPortRequest{BridgeId: "br0-uuid", PortId: "uuid-missing"})
+	assert.Equal(t, codes.NotFound, status.Code(err))
+}
+
 func TestPortAdminStatus(t *testing.T) {
 	assert.Equal(t, platformv1.PortStatus_PORT_STATUS_UP, portAdminStatus["up"])
 	assert.Equal(t, platformv1.PortStatus_PORT_STATUS_DOWN, portAdminStatus["down"])

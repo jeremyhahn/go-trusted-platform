@@ -7,6 +7,7 @@ import type { ReactNode } from "react";
 // boundary, mocked here), each behind the capability gate of its route.
 
 const FLUSH_OP = "POST /api/v1/sdn/bridges/{name}/flows/flush";
+const FLOW_STATS_OP = "GET /api/v1/sdn/bridges/{name}/flows/{flow}/stats";
 
 const { sdn, toast, off } = vi.hoisted(() => ({
   sdn: {
@@ -69,7 +70,12 @@ vi.mock("@/components/ui/data-table-row-actions", () => ({
   DataTableRowActions: ({ row, actions }: { row: Row; actions: { label: string; op?: string; onClick: (r: Row) => void }[] }) => (
     <div>
       {actions.map((a) => (
-        <button key={a.label} data-op={a.op} onClick={() => a.onClick(row)}>
+        <button
+          key={a.label}
+          data-op={a.op}
+          disabled={a.op !== undefined && off.has(a.op)}
+          onClick={() => a.onClick(row)}
+        >
           {a.label}
         </button>
       ))}
@@ -203,5 +209,18 @@ describe("OpenFlowsPage flush and flow statistics", () => {
     expect(screen.queryByTestId("flow-stats-packets")).toBeNull();
     expect(screen.queryByTestId("flow-stats-bytes")).toBeNull();
     expect(within(screen.getByRole("dialog")).queryByText("0")).toBeNull();
+  });
+
+  it("withholds Flow Statistics when the server does not offer it", async () => {
+    off.add(FLOW_STATS_OP);
+    withFlows([flowWeb]);
+    await renderLoaded();
+
+    const action = screen.getByRole("button", { name: "Flow Statistics" }) as HTMLButtonElement;
+    expect(action.getAttribute("data-op")).toBe(FLOW_STATS_OP);
+    expect(action.disabled).toBe(true);
+    fireEvent.click(action);
+    expect(screen.queryByText("Flow statistics: web")).toBeNull();
+    expect(sdn.getFlowStats).not.toHaveBeenCalled();
   });
 });
