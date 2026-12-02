@@ -69,6 +69,9 @@ export function QuoteVerifyCard(): React.JSX.Element {
   const [channelBinding, setChannelBinding] = React.useState<string | undefined>();
   const [verdict, setVerdict] = React.useState<VerifyAttestationQuoteResponse | undefined>();
   const [busy, setBusy] = React.useState(false);
+  // Bumped when the nonce or PEM changes, so a verify reply for superseded
+  // inputs is dropped.
+  const generation = React.useRef(0);
 
   const handle = parseAkHandle(akHandle);
   const pcrIndices = parsePcrIndices(pcrs);
@@ -104,6 +107,7 @@ export function QuoteVerifyCard(): React.JSX.Element {
     if (!quote) return;
     // A refused verification must not leave the previous verdict showing.
     setVerdict(undefined);
+    const gen = generation.current;
     setBusy(true);
     try {
       const res = await verify.verifyQuote({
@@ -114,6 +118,7 @@ export function QuoteVerifyCard(): React.JSX.Element {
         expectedNonce: nonce.trim(),
         ...(channelBinding ? { channelBinding } : {}),
       });
+      if (gen !== generation.current) return;
       if (!res.success || !res.data) {
         toast({
           title: "Quote verification failed",
@@ -167,6 +172,7 @@ export function QuoteVerifyCard(): React.JSX.Element {
             placeholder="base64 nonce"
             value={nonce}
             onChange={(e) => {
+              generation.current++;
               setNonce(e.target.value);
               setVerdict(undefined);
             }}
@@ -177,6 +183,7 @@ export function QuoteVerifyCard(): React.JSX.Element {
           placeholder="-----BEGIN PUBLIC KEY-----"
           value={pem}
           onChange={(e) => {
+            generation.current++;
             setPem(e.target.value);
             setVerdict(undefined);
           }}

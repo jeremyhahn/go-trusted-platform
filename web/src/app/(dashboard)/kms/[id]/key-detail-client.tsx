@@ -19,6 +19,7 @@ import {
 import { KeyOperations } from "@/components/features/kms/key-operations";
 import { Gated } from "@/components/features/capabilities/gated";
 import { useKMS, useApi, useMutation, useToast } from "@/hooks";
+import { base64ToText, textToBase64 } from "@/hooks/use-vtpm-runtime";
 import type { KeyDetail } from "@/types/security";
 
 // Key as the KMS REST endpoint emits it: camelCase or snake_case names,
@@ -220,24 +221,23 @@ export default function KeyDetailPage({ params }: { params: Promise<{ id: string
     statusMutation.mutate({ status, version });
   };
 
+  // The KMS plaintext field is proto bytes: the JSON gateway base64-decodes
+  // it, so UTF-8 text goes as base64 and the decrypted bytes come back as
+  // base64. A refusal arrives as a { success: false, error } envelope.
   const handleEncrypt = async (plaintext: string): Promise<string> => {
-    try {
-      const result = await kms.encrypt({ keyId: id, plaintext });
-      return result.data?.ciphertext || "";
-    } catch (err) {
-      const error = err as Error;
-      throw new Error(error.message);
+    const result = await kms.encrypt({ keyId: id, plaintext: textToBase64(plaintext) });
+    if (!result.success) {
+      throw new Error(result.error?.message ?? "Encrypt failed");
     }
+    return result.data?.ciphertext ?? "";
   };
 
   const handleDecrypt = async (ciphertext: string): Promise<string> => {
-    try {
-      const result = await kms.decrypt({ keyId: id, ciphertext });
-      return result.data?.plaintext || "";
-    } catch (err) {
-      const error = err as Error;
-      throw new Error(error.message);
+    const result = await kms.decrypt({ keyId: id, ciphertext });
+    if (!result.success) {
+      throw new Error(result.error?.message ?? "Decrypt failed");
     }
+    return base64ToText(result.data?.plaintext ?? "");
   };
 
   const handleSign = async (data: string): Promise<string> => {

@@ -149,37 +149,53 @@ export default function RegistryPage() {
   const [pending, setPending] = React.useState<string | null>(null);
   const [isDeleting, setDeleting] = React.useState(false);
   const [inspected, setInspected] = React.useState<{
+    name: string;
     tag: string;
     detail: InspectDetail;
   } | null>(null);
   const [inspectError, setInspectError] = React.useState<{
+    name: string;
     tag: string;
     message: string;
   } | null>(null);
   const [inspecting, setInspecting] = React.useState<string | null>(null);
+  // Bumped by a new list or a closed panel: an inspect reply started under an
+  // older generation belongs to superseded inputs and is dropped.
+  const inspectGeneration = React.useRef(0);
 
   const onList = (e: React.FormEvent) => {
     e.preventDefault();
     const name = repository.trim();
+    inspectGeneration.current++;
     setInspected(null);
     setInspectError(null);
+    setInspecting(null);
     if (name) void listTags(name);
   };
 
+  const onCloseInspect = () => {
+    inspectGeneration.current++;
+    setInspected(null);
+  };
+
   const onInspect = async (name: string, tag: string) => {
+    const gen = ++inspectGeneration.current;
     setInspecting(tag);
     try {
       const detail = await inspect(name, tag);
-      setInspected({ tag, detail });
+      if (gen !== inspectGeneration.current) return;
+      setInspected({ name, tag, detail });
       setInspectError(null);
     } catch (e: unknown) {
+      if (gen !== inspectGeneration.current) return;
       setInspected(null);
       setInspectError({
+        name,
         tag,
         message: e instanceof Error ? e.message : String(e),
       });
     } finally {
-      setInspecting(null);
+      if (gen === inspectGeneration.current) setInspecting(null);
     }
   };
 
@@ -361,16 +377,16 @@ export default function RegistryPage() {
               data-testid="registry-inspect-error"
               className="text-sm text-destructive mt-4"
             >
-              Failed to inspect {tags.name}:{inspectError.tag}:{" "}
+              Failed to inspect {inspectError.name}:{inspectError.tag}:{" "}
               {inspectError.message}
             </p>
           ) : null}
           {tags && inspected ? (
             <InspectPanel
-              name={tags.name}
+              name={inspected.name}
               tag={inspected.tag}
               detail={inspected.detail}
-              onClose={() => setInspected(null)}
+              onClose={onCloseInspect}
             />
           ) : null}
         </CardContent>

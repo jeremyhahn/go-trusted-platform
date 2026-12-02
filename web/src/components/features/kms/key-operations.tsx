@@ -211,8 +211,9 @@ export function KeyOperations({
               </div>
             )}
 
-            {/* Decrypt */}
-            {ciphertext && (
+            {/* Decrypt: shown whenever the page can decrypt, so a ciphertext
+                from elsewhere can be pasted without encrypting first. */}
+            {onDecrypt && (
               <>
                 <div className="space-y-2">
                   <Label htmlFor="ciphertext">Ciphertext to Decrypt</Label>

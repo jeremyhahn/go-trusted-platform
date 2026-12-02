@@ -334,7 +334,10 @@ export class SDNService extends BaseService {
   async flushFlows(request: FlushFlowsRequest): Promise<ApiResponse<FlushFlowsResponse>> {
     return this.client.post<FlushFlowsResponse>(
       this.buildUrl(`/bridges/${this.encodePathSegment(request.bridgeId)}/flows/flush`),
-      { table: request.table }
+      { table: request.table },
+      // A flush is not idempotent: a retry after a lost response would
+      // delete flows installed after the first flush.
+      { retry: { enabled: false } }
     );
   }
 

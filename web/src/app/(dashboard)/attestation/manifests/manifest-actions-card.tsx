@@ -49,6 +49,8 @@ export function ManifestActionsCard({
   const [verdict, setVerdict] = React.useState<ManifestVerificationResult | undefined>();
   const [confirmOpen, setConfirmOpen] = React.useState(false);
   const [busy, setBusy] = React.useState(false);
+  // Bumped whenever the inputs change, so a reply for superseded inputs is dropped.
+  const generation = React.useRef(0);
 
   const selected = manifests.find((m) => m.id === selectedId) ?? manifests[0];
   const empty = manifests.length === 0;
@@ -56,6 +58,8 @@ export function ManifestActionsCard({
   const onVerify = async () => {
     if (!selected) return;
     const n = nonce.trim();
+    const gen = ++generation.current;
+    setVerdict(undefined);
     setBusy(true);
     try {
       const res = await verify.verifyManifest({
@@ -64,6 +68,7 @@ export function ManifestActionsCard({
         // No public key: the control plane checks no manifest signature and
         // refuses one (ErrAttestationManifestSignatureUnchecked).
       });
+      if (gen !== generation.current) return;
       if (!res.success || !res.data?.result) {
         toast({
           title: "Manifest verification failed",
@@ -116,6 +121,7 @@ export function ManifestActionsCard({
             className="h-9 rounded-md border border-input bg-transparent px-3 text-sm"
             value={selected?.id ?? ""}
             onChange={(e) => {
+              generation.current++;
               setSelectedId(e.target.value);
               setVerdict(undefined);
             }}
@@ -135,7 +141,11 @@ export function ManifestActionsCard({
             aria-label="Expected nonce"
             placeholder="base64 nonce"
             value={nonce}
-            onChange={(e) => setNonce(e.target.value)}
+            onChange={(e) => {
+              generation.current++;
+              setNonce(e.target.value);
+              setVerdict(undefined);
+            }}
             disabled={empty}
           />
         </div>
