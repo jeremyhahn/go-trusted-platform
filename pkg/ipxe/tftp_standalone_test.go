@@ -22,6 +22,7 @@ package ipxe
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"io"
 	"net"
