@@ -171,7 +171,8 @@ test.describe('EAB credentials', () => {
     await open.click();
     await adminPage.getByLabel('Profile ID').fill('1');
     // A system-tenant caller keeps the request's tenant, and the server refuses an empty one.
-    await adminPage.getByLabel('Tenant ID (optional)').fill(tenant.id);
+    // exact: the cleanup form's 'Cleanup tenant ID (optional)' also contains this label text.
+    await adminPage.getByLabel('Tenant ID (optional)', { exact: true }).fill(tenant.id);
     await adminPage.getByLabel('Expires in (seconds)').fill('3600');
 
     const answered = apiResponse(adminPage, 'POST', /^\/api\/v1\/eab\/credentials$/);
