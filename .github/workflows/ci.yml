@@ -1489,19 +1489,16 @@ jobs:
           scripts/in-toolchain-image.sh "$TOOLCHAIN_IMAGE" "cd sdk/go && go build ./..."
           scripts/in-toolchain-image.sh "$TOOLCHAIN_IMAGE" make sdk-consumer-check
 
-      # CUSTOMIZE (test stage): make test, not make coverage. `make test` is
-      # `go test -tags "$(BUILD_TAGS)"` over ./pkg/... ./cmd/... minus
-      # TEST_EXCLUDE, whose every entry carries its reason in the Makefile,
-      # and it runs check-go-build-tags first. test-sdk-go is the sdk/go
-      # module, which a package list does not cross into. Unbounded (-p 80 on
-      # the 80-thread hosts) it passed 24.2 GB; GOMAXPROCS 16 is go test's
-      # -p inside the container and keeps it under 16g (#1178).
-      - name: make test, test-sdk-go
+      # CUSTOMIZE (test stage): test-sdk-go is the sdk/go module, which a
+      # package list does not cross into. The plain `make test` is gone (CI
+      # audit item 2): the race job's four shards run the same package set
+      # under -race, and its shard 0 runs test-noopa and the two checks
+      # `make test` ran first.
+      - name: make test-sdk-go
         if: ${{ !cancelled() && env.TOOLCHAIN_IMAGE != '' && needs.preflight.outputs.docs_only != 'true' }}
         env:
-          IN_IMAGE_MEMORY: 16g
-          IN_IMAGE_GOMAXPROCS: 16
-        run: scripts/in-toolchain-image.sh "$TOOLCHAIN_IMAGE" make test test-sdk-go
+          IN_IMAGE_MEMORY: 8g
+        run: scripts/in-toolchain-image.sh "$TOOLCHAIN_IMAGE" make test-sdk-go
 
       # v1.42 (ruling 742 (1)): `make security-novuln` (gosec, go mod verify,
       # trivy fs) and `trivy image (integration image)` left this job. Both
@@ -1836,6 +1833,17 @@ jobs:
         run: |
           scripts/ci-go-integrity.sh
           make test-race SHARD=${{ matrix.shard }} SHARDS=4
+
+      # CI audit item 2: the plain `make test` left the image job, because
+      # this job's four shards run the same package set under -race
+      # (RACE_EXCLUDE is ^$). What `make test` ran beyond that set runs here
+      # once, on shard 0: its two prerequisite checks and the no-opa build
+      # of the opa-gated packages (`make test` ran test-noopa on SHARD 0).
+      - name: make test-noopa (shard 0)
+        if: ${{ matrix.shard == 0 && !cancelled() }}
+        env:
+          GOFLAGS: -mod=readonly -buildvcs=false
+        run: make check-insecure-tls check-go-build-tags test-noopa
 
   # ==========================================================================
   # The full tier. These gate every push to main, the schedule, and a PR
