@@ -53,7 +53,7 @@ func (s *stubCertificatePrincipals) ResolveCertificatePrincipal(_ context.Contex
 	}
 	if s.echo {
 		return &CertificatePrincipal{Subject: identity.ID, TenantID: identity.TenantID,
-			Roles: s.principal.Roles, Scopes: s.principal.Scopes}, nil
+			Roles: s.principal.Roles, RoleNames: s.principal.RoleNames, Scopes: s.principal.Scopes}, nil
 	}
 	return s.principal, nil
 }
@@ -62,7 +62,7 @@ func (s *stubCertificatePrincipals) ResolveCertificatePrincipal(_ context.Contex
 // principal whose role carries the full wildcard, as an IAM admin role does.
 func operatorPrincipals() *stubCertificatePrincipals {
 	return &stubCertificatePrincipals{echo: true, principal: &CertificatePrincipal{
-		Roles: []string{"admin"}, Scopes: []string{"*:*"},
+		Roles: []string{"admin"}, RoleNames: []string{"admin"}, Scopes: []string{"*:*"},
 	}}
 }
 

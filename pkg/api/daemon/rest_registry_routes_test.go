@@ -25,12 +25,14 @@ import (
 	"strings"
 	"testing"
 
+	sdkiam "github.com/jeremyhahn/go-quicbaas/sdk/go/client/iam"
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/platformtoken"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
 	grpcapi "github.com/jeremyhahn/go-trusted-platform/pkg/api/grpc"
 	restapi "github.com/jeremyhahn/go-trusted-platform/pkg/api/rest"
+	"github.com/jeremyhahn/go-trusted-platform/pkg/auth"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/testutil"
 )
 
@@ -221,6 +223,45 @@ func TestDaemonREST_RegistryAdmitsTheMTLSOperator(t *testing.T) {
 		assert.False(t, reg.pushed, "a non-admin bearer token's push reached the registry")
 		assert.False(t, reg.deleted, "a non-admin bearer token's delete reached the registry")
 	})
+}
+
+// TestDaemonREST_RegistryAdmitsACertificateAdminWhoseRoleIsStoredByID: IAM
+// stores a tenant's built-in roles by UUID. The certificate principal
+// resolver reads each role and publishes its name, so the registry route's
+// admin role guard admits the IAM admin rather than refusing the UUID.
+func TestDaemonREST_RegistryAdmitsACertificateAdminWhoseRoleIsStoredByID(t *testing.T) {
+	const adminRoleID = "6f1d2c4e-8a1b-4c3d-9e2f-0a1b2c3d4e5f"
+	bundle := testutil.GenerateTestTLSBundle(t)
+	users := &certPrincipalUsers{users: map[string]*sdkiam.User{
+		"Test Platform Client/test-client": {ID: "u-client", TenantID: "Test Platform Client", Username: "test-client",
+			Lifecycle: "active", Roles: []string{adminRoleID}},
+	}}
+	roles := &certPrincipalRoles{roles: map[string]*sdkiam.Role{
+		adminRoleID: {ID: adminRoleID, Name: "admin", Permissions: []string{"registry:read", "registry:write", "registry:delete"}},
+	}}
+	resolver := newTestIAMCertificatePrincipals(t, users, roles, allowAllPEP())
+
+	principal, err := resolver.ResolveCertificatePrincipal(context.Background(),
+		&auth.Identity{ID: "test-client", TenantID: "Test Platform Client"})
+	require.NoError(t, err)
+	assert.Equal(t, []string{adminRoleID}, principal.Roles, "the policy decision point keeps the stored role id")
+	assert.Equal(t, []string{"admin"}, principal.RoleNames, "the role guards get the role's name")
+
+	cfg := DefaultConfig()
+	cfg.RESTListenAddr = "127.0.0.1:0"
+	svc, err := NewService(cfg)
+	require.NoError(t, err)
+	s, err := NewRESTServer(cfg, svc, slog.Default())
+	require.NoError(t, err)
+	reg := &deleteRecordingRegistry{}
+	guard := restapi.NewScopeGuard(roleTokens{}, newTestMTLSPeerAuthenticatorWith(t, bundle.CAPool, resolver), nil)
+	s.SetRegistryHandlers(statusRecordingRegistry{reg}, guard)
+
+	req := httptest.NewRequest(http.MethodDelete, "/api/v1/compute/images/x", nil)
+	req.TLS = &tls.ConnectionState{VerifiedChains: [][]*x509.Certificate{{leafOf(t, bundle.ClientCert), bundle.CACert}}}
+	rec := httptest.NewRecorder()
+	s.Router().ServeHTTP(rec, req)
+	assert.True(t, reg.deleted, "the IAM admin's certificate delete did not reach the registry: %d %s", rec.Code, rec.Body.String())
 }
 
 // statusRecordingRegistry answers Status and records push and delete through

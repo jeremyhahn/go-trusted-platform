@@ -507,7 +507,7 @@ func TestMTLSPeerAuthenticator_TrustedCertificate_ActsAsItsPrincipal(t *testing.
 	t.Parallel()
 	bundle := testutil.GenerateTestTLSBundle(t)
 	principals := &stubCertificatePrincipals{principal: &CertificatePrincipal{
-		Subject: "u-client", TenantID: "Test Platform Client", Roles: []string{"signer"}, Scopes: []string{"piv:sign"},
+		Subject: "u-client", TenantID: "Test Platform Client", Roles: []string{"role-signer-id"}, RoleNames: []string{"signer"}, Scopes: []string{"piv:sign"},
 	}}
 	peer := newTestMTLSPeerAuthenticatorWith(t, bundle.CAPool, principals)
 
@@ -519,7 +519,7 @@ func TestMTLSPeerAuthenticator_TrustedCertificate_ActsAsItsPrincipal(t *testing.
 	assert.Equal(t, "u-client", authCtx.Subject)
 	assert.Equal(t, "test-client", authCtx.Username)
 	assert.Equal(t, "Test Platform Client", authCtx.TenantID)
-	assert.Equal(t, []string{"signer"}, authCtx.Roles)
+	assert.Equal(t, []string{"signer"}, authCtx.Roles, "the role guards see the role's name, not its stored id")
 	assert.True(t, authCtx.HasScope("piv:sign"), "the principal's own permission is granted")
 	assert.False(t, authCtx.HasScope("ceremony:init"), "a verified certificate is not every scope (#1107)")
 }
