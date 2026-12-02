@@ -1,0 +1,101 @@
+package policy
+
+import (
+	"context"
+	"fmt"
+	"net"
+	"strings"
+	"testing"
+
+	"github.com/stretchr/testify/require"
+
+	"github.com/jeremyhahn/go-trusted-platform/pkg/sdn/netplan"
+	"github.com/jeremyhahn/go-trusted-platform/pkg/sdn/policy/zoneflows"
+	"github.com/jeremyhahn/go-trusted-platform/pkg/sdn/zone"
+)
+
+// provisioningPermit returns the highest-priority "normal" rule whose match
+// carries every fragment, or false.
+func provisioningPermit(rules []zoneflows.FlowRule, fragments ...string) (zoneflows.FlowRule, bool) {
+	var best zoneflows.FlowRule
+	found := false
+	for _, r := range rules {
+		if r.Actions != "normal" {
+			continue
+		}
+		ok := true
+		for _, f := range fragments {
+			if !strings.Contains(r.Match, f) {
+				ok = false
+				break
+			}
+		}
+		if ok && (!found || r.Priority > best.Priority) {
+			best, found = r, true
+		}
+	}
+	return best, found
+}
+
+// maxDropPriority is the highest priority of the installed drop rules.
+func maxDropPriority(rules []zoneflows.FlowRule) int {
+	max := -1
+	for _, r := range rules {
+		if r.Actions == "drop" && r.Priority > max {
+			max = r.Priority
+		}
+	}
+	return max
+}
+
+// With the PXE backend disabled nothing calls AllowProvisioningBootPorts or
+// AllowProvisioningServers; a provisioning port must still reach DNS (the
+// per-VRF host services and the zone's own address) and ACME (the zone's
+// own address) above the provisioning default drop.
+func TestZoneFlowManager_ProvisioningServersWithoutPXE(t *testing.T) {
+	ctrl, m := newPartialInstallZFM(t)
+	require.NoError(t, m.ApplyZoneFlows(context.Background(), "tap0", zone.ZoneProvisioning))
+
+	z, ok := m.plan.Zone(zone.ZoneProvisioning)
+	require.True(t, ok)
+	require.True(t, z.Gateway.IsValid())
+	gw := net.IP(z.Gateway.AsSlice()).String()
+	drop := maxDropPriority(ctrl.live)
+	require.GreaterOrEqual(t, drop, 0, "the provisioning template installs its default drop")
+
+	for _, tc := range []struct {
+		name  string
+		match []string
+	}{
+		{"dns to host services", []string{"nw_dst=" + netplan.HostServices4.String(), "tp_dst=53"}},
+		{"dns to zone gateway", []string{"nw_dst=" + gw, "tp_dst=53"}},
+		{"acme to zone gateway", []string{"nw_proto=6", "nw_dst=" + gw, "tp_dst=443"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r, ok := provisioningPermit(ctrl.live, tc.match...)
+			require.True(t, ok, "no permit matching %v in %d rules", tc.match, len(ctrl.live))
+			require.Greater(t, r.Priority, drop, "the permit outranks every drop: %s", r.Match)
+		})
+	}
+}
+
+// The daemon's PXE wiring with no pxe.dns-servers keeps the default DNS
+// destinations instead of closing provisioning DNS.
+func TestZoneFlowManager_AllowProvisioningServersEmptyDNSKeepsDefault(t *testing.T) {
+	ctrl, m := newPartialInstallZFM(t)
+	m.AllowProvisioningBootPorts("", 8080)
+	m.AllowProvisioningServers(nil, nil)
+	require.NoError(t, m.ApplyZoneFlows(context.Background(), "tap0", zone.ZoneProvisioning))
+
+	_, ok := provisioningPermit(ctrl.live, "nw_dst="+netplan.HostServices4.String(), "tp_dst=53")
+	require.True(t, ok, "provisioning DNS stays open to the host services")
+
+	dns := net.ParseIP("192.0.2.53")
+	m.AllowProvisioningServers(nil, []net.IP{dns})
+	require.NoError(t, m.ApplyZoneFlows(context.Background(), "tap0", zone.ZoneQuarantine))
+	require.NoError(t, m.ApplyZoneFlows(context.Background(), "tap0", zone.ZoneProvisioning))
+	_, ok = provisioningPermit(ctrl.live, fmt.Sprintf("nw_dst=%s", dns), "tp_dst=53")
+	require.True(t, ok, "configured DNS servers replace the default")
+	_, ok = provisioningPermit(ctrl.live, "nw_dst="+netplan.HostServices4.String(), "tp_dst=53")
+	require.False(t, ok, "configured DNS servers replace the default")
+}

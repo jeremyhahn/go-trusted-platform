@@ -172,6 +172,14 @@ func (gs *GeneratorSet) SetProvisioningServers(acme, dns []net.IP) {
 	gs.cfg.Provisioning.DNSServerIPs = keep(dns)
 }
 
+// ProvisioningServers returns copies of the ACME and DNS server addresses
+// the provisioning template opens. Like SetProvisioningServers it is not
+// safe for concurrent use with Generate or the setters.
+func (gs *GeneratorSet) ProvisioningServers() (acme, dns []net.IP) {
+	return append([]net.IP(nil), gs.cfg.Provisioning.ACMEServerIPs...),
+		append([]net.IP(nil), gs.cfg.Provisioning.DNSServerIPs...)
+}
+
 func (gs *GeneratorSet) Generate(portID string, z zone.Zone, in Ingress) []FlowRule {
 	gen, ok := gs.generators[z]
 	if !ok || gen == nil {

@@ -114,7 +114,7 @@ func NewZoneFlowManager(cfg ZoneFlowManagerConfig) (*ZoneFlowManager, error) {
 		})
 	}
 
-	return &ZoneFlowManager{
+	m := &ZoneFlowManager{
 		logger:         logger,
 		bridgeName:     cfg.BridgeName,
 		flowController: cfg.FlowController,
@@ -127,7 +127,42 @@ func NewZoneFlowManager(cfg ZoneFlowManagerConfig) (*ZoneFlowManager, error) {
 		portZoneMap:    make(map[string]zone.Zone),
 		portClassMap:   make(map[string]zone.PortClass),
 		portVLANMap:    make(map[string]uint16),
-	}, nil
+	}
+	// Provisioning DNS and ACME are scoped to their servers (fail closed on
+	// other destinations), so they default to the platform's own addresses
+	// whether or not the local PXE backend is enabled: the per-VRF host
+	// services and the provisioning zone's own addresses, which no
+	// inter-zone deny covers. A generator set with servers already set
+	// keeps them.
+	if acme, dns := generators.ProvisioningServers(); len(acme) == 0 && len(dns) == 0 {
+		generators.SetProvisioningServers(m.provisioningZoneAddrs(), m.defaultProvisioningDNS())
+	}
+	return m, nil
+}
+
+// provisioningZoneAddrs returns the provisioning zone's own addresses: its
+// gateway and, when the zone has an IPv6 subnet, that subnet's address. It is
+// empty when the plan has no provisioning zone.
+func (m *ZoneFlowManager) provisioningZoneAddrs() []net.IP {
+	var addrs []net.IP
+	if m.plan == nil {
+		return nil
+	}
+	if z, ok := m.plan.Zone(zone.ZoneProvisioning); ok {
+		if z.Gateway.IsValid() {
+			addrs = append(addrs, net.IP(z.Gateway.AsSlice()))
+		}
+		if z.Subnet6.IsValid() {
+			addrs = append(addrs, net.IP(z.Subnet6.Addr().AsSlice()))
+		}
+	}
+	return addrs
+}
+
+// defaultProvisioningDNS is the per-VRF host-services address and the
+// provisioning zone's own addresses.
+func (m *ZoneFlowManager) defaultProvisioningDNS() []net.IP {
+	return append([]net.IP{net.IP(netplan.HostServices4.AsSlice())}, m.provisioningZoneAddrs()...)
 }
 
 // ApplyZoneFlows makes portID an access port on zone z. It resolves the VLAN
@@ -455,15 +490,8 @@ func (m *ZoneFlowManager) AllowProvisioningBootPorts(bindHost string, ports ...u
 	var servers []net.IP
 	if ip := net.ParseIP(bindHost); ip != nil && !ip.IsUnspecified() && !ip.IsLoopback() {
 		servers = append(servers, ip)
-	} else if m.plan != nil {
-		if z, ok := m.plan.Zone(zone.ZoneProvisioning); ok {
-			if z.Gateway.IsValid() {
-				servers = append(servers, net.IP(z.Gateway.AsSlice()))
-			}
-			if z.Subnet6.IsValid() {
-				servers = append(servers, net.IP(z.Subnet6.Addr().AsSlice()))
-			}
-		}
+	} else {
+		servers = m.provisioningZoneAddrs()
 	}
 	m.generators.SetProvisioningBootServers(servers...)
 }
@@ -472,12 +500,16 @@ func (m *ZoneFlowManager) AllowProvisioningBootPorts(bindHost string, ports ...u
 // and DNS (port 53) allowances to the given servers only. An empty acme list
 // means the boot servers AllowProvisioningBootPorts resolved (the platform
 // serves ACME itself), so call it after AllowProvisioningBootPorts; an empty
-// dns list keeps provisioning DNS closed.
+// dns list means the per-VRF host-services address and the provisioning
+// zone's own addresses, the default NewZoneFlowManager sets.
 func (m *ZoneFlowManager) AllowProvisioningServers(acme, dns []net.IP) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if len(acme) == 0 {
 		acme = m.generators.ProvisioningBootServers()
+	}
+	if len(dns) == 0 {
+		dns = m.defaultProvisioningDNS()
 	}
 	m.generators.SetProvisioningServers(acme, dns)
 }
