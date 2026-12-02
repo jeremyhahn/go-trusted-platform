@@ -68,6 +68,13 @@ func (f *covKMS) GetKey(_ context.Context, keyID string) (*kmsclient.KeyInfo, er
 	}, nil
 }
 
+func (f *covKMS) GetKeyMetadata(_ context.Context, keyID string) (*kmsclient.KeyMetadataResponse, error) {
+	if f.err != nil {
+		return nil, f.err
+	}
+	return &kmsclient.KeyMetadataResponse{KeyID: keyID, Name: "named", Status: kmsclient.KeyStatusEnabled}, nil
+}
+
 func (f *covKMS) DeleteKey(_ context.Context, keyID string) error {
 	f.keyID = keyID
 	return f.err

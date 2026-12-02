@@ -451,19 +451,43 @@ func (h *Handlers) GetKey(w http.ResponseWriter, r *http.Request) {
 	}
 	ctx, cancel := h.ctx(r)
 	defer cancel()
+	// GetKey is the tenant-scoped lookup: a key the caller's tenant does not
+	// hold is not found here, and nothing else is read for it.
 	k, err := h.kms.GetKey(ctx, h.name(r))
 	if err != nil {
 		h.fail(w, r, err)
 		return
 	}
-	h.success200(w, r, &KeyInfoResponse{
-		KeyID:     k.KeyID,
-		Name:      k.Name,
-		Algorithm: k.Algorithm.String(),
-		Version:   k.Version,
-		Usage:     keyUsageToStrings(k.Usage),
-		CreatedAt: k.CreatedAt,
-		RotatedAt: k.RotatedAt,
+	// KeyInfo carries no lifecycle or policy fields, so the stored
+	// metadata of that same key ID completes the record, as the daemon's
+	// earlier GetKey route answered it.
+	meta, err := h.kms.GetKeyMetadata(ctx, k.KeyID)
+	if err != nil {
+		h.fail(w, r, err)
+		return
+	}
+	if meta == nil || meta.KeyID != k.KeyID {
+		h.respWriter.Error500(w, r, &ErrKeyMetadataMismatch{KeyID: k.KeyID})
+		return
+	}
+	h.success200(w, r, &KeyDetailResponse{
+		KeyInfoResponse: KeyInfoResponse{
+			KeyID:     k.KeyID,
+			Name:      k.Name,
+			Algorithm: k.Algorithm.String(),
+			Version:   k.Version,
+			Usage:     keyUsageToStrings(k.Usage),
+			CreatedAt: k.CreatedAt,
+			RotatedAt: k.RotatedAt,
+		},
+		Status:             meta.Status.String(),
+		Exportable:         meta.Exportable,
+		DeletionProtection: meta.DeletionProtection,
+		Description:        meta.Description,
+		Owner:              meta.Owner,
+		Tags:               meta.Tags,
+		UpdatedAt:          meta.UpdatedAt,
+		LastUsedAt:         meta.LastUsedAt,
 	})
 }
 

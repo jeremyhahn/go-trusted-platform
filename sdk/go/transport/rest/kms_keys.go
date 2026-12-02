@@ -194,6 +194,28 @@ type kmsKeyInfoReply struct {
 	Usage     []string  `json:"usage"`
 	CreatedAt time.Time `json:"created_at"`
 	RotatedAt time.Time `json:"rotated_at"`
+
+	// The stored metadata GetKey carries; ListKeys leaves them zero.
+	Status             string            `json:"status,omitempty"`
+	Exportable         bool              `json:"exportable,omitempty"`
+	DeletionProtection bool              `json:"deletion_protection,omitempty"`
+	Description        string            `json:"description,omitempty"`
+	Owner              string            `json:"owner,omitempty"`
+	Tags               map[string]string `json:"tags,omitempty"`
+	UpdatedAt          time.Time         `json:"updated_at,omitempty"`
+	LastUsedAt         time.Time         `json:"last_used_at,omitempty"`
+}
+
+// kmsKeyStatusesByName maps the router's key status names onto the platform
+// enum the way the daemon's own KMS service does: a rotating key is enabled,
+// a compromised one disabled, a deleted one destroyed.
+var kmsKeyStatusesByName = map[string]platformv1.KeyStatus{
+	"ENABLED":          platformv1.KeyStatus_KEY_STATUS_ENABLED,
+	"ROTATING":         platformv1.KeyStatus_KEY_STATUS_ENABLED,
+	"DISABLED":         platformv1.KeyStatus_KEY_STATUS_DISABLED,
+	"COMPROMISED":      platformv1.KeyStatus_KEY_STATUS_DISABLED,
+	"PENDING_DELETION": platformv1.KeyStatus_KEY_STATUS_PENDING_DELETION,
+	"DELETED":          platformv1.KeyStatus_KEY_STATUS_DESTROYED,
 }
 
 // kmsKeyUsagesByName is kmsKeyUsageNames inverted.
@@ -214,7 +236,8 @@ func kmsUnixSeconds(t time.Time) int64 {
 }
 
 // decodeKMSGetKey fills GetKeyResponse's key handle and metadata from the
-// router's flat key record; the last rotation is the metadata's update time.
+// router's key record, stored status, flags, description, owner and tags
+// included; with no stored update time the last rotation stands in for it.
 func decodeKMSGetKey(raw []byte) (*platformv1.GetKeyResponse, error) {
 	var reply kmsKeyInfoReply
 	if err := json.Unmarshal(raw, &reply); err != nil {
@@ -228,21 +251,34 @@ func decodeKMSGetKey(raw []byte) (*platformv1.GetKeyResponse, error) {
 			usage = append(usage, u)
 		}
 	}
+	status := kmsKeyStatusesByName[reply.Status]
+	updated := reply.UpdatedAt
+	if updated.IsZero() {
+		updated = reply.RotatedAt
+	}
 	return &platformv1.GetKeyResponse{
 		Key: &platformv1.KMSKeyHandle{
 			KeyId:     reply.KeyID,
 			Version:   reply.Version,
 			Algorithm: algorithm,
+			Status:    status,
 			CreatedAt: created,
 		},
 		Metadata: &platformv1.KMSKeyMetadata{
-			KeyId:     reply.KeyID,
-			Name:      reply.Name,
-			Algorithm: algorithm,
-			Usage:     usage,
-			Version:   reply.Version,
-			CreatedAt: created,
-			UpdatedAt: kmsUnixSeconds(reply.RotatedAt),
+			KeyId:              reply.KeyID,
+			Name:               reply.Name,
+			Description:        reply.Description,
+			Algorithm:          algorithm,
+			Status:             status,
+			Usage:              usage,
+			Version:            reply.Version,
+			Exportable:         reply.Exportable,
+			DeletionProtection: reply.DeletionProtection,
+			CreatedAt:          created,
+			UpdatedAt:          kmsUnixSeconds(updated),
+			LastUsedAt:         kmsUnixSeconds(reply.LastUsedAt),
+			Tags:               reply.Tags,
+			Owner:              reply.Owner,
 		},
 	}, nil
 }

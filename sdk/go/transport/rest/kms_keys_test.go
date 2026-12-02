@@ -232,6 +232,48 @@ func TestKMSGetKey_FlatReplyFillsHandleAndMetadata(t *testing.T) {
 	}
 }
 
+// TestKMSGetKey_StoredMetadataIsKept: a protected key's stored status, flags,
+// description, owner, tags and times reach the response, not the defaults;
+// the stored update time wins over the last rotation.
+func TestKMSGetKey_StoredMetadataIsKept(t *testing.T) {
+	a, _ := kmsAdapter(t, `{"key_id":"k1","name":"one","algorithm":"ED25519","version":2,"usage":["SIGN"],`+
+		`"created_at":"2026-11-01T00:00:00Z","rotated_at":"2026-11-02T00:00:00Z",`+
+		`"status":"PENDING_DELETION","exportable":true,"deletion_protection":true,`+
+		`"description":"payroll","owner":"alice","tags":{"team":"finance"},`+
+		`"updated_at":"2026-11-03T00:00:00Z","last_used_at":"2026-11-04T00:00:00Z"}`)
+	resp := &platformv1.GetKeyResponse{}
+	err := a.Connection().Invoke(context.Background(), platformv1.KeyManagementService_GetKey_FullMethodName,
+		&platformv1.GetKeyRequest{KeyId: "k1"}, resp)
+	if err != nil {
+		t.Fatalf("Invoke: %v", err)
+	}
+	meta := resp.GetMetadata()
+	if meta.GetStatus() != platformv1.KeyStatus_KEY_STATUS_PENDING_DELETION ||
+		resp.GetKey().GetStatus() != platformv1.KeyStatus_KEY_STATUS_PENDING_DELETION {
+		t.Fatalf("status = %v / %v", meta.GetStatus(), resp.GetKey().GetStatus())
+	}
+	if !meta.GetExportable() || !meta.GetDeletionProtection() {
+		t.Fatalf("flags = %v %v, want both true", meta.GetExportable(), meta.GetDeletionProtection())
+	}
+	if meta.GetDescription() != "payroll" || meta.GetOwner() != "alice" || meta.GetTags()["team"] != "finance" {
+		t.Fatalf("metadata = %v", meta)
+	}
+	if meta.GetUpdatedAt() != time.Date(2026, 11, 3, 0, 0, 0, 0, time.UTC).Unix() ||
+		meta.GetLastUsedAt() != time.Date(2026, 11, 4, 0, 0, 0, 0, time.UTC).Unix() {
+		t.Fatalf("times = %d %d", meta.GetUpdatedAt(), meta.GetLastUsedAt())
+	}
+	for name, want := range map[string]platformv1.KeyStatus{
+		"ENABLED": platformv1.KeyStatus_KEY_STATUS_ENABLED, "ROTATING": platformv1.KeyStatus_KEY_STATUS_ENABLED,
+		"DISABLED": platformv1.KeyStatus_KEY_STATUS_DISABLED, "COMPROMISED": platformv1.KeyStatus_KEY_STATUS_DISABLED,
+		"DELETED": platformv1.KeyStatus_KEY_STATUS_DESTROYED, "": platformv1.KeyStatus_KEY_STATUS_UNSPECIFIED,
+	} {
+		got, err := decodeKMSGetKey([]byte(`{"key_id":"k1","status":"` + name + `"}`))
+		if err != nil || got.GetMetadata().GetStatus() != want {
+			t.Fatalf("status %q = %v (err %v), want %v", name, got.GetMetadata().GetStatus(), err, want)
+		}
+	}
+}
+
 func TestKMSGetKey_BadReplyIsAnUnmarshalError(t *testing.T) {
 	a, _ := kmsAdapter(t, `"not json"`)
 	err := a.Connection().Invoke(context.Background(), platformv1.KeyManagementService_GetKey_FullMethodName,

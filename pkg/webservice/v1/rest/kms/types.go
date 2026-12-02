@@ -116,6 +116,20 @@ type KeyInfoResponse struct {
 	RotatedAt time.Time `json:"rotated_at,omitempty"`
 }
 
+// KeyDetailResponse is GET /api/v1/kms/keys/{name}: the key's info and the
+// lifecycle and policy fields the KMS stored for it.
+type KeyDetailResponse struct {
+	KeyInfoResponse
+	Status             string            `json:"status"`
+	Exportable         bool              `json:"exportable"`
+	DeletionProtection bool              `json:"deletion_protection"`
+	Description        string            `json:"description,omitempty"`
+	Owner              string            `json:"owner,omitempty"`
+	Tags               map[string]string `json:"tags,omitempty"`
+	UpdatedAt          time.Time         `json:"updated_at,omitempty"`
+	LastUsedAt         time.Time         `json:"last_used_at,omitempty"`
+}
+
 // ListKeysResponse is the response from listing keys.
 type ListKeysResponse struct {
 	Keys       []KeyInfoResponse `json:"keys"`
