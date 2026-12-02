@@ -211,9 +211,29 @@ func (gs *GeneratorSet) Generate(portID string, z zone.Zone, in Ingress) []FlowR
 // an access port or on a trunk's native VLAN, needs the per-port variant,
 // CompileMatrixRulesForPort.
 func CompileMatrixRules(cfg MatrixRuleConfig) []FlowRule {
-	return compileMatrix(cfg, "", func(n NetworkSummary) string {
+	flows := compileMatrix(cfg, "", func(n NetworkSummary) string {
 		return Tagged(n.VLAN).Match()
 	})
+	if len(flows) == 0 {
+		return flows
+	}
+	// The reply table the table-0 reply hand-offs recirculate into. It is
+	// shared by every port, so it is emitted here and not by
+	// CompileMatrixRulesForPort: a per-port cleanup never removes it.
+	return append(flows, ApplyTerminal(matrixReplyTableRules(), cfg.Terminal)...)
+}
+
+// matrixReplyTableRules is the conntrack verdict of table tableMatrixReply:
+// a packet the reply hand-off sent through ct() is forwarded only when
+// conntrack ties it to a connection a committed service permit opened
+// (established) or to one of its related flows; anything else, such as an
+// unsolicited packet that merely carries a service's source port, drops.
+func matrixReplyTableRules() []FlowRule {
+	return []FlowRule{
+		{Table: tableMatrixReply, Priority: prioCTEstRel, Match: "ct_state=+est+trk", Actions: "normal"},
+		{Table: tableMatrixReply, Priority: prioCTEstRel, Match: "ct_state=+rel+trk", Actions: "normal"},
+		{Table: tableMatrixReply, Priority: prioCTMiss, Actions: "drop"},
+	}
 }
 
 // CompileMatrixRulesForPort derives the inter-zone rules of one source zone
@@ -281,8 +301,9 @@ func compileMatrix(cfg MatrixRuleConfig, onlyFrom zone.Zone, ingress func(Networ
 				}
 				// Replies to the services the reverse pair (to→from)
 				// permits leave this zone toward the destination and
-				// must pass this pair's deny: table 0 has no conntrack,
-				// so they are permitted by source port (#1896).
+				// must pass this pair's deny: they are handed to
+				// conntrack and admitted only as established/related
+				// connections, never by source port alone (#1896).
 				replies, repliesScoped := reverseReplyRules(cfg, from.Name, to.Name, f, in, toSubnet)
 				if !verdict.Allowed {
 					// Emit a deny rule for this (from→to) pair.
@@ -309,6 +330,11 @@ func compileMatrix(cfg MatrixRuleConfig, onlyFrom zone.Zone, ingress func(Networ
 				unmapped := false
 				for _, svc := range verdict.Services {
 					rules := serviceFlowRules(f, in, toSubnet, svc, prioMatrixServiceAllow)
+					// Commit each permitted request so its replies are
+					// established in the reply table.
+					for i := range rules {
+						rules[i].Actions = "ct(commit)," + rules[i].Actions
+					}
 					if len(rules) == 0 {
 						unmapped = true
 					}
@@ -328,13 +354,17 @@ func compileMatrix(cfg MatrixRuleConfig, onlyFrom zone.Zone, ingress func(Networ
 	return ApplyTerminal(flows, cfg.Terminal)
 }
 
-// reverseReplyRules returns the permits, on from's ingress toward toSubnet,
-// for replies to the services the reverse pair (to→from) permits: each
-// service permit with its source and destination ports swapped, at
-// prioMatrixServiceAllow. scoped is false when the reverse pair is allowed
-// with no service scope or with a service that has no port mapping: its
-// replies cannot be told apart by port, so a deny on from→to would drop
-// them. A denied reverse pair needs no replies and is scoped.
+// reverseReplyRules returns the reply hand-offs, on from's ingress toward
+// toSubnet, for replies to the services the reverse pair (to→from) permits:
+// each service permit with its source and destination ports swapped, at
+// prioMatrixServiceAllow, matching only untracked packets and sending them
+// through conntrack into tableMatrixReply. A source port alone never
+// forwards: the reply table admits the packet only when conntrack ties it
+// to a request a committed service permit forwarded (established/related).
+// scoped is false when the reverse pair is allowed with no service scope or
+// with a service that has no port mapping: its replies cannot be told apart
+// by port, so a deny on from→to would drop them. A denied reverse pair
+// needs no replies and is scoped.
 func reverseReplyRules(cfg MatrixRuleConfig, from, to zone.Zone, f family, in, toSubnet string) (rules []FlowRule, scoped bool) {
 	reverse := cfg.Matrix.Allowed(to, from)
 	if !reverse.Allowed {
@@ -349,7 +379,8 @@ func reverseReplyRules(cfg MatrixRuleConfig, from, to zone.Zone, f family, in, t
 			return nil, false
 		}
 		for _, p := range permits {
-			p.Match = swapTransportPorts(p.Match)
+			p.Match = swapTransportPorts(p.Match) + ",ct_state=-trk"
+			p.Actions = fmt.Sprintf("ct(table=%d)", tableMatrixReply)
 			rules = append(rules, p)
 		}
 	}
@@ -379,6 +410,14 @@ const (
 	tableCTGate    = 20 // conntrack gate: send IP traffic through ct()
 	tableCTVerdict = 21 // conntrack verdict: allow/deny per ct_state + matrix
 	tableAfterCT   = 30 // continue the overlay pipeline (MAC learning)
+
+	// tableMatrixReply is the reply table of the stateless matrix: the
+	// table-0 reply hand-offs send service replies through ct() into it,
+	// and it forwards only established/related connections. Tables 1-9
+	// are unused by the gateway pipeline (0, 10, 20-30, 40, 60, 70). The
+	// hand-off and the committing permits use the default conntrack zone
+	// 0, which pkg/sdn/ct never allocates, so no gatewayd zone collides.
+	tableMatrixReply = 5
 )
 
 // Conntrack pipeline priorities for table 20 (gate) and table 21 (verdict).
