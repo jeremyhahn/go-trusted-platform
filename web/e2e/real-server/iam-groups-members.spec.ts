@@ -1,5 +1,6 @@
 import type { PlatformClient } from 'trusted-platform-sdk';
 import { expect, test } from './fixtures';
+import { createdUserId } from './fixtures/iam-user-id';
 
 /**
  * IAM group members, permission check and tenants gates against the real
@@ -84,19 +85,20 @@ test.describe('IAM group members, permission check and tenants against the real 
     }
     // The member is a disposable IAM user: the session's sub is neither the
     // platform user ID nor the mirrored IAM user's ID.
-    const createdUser = await sdk.iam.createUser({
-      tenantId: tenant.id,
-      email: `e2e-m-${Date.now().toString(36)}@example.com`,
-      name: 'E2E member',
-    });
-    expect(createdUser.success, `createUser: ${JSON.stringify(createdUser.error)}`).toBe(true);
-    const userId = (payloadOf(createdUser.data) as { user?: { id?: unknown } } | null)?.user?.id;
-    expect(typeof userId === 'string' && userId !== '', 'createUser answers the user ID').toBe(true);
-    const member = userId as string;
-
     const groupId = `e2e-g-${Date.now().toString(36)}`;
     let groupCreated = false;
+    let member: string | undefined;
     try {
+      const createdUser = await sdk.iam.createUser({
+        tenantId: tenant.id,
+        email: `e2e-m-${Date.now().toString(36)}@example.com`,
+        name: 'E2E member',
+      });
+      expect(createdUser.success, `createUser: ${JSON.stringify(createdUser.error)}`).toBe(true);
+      member = createdUserId(createdUser.data);
+      expect(member, 'createUser answers the user ID').toBeDefined();
+      const memberId = member as string;
+
       const created = await sdk.iam.createGroup({ tenantId: tenant.id, id: groupId, name: `E2E group ${groupId}` });
       expect(created.success, `createGroup ${groupId}: ${JSON.stringify(created.error)}`).toBe(true);
       groupCreated = true;
@@ -108,12 +110,12 @@ test.describe('IAM group members, permission check and tenants against the real 
       await expect(add).toHaveAttribute('data-capability-op', MEMBER_ADD_OP);
       await expect(add).toHaveAttribute('data-capability-enabled', 'true');
       await expect(add).toBeEnabled();
-      await adminPage.getByLabel('User ID').fill(member);
+      await adminPage.getByLabel('User ID').fill(memberId);
       await add.click();
 
       // The server either adds the member, or answers 501/503 for a backend
       // without Group AddMember: then both controls show its reason.
-      const listed = adminPage.getByText(member, { exact: true });
+      const listed = adminPage.getByText(memberId, { exact: true });
       const unavailable = adminPage.getByTestId('iam-group-members-unavailable');
       await expect(listed.or(unavailable)).toBeVisible();
       if (await unavailable.isVisible()) {
@@ -138,13 +140,16 @@ test.describe('IAM group members, permission check and tenants against the real 
       await expect(listed).toBeHidden();
     } finally {
       // Both deletes run before either is asserted, so a failed group delete
-      // does not leave the user behind.
+      // does not leave the user behind. A created user whose ID cannot be
+      // read is reported by the setup assertion above.
       const deleted = groupCreated ? await sdk.iam.deleteGroup(tenant.id, groupId) : undefined;
-      const userDeleted = await sdk.iam.deleteUser(tenant.id, member);
+      const userDeleted = member !== undefined ? await sdk.iam.deleteUser(tenant.id, member) : undefined;
       if (deleted) {
         expect(deleted.success, `deleteGroup ${groupId}: ${JSON.stringify(deleted.error)}`).toBe(true);
       }
-      expect(userDeleted.success, `deleteUser ${member}: ${JSON.stringify(userDeleted.error)}`).toBe(true);
+      if (userDeleted) {
+        expect(userDeleted.success, `deleteUser ${member}: ${JSON.stringify(userDeleted.error)}`).toBe(true);
+      }
     }
   });
 
