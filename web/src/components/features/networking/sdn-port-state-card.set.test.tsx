@@ -108,4 +108,29 @@ describe('SDNPortStateCard set', () => {
     expect(toast.getAttribute('data-variant')).toBe('destructive');
     expect(puts(sent)).toHaveLength(0);
   });
+
+  it('a down port keeps its admin state when only a rate changes', async () => {
+    const downPort = ok({ port: { id: 'p1', bridgeId: 'br0', config: { name: 'veth-a' }, status: 'PORT_STATUS_DOWN' } });
+    const sent = stubControlPlane({ [`GET ${STATE}`]: downPort, [`PUT ${STATE}`]: SET_OK });
+    await renderCard();
+    await waitFor(() => expect((screen.getByLabelText('Admin state') as HTMLSelectElement).value).toBe('down'));
+    type('Ingress rate (bps)', '2000');
+    type('Ingress burst (bits)', '1000');
+    await click('Apply');
+    expect(screen.queryByRole('dialog')).toBeNull();
+    await screen.findByText('Port state set: Port p1 is down');
+    expect(puts(sent).map((r) => r.body)).toEqual([{ adminState: 'down', ingressRate: 2000, ingressBurst: 1000 }]);
+  });
+
+  it('Apply stays disabled until the port is read', async () => {
+    const sent = stubControlPlane({ [`GET ${STATE}`]: refused(404, 'port not found'), [`PUT ${STATE}`]: SET_OK });
+    render(withControlPlane(<SDNPortStateCard bridgeId="br0" portId="p1" />));
+    await screen.findByRole('alert');
+    const applyButton = screen.getByRole('button', { name: 'Apply' }) as HTMLButtonElement;
+    expect(applyButton.disabled).toBe(true);
+    await act(async () => {
+      fireEvent.click(applyButton);
+    });
+    expect(puts(sent)).toHaveLength(0);
+  });
 });

@@ -3,11 +3,13 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { ReactNode } from 'react';
 
 // #2064: the SDN policies page lists the policies through useSDNPolicies
-// (mocked here) and offers Apply Policy, Details and Delete, each behind the
-// capability gate of its /api/v1/sdn/policies route.
+// (mocked here) and offers Create Policy, Details and Delete, each behind the
+// capability gate of its /api/v1/sdn/policies route. Create sends an inactive
+// draft through POST /policies/create, which refuses a taken ID with 409
+// instead of replacing it.
 
 const LIST_OP = 'GET /api/v1/sdn/policies';
-const APPLY_OP = 'POST /api/v1/sdn/policies';
+const CREATE_OP = 'POST /api/v1/sdn/policies/create';
 const DELETE_OP = 'DELETE /api/v1/sdn/policies/{id}';
 
 const { off, hook } = vi.hoisted(() => ({
@@ -20,6 +22,7 @@ const { off, hook } = vi.hoisted(() => ({
     refetch: (() => Promise.resolve()) as () => Promise<void>,
     get: ((_id: string) => Promise.reject(new Error('unset'))) as (id: string) => Promise<unknown>,
     apply: ((_req: unknown) => Promise.resolve(undefined)) as (req: unknown) => Promise<unknown>,
+    create: ((_req: unknown) => Promise.resolve(undefined)) as (req: unknown) => Promise<unknown>,
     remove: ((_id: string) => Promise.resolve()) as (id: string) => Promise<void>,
   },
 }));
@@ -107,6 +110,7 @@ beforeEach(() => {
     return found ? Promise.resolve(found) : Promise.reject(new Error('HTTP 404: policy not found'));
   });
   hook.apply = vi.fn(() => Promise.resolve(undefined));
+  hook.create = vi.fn(() => Promise.resolve(undefined));
   hook.remove = vi.fn(() => Promise.resolve());
 });
 
@@ -141,121 +145,77 @@ describe('SDNPoliciesPage', () => {
     expect(hook.refetch).toHaveBeenCalledTimes(1);
   });
 
-  it('gates Apply Policy on the apply route and applies the typed policy', async () => {
+  it('gates Create Policy on the create route and creates an inactive draft', async () => {
     render(<SDNPoliciesPage />);
 
-    const open = button('Apply Policy');
-    expect(open.getAttribute('data-capability-op')).toBe(APPLY_OP);
+    const open = button('Create Policy');
+    expect(open.getAttribute('data-capability-op')).toBe(CREATE_OP);
     fireEvent.click(open);
 
     const dialog = await screen.findByRole('dialog');
+    expect(within(dialog).getByText(/inactive draft policy with no rules or targets/)).toBeDefined();
+    expect(within(dialog).queryByLabelText('Enabled')).toBeNull();
     fireEvent.change(within(dialog).getByLabelText('Policy ID'), { target: { value: 'pol-3' } });
     fireEvent.change(within(dialog).getByLabelText('Name'), { target: { value: 'dns-acl' } });
     fireEvent.change(within(dialog).getByLabelText('Type'), { target: { value: 'POLICY_TYPE_ROUTING' } });
     fireEvent.change(within(dialog).getByLabelText('Priority'), { target: { value: '50' } });
-    fireEvent.click(within(dialog).getByLabelText('Enabled'));
-    const submit = within(dialog).getByRole('button', { name: 'Apply' });
-    expect(submit.getAttribute('data-capability-op')).toBe(APPLY_OP);
+    const submit = within(dialog).getByRole('button', { name: 'Create' });
+    expect(submit.getAttribute('data-capability-op')).toBe(CREATE_OP);
     await act(async () => {
       fireEvent.click(submit);
     });
 
-    expect(hook.apply).toHaveBeenCalledWith({
+    expect(hook.create).toHaveBeenCalledWith({
       policyId: 'pol-3',
       config: { name: 'dns-acl', type: 'POLICY_TYPE_ROUTING', priority: 50, enabled: false },
     });
+    expect(hook.get).not.toHaveBeenCalled();
+    expect(hook.apply).not.toHaveBeenCalled();
     await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
   });
 
   it('offers the real policy types', async () => {
     render(<SDNPoliciesPage />);
-    fireEvent.click(button('Apply Policy'));
+    fireEvent.click(button('Create Policy'));
 
     const select = within(await screen.findByRole('dialog')).getByLabelText('Type') as HTMLSelectElement;
     const values = Array.from(select.options).map((o) => o.value);
     expect(values).toEqual(expect.arrayContaining(['POLICY_TYPE_ACL', 'POLICY_TYPE_QOS', 'POLICY_TYPE_ROUTING']));
   });
 
-  it('shows a refused apply inline in the dialog', async () => {
-    hook.apply = vi.fn(() => Promise.reject(new Error('HTTP 400: invalid policy')));
+  it('shows a refused create inline in the dialog', async () => {
+    hook.create = vi.fn(() => Promise.reject(new Error('HTTP 400: invalid policy')));
     render(<SDNPoliciesPage />);
-    fireEvent.click(button('Apply Policy'));
+    fireEvent.click(button('Create Policy'));
 
     const dialog = await screen.findByRole('dialog');
     fireEvent.change(within(dialog).getByLabelText('Policy ID'), { target: { value: 'pol-3' } });
     fireEvent.change(within(dialog).getByLabelText('Name'), { target: { value: 'dns-acl' } });
     await act(async () => {
-      fireEvent.click(within(dialog).getByRole('button', { name: 'Apply' }));
+      fireEvent.click(within(dialog).getByRole('button', { name: 'Create' }));
     });
 
     expect(await within(dialog).findByText('HTTP 400: invalid policy')).toBeDefined();
+    expect(within(dialog).getByText('Create Failed')).toBeDefined();
     expect(screen.getByRole('dialog')).toBeDefined();
   });
 
-  it('refuses to replace an existing policy from the metadata-only form', async () => {
+  it('shows a taken policy ID (HTTP 409 from create) as already exists', async () => {
+    hook.create = vi.fn(() => Promise.reject(new Error('HTTP 409: policy pol-1 already exists')));
     render(<SDNPoliciesPage />);
-    fireEvent.click(button('Apply Policy'));
+    fireEvent.click(button('Create Policy'));
 
     const dialog = await screen.findByRole('dialog');
     fireEvent.change(within(dialog).getByLabelText('Policy ID'), { target: { value: 'pol-1' } });
     fireEvent.change(within(dialog).getByLabelText('Name'), { target: { value: 'web-acl' } });
     await act(async () => {
-      fireEvent.click(within(dialog).getByRole('button', { name: 'Apply' }));
+      fireEvent.click(within(dialog).getByRole('button', { name: 'Create' }));
     });
 
-    expect(await within(dialog).findByText(/already exists/)).toBeDefined();
+    expect(await within(dialog).findByText(/Policy pol-1 already exists/)).toBeDefined();
+    expect(hook.create).toHaveBeenCalledTimes(1);
     expect(hook.apply).not.toHaveBeenCalled();
     expect(screen.getByRole('dialog')).toBeDefined();
-  });
-
-  it('refuses to apply while the policy list is unavailable', async () => {
-    hook.policies = [];
-    hook.error = 'HTTP 500: list failed';
-    render(<SDNPoliciesPage />);
-    fireEvent.click(button('Apply Policy'));
-
-    const dialog = await screen.findByRole('dialog');
-    fireEvent.change(within(dialog).getByLabelText('Policy ID'), { target: { value: 'pol-1' } });
-    fireEvent.change(within(dialog).getByLabelText('Name'), { target: { value: 'web-acl' } });
-    await act(async () => {
-      fireEvent.click(within(dialog).getByRole('button', { name: 'Apply' }));
-    });
-
-    expect(await within(dialog).findByText(/list is unavailable/)).toBeDefined();
-    expect(hook.apply).not.toHaveBeenCalled();
-  });
-
-  it('refuses an existing policy the cached list does not show', async () => {
-    hook.policies = [];
-    render(<SDNPoliciesPage />);
-    fireEvent.click(button('Apply Policy'));
-
-    const dialog = await screen.findByRole('dialog');
-    fireEvent.change(within(dialog).getByLabelText('Policy ID'), { target: { value: 'pol-1' } });
-    fireEvent.change(within(dialog).getByLabelText('Name'), { target: { value: 'web-acl' } });
-    await act(async () => {
-      fireEvent.click(within(dialog).getByRole('button', { name: 'Apply' }));
-    });
-
-    expect(await within(dialog).findByText(/already exists/)).toBeDefined();
-    expect(hook.get).toHaveBeenCalledWith('pol-1');
-    expect(hook.apply).not.toHaveBeenCalled();
-  });
-
-  it('refuses when the one-policy read fails for another reason', async () => {
-    hook.get = vi.fn(() => Promise.reject(new Error('HTTP 503: sdn unavailable')));
-    render(<SDNPoliciesPage />);
-    fireEvent.click(button('Apply Policy'));
-
-    const dialog = await screen.findByRole('dialog');
-    fireEvent.change(within(dialog).getByLabelText('Policy ID'), { target: { value: 'pol-3' } });
-    fireEvent.change(within(dialog).getByLabelText('Name'), { target: { value: 'dns-acl' } });
-    await act(async () => {
-      fireEvent.click(within(dialog).getByRole('button', { name: 'Apply' }));
-    });
-
-    expect(await within(dialog).findByText('HTTP 503: sdn unavailable')).toBeDefined();
-    expect(hook.apply).not.toHaveBeenCalled();
   });
 
   it('gates Details on the one-policy route and shows the answer', async () => {
@@ -321,11 +281,11 @@ describe('SDNPoliciesPage', () => {
     expect(screen.queryByTestId('sdn-policies-not-configured')).toBeNull();
   });
 
-  it('withholds Apply Policy with the reason when the server does not offer it', async () => {
-    off.add(APPLY_OP);
+  it('withholds Create Policy with the reason when the server does not offer it', async () => {
+    off.add(CREATE_OP);
     render(<SDNPoliciesPage />);
 
-    const open = button('Apply Policy');
+    const open = button('Create Policy');
     expect(open.disabled).toBe(true);
     expect(open.getAttribute('title')).toBe('not-configured: sdn');
     fireEvent.click(open);

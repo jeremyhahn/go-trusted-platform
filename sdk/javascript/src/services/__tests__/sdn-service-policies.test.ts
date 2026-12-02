@@ -12,6 +12,8 @@ import type { ApiClient } from '../../client/api-client.js';
 import type {
   ApplyPolicyRequest,
   ApplyPolicyResponse,
+  CreatePolicyRequest,
+  CreatePolicyResponse,
   GetPolicyResponse,
   ListPoliciesResponse,
 } from '../../types/sdn-policies.js';
@@ -85,6 +87,24 @@ describe('SDNService policies', () => {
     });
     const body = vi.mocked(mockClient.post).mock.calls[0]?.[1] as ApplyPolicyRequest;
     expect(body.config?.enabled).toBe(false);
+  });
+
+  it('creates a policy on POST /v1/sdn/policies/create', async () => {
+    const data: CreatePolicyResponse = { policy: { id: 'p2' } };
+    vi.mocked(mockClient.post).mockResolvedValue({ success: true, data });
+    const request: CreatePolicyRequest = {
+      policyId: 'p2',
+      config: { name: 'draft-acl', type: 'POLICY_TYPE_ACL', priority: 20, enabled: false },
+    };
+
+    const result = await service.createPolicy(request);
+
+    expect(mockClient.post).toHaveBeenCalledTimes(1);
+    expect(mockClient.post).toHaveBeenCalledWith('/v1/sdn/policies/create', {
+      policyId: 'p2',
+      config: { name: 'draft-acl', type: 'POLICY_TYPE_ACL', priority: 20, enabled: false },
+    });
+    expect(result.data?.policy?.id).toBe('p2');
   });
 
   it('lists policies on GET /v1/sdn/policies', async () => {

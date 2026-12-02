@@ -6,6 +6,7 @@ import { useSDNPolicies, type SDNPolicyFilter } from './use-sdn-policies';
 
 const LIST = '/api/v1/sdn/policies';
 const ONE = `${LIST}/pol-1`;
+const CREATE = `${LIST}/create`;
 
 const P1 = {
   id: 'pol-1',
@@ -112,6 +113,34 @@ describe('useSDNPolicies', () => {
     await result.current.apply({ policyId: 'pol-3', config });
     expect(sent).toContainEqual({ method: 'POST', path: LIST, body: { policyId: 'pol-3', config } });
     expect(sent.filter((r) => r.method === 'GET' && r.path === LIST)).toHaveLength(2);
+  });
+
+  it('creates a policy and lists again', async () => {
+    const config = { name: 'dns-acl', type: 'POLICY_TYPE_ACL', priority: 50, enabled: false };
+    const sent = stubControlPlane({
+      [`GET ${LIST}`]: ok({ policies: [P1] }),
+      [`POST ${CREATE}`]: ok({ policy: { id: 'pol-3', config } }),
+    });
+    const { result } = render();
+    await waitFor(() => expect(result.current.isLoading).toBe(false));
+
+    await expect(result.current.create({ policyId: 'pol-3', config })).resolves.toEqual({ id: 'pol-3', config });
+    expect(sent).toContainEqual({ method: 'POST', path: CREATE, body: { policyId: 'pol-3', config } });
+    expect(sent.filter((r) => r.method === 'POST' && r.path === LIST)).toHaveLength(0);
+    expect(sent.filter((r) => r.method === 'GET' && r.path === LIST)).toHaveLength(2);
+  });
+
+  it('rejects a taken ID with HTTP 409', async () => {
+    stubControlPlane({
+      [`GET ${LIST}`]: ok({ policies: [P1] }),
+      [`POST ${CREATE}`]: refused(409, 'policy pol-1 already exists'),
+    });
+    const { result } = render();
+    await waitFor(() => expect(result.current.isLoading).toBe(false));
+
+    await expect(
+      result.current.create({ policyId: 'pol-1', config: { name: 'web-acl', enabled: false } })
+    ).rejects.toThrow('HTTP 409: policy pol-1 already exists');
   });
 
   it('deletes a policy and lists again', async () => {
