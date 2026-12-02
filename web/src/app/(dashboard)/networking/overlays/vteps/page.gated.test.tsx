@@ -63,6 +63,8 @@ const base = "/api/v1/overlay";
 
 const DELETE_VNI_OP = "DELETE /api/v1/overlay/vnis/{vni:[0-9]+}";
 const DELETE_MACS_OP = "DELETE /api/v1/overlay/macs";
+const VTEP_DETAIL_OP = "GET /api/v1/overlay/vteps/{nodeId}";
+const TUNNEL_STATS_OP = "GET /api/v1/overlay/tunnels/stats";
 
 const OVERLAY_OPS = [
   "GET /api/v1/overlay/status",
@@ -121,6 +123,9 @@ function routes(off: string[] = []) {
 const DELETE_VNI = "Delete VNI 5001";
 const FORGET_ROW = "Forget aa:bb:cc:dd:ee:ff on VNI 5001";
 const FORGET_FORM = "Forget MAC";
+const DETAILS_A = "Details node-a";
+const DETAILS_B = "Details node-b";
+const STATS_B = "Stats node-b 5001";
 
 describe("OverlayVtepsPage capability gate (#2059)", () => {
   const fetchMock = vi.fn<typeof fetch>();
@@ -228,5 +233,45 @@ describe("OverlayVtepsPage capability gate (#2059)", () => {
       expect(b.getAttribute("data-capability-enabled")).toBe("true");
       expect(b.disabled).toBe(true);
     }
+  });
+
+  it("marks Details and Stats with their read route ops", async () => {
+    await renderLoaded();
+    const expected: Array<[string, string]> = [
+      [DETAILS_A, VTEP_DETAIL_OP],
+      [STATS_B, TUNNEL_STATS_OP],
+    ];
+    for (const [name, op] of expected) {
+      const b = button(name);
+      expect(b.getAttribute("data-capability-op")).toBe(op);
+      expect(b.getAttribute("data-capability-enabled")).toBe("true");
+      expect(b.disabled).toBe(false);
+    }
+  });
+
+  it("disables Details with the reason when the server does not offer the VTEP read", async () => {
+    await renderLoaded([VTEP_DETAIL_OP]);
+    for (const name of [DETAILS_A, DETAILS_B]) {
+      const b = button(name);
+      expect(b.disabled).toBe(true);
+      expect(b.title).toBe("not-configured: overlay");
+    }
+    expect(button(STATS_B).disabled).toBe(false);
+
+    fireEvent.click(button(DETAILS_A));
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(callsTo("GET", `${base}/vteps/node-a`)).toHaveLength(0);
+  });
+
+  it("disables Stats with the reason when the server does not offer the tunnel stats read", async () => {
+    await renderLoaded([TUNNEL_STATS_OP]);
+    const stats = button(STATS_B);
+    expect(stats.disabled).toBe(true);
+    expect(stats.title).toBe("not-configured: overlay");
+    expect(button(DETAILS_A).disabled).toBe(false);
+
+    fireEvent.click(stats);
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(callsTo("GET", `${base}/tunnels/stats`)).toHaveLength(0);
   });
 });
