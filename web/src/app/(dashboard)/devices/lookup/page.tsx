@@ -337,11 +337,28 @@ export default function DeviceLookupPage() {
   const onUnassign = async () => {
     if (!foundConfig || configId === undefined || !/^[0-9]+$/.test(configId)) return;
     if (!window.confirm(`Unassign profile "${foundConfig.name}" from its device?`)) return;
+    const generation = configGeneration.current;
     setConfigBusy(true);
     try {
       const resp = await device.unassignProfileFromDevice(configId);
-      if (resp.success) toast({ title: "Profile unassigned", description: foundConfig.name, variant: "success" });
-      else toast({ title: "Error unassigning profile", description: resp.error?.message ?? "request failed", variant: "destructive" });
+      if (resp.success) {
+        // The server answers the unassigned profile; keep it as the found one
+        // (the lookup identifiers stay) so Assign can bind it without another
+        // Find config, which a profile with no match rules would not answer.
+        // A reply for identifiers the operator has since edited is dropped.
+        if (generation === configGeneration.current) {
+          const data = resp.data as Record<string, unknown> | undefined;
+          const unassigned = data && typeof data.profile === "object" ? data.profile : data;
+          setConfigProfile({
+            state: "found",
+            value:
+              unassigned && typeof unassigned === "object"
+                ? (unassigned as DeviceProfile)
+                : { ...foundConfig, assigned: false, ek_serial: "", mac_address: "" },
+          });
+        }
+        toast({ title: "Profile unassigned", description: foundConfig.name, variant: "success" });
+      } else toast({ title: "Error unassigning profile", description: resp.error?.message ?? "request failed", variant: "destructive" });
     } catch (err) {
       toast({ title: "Error unassigning profile", description: errorMessage(err), variant: "destructive" });
     }
