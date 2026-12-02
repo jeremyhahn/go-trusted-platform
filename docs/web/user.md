@@ -208,6 +208,16 @@ than a placeholder. Roughly ninety pages across:
 | Platform | Health, services, config, logs, events, metrics |
 | Account | Security factors |
 
+**Network Zones** (`/networking/zones`, #2065) lists the network zones and
+creates, edits and deletes owner-defined zones (offsets 9-99, joining the
+gateway and/or hypervisor port class). The nine built-in zones (transit,
+fabric, management, hypervisor, quarantine, provisioning, control-plane,
+storage, backup) accept a policy override only: their offset, port classes
+and lifecycle role stay fixed, and they cannot be deleted. A change applies
+at the next daemon restart. A control the server does not offer is greyed
+out with the server's reason as its tooltip; when the server does not offer
+the zone list, the page shows that reason in place of the table.
+
 Dark and light themes follow the system setting by default.
 
 **Some pages are stubs.** A few QuicBaaS-backed surfaces (storage objects, KV,
