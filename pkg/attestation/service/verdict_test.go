@@ -183,14 +183,47 @@ func TestRecordDeviceVerdict_DeadlinePassedBlocksPersistAndDispatch(t *testing.T
 		verdicts := &recordedVerdicts{}
 		svc.RegisterDeviceVerdictObserver(verdicts)
 
-		err = svc.RecordDeviceVerdict(ctx, v)
+		pass := verdict.DeviceVerdict{DeviceID: 7, HostID: "node-7", Serial: "SN7", Passed: true}
+		err = svc.RecordDeviceVerdict(ctx, pass)
 		if !errors.Is(err, context.Canceled) {
 			t.Fatalf("got %v, want context.Canceled", err)
 		}
 		if len(verdicts.got) != 0 || len(obs.failed) != 0 || len(obs.passed) != 0 {
-			t.Fatalf("a verdict whose deadline passed during the write must reach no observer, got verdicts=%d failed=%v passed=%v", len(verdicts.got), obs.failed, obs.passed)
+			t.Fatalf("a pass whose deadline passed during the write must reach no observer, got verdicts=%d failed=%v passed=%v", len(verdicts.got), obs.failed, obs.passed)
 		}
 	})
+}
+
+// A failure whose event was written before the caller's context ended still
+// reaches every observer: withholding it would leave a rejected device
+// unquarantined.
+func TestRecordDeviceVerdict_FailureRecordedAfterCancelStillDispatches(t *testing.T) {
+	st, err := store.NewFileStore(t.TempDir())
+	if err != nil {
+		t.Fatalf("store: %v", err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	svc := NewService(&deadlineStore{Store: st, cancel: cancel})
+	obs := &verdictTestObserver{}
+	svc.RegisterObserver(obs)
+	verdicts := &recordedVerdicts{}
+	svc.RegisterDeviceVerdictObserver(verdicts)
+
+	v := verdict.DeviceVerdict{DeviceID: 7, HostID: "node-7", Serial: "SN7", Cryptographic: true, Reason: "signature invalid"}
+	if err := svc.RecordDeviceVerdict(ctx, v); err != nil {
+		t.Fatalf("a recorded failure must not report the cancelled context, got %v", err)
+	}
+	kinds := eventKinds(t, svc, "node-7")
+	if len(kinds) != 1 || kinds[0] != store.EventKindDeviceQuoteRejected {
+		t.Fatalf("got events %v, want one rejected event", kinds)
+	}
+	if len(verdicts.got) != 1 {
+		t.Fatalf("the verdict observer must see the recorded failure, got %d", len(verdicts.got))
+	}
+	if len(obs.failed) != 1 || obs.failed[0] != 7 || len(obs.passed) != 0 {
+		t.Fatalf("the attestation observer must see the failure, got failed=%v passed=%v", obs.failed, obs.passed)
+	}
 }
 
 func TestRecordDeviceVerdict_UnloggedVerdictReachesNoVerdictObserver(t *testing.T) {

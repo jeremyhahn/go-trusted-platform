@@ -78,10 +78,17 @@ func (s *Service) RecordDeviceVerdict(ctx context.Context, v verdict.DeviceVerdi
 		return err
 	}
 	// The write may have outlived the caller's deadline (a store without
-	// PutEventContext, or a slow rename): a verdict whose caller has given
-	// up reaches no observer, so a refused boot delivery is never acted on.
-	if err := ctx.Err(); err != nil {
-		return err
+	// PutEventContext, or a slow rename). Only a passing verdict is withheld
+	// then: a pass whose caller has given up reaches no observer, so a
+	// refused boot delivery is never acted on. A failure that is already
+	// recorded is dispatched on a context the ended request cannot cancel,
+	// so a rejected device is still quarantined.
+	if v.Passed {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+	} else {
+		ctx = context.WithoutCancel(ctx)
 	}
 	s.dispatchRecordedVerdict(ctx, verdict.RecordedDeviceVerdict{
 		Verdict:    v,
