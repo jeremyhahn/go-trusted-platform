@@ -410,20 +410,28 @@ func selectionProblems(body []byte) []string {
 	if r := mapValue(selNode, "run"); r != nil {
 		run = r.Value
 	}
+	// ci-template v1.68: the queue label's own `case "$EVENT" in` (a
+	// merge_group arm) comes before the v1.64 hosted default, so the event
+	// allow-list is the event case after that default (allowList).
+	pool := strings.Index(run, selectionPoolGate)
+	allowList := ""
+	if pool >= 0 {
+		allowList = run[pool:]
+	}
 	for _, want := range []string{selectionEventCase, selectionMainGuard, selectionForkGuard, selectionOtherEvents, selectionQueueGuard, selectionTie, `emit "$(selfhosted bigdisk)" "$(selfhosted bigdisk-docker)"`} {
-		if !strings.Contains(run, want) {
+		if !strings.Contains(allowList, want) {
 			problems = append(problems, "the selection step's run lacks "+strconv.Quote(want))
 		}
 	}
 	if v := mapValue(mapValue(selNode, "env"), "POOL"); v == nil || v.Value != selectionPoolEnv {
 		problems = append(problems, "the selection step's env POOL is not "+selectionPoolEnv+" (ci-template v1.64)")
 	}
-	if pool, event := strings.Index(run, selectionPoolGate), strings.Index(run, selectionEventCase); pool < 0 || event < 0 || pool > event {
+	if pool < 0 || !strings.Contains(allowList, selectionEventCase) {
 		problems = append(problems, "the selection step's run lacks "+strconv.Quote(selectionPoolGate)+" before its event case: unless CI_RUNNER_POOL is balanced every job is hosted (ci-template v1.64)")
 	} else if gate, _, _ := strings.Cut(run[pool:], "\nfi\n"); !strings.Contains(gate, `emit "$HOSTED" "$HOSTED"`) || !strings.Contains(gate, "exit 0") {
 		problems = append(problems, "the selection step's v1.64 hosted default does not emit the hosted label and exit")
 	}
-	if arms := eventArms(run); !slices.Equal(arms, selectionEventArms) {
+	if arms := eventArms(allowList); !slices.Equal(arms, selectionEventArms) {
 		problems = append(problems, fmt.Sprintf("the selection step's event case has the arms %q, want %q: only a push to refs/heads/main, a pull request from this repository or a merge queue run may reach a self-hosted runner (DS-10475, v1.66)", arms, selectionEventArms))
 	}
 	return problems
@@ -522,7 +530,7 @@ func TestSelectionProblems_Mutations(t *testing.T) {
 			return strings.Replace(b, "\njobs:\n", "\n  HOSTED_JOBS_PER_REPO: 12\n\njobs:\n", 1)
 		}, "env HOSTED_JOBS_PER_REPO is a v1.48 limit"},
 		{"the event case dropped", func(b string) string {
-			return inSelectionStep(t, b, `case "$EVENT" in`, `case "$EVENT:$REF" in`)
+			return inSelectionStep(t, b, "case \"$EVENT\" in\n            push)", "case \"$EVENT:$REF\" in\n            push)")
 		}, "lacks"},
 		{"a tie back to hosted", func(b string) string { return strings.Replace(b, selectionTie, `[ "$SQ" -lt "$HQ" ] && pick=self`, 1) }, "lacks"},
 		{"the fork guard dropped", func(b string) string { return strings.Replace(b, selectionForkGuard, "if false; then", 1) }, "lacks"},
