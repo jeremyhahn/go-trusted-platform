@@ -81,9 +81,14 @@ function routes(extra: Route = () => undefined) {
         // fails closed; this server offers every overlay op.
         return Promise.resolve(
           ok({
-            capabilities: [`DELETE ${base}/vnis/{vni:[0-9]+}`, `DELETE ${base}/macs`].map((op) => ({ op, kind: "route", enabled: true })),
-            total: 2,
-            enabled: 2,
+            capabilities: [
+              `DELETE ${base}/vnis/{vni:[0-9]+}`,
+              `DELETE ${base}/macs`,
+              `GET ${base}/vteps/{nodeId}`,
+              `GET ${base}/tunnels/stats`,
+            ].map((op) => ({ op, kind: "route", enabled: true })),
+            total: 4,
+            enabled: 4,
           })
         );
       case `GET ${base}/status`:
@@ -234,7 +239,7 @@ describe("OverlayVtepsPage", () => {
     fetchMock.mockImplementation(routes());
     renderPage();
 
-    fireEvent.click(await screen.findByRole("button", { name: "Details node-a" }));
+    fireEvent.click(await openControl("Details node-a"));
     expect(await screen.findByText("VTEP node-a")).toBeTruthy();
   });
 
@@ -242,7 +247,7 @@ describe("OverlayVtepsPage", () => {
     fetchMock.mockImplementation(routes());
     renderPage();
 
-    fireEvent.click(await screen.findByRole("button", { name: "Stats node-b 5001" }));
+    fireEvent.click(await openControl("Stats node-b 5001"));
     expect(await screen.findByText("Tunnel statistics")).toBeTruthy();
     expect(await screen.findByText("8192")).toBeTruthy();
   });

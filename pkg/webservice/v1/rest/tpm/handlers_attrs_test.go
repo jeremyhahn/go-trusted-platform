@@ -68,6 +68,17 @@ func (a *attrsTPM) EKAttributes() (*xkmssdk.KeyAttributes, error) {
 }
 func (a *attrsTPM) SSRKAttributes() (*xkmssdk.KeyAttributes, error) { return nil, errCommandsRefused }
 func (a *attrsTPM) IAKAttributes() (*xkmssdk.KeyAttributes, error)  { return nil, errCommandsRefused }
+
+// KeyAttributes answers the live residency read for the cached EK, SRK
+// and IAK; any other handle is a key the TPM does not hold.
+func (a *attrsTPM) KeyAttributes(handle xkmssdk.TPMHandle) (*xkmssdk.KeyAttributes, error) {
+	for _, read := range []func() (*xkmssdk.KeyAttributes, error){a.EKAttributes, a.SSRKAttributes, a.IAKAttributes} {
+		if attrs, err := read(); err == nil && attrs.TPMAttributes != nil && attrs.TPMAttributes.Handle == handle {
+			return attrs, nil
+		}
+	}
+	return nil, errCommandsRefused
+}
 func (a *attrsTPM) ExtendPCR(pcrIndex int, _ string, _ []byte) error {
 	a.extended = append(a.extended, pcrIndex)
 	return nil
