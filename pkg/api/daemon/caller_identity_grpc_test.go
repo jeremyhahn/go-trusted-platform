@@ -17,60 +17,14 @@ package daemon
 
 import (
 	"context"
-	"net"
-	"testing"
 
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/platformtoken"
-	"github.com/stretchr/testify/require"
-	"google.golang.org/grpc"
-	"google.golang.org/grpc/credentials"
 
 	"github.com/jeremyhahn/go-trusted-platform/pkg/api/mcp"
-	"github.com/jeremyhahn/go-trusted-platform/pkg/testutil"
-	"github.com/jeremyhahn/go-trusted-platform/pkg/util/peercred"
-	platform "github.com/jeremyhahn/go-trusted-platform/sdk/go"
-	platformv1 "github.com/jeremyhahn/go-trusted-platform/sdk/go/gen"
-	platformiam "github.com/jeremyhahn/go-trusted-platform/sdk/go/services/iam"
-	sdkgrpc "github.com/jeremyhahn/go-trusted-platform/sdk/go/transport/grpc"
 )
-
-// The MCP and Unix-socket operator callers of caller_identity_test.go. They
-// are built only with codec_msgpack because only codec_msgpack tests call
-// them, and iamOperatorGRPCClient needs serveGRPCServices, connection and
-// iamClient, which are built only with codec_msgpack.
 
 // mcpTenantCaller is the context the MCP server gives a tool call that
 // carries a validated platform token bound to tenantID.
 func mcpTenantCaller(tenantID string) context.Context {
 	return mcp.ContextWithAuthorizedContext(context.Background(), &platformtoken.AuthorizedContext{TenantID: tenantID})
-}
-
-// asUnixOperator attaches the Unix-socket operator's peer credentials to ctx,
-// as the Unix-socket server's interceptor does.
-func asUnixOperator(ctx context.Context) context.Context {
-	return peercred.ContextWithUnixCredentials(ctx, peercred.UnixCredentials{PID: 1, UID: 0, GID: 0})
-}
-
-// unixOperatorGRPCOption makes a test gRPC server serve every unary call as
-// the Unix-socket operator.
-func unixOperatorGRPCOption() grpc.ServerOption {
-	return grpc.UnaryInterceptor(func(ctx context.Context, req interface{}, _ *grpc.UnaryServerInfo, handler grpc.UnaryHandler) (interface{}, error) {
-		return handler(asUnixOperator(ctx), req)
-	})
-}
-
-// iamOperatorGRPCClient is an SDK IAM client over a TLS gRPC server that
-// serves svc as the Unix-socket operator.
-func iamOperatorGRPCClient(t *testing.T, svc *IAMGRPCService) *platformiam.Client {
-	tlsBundle := testutil.GenerateTestTLSBundle(t)
-	lis, err := net.Listen("tcp", "127.0.0.1:0")
-	require.NoError(t, err)
-	serveGRPCServices(t, lis, func(srv grpc.ServiceRegistrar) {
-		platformv1.RegisterPlatformIAMServiceServer(srv, svc)
-	}, grpc.Creds(credentials.NewTLS(tlsBundle.ServerTLSConfig())), unixOperatorGRPCOption())
-	adapter, err := sdkgrpc.Connect(context.Background(), platform.NewOptions(
-		platform.WithGRPCAddr(lis.Addr().String()),
-		platform.WithTLSConfig(tlsBundle.ClientTLSConfig()),
-	))
-	return iamClient(connection(t, adapter, err))
 }
