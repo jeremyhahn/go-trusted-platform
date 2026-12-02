@@ -707,7 +707,8 @@ func (s *SDNService) ListFlows(ctx context.Context, req *platformv1.ListFlowsReq
 	}, nil
 }
 
-// FlushFlows removes all flows from a table
+// FlushFlows removes all flows from a bridge. It refuses a bridge that
+// carries policy flows or gateway-owned flows.
 func (s *SDNService) FlushFlows(ctx context.Context, req *platformv1.FlushFlowsRequest) (*platformv1.FlushFlowsResponse, error) {
 	if req.GetBridgeId() == "" {
 		return nil, status.Error(codes.InvalidArgument, "bridge_id is required")
@@ -726,7 +727,8 @@ func (s *SDNService) FlushFlows(ctx context.Context, req *platformv1.FlushFlowsR
 
 	// A flush removes every flow of the bridge, an ACTIVE policy's too,
 	// which would leave it unenforced (#1955). Serialize with ApplyPolicy
-	// and DeletePolicy, and refuse while a policy has flows here.
+	// and DeletePolicy, and refuse while a policy has flows here. Flows
+	// gatewayd owns on a shared bridge are refused below as well.
 	s.policyMu.Lock()
 	defer s.policyMu.Unlock()
 	if policyID, owned := s.policyOwningBridge(bridgeName); owned {
@@ -742,10 +744,15 @@ func (s *SDNService) FlushFlows(ctx context.Context, req *platformv1.FlushFlowsR
 	}
 	// s.policies is empty after a daemon restart while OVS keeps the
 	// policy's flows: refuse while any installed flow carries a policy
-	// cookie.
+	// cookie. A bridge shared with gatewayd carries its enforcement and
+	// forwarding flows under the gateway owner prefix, which gatewayd does
+	// not reinstall after a flush: refuse those too.
 	for _, fl := range flows {
 		if fl != nil && isPolicyFlowCookie(fl.Cookie) {
 			return nil, status.Errorf(codes.FailedPrecondition, "bridge %s carries policy flows (cookie %s): remove the policy with DeletePolicy", bridgeName, fl.Cookie)
+		}
+		if fl != nil && isGatewayFlowCookie(fl.Cookie) {
+			return nil, status.Errorf(codes.FailedPrecondition, "bridge %s carries gateway flows (cookie %s): a flush would remove gatewayd's enforcement and forwarding rules, which it does not reinstall; stop the gateway services on this bridge first", bridgeName, fl.Cookie)
 		}
 	}
 	deletedCount := uint32(len(flows))
@@ -1804,6 +1811,10 @@ type policyFlow struct {
 // gateway's 0xF1BE family, so no other owner's flow carries a policy cookie.
 const policyFlowCookieOwner uint64 = 0xA9F2 << 48
 
+// gatewayFlowCookieOwner is the owner prefix (high 16 bits) of gatewayd's
+// pipeline, firewall, NAT, load balancer, NAT64, perf and overlay flows.
+const gatewayFlowCookieOwner uint64 = gateway.CookiePipeline
+
 // policyFlowCookie is the cookie of the flows a policy's rule installs:
 // the owner prefix in the high 16 bits, the low 32 bits of an FNV-1a hash
 // of the policy ID in the next 32, and the rule's index in the low 16. A
@@ -1862,6 +1873,13 @@ func isPolicyFlowCookie(cookie string) bool {
 		return false
 	}
 	return c&(uint64(0xFFFF)<<48) == policyFlowCookieOwner
+}
+
+// isGatewayFlowCookie reports whether an installed flow's cookie carries the
+// gateway owner prefix (gatewayFlowCookieOwner in the high 16 bits).
+func isGatewayFlowCookie(cookie string) bool {
+	c, ok := parseFlowCookie(cookie)
+	return ok && c&(uint64(0xFFFF)<<48) == gatewayFlowCookieOwner
 }
 
 // policyCookieCollision returns the ID of the first of others whose flow
