@@ -101,7 +101,8 @@ test.describe('Network Zones against the real platformd', () => {
 
     await expect(adminPage.getByRole('heading', { level: 1, name: 'Network Zones' })).toBeVisible();
     for (const zone of zones ?? []) {
-      await expect(adminPage.getByRole('cell', { name: zone.name, exact: true })).toBeVisible();
+      // A built-in zone's cell also holds a "built-in" badge: match the name text inside the cell.
+      await expect(adminPage.getByRole('cell').getByText(zone.name, { exact: true })).toBeVisible();
     }
     const total = (zones ?? []).length;
     await expect(
