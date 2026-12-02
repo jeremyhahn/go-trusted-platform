@@ -50,9 +50,10 @@ func TestPinsMatchBuilderMakefile(t *testing.T) {
 		t.Fatal(err)
 	}
 	for name, want := range map[string]string{
-		"UBOOT_VERSION":    DefaultVersion,
-		"UBOOT_SHA256":     DefaultTarballSHA256,
-		"UBOOT_OWNER_GUID": DefaultOwnerGUID,
+		"UBOOT_VERSION":         DefaultVersion,
+		"UBOOT_SHA256":          DefaultTarballSHA256,
+		"UBOOT_FALLBACK_SHA256": DefaultFallbackTarballSHA256,
+		"UBOOT_OWNER_GUID":      DefaultOwnerGUID,
 	} {
 		re := regexp.MustCompile(`(?m)^` + name + `\s*\?=\s*(\S+)`)
 		m := re.FindSubmatch(data)
@@ -78,7 +79,7 @@ func TestCacheKeyMatchesMakeCacheKey(t *testing.T) {
 	}
 	builder := repoBuilderDir(t)
 	keys := fakeKeys(t)
-	got, err := CacheKey(builder, keys, DefaultVersion, DefaultOwnerGUID)
+	got, err := CacheKey(builder, keys, DefaultVersion, DefaultOwnerGUID, "", "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -94,14 +95,14 @@ func TestCacheKeyMatchesMakeCacheKey(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(keys, "DB.crt"), []byte("rotated"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	rotated, err := CacheKey(builder, keys, DefaultVersion, DefaultOwnerGUID)
+	rotated, err := CacheKey(builder, keys, DefaultVersion, DefaultOwnerGUID, "", "")
 	if err != nil {
 		t.Fatal(err)
 	}
 	if rotated == got {
 		t.Error("CacheKey did not change when DB.crt changed")
 	}
-	other, err := CacheKey(builder, keys, "2099.01", DefaultOwnerGUID)
+	other, err := CacheKey(builder, keys, "2099.01", DefaultOwnerGUID, "", "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -113,7 +114,7 @@ func TestCacheKeyMatchesMakeCacheKey(t *testing.T) {
 	// different GUID is a different binary: both implementations must
 	// include it, and agree on it.
 	const fleetGUID = "11111111-2222-3333-4444-555555555555"
-	owned, err := CacheKey(builder, keys, DefaultVersion, fleetGUID)
+	owned, err := CacheKey(builder, keys, DefaultVersion, fleetGUID, "", "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -126,6 +127,39 @@ func TestCacheKeyMatchesMakeCacheKey(t *testing.T) {
 	}
 	if want := strings.TrimSpace(string(out)); owned != want {
 		t.Errorf("CacheKey with owner GUID = %s, make cache-key = %s", owned, want)
+	}
+
+	// Both source pins decide which archive the firmware is built from, so
+	// a changed pin is a different build: both implementations must
+	// include each pin, and agree on it.
+	otherPin := strings.Repeat("ab", 32)
+	fallbackPinned, err := CacheKey(builder, keys, DefaultVersion, DefaultOwnerGUID, "", otherPin)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if fallbackPinned == rotated {
+		t.Error("CacheKey did not change with the fallback source pin")
+	}
+	releasePinned, err := CacheKey(builder, keys, DefaultVersion, DefaultOwnerGUID, otherPin, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if releasePinned == rotated || releasePinned == fallbackPinned {
+		t.Error("CacheKey did not change with the release source pin")
+	}
+	out, err = exec.Command("make", "-s", "-C", builder, "cache-key", "KEYS_DIR="+keys, "UBOOT_FALLBACK_SHA256="+otherPin).CombinedOutput()
+	if err != nil {
+		t.Fatalf("make cache-key with a fallback pin: %v\n%s", err, out)
+	}
+	if want := strings.TrimSpace(string(out)); fallbackPinned != want {
+		t.Errorf("CacheKey with fallback pin = %s, make cache-key = %s", fallbackPinned, want)
+	}
+	out, err = exec.Command("make", "-s", "-C", builder, "cache-key", "KEYS_DIR="+keys, "UBOOT_SHA256="+otherPin).CombinedOutput()
+	if err != nil {
+		t.Fatalf("make cache-key with a release pin: %v\n%s", err, out)
+	}
+	if want := strings.TrimSpace(string(out)); releasePinned != want {
+		t.Errorf("CacheKey with release pin = %s, make cache-key = %s", releasePinned, want)
 	}
 }
 
@@ -148,7 +182,7 @@ func TestCacheKeyCoversTheBuilder(t *testing.T) {
 }
 
 func TestCacheKeyMissingInput(t *testing.T) {
-	_, err := CacheKey(repoBuilderDir(t), t.TempDir(), "", "")
+	_, err := CacheKey(repoBuilderDir(t), t.TempDir(), "", "", "", "")
 	var input *InputError
 	if !errors.As(err, &input) || !strings.HasSuffix(input.Path, "PK.crt") {
 		t.Errorf("CacheKey without certificates error = %v, want *InputError for PK.crt", err)
@@ -300,7 +334,7 @@ func TestBuildRunsTheBuilderAndVerifies(t *testing.T) {
 	builder := repoBuilderDir(t)
 	keys := fakeKeys(t)
 	out := t.TempDir()
-	key, err := CacheKey(builder, keys, DefaultVersion, DefaultOwnerGUID)
+	key, err := CacheKey(builder, keys, DefaultVersion, DefaultOwnerGUID, "", "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -326,6 +360,7 @@ func TestBuildRunsTheBuilderAndVerifies(t *testing.T) {
 		"-v my-cache:/build/src",
 		"-e UBOOT_VERSION=" + DefaultVersion,
 		"-e UBOOT_SHA256=" + DefaultTarballSHA256,
+		"-e UBOOT_FALLBACK_SHA256=" + DefaultFallbackTarballSHA256,
 		"-e UBOOT_OWNER_GUID=" + DefaultOwnerGUID,
 		"-e UBOOT_CACHE_KEY=" + key,
 		" trusted-platform-uboot-builder:" + DefaultVersion,
@@ -363,11 +398,27 @@ func TestBuildRunsTheBuilderAndVerifies(t *testing.T) {
 		t.Errorf("cache hit still ran %v", rec.calls)
 	}
 
+	// A changed fallback source pin misses the cache and rebuilds: the
+	// cached firmware came from an archive the new pin never checked.
+	fallbackPin := strings.Repeat("ab", 32)
+	rec.calls = nil
+	rec.key, err = CacheKey(builder, keys, DefaultVersion, DefaultOwnerGUID, "", fallbackPin)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Build(context.Background(), Options{Runner: rec.run, BuilderDir: builder, OutputDir: out, KeysDir: keys, FallbackTarballSHA256: fallbackPin}); err != nil {
+		t.Fatal(err)
+	}
+	if len(rec.calls) != 8 {
+		t.Errorf("changed fallback pin did not rebuild: %v", rec.calls)
+	}
+
 	// Rotated keys miss the cache and rebuild.
+	rec.calls = nil
 	if err := os.WriteFile(filepath.Join(keys, "PK.crt"), []byte("new PK"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	newKey, _ := CacheKey(builder, keys, DefaultVersion, DefaultOwnerGUID)
+	newKey, _ := CacheKey(builder, keys, DefaultVersion, DefaultOwnerGUID, "", "")
 	rec.key = newKey
 	if _, err := Build(context.Background(), Options{Runner: rec.run, BuilderDir: builder, OutputDir: out, KeysDir: keys}); err != nil {
 		t.Fatal(err)
@@ -381,7 +432,7 @@ func TestBuildFailures(t *testing.T) {
 	builder := repoBuilderDir(t)
 	keys := fakeKeys(t)
 	out := t.TempDir()
-	key, _ := CacheKey(builder, keys, DefaultVersion, DefaultOwnerGUID)
+	key, _ := CacheKey(builder, keys, DefaultVersion, DefaultOwnerGUID, "", "")
 
 	var buildErr *BuildError
 	rec := &recordingRunner{t: t, out: out, key: key, fail: "build"}
@@ -484,7 +535,7 @@ func verbs(calls [][]string) []string {
 func TestOptionsDefaults(t *testing.T) {
 	o := (&Options{BuilderDir: "/b"}).withDefaults()
 	if o.Runtime != "docker" || o.OutputDir != "/b/output" || o.Version != DefaultVersion ||
-		o.TarballSHA256 != DefaultTarballSHA256 || o.OwnerGUID != DefaultOwnerGUID ||
+		o.TarballSHA256 != DefaultTarballSHA256 || o.FallbackTarballSHA256 != DefaultFallbackTarballSHA256 || o.OwnerGUID != DefaultOwnerGUID ||
 		o.Image != "trusted-platform-uboot-builder:"+DefaultVersion || o.Runner == nil {
 		t.Errorf("defaults = %+v", o)
 	}
