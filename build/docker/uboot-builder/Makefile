@@ -14,6 +14,9 @@
 
 UBOOT_VERSION ?= 2026.07
 UBOOT_SHA256  ?= 78e8bfc382fe388f9b55aa1daf8c563522a037779b5d4c349d1415e381f1243e
+# Fallback source: the GitHub tag archive for the same release, fetched only
+# when the release tarball cannot be downloaded; verified fail-closed too.
+UBOOT_FALLBACK_SHA256 ?= 21463d6d4498768d01fa192f6027468c04480d0daa99cd546f9a75a4d9ec353c
 UBOOT_BOARDS  ?= rpi_arm64 qemu_arm64
 # SignatureOwner GUID for the preseeded lists; any stable GUID the platform
 # owns. Override per fleet if the owner identity matters to your policy.
@@ -41,12 +44,15 @@ all: build
 
 # UBOOT_CACHE_KEY is the key every build input contributes to, in the exact
 # form pkg/diskimage/uboot.CacheKey computes (a unit test there pins the two
-# implementations to each other): "uboot:<version>", "owner:<GUID>", then
-# the sha256 of each CONFIG_INPUTS file and each certificate, in this order,
-# one per line, all fed to sha256. The owner GUID is in the key because it
-# is written into every preseeded signature list. Computed lazily by the
-# shell, never by a recursive make, so `make -n` stays a dry run.
-UBOOT_CACHE_KEY = $(shell { printf 'uboot:%s\nowner:%s\n' '$(UBOOT_VERSION)' '$(UBOOT_OWNER_GUID)'; for f in $(CONFIG_INPUTS) $(KEY_INPUTS); do sha256sum "$$f" 2>/dev/null | cut -d' ' -f1; done; } | sha256sum | cut -d' ' -f1)
+# implementations to each other): "uboot:<version>", "owner:<GUID>",
+# "source:<UBOOT_SHA256>", "fallback:<UBOOT_FALLBACK_SHA256>", then the
+# sha256 of each CONFIG_INPUTS file and each certificate, in this order, one
+# per line, all fed to sha256. The owner GUID is in the key because it is
+# written into every preseeded signature list; both source pins are in it
+# because they decide which archive the firmware is built from, so a changed
+# pin must miss the cache. Computed lazily by the shell, never by a
+# recursive make, so `make -n` stays a dry run.
+UBOOT_CACHE_KEY = $(shell { printf 'uboot:%s\nowner:%s\nsource:%s\nfallback:%s\n' '$(UBOOT_VERSION)' '$(UBOOT_OWNER_GUID)' '$(UBOOT_SHA256)' '$(UBOOT_FALLBACK_SHA256)'; for f in $(CONFIG_INPUTS) $(KEY_INPUTS); do sha256sum "$$f" 2>/dev/null | cut -d' ' -f1; done; } | sha256sum | cut -d' ' -f1)
 
 cache-key:
 	@echo $(UBOOT_CACHE_KEY)
@@ -62,6 +68,7 @@ build: image
 		-v $(CACHE_VOLUME):/build/src \
 		-e UBOOT_VERSION=$(UBOOT_VERSION) \
 		-e UBOOT_SHA256=$(UBOOT_SHA256) \
+		-e UBOOT_FALLBACK_SHA256=$(UBOOT_FALLBACK_SHA256) \
 		-e UBOOT_BOARDS="$(UBOOT_BOARDS)" \
 		-e UBOOT_OWNER_GUID=$(UBOOT_OWNER_GUID) \
 		-e UBOOT_CACHE_KEY=$(UBOOT_CACHE_KEY) \

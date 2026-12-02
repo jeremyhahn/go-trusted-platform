@@ -402,7 +402,8 @@ def main():
     src = WORKFLOW.read_text()
     non_code = env_value(src, "NON_CODE_PATHS")
     row_branch = env_value(src, "ROW_BRANCH")
-    base_env = {"NON_CODE_PATHS": non_code, "ROW_BRANCH": row_branch,
+    base_env = {"NON_CODE_PATHS": non_code, "ROW_BRANCH": row_branch, "REVIEWED_PATHS": env_value(src, "REVIEWED_PATHS"),
+                "CONFIG_ONLY_EXCLUDE": env_value(src, "CONFIG_ONLY_EXCLUDE"),
                 "TRUSTED_AUTHORS": env_value(src, "TRUSTED_AUTHORS"), "TRUSTED_PR": env_value(src, "TRUSTED_PR")}
 
     # P
@@ -500,9 +501,12 @@ def main():
     gate = run_script(step(job(src, "gate"), "Require a Codex approval of the head, or a no-review change"))
     genv = dict(base_env, REVIEWER=REVIEWER, EVENT_SHA=HEAD, BASE_SHA=BASE, BASE_REF="main", GITHUB_RUN_ID="77",
                 SCOPE_RESULT="success", REVIEW_RESULT="skipped")
-    for names in (["docs/a.md", ".github/workflows/ci.yml", "go.yaml"], ["LICENSE"]):
+    for names in (["docs/a.md", ".github/actionlint.yaml", "go.yaml"], ["LICENSE"]):
         rc, out, _, _ = run_fake(gate, gate_routes(names, (), None), dict(genv, HEAD_REF="feature/x"))
         check(rc == 0 and "no code changed" in out, f"G1 non-code {names}: the gate passes without a review (rc={rc})")
+    # v5.14.7: a workflow file is never no-code (REVIEWED_PATHS).
+    rc, out, _, _ = run_fake(gate, gate_routes(["docs/a.md", ".github/workflows/ci.yml"], (), None), dict(genv, HEAD_REF="feature/x"))
+    check(rc == 3 and "no code changed" not in out, f"G1b docs and a workflow: not exempt, fails without a review (rc={rc})")
     rc, out, _, _ = run_fake(gate, gate_routes(["main.go"], ("code-review", "task:ready"), "APPROVED"), dict(genv, HEAD_REF="feature/x"))
     check(rc == 3 and "not a SPEC row PR" in out, f"G2 code off a row branch: the gate fails and says why (rc={rc})")
     rc, out, _, _ = run_fake(gate, gate_routes(["main.go"], ("main-fix",), "APPROVED"), dict(genv, HEAD_REF="feature/x"))
