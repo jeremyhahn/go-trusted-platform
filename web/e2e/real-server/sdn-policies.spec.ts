@@ -19,6 +19,7 @@ const LIST_OP = 'GET /api/v1/sdn/policies';
 const GET_OP = 'GET /api/v1/sdn/policies/{id}';
 const APPLY_OP = 'POST /api/v1/sdn/policies';
 const DELETE_OP = 'DELETE /api/v1/sdn/policies/{id}';
+const CREATE_OP = 'POST /api/v1/sdn/policies/create';
 
 /** The SDK retries a 5xx read three times with backoff before the page shows it. */
 const SETTLED = { timeout: 20_000 };
@@ -74,7 +75,7 @@ test.describe('SDN policies page', () => {
 
     await expect(adminPage.getByRole('heading', { name: 'SDN Policies' })).toBeVisible();
     await expectGated(adminPage.getByRole('button', { name: 'Refresh', exact: true }), LIST_OP, listed);
-    await expectGated(adminPage.getByRole('button', { name: 'Apply Policy', exact: true }), APPLY_OP, listed);
+    await expectGated(adminPage.getByRole('button', { name: 'Create Policy', exact: true }), CREATE_OP, listed);
   });
 
   test('an applied policy is listed with gated Details and Delete', async ({ adminPage, sdk }) => {
@@ -92,7 +93,7 @@ test.describe('SDN policies page', () => {
 
     if (listed.get(APPLY_OP)?.enabled !== true) {
       await adminPage.goto('/networking/policies');
-      await expectGated(adminPage.getByRole('button', { name: 'Apply Policy', exact: true }), APPLY_OP, listed);
+      await expectGated(adminPage.getByRole('button', { name: 'Create Policy', exact: true }), CREATE_OP, listed);
       return;
     }
 
