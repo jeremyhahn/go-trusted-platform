@@ -786,6 +786,98 @@ describe('EABCredentialsPage', () => {
     expect(calls.some((c) => c.endsWith('/used'))).toBe(false);
   });
 
+  // Answers the first GET /eab/credentials/5 at once, holds the POST whose path
+  // ends with writeSuffix until releaseWrite and the second GET until
+  // releaseView; returns both releases and the stub's record of every request.
+  function holdWriteAndSecondView(
+    writeSuffix: string,
+    extra: Record<string, Answer>,
+  ): { releaseWrite: () => void; releaseView: () => void; calls: string[] } {
+    stubControlPlane(routes({ 'GET /api/v1/eab/credentials/5': ok({ credential }), ...extra }));
+    let releaseWrite!: () => void;
+    const heldWrite = new Promise<void>((resolve) => {
+      releaseWrite = resolve;
+    });
+    let releaseView!: () => void;
+    const heldView = new Promise<void>((resolve) => {
+      releaseView = resolve;
+    });
+    const answer = globalThis.fetch;
+    const calls: string[] = [];
+    let views = 0;
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = input instanceof Request ? input.url : String(input);
+        const verb = (init?.method ?? (input instanceof Request ? input.method : 'GET')).toUpperCase();
+        const path = new URL(url, 'http://localhost').pathname;
+        calls.push(`${verb} ${path}`);
+        if (verb === 'POST' && path.endsWith(writeSuffix)) await heldWrite;
+        if (verb === 'GET' && path.endsWith('/credentials/5') && ++views === 2) await heldView;
+        return answer(input, init);
+      }),
+    );
+    return { releaseWrite, releaseView, calls };
+  }
+
+  it('a View started while Revoke is pending that answers ACTIVE after it leaves the panel REVOKED and Mark used disabled', async () => {
+    vi.spyOn(window, 'confirm').mockReturnValue(true);
+    const { releaseWrite, releaseView, calls } = holdWriteAndSecondView('/credentials/5/revoke', {
+      'POST /api/v1/eab/credentials/5/revoke': ok({ status: { success: true, message: 'revoked' } }),
+      'POST /api/v1/eab/credentials/5/used': ok({ status: { success: true, message: 'used' } }),
+    });
+    renderPage();
+
+    await screen.findByText('kid-five');
+    await waitEnabled('View kid-five');
+    await click('View kid-five');
+    await waitFor(() => expect(screen.getByTestId('eab-detail').textContent).toContain('ACTIVE'));
+    await waitEnabled('Revoke kid-five');
+    await click('Revoke kid-five');
+    // The second View is sent while the revocation is pending and captures ACTIVE.
+    await click('View kid-five');
+    await waitFor(() => expect(calls.filter((c) => c === 'GET /api/v1/eab/credentials/5').length).toBe(2));
+
+    await releaseLate(releaseWrite);
+    await screen.findByText(/^Credential revoked/);
+    await waitFor(() => expect(screen.getByTestId('eab-detail').textContent).toContain('REVOKED'));
+
+    await releaseLate(releaseView);
+    expect(screen.getByTestId('eab-detail').textContent).toContain('REVOKED');
+    expect(screen.getByTestId('eab-detail').textContent).not.toContain('ACTIVE');
+    const markUsed = screen.getByRole('button', { name: 'Mark used' }) as HTMLButtonElement;
+    expect(markUsed.disabled).toBe(true);
+    await act(async () => {
+      fireEvent.click(markUsed);
+    });
+    expect(calls.some((c) => c.endsWith('/used'))).toBe(false);
+  });
+
+  it('a View started while Mark used is pending that answers ACTIVE after it leaves the panel USED', async () => {
+    vi.spyOn(window, 'confirm').mockReturnValue(true);
+    const { releaseWrite, releaseView, calls } = holdWriteAndSecondView('/credentials/5/used', {
+      'POST /api/v1/eab/credentials/5/used': ok({ status: { success: true, message: 'used' } }),
+    });
+    renderPage();
+
+    await screen.findByText('kid-five');
+    await waitEnabled('View kid-five');
+    await click('View kid-five');
+    await waitFor(() => expect(screen.getByTestId('eab-detail').textContent).toContain('ACTIVE'));
+    await waitEnabled('Mark used');
+    await click('Mark used');
+    // The second View is sent while Mark used is pending and captures ACTIVE.
+    await click('View kid-five');
+    await waitFor(() => expect(calls.filter((c) => c === 'GET /api/v1/eab/credentials/5').length).toBe(2));
+
+    await releaseLate(releaseWrite);
+    await waitFor(() => expect(screen.getByTestId('eab-detail').textContent).toContain('USED'));
+
+    await releaseLate(releaseView);
+    expect(screen.getByTestId('eab-detail').textContent).toContain('USED');
+    expect(screen.getByTestId('eab-detail').textContent).not.toContain('ACTIVE');
+  });
+
   it('disables Revoke on the open row while its Mark used is pending', async () => {
     vi.spyOn(window, 'confirm').mockReturnValue(true);
     const release = holdTwoCredentials('/credentials/5/used', {
