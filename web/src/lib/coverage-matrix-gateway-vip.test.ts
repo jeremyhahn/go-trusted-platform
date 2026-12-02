@@ -2,6 +2,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { describe, expect, it } from 'vitest';
+import { webPath } from './web-path';
 
 /**
  * UI epic #1665 coverage-matrix slice 15 (#2052, ruling 972): the gateway
@@ -47,7 +48,7 @@ describe('coverage matrix: GatewayService VIPs, status and perf', () => {
       'e2e/real-server/gateway-vips.spec.ts',
       'e2e/real-server/gateway-perf-flows.spec.ts',
     ]) {
-      expect(fs.existsSync(path.resolve(process.cwd(), file)), file).toBe(true);
+      expect(fs.existsSync(webPath(file)), file).toBe(true);
     }
   });
 
@@ -60,7 +61,7 @@ describe('coverage matrix: GatewayService VIPs, status and perf', () => {
       'e2e/real-server/gateway-vips.spec.ts',
       'e2e/real-server/gateway-perf-flows.spec.ts',
     ]) {
-      const text = fs.readFileSync(path.resolve(process.cwd(), file), 'utf8');
+      const text = fs.readFileSync(webPath(file), 'utf8');
       expect(text, file).not.toMatch(/\.skip\(/);
       expect(text, file).not.toMatch(/E2E_ADMIN_JWT/);
       expect(text, file).not.toMatch(/admin-session\.fixture/);
@@ -120,7 +121,7 @@ describe('coverage matrix: GatewayService VIPs, status and perf', () => {
     // Codex round 5 on #2163: without a datapath socket platformd refuses
     // AddVIP with 503 and the row controls never ran. The harness serves an
     // in-memory datapath platformd reaches through sdn.gateway.datapath-socket.
-    const read = (...p: string[]) => fs.readFileSync(path.resolve(process.cwd(), ...p), 'utf8');
+    const read = (rel: string) => fs.readFileSync(webPath(rel), 'utf8');
 
     const yaml = read('e2e/real-server/platformd.test.yaml');
     const sdn = /^sdn:\n((?:[ \t#].*\n|\n)*)/m.exec(yaml)?.[1] ?? '';
@@ -131,7 +132,7 @@ describe('coverage matrix: GatewayService VIPs, status and perf', () => {
     expect(setup).toContain('E2E_DATAPATH_BIN');
     expect(setup).toContain('__E2E_DATAPATH_SOCKET__');
 
-    const makefile = read('..', 'Makefile');
+    const makefile = fs.readFileSync(path.resolve(process.cwd(), '..', 'Makefile'), 'utf8');
     const recipe = /^web-e2e-platformd:.*\n((?:\t.*\n)*)/m.exec(makefile)?.[1] ?? '';
     expect(recipe, 'web-e2e-platformd recipe').not.toBe('');
     expect(recipe).toContain('./test/e2e/datapath');
