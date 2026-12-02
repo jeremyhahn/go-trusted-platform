@@ -118,4 +118,18 @@ for (const call of registry.matchAll(/browser\.newContext\(([^)]*)\)/g)) {
   assert.match(call[1], /\bbaseURL\b/, `registry-seeded.spec.ts newContext call names baseURL: ${call[0]}`);
 }
 
+// CreateUser answers the bare user inside the envelope the SDK unwraps
+// (#2053, Codex round 12): the members test reads the created user's ID
+// through createdUserId, which takes the bare and the wrapped shapes.
+const userIdPath = path.join(import.meta.dirname, 'fixtures', 'iam-user-id.ts');
+const uid: typeof import('./fixtures/iam-user-id') = await import(userIdPath);
+assert.equal(uid.createdUserId({ id: 'u1' }), 'u1', 'createdUserId reads the bare resource');
+assert.equal(uid.createdUserId({ user: { id: 'u2' } }), 'u2', 'createdUserId reads the wrapped shape');
+assert.equal(uid.createdUserId({ payload: { id: 'u3' } }), 'u3', 'createdUserId reads the bare resource under payload');
+assert.equal(uid.createdUserId({ payload: { user: { id: 'u4' } } }), 'u4', 'createdUserId reads the wrapped shape under payload');
+assert.equal(uid.createdUserId({ id: '' }), undefined, 'createdUserId refuses an empty ID');
+assert.equal(uid.createdUserId(null), undefined, 'createdUserId answers undefined for no body');
+assert.ok(groups.includes('createdUserId('), 'iam-groups-members.spec.ts reads the user ID with createdUserId');
+assert.ok(!groups.includes('?.user?.id'), 'iam-groups-members.spec.ts reads no ?.user?.id');
+
 console.log('specs.check: ok');
