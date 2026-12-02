@@ -116,7 +116,7 @@ test.describe('IAM access, real server', () => {
   test.describe('Roles', () => {
     test('should display roles list', async ({ adminPage, sdk, tenant }) => {
       const a = await seedRole(sdk, tenant.id, ['*'], 'Full access');
-      const b = await seedRole(sdk, tenant.id, ['read', 'write'], 'Developer access');
+      const b = await seedRole(sdk, tenant.id, ['devices:*'], 'Developer access');
 
       await adminPage.goto('/iam/roles');
       await expect(adminPage.getByRole('heading', { name: 'Roles', exact: true })).toBeVisible();
@@ -139,7 +139,7 @@ test.describe('IAM access, real server', () => {
 
       await adminPage.locator('#name').fill(name);
       await adminPage.locator('#description').fill('A custom role');
-      await adminPage.locator('#permissions').fill('e2e:read');
+      await adminPage.locator('#permissions').fill('e2e:*');
       const answer = adminPage.waitForResponse(isCall('POST', /\/iam\/tenants\/[^/]+\/roles$/));
       await adminPage.getByRole('button', { name: 'Create Role' }).click();
       const res = await answer;
@@ -150,11 +150,11 @@ test.describe('IAM access, real server', () => {
       await search(adminPage, 'Search roles...', name);
       await expect(adminPage.getByRole('row', { name: new RegExp(escapeRe(name)) })).toContainText('A custom role');
       const got = await sdk.iam.getRole(tenant.id, idFromName(name));
-      expect(recordOf(got.data).permissions).toEqual(['e2e:read']);
+      expect(recordOf(got.data).permissions).toEqual(['e2e:*']);
     });
 
     test('should edit role permissions', async ({ adminPage, sdk, tenant }) => {
-      const role = await seedRole(sdk, tenant.id, ['read'], 'Before edit');
+      const role = await seedRole(sdk, tenant.id, ['e2e:*'], 'Before edit');
 
       await openDetail(adminPage, 'roles', role.id);
       await expect(adminPage.getByRole('heading', { name: 'Role Details' })).toBeVisible();
@@ -174,11 +174,11 @@ test.describe('IAM access, real server', () => {
       await expect(adminPage.getByText('Updated description', { exact: true })).toBeVisible();
       const got = await sdk.iam.getRole(tenant.id, role.id);
       expect(recordOf(got.data).description).toBe('Updated description');
-      expect(recordOf(got.data).permissions).toEqual(['read']);
+      expect(recordOf(got.data).permissions).toEqual(['e2e:*']);
     });
 
     test('should delete role', async ({ adminPage, sdk, tenant }) => {
-      const role = await seedRole(sdk, tenant.id, ['read']);
+      const role = await seedRole(sdk, tenant.id, ['e2e:*']);
 
       await adminPage.goto('/iam/roles');
       await search(adminPage, 'Search roles...', role.name);
@@ -262,7 +262,7 @@ test.describe('IAM access, real server', () => {
   test.describe('Permissions', () => {
     test('should display permissions list', async ({ adminPage, sdk, tenant }) => {
       const resource = `e2eacc${Date.now()}`;
-      await seedRole(sdk, tenant.id, [`${resource}:read`, `${resource}:write`]);
+      await seedRole(sdk, tenant.id, [`${resource}:*`]);
 
       await adminPage.goto('/iam/permissions');
       await expect(adminPage.getByRole('heading', { name: 'Access Control' })).toBeVisible();
@@ -270,10 +270,9 @@ test.describe('IAM access, real server', () => {
       // The page derives the permissions from the roles the server lists.
       // The resource card's title and its count badge share one header row.
       const cardHeader = adminPage.getByText(resource, { exact: true }).first().locator('..');
-      await expect(cardHeader).toContainText('2 permissions');
+      await expect(cardHeader).toContainText('1 permission');
       await search(adminPage, 'Search permissions...', `${resource}:`);
-      await expect(adminPage.getByRole('row', { name: new RegExp(`${resource}:read`) })).toBeVisible();
-      await expect(adminPage.getByRole('row', { name: new RegExp(`${resource}:write`) })).toBeVisible();
+      await expect(adminPage.getByRole('row', { name: new RegExp(`${resource}:\\*`) })).toBeVisible();
     });
 
     // gap: should show empty state when no permissions: the page lists the permissions of every role of the tenant, and the harness tenant's built-in roles always carry some (they are not edited or deleted here)
@@ -282,17 +281,17 @@ test.describe('IAM access, real server', () => {
       const stamp = Date.now();
       const kept = `e2eacc${stamp}a`;
       const dropped = `e2eacc${stamp}b`;
-      await seedRole(sdk, tenant.id, [`${kept}:read`, `${dropped}:write`]);
+      await seedRole(sdk, tenant.id, [`${kept}:*`, `${dropped}:*`]);
 
       await adminPage.goto('/iam/permissions');
       await adminPage.getByRole('tab', { name: /^Permissions \(/ }).click();
       await search(adminPage, 'Search permissions...', `e2eacc${stamp}`);
-      await expect(adminPage.getByRole('row', { name: new RegExp(`${kept}:read`) })).toBeVisible();
-      await expect(adminPage.getByRole('row', { name: new RegExp(`${dropped}:write`) })).toBeVisible();
+      await expect(adminPage.getByRole('row', { name: new RegExp(`${kept}:\\*`) })).toBeVisible();
+      await expect(adminPage.getByRole('row', { name: new RegExp(`${dropped}:\\*`) })).toBeVisible();
 
       await search(adminPage, 'Search permissions...', `${kept}:`);
-      await expect(adminPage.getByRole('row', { name: new RegExp(`${kept}:read`) })).toBeVisible();
-      await expect(adminPage.getByRole('row', { name: new RegExp(`${dropped}:write`) })).toHaveCount(0);
+      await expect(adminPage.getByRole('row', { name: new RegExp(`${kept}:\\*`) })).toBeVisible();
+      await expect(adminPage.getByRole('row', { name: new RegExp(`${dropped}:\\*`) })).toHaveCount(0);
     });
   });
 

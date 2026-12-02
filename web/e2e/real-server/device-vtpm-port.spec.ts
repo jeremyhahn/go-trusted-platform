@@ -274,7 +274,7 @@ test.describe('Device vTPM, real server', () => {
       await openList(adminPage);
       await openCreate(adminPage);
       await submitButton(adminPage).click();
-      await expect(adminPage.getByText('Name is required')).toBeVisible();
+      await expect(adminPage.getByText('Name is required', { exact: true })).toBeVisible();
       await expect(adminPage.getByRole('dialog')).toBeVisible();
     });
 

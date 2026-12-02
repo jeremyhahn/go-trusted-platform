@@ -200,7 +200,7 @@ test.describe('VPN state seeded through the SDK', () => {
       await expect(peers.getByRole('row').filter({ hasText: open }).getByRole('cell', { name: 'all allowed' })).toBeVisible();
 
       const policies = page.getByTestId('vpn-policies-card');
-      await expect(page.getByText('Posture Policies')).toBeVisible();
+      await expect(page.getByRole('heading', { name: 'Posture Policies' })).toBeVisible();
       await expect(policies.getByRole('cell', { name: policy })).toBeVisible();
     } finally {
       await sdk.vpn.revokePeer(tenant.id, zoned);
