@@ -272,6 +272,8 @@ func eventArms(run string) []string {
 var selectionRunsOn = map[string]string{
 	"preflight":  poolPreflightRunsOn,
 	"lint":       selectionDocker,
+	"vet":        selectionDocker,
+	"gosec":      selectionDocker,
 	"image":      "bigdisk-docker",
 	"lint-gates": selectionRunner,
 	"sdkjs":      selectionRunner,

@@ -201,7 +201,7 @@
 #     whose tree has a green full tier; off github.com only, so it never
 #     occurs here). Every guarded job runs only on `run`, on every event, and
 #     CI Gate fails on `refused`. CI_FULL_TIER no longer selects a dispatch
-#     off main. gosec runs on the PR tier (`make gosec`, the lint job).
+#     off main. gosec runs on the PR tier (`make gosec`, the gosec job).
 #     CUSTOMIZE: LINT_GATES_PATTERN is not adopted; it defaults to `.`, which
 #     scopes nothing, so lint-gates stays a `pr` job.
 #   - v1.31 to v1.33.2: the releasability step (in lint-gates here) reads
@@ -266,7 +266,8 @@
 #   - No trim-ci-caches.sh: scripts/in-toolchain-image.sh mounts no cache
 #     volumes, so there is nothing to trim.
 #   - make lint is three targets here: fmt-check (gofmt), vet, lint
-#     (golangci-lint and actionlint).
+#     (golangci-lint and actionlint); vet runs in a job of its own, as
+#     gosec does (CI audit item 5).
 #   - No assert-build-tags.sh and no GO_BUILD_TAGS env: the Makefile derives
 #     the tag set (`make -s print-build-tags`), and `make test` runs
 #     `make check-go-build-tags`, which fails if any CI target drops it.
@@ -1122,11 +1123,12 @@ jobs:
   # builds the toolchain image alone (`make docker-build-toolchain`), so they
   # run beside build and test and not in series before them. It runs on a
   # docs-only PR, as the image job's lint steps did. CUSTOMIZE: the image
-  # job's BuildKit builder; make lint is three targets here (fmt-check, vet,
-  # lint) with their memory bounds. Runner (ruling 999): ubuntu-latest, which
+  # job's BuildKit builder; make lint is two targets here (fmt-check, lint)
+  # with their memory bounds; vet and gosec have jobs of their own (CI audit
+  # item 5). Runner (ruling 999): ubuntu-latest, which
   # has Docker; no step here has a measured figure over the hosted limits.
   lint:
-    name: Lint [fmt-check, vet, lint, gosec]
+    name: Lint [fmt-check, lint]
     runs-on: ${{ github.server_url == 'https://github.com' && fromJSON(needs.preflight.outputs.runner_docker) || 'ubuntu-latest' }}   # v1.48
     needs: preflight   # v1.30, v1.34
     if: ${{ !github.event.pull_request.draft && (needs.preflight.outputs.verdict == 'run') }}
@@ -1217,10 +1219,10 @@ jobs:
           make docker-build-toolchain ${bp:+"$bp"} MODULE_ENV_FILE="$RUNNER_TEMP/gomodauth.env"
           echo "TOOLCHAIN_IMAGE=$(make -s toolchain-image)" >> "$GITHUB_ENV"
 
-      # Lint: gofmt, vet, golangci-lint and actionlint with shellcheck
+      # Lint: gofmt, golangci-lint and actionlint with shellcheck
       # (devops.md §4). CUSTOMIZE: three targets. golangci-lint and actionlint
-      # build from build/tools-src, whose modules the image bakes. vet
-      # compiles the cgo TPM simulator against the image's OpenSSL headers.
+      # build from build/tools-src, whose modules the image bakes. vet and
+      # gosec run in the vet and gosec jobs (CI audit item 5).
       # v1.27: `make lint-gates` runs in its own job, never here. v1.30: in
       # this job, moved from the image job.
       - name: make fmt-check
@@ -1228,12 +1230,6 @@ jobs:
         env:
           IN_IMAGE_MEMORY: 4g
         run: scripts/in-toolchain-image.sh "$TOOLCHAIN_IMAGE" make fmt-check
-
-      - name: make vet
-        if: ${{ !cancelled() && env.TOOLCHAIN_IMAGE != '' }}
-        env:
-          IN_IMAGE_MEMORY: 12g
-        run: scripts/in-toolchain-image.sh "$TOOLCHAIN_IMAGE" make vet
 
       - name: make lint
         if: ${{ !cancelled() && env.TOOLCHAIN_IMAGE != '' }}
@@ -1249,21 +1245,173 @@ jobs:
           IN_IMAGE_MEMORY: 8g
         run: scripts/in-toolchain-image.sh "$TOOLCHAIN_IMAGE" "go test -count=1 -tags \"\$(make -s print-build-tags)\" $RELEASABILITY_TEST"
 
+      # v1.42 (ruling 742 (1)): `make deps-check` left this job. It reads the
+      # module proxy, so its answer changes with no change to the tree;
+      # scans.yml runs it on main. The Makefile keeps the target.
+
+      - name: Tear down
+        if: always()
+        run: |
+          rm -f "$RUNNER_TEMP/gomodauth.env"
+          docker buildx prune --builder "$BUILDX_BUILDER" --force --keep-storage "$BUILDKIT_KEEP_STORAGE" || true
+
+  # CI audit item 5: make vet and make gosec left the lint job, each to a job
+  # of its own with the lint job's runner, needs, if, env and setup steps, so
+  # the three run in parallel. None reads another's output.
+  vet:
+    name: Vet
+    runs-on: ${{ github.server_url == 'https://github.com' && fromJSON(needs.preflight.outputs.runner_docker) || 'ubuntu-latest' }}   # v1.48
+    needs: preflight
+    if: ${{ !github.event.pull_request.draft && (needs.preflight.outputs.verdict == 'run') }}
+    timeout-minutes: 120
+    env:
+      # The image job's builder (see there).
+      BUILDX_BUILDER: go-trusted-platform-ci
+      BUILDKIT_KEEP_STORAGE: 40gb
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+
+      # As the lint job's (see there).
+      - name: Mask the module credentials
+        run: |
+          for v in GIT_CONFIG_KEY_0 GIT_CONFIG_VALUE_0; do
+            val=${!v:-}
+            [ -n "$val" ] || continue
+            echo "::add-mask::$val"
+            case $val in *://*:*@*) t=${val#*://}; t=${t%%@*}; echo "::add-mask::${t#*:}" ;; esac
+          done
+
+      - name: Mask the LAN addresses
+        env:
+          # As the lint job's (see there).
+          CI_IMAGE_REGISTRY: ${{ runner.environment != 'github-hosted' && secrets.CI_IMAGE_REGISTRY || '' }}
+        run: scripts/ci-mask-lan.sh
+
+      - name: Reap stale CI stacks
+        run: scripts/reap-stale-ci-stacks.sh go-trusted-platform-ci-
+
+      - name: Read the package indexes
+        run: |
+          base=$(sed -n 's/^GO_IMAGE=//p' scripts/tool-pins.sh)
+          echo "APK_INDEX_SUM=$(APK_BASE_IMAGES="$base" scripts/apk-index-sum.sh)" >> "$GITHUB_ENV"
+          echo "APT_REFRESH=$(scripts/apt-refresh-key.sh)" >> "$GITHUB_ENV"
+
+      - name: Prepare the project's BuildKit builder
+        run: |
+          docker buildx inspect "$BUILDX_BUILDER" >/dev/null 2>&1 ||
+            docker buildx create --name "$BUILDX_BUILDER" --driver docker-container >/dev/null ||
+            docker buildx inspect "$BUILDX_BUILDER" >/dev/null
+          docker buildx inspect --bootstrap "$BUILDX_BUILDER" >/dev/null ||
+            docker buildx inspect --bootstrap "$BUILDX_BUILDER" >/dev/null
+          docker buildx prune --builder "$BUILDX_BUILDER" --force --keep-storage "$BUILDKIT_KEEP_STORAGE"
+
+      - name: Write the module credential file
+        run: |
+          umask 077
+          : > "$RUNNER_TEMP/gomodauth.env"
+          for v in GIT_CONFIG_COUNT GIT_CONFIG_KEY_0 GIT_CONFIG_VALUE_0; do
+            if [ -n "${!v:-}" ]; then printf '%s=%s\n' "$v" "${!v}" >> "$RUNNER_TEMP/gomodauth.env"; fi
+          done
+
+      - name: Build the toolchain image
+        run: |
+          # As the lint job's (see there).
+          bp=
+          if [ -n "${DEVCACHE_GOPROXY:-}" ] && curl -s -o /dev/null --max-time 5 "$DEVCACHE_GOPROXY/"; then
+            bp="GO_BUILD_PROXY=$DEVCACHE_GOPROXY|https://proxy.golang.org"
+          fi
+          make docker-build-toolchain ${bp:+"$bp"} MODULE_ENV_FILE="$RUNNER_TEMP/gomodauth.env"
+          echo "TOOLCHAIN_IMAGE=$(make -s toolchain-image)" >> "$GITHUB_ENV"
+
+      # vet compiles the cgo TPM simulator against the image's OpenSSL headers.
+      - name: make vet
+        if: ${{ !cancelled() && env.TOOLCHAIN_IMAGE != '' }}
+        env:
+          IN_IMAGE_MEMORY: 12g
+        run: scripts/in-toolchain-image.sh "$TOOLCHAIN_IMAGE" make vet
+
+      - name: Tear down
+        if: always()
+        run: |
+          rm -f "$RUNNER_TEMP/gomodauth.env"
+          docker buildx prune --builder "$BUILDX_BUILDER" --force --keep-storage "$BUILDKIT_KEEP_STORAGE" || true
+
+  gosec:
+    name: Gosec
+    runs-on: ${{ github.server_url == 'https://github.com' && fromJSON(needs.preflight.outputs.runner_docker) || 'ubuntu-latest' }}   # v1.48
+    needs: preflight
+    if: ${{ !github.event.pull_request.draft && (needs.preflight.outputs.verdict == 'run') }}
+    timeout-minutes: 120
+    env:
+      # The image job's builder (see there).
+      BUILDX_BUILDER: go-trusted-platform-ci
+      BUILDKIT_KEEP_STORAGE: 40gb
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+
+      # As the lint job's (see there).
+      - name: Mask the module credentials
+        run: |
+          for v in GIT_CONFIG_KEY_0 GIT_CONFIG_VALUE_0; do
+            val=${!v:-}
+            [ -n "$val" ] || continue
+            echo "::add-mask::$val"
+            case $val in *://*:*@*) t=${val#*://}; t=${t%%@*}; echo "::add-mask::${t#*:}" ;; esac
+          done
+
+      - name: Mask the LAN addresses
+        env:
+          # As the lint job's (see there).
+          CI_IMAGE_REGISTRY: ${{ runner.environment != 'github-hosted' && secrets.CI_IMAGE_REGISTRY || '' }}
+        run: scripts/ci-mask-lan.sh
+
+      - name: Reap stale CI stacks
+        run: scripts/reap-stale-ci-stacks.sh go-trusted-platform-ci-
+
+      - name: Read the package indexes
+        run: |
+          base=$(sed -n 's/^GO_IMAGE=//p' scripts/tool-pins.sh)
+          echo "APK_INDEX_SUM=$(APK_BASE_IMAGES="$base" scripts/apk-index-sum.sh)" >> "$GITHUB_ENV"
+          echo "APT_REFRESH=$(scripts/apt-refresh-key.sh)" >> "$GITHUB_ENV"
+
+      - name: Prepare the project's BuildKit builder
+        run: |
+          docker buildx inspect "$BUILDX_BUILDER" >/dev/null 2>&1 ||
+            docker buildx create --name "$BUILDX_BUILDER" --driver docker-container >/dev/null ||
+            docker buildx inspect "$BUILDX_BUILDER" >/dev/null
+          docker buildx inspect --bootstrap "$BUILDX_BUILDER" >/dev/null ||
+            docker buildx inspect --bootstrap "$BUILDX_BUILDER" >/dev/null
+          docker buildx prune --builder "$BUILDX_BUILDER" --force --keep-storage "$BUILDKIT_KEEP_STORAGE"
+
+      - name: Write the module credential file
+        run: |
+          umask 077
+          : > "$RUNNER_TEMP/gomodauth.env"
+          for v in GIT_CONFIG_COUNT GIT_CONFIG_KEY_0 GIT_CONFIG_VALUE_0; do
+            if [ -n "${!v:-}" ]; then printf '%s=%s\n' "$v" "${!v}" >> "$RUNNER_TEMP/gomodauth.env"; fi
+          done
+
+      - name: Build the toolchain image
+        run: |
+          # As the lint job's (see there).
+          bp=
+          if [ -n "${DEVCACHE_GOPROXY:-}" ] && curl -s -o /dev/null --max-time 5 "$DEVCACHE_GOPROXY/"; then
+            bp="GO_BUILD_PROXY=$DEVCACHE_GOPROXY|https://proxy.golang.org"
+          fi
+          make docker-build-toolchain ${bp:+"$bp"} MODULE_ENV_FILE="$RUNNER_TEMP/gomodauth.env"
+          echo "TOOLCHAIN_IMAGE=$(make -s toolchain-image)" >> "$GITHUB_ENV"
+
       # v1.30 (fix 5): gosec on the PR tier, through the developers' target,
       # with no network. v1.42 (ruling 742 (1)): make security-novuln left the
       # image job, so gosec runs here on every event but a docs-only PR. It
       # reads only the tree, so the gate stays hermetic. The limits are that
-      # step's (#1178).
+      # step's (#1178). CI audit item 5: its own job, in parallel with lint.
       - name: make gosec
         if: ${{ !cancelled() && env.TOOLCHAIN_IMAGE != '' && needs.preflight.outputs.docs_only != 'true' }}
         env:
           IN_IMAGE_MEMORY: 16g
           IN_IMAGE_GOMAXPROCS: 8
         run: scripts/in-toolchain-image.sh "$TOOLCHAIN_IMAGE" make gosec GOSEC_CONCURRENCY=2
-
-      # v1.42 (ruling 742 (1)): `make deps-check` left this job. It reads the
-      # module proxy, so its answer changes with no change to the tree;
-      # scans.yml runs it on main. The Makefile keeps the target.
 
       - name: Tear down
         if: always()
@@ -3125,7 +3273,7 @@ jobs:
     # the queue's merge_group run, still on always(), is what guards main, so
     # a cancelled PR run posts no gate and leaves nothing waiting.
     if: ${{ ((github.event_name == 'merge_group' || (startsWith(github.event_name, 'pull_request') && vars.CI_MERGE_QUEUE != 'true')) && always() || !cancelled()) && (github.event_name != 'schedule' || needs.preflight.outputs.verdict != 'busy') }}
-    needs: [preflight, lint, image, lint-gates, sdkjs, race, web, web-e2e, integration-image, integration, soak, fips, signatures]   # v1.34, v1.30 lint, v1.35 signatures, v1.42 no vuln
+    needs: [preflight, lint, vet, gosec, image, lint-gates, sdkjs, race, web, web-e2e, integration-image, integration, soak, fips, signatures]   # v1.34, v1.30 lint, v1.35 signatures, v1.42 no vuln
     steps:
       # v1.70 (a Codex P1 on v1.67): a held pull request run (a draft, a
       # conflict with the base, or a hold label; only a pull_request run is
@@ -3168,6 +3316,8 @@ jobs:
           PULL_REQUEST: ${{ github.event_name == 'pull_request' }}
           RESULT_PREFLIGHT: ${{ needs.preflight.result }}
           RESULT_LINT: ${{ needs.lint.result }}
+          RESULT_VET: ${{ needs.vet.result }}
+          RESULT_GOSEC: ${{ needs.gosec.result }}
           RESULT_IMAGE: ${{ needs.image.result }}
           RESULT_LINT_GATES: ${{ needs.lint-gates.result }}
           RESULT_SDK_JS: ${{ needs.sdkjs.result }}
@@ -3241,6 +3391,8 @@ jobs:
           fi
           check pr preflight "$RESULT_PREFLIGHT"
           check pr lint "$RESULT_LINT"
+          check pr vet "$RESULT_VET"
+          check pr gosec "$RESULT_GOSEC"
           check docs image "$RESULT_IMAGE"
           check pr lint-gates "$RESULT_LINT_GATES"
           check docs sdkjs "$RESULT_SDK_JS"
