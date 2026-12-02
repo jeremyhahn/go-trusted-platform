@@ -1,7 +1,7 @@
 import type { Locator, Page, Response } from '@playwright/test';
 import type { PlatformClient } from 'trusted-platform-sdk';
 import { expect, test } from './fixtures';
-import { unwrapPayload } from './fixtures/wire';
+import { unwrapPayload, wireCount } from './fixtures/wire';
 
 /**
  * The device lookup page against the real platformd (#2049, DeviceService
@@ -21,6 +21,8 @@ const OP_DEVICE_SERIAL = 'GET /api/v1/devices/serial/{serial}';
 const OP_PROFILE_SERIAL = 'GET /api/v1/device/profiles/serial/{serial}';
 const OP_PROFILE_MAC = 'GET /api/v1/device/profiles/mac/{mac}';
 const OP_PROFILE_MATCH = 'POST /api/v1/device/profiles/match';
+const OP_CREATE_DEVICE = 'POST /api/v1/devices';
+const OP_CREATE_PROFILE = 'POST /api/v1/device/profiles';
 
 const PAGE_OPS = [
   OP_COUNT_DEVICES,
@@ -91,17 +93,22 @@ async function assertWithheld(page: Page, control: Locator, sent: string[], pref
   expect(sent.filter((s) => s.startsWith(prefix))).toEqual([]);
 }
 
-/** A lookup result shows "not found" on a 404, or the server's refusal. */
-async function assertNotFoundOrRefused(result: Locator, resp: Response): Promise<void> {
-  await expect(result).toBeVisible();
-  if (resp.status() === 404) {
-    await expect(result).toHaveText('not found');
-  } else if (resp.ok()) {
-    // A 2xx for an unknown key carries no device or profile.
-    await expect(result).toHaveText('not found');
-  } else {
-    await expect(result).not.toHaveText('');
-  }
+/**
+ * An enabled lookup of an unknown key answers exactly 404 (handleServiceErr
+ * maps the storage not-found to it) and the result shows "not found"; a 500
+ * or any other status fails the test.
+ */
+async function assertNotFound(result: Locator, resp: Response): Promise<void> {
+  expect(resp.status(), `${resp.request().method()} ${resp.url()} answers 404`).toBe(404);
+  await expect(result).toHaveText('not found');
+}
+
+/** The created entity's id: the handlers return it as the payload, the SDK types wrap it. */
+function createdId(data: unknown, key: 'device' | 'profile'): string {
+  const body = (data ?? {}) as Record<string, unknown>;
+  const inner = (typeof body[key] === 'object' && body[key] !== null ? body[key] : body) as { id?: unknown };
+  expect(inner.id, `created ${key} carries an id`).toBeTruthy();
+  return String(inner.id);
 }
 
 test.describe('Device lookup access', () => {
@@ -141,13 +148,9 @@ test.describe('Device lookup (real server)', () => {
       const answered = apiResponse(adminPage, 'GET', path);
       await adminPage.goto('/devices/lookup');
       const resp = await answered;
-      if (resp.ok()) {
-        const body = unwrapPayload<{ count: number }>(await resp.json());
-        await expect(card).toHaveText(String(body.count));
-      } else {
-        await expect(card).not.toHaveText(/^\d+$/);
-        await expect(card).not.toHaveText('…');
-      }
+      expect(resp.status(), `${op} answers 200`).toBe(200);
+      const body = unwrapPayload<{ count: unknown }>(await resp.json());
+      await expect(card).toHaveText(String(wireCount(body.count)));
     });
   }
 
@@ -170,9 +173,9 @@ test.describe('Device lookup (real server)', () => {
         : undefined;
     await find.click();
 
-    await assertNotFoundOrRefused(adminPage.getByTestId('serial-device-result'), await deviceAnswer);
+    await assertNotFound(adminPage.getByTestId('serial-device-result'), await deviceAnswer);
     if (profileAnswer) {
-      await assertNotFoundOrRefused(adminPage.getByTestId('serial-profile-result'), await profileAnswer);
+      await assertNotFound(adminPage.getByTestId('serial-profile-result'), await profileAnswer);
     } else {
       await adminPage.waitForLoadState('networkidle');
       expect(sent.filter((s) => s.startsWith('GET /api/v1/device/profiles/serial/'))).toEqual([]);
@@ -193,7 +196,7 @@ test.describe('Device lookup (real server)', () => {
 
     const answered = apiResponse(adminPage, 'GET', /^\/api\/v1\/device\/profiles\/mac\/[^/]+$/);
     await find.click();
-    await assertNotFoundOrRefused(adminPage.getByTestId('mac-profile-result'), await answered);
+    await assertNotFound(adminPage.getByTestId('mac-profile-result'), await answered);
   });
 
   test('Match profile shows what the server answers, or is withheld', async ({ adminPage, sdk }) => {
@@ -213,17 +216,68 @@ test.describe('Device lookup (real server)', () => {
     const resp = await answered;
     expect(resp.request().postDataJSON()).toMatchObject({ mac_address: UNKNOWN_MAC, serial: UNKNOWN_SERIAL });
 
-    const result = adminPage.getByTestId('match-profile-result');
-    if (resp.ok()) {
-      const body = unwrapPayload<{ name?: string; profile?: { name?: string } }>(await resp.json());
-      const name = body.profile?.name ?? body.name;
-      if (name) {
-        await expect(adminPage.getByTestId('match-profile-name')).toHaveText(name);
-      } else {
-        await expect(result).toHaveText('not found');
+    // The match handler looks the device up by serial first: an unknown one is not found.
+    await assertNotFound(adminPage.getByTestId('match-profile-result'), resp);
+  });
+
+  test('a seeded device and profile are found by serial, MAC and match', async ({ adminPage, sdk }) => {
+    for (const op of [OP_CREATE_DEVICE, OP_CREATE_PROFILE, OP_DEVICE_SERIAL, OP_PROFILE_SERIAL, OP_PROFILE_MAC, OP_PROFILE_MATCH]) {
+      expect((await serverCapability(sdk, op))?.enabled, `${op} is enabled`).toBe(true);
+    }
+
+    // Unique per run, so a leftover from an earlier run never answers.
+    const now = Date.now();
+    const tag = now.toString(36).toUpperCase();
+    const serialPrefix = `E2E2049${tag}`;
+    const serial = `${serialPrefix}01`;
+    const octet = (shift: number) => ((now >>> shift) & 0xff).toString(16).padStart(2, '0');
+    // A locally administered prefix, never a vendor's.
+    const macPrefix = `02:${octet(16)}:${octet(8)}:${octet(0)}`;
+    const mac = `${macPrefix}:00:01`;
+    const profileName = `e2e-2049-${tag.toLowerCase()}`;
+
+    const profileResp = await sdk.device.createProfile({
+      profile: { name: profileName, match_rules: { serial_prefix: serialPrefix, mac_prefix: macPrefix } },
+    });
+    expect(profileResp.success, `createProfile failed: ${JSON.stringify(profileResp.error)}`).toBeTruthy();
+    const profileId = createdId(profileResp.data, 'profile');
+    let deviceId: string | undefined;
+    try {
+      const deviceResp = await sdk.device.createDevice({ device: { serial, model: 'e2e-2049' } });
+      expect(deviceResp.success, `createDevice failed: ${JSON.stringify(deviceResp.error)}`).toBeTruthy();
+      deviceId = createdId(deviceResp.data, 'device');
+
+      await adminPage.goto('/devices/lookup');
+
+      await adminPage.getByLabel('Serial number', { exact: true }).fill(serial);
+      const deviceAnswer = apiResponse(adminPage, 'GET', /^\/api\/v1\/devices\/serial\/[^/]+$/);
+      const profileAnswer = apiResponse(adminPage, 'GET', /^\/api\/v1\/device\/profiles\/serial\/[^/]+$/);
+      await adminPage.getByRole('button', { name: 'Find by serial', exact: true }).click();
+      expect((await deviceAnswer).status()).toBe(200);
+      expect((await profileAnswer).status()).toBe(200);
+      await expect(adminPage.getByTestId('serial-device-result')).toContainText(deviceId);
+      await expect(adminPage.getByTestId('serial-profile-name')).toHaveText(profileName);
+
+      await adminPage.getByLabel('MAC address', { exact: true }).fill(mac);
+      const macAnswer = apiResponse(adminPage, 'GET', /^\/api\/v1\/device\/profiles\/mac\/[^/]+$/);
+      await adminPage.getByRole('button', { name: 'Find by MAC', exact: true }).click();
+      expect((await macAnswer).status()).toBe(200);
+      await expect(adminPage.getByTestId('mac-profile-name')).toHaveText(profileName);
+
+      await adminPage.getByLabel('Match MAC address', { exact: true }).fill(mac);
+      await adminPage.getByLabel('Match serial number', { exact: true }).fill(serial);
+      const matchAnswer = apiResponse(adminPage, 'POST', /^\/api\/v1\/device\/profiles\/match$/);
+      await adminPage.getByRole('button', { name: 'Match profile', exact: true }).click();
+      expect((await matchAnswer).status()).toBe(200);
+      await expect(adminPage.getByTestId('match-profile-name')).toHaveText(profileName);
+    } finally {
+      // Both deletes run before either is asserted, so one failure leaks nothing.
+      const deviceDeleted = deviceId ? await sdk.device.deleteDevice(deviceId) : undefined;
+      const profileDeleted = await sdk.device.deleteProfile(profileId);
+      if (deviceDeleted) {
+        expect(deviceDeleted.success, `deleteDevice failed: ${JSON.stringify(deviceDeleted.error)}`).toBeTruthy();
       }
-    } else {
-      await assertNotFoundOrRefused(result, resp);
+      expect(profileDeleted.success, `deleteProfile failed: ${JSON.stringify(profileDeleted.error)}`).toBeTruthy();
     }
   });
 });

@@ -82,6 +82,28 @@ async function settle<T>(call: Promise<ApiResponse<unknown>>, key: "device" | "p
   }
 }
 
+/**
+ * bindingConflict returns why Assign must not bind sent to profile, or
+ * undefined. FindConfigForDevice can prefix-match a profile already bound to
+ * another device; Assign would overwrite its identifiers but keep that
+ * device's EK certificate (pkg/device AssignToDeviceWithEK), so the new device
+ * would be refused config delivery. Such a profile must be unassigned first.
+ */
+function bindingConflict(
+  profile: DeviceProfile,
+  sent: { ekSerial: string; macAddress: string },
+): string | undefined {
+  const ek = profile.ek_serial ?? "";
+  const mac = profile.mac_address ?? "";
+  const bound = profile.assigned === true || ek !== "" || mac !== "";
+  if (!bound) return undefined;
+  const ekDiffers = ek !== "" && ek !== sent.ekSerial;
+  const macDiffers = mac !== "" && mac.toLowerCase() !== sent.macAddress.toLowerCase();
+  if (!ekDiffers && !macDiffers) return undefined;
+  const held = [ek && `EK serial ${ek}`, mac && `MAC ${mac}`].filter(Boolean).join(", ");
+  return `Profile "${profile.name}" is bound to another device (${held}): Unassign it first`;
+}
+
 function LookupResult<T>({
   testId,
   lookup,
@@ -290,9 +312,12 @@ export default function DeviceLookupPage() {
   // The server emits uint64 profile ids as decimal strings (pkg/device/wire_id.go);
   // Number() would round one above 2^53 to another profile's id.
   const configId = foundConfig?.id;
+  // A found profile bound to another device is never re-bound by Assign.
+  const configConflict = foundConfig && configFor ? bindingConflict(foundConfig, configFor) : undefined;
 
   const onAssign = async () => {
     if (!foundConfig || !configFor || configId === undefined || !/^[0-9]+$/.test(configId)) return;
+    if (configConflict) return;
     if (!window.confirm(`Assign profile "${foundConfig.name}" to this device?`)) return;
     setConfigBusy(true);
     try {
@@ -455,7 +480,7 @@ export default function DeviceLookupPage() {
               </Button>
             </Gated>
             <Gated op={ASSIGN_OP}>
-              <Button variant="outline" onClick={onAssign} disabled={!foundConfig || configBusy}>
+              <Button variant="outline" onClick={onAssign} disabled={!foundConfig || !!configConflict || configBusy}>
                 Assign
               </Button>
             </Gated>
@@ -465,6 +490,11 @@ export default function DeviceLookupPage() {
               </Button>
             </Gated>
           </div>
+          {configConflict && (
+            <p data-testid="device-config-conflict" className="text-sm text-destructive">
+              {configConflict}
+            </p>
+          )}
           <LookupResult
             testId="device-config-result"
             lookup={configCurrent ? configProfile : undefined}
