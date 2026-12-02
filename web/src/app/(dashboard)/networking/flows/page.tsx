@@ -28,6 +28,7 @@ import { Gated } from '@/components/features/capabilities/gated';
 
 // The server's ops for the two controls (routes.golden), gated by capability.
 const FLUSH_OP = 'POST /api/v1/sdn/bridges/{name}/flows/flush';
+const FLOW_STATS_OP = 'GET /api/v1/sdn/bridges/{name}/flows/{flow}/stats';
 
 // Types for OpenFlow flow management
 interface OpenFlowRule {
@@ -421,7 +422,7 @@ export default function OpenFlowsPage() {
           row={row.original}
           actions={[
             { label: 'View Details', onClick: handleViewFlow },
-            { label: 'Flow Statistics', onClick: handleFlowStats },
+            { label: 'Flow Statistics', op: FLOW_STATS_OP, onClick: handleFlowStats },
             { label: 'Edit', onClick: handleEditFlow },
             { label: 'Duplicate', onClick: handleDuplicateFlow },
             {

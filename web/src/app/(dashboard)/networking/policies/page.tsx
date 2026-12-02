@@ -32,6 +32,7 @@ import { useSDNPolicies, type SDNPolicy } from '@/hooks/use-sdn-policies';
 const LIST_POLICIES = 'GET /api/v1/sdn/policies';
 const CREATE_POLICY = 'POST /api/v1/sdn/policies/create';
 const DELETE_POLICY = 'DELETE /api/v1/sdn/policies/{id}';
+const GET_POLICY = 'GET /api/v1/sdn/policies/{id}';
 
 /** The PolicyType names of pkg/api/grpc/proto/sdn.proto, UNSPECIFIED left out. */
 const POLICY_TYPES = [
@@ -196,9 +197,10 @@ export default function SDNPoliciesPage() {
           <DataTableRowActions
             row={row.original}
             actions={[
-              { label: 'Details', onClick: (p: SDNPolicy) => void openDetail(p) },
+              { label: 'Details', op: GET_POLICY, onClick: (p: SDNPolicy) => void openDetail(p) },
               {
                 label: 'Delete',
+                op: DELETE_POLICY,
                 onClick: openDelete,
                 variant: 'destructive',
                 separator: true,
