@@ -428,11 +428,14 @@ func (s *ProfileService) FindConfigForDevice(ctx context.Context, ekSerial, mac 
 	}
 
 	profile, err := s.profileDAO.FindConfigForDevice(ctx, ekSerial, mac)
-	if err != nil {
+	switch {
+	case err == nil:
+		return profile, nil
+	case isNotFoundByIndex(err):
 		return nil, ErrNoMatchingConfig{EKSerial: ekSerial, MAC: mac}
+	default:
+		return nil, &WrappedError{Msg: "failed to look up the device configuration", Err: err}
 	}
-
-	return profile, nil
 }
 
 // AssignToDevice binds a profile to a specific device by setting its EK serial

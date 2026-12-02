@@ -698,3 +698,62 @@ func TestDeviceProfileDAO_UpdateMatchRules_Mock(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, profile.ID, foundByMAC.ID)
 }
+
+// failFirstListStorage fails the first List call with listErr and passes
+// every later call through, so the first FindConfigForDevice step sees a
+// storage failure while a later step could still match.
+type failFirstListStorage struct {
+	*MockStorage
+	listErr error
+	calls   int
+}
+
+func (s *failFirstListStorage) List(ctx context.Context, entityType string, pageSize uint64, pageToken string, shardID uint64) ([]*service.Entity, string, error) {
+	s.calls++
+	if s.calls == 1 {
+		return nil, "", s.listErr
+	}
+	return s.MockStorage.List(ctx, entityType, pageSize, pageToken, shardID)
+}
+
+func TestDeviceProfileDAO_FindConfigForDevice_StorageErrorNotHiddenByPrefixMatch_Mock(t *testing.T) {
+	mock := NewMockStorage()
+	require.NoError(t, mock.Start(context.Background()))
+	defer mock.Stop(context.Background())
+
+	ctx := context.Background()
+	seed := NewDeviceProfileDAO(mock, logging.DefaultLogger(), WithRequestTimeout(5*time.Second))
+	require.NoError(t, seed.Save(ctx, &entities.DeviceProfile{
+		ID:         7,
+		Model:      "Prefix-Only",
+		MatchRules: &entities.ProfileMatchRules{MACPrefix: "aa:bb:cc"},
+	}))
+
+	storageErr := errors.New("storage unavailable")
+	failing := &failFirstListStorage{MockStorage: mock, listErr: storageErr}
+	dao := NewDeviceProfileDAO(failing, logging.DefaultLogger(), WithRequestTimeout(5*time.Second))
+
+	profile, err := dao.FindConfigForDevice(ctx, "EK-1", "aa:bb:cc:00:00:01")
+	require.ErrorIs(t, err, storageErr)
+	assert.Nil(t, profile)
+}
+
+func TestDeviceProfileDAO_FindConfigForDevice_NotFoundFallsThroughToPrefix_Mock(t *testing.T) {
+	dao, mock := setupMockDeviceProfileDAO(t)
+	defer mock.Stop(context.Background())
+
+	ctx := context.Background()
+	require.NoError(t, dao.Save(ctx, &entities.DeviceProfile{
+		ID:         8,
+		Model:      "Prefix-Only",
+		MatchRules: &entities.ProfileMatchRules{MACPrefix: "aa:bb:cc"},
+	}))
+
+	profile, err := dao.FindConfigForDevice(ctx, "EK-missing", "aa:bb:cc:00:00:02")
+	require.NoError(t, err)
+	assert.Equal(t, uint64(8), profile.ID)
+
+	_, err = dao.FindConfigForDevice(ctx, "EK-missing", "11:22:33:00:00:00")
+	var notFound ErrNotFoundByIndex
+	require.ErrorAs(t, err, &notFound)
+}
