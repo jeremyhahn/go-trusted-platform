@@ -38,7 +38,9 @@ vi.mock("@/components/features/networking/gateway-snapshot-detail", () => ({
 }));
 
 vi.mock("@/components/features/networking/gateway-vips-card", () => ({
-  GatewayVIPsCard: () => <div data-testid="vips-card" />,
+  GatewayVIPsCard: (props: { refreshKey?: number }) => (
+    <div data-testid="vips-card" data-refresh={String(props.refreshKey ?? "")} />
+  ),
 }));
 
 vi.mock("@/components/features/networking/gateway-lb-nat64-status-card", () => ({
@@ -236,6 +238,19 @@ describe("APIGatewayPage", () => {
     render(<APIGatewayPage />);
 
     expect(screen.getByText("Failed to load: telemetry unavailable")).toBeTruthy();
+  });
+
+  it("Refresh re-reads the VIPs card", async () => {
+    allEmpty();
+    render(<APIGatewayPage />);
+    await screen.findByText("No announced prefixes");
+    const before = screen.getByTestId("vips-card").getAttribute("data-refresh");
+
+    fireEvent.click(screen.getAllByRole("button")[0]);
+
+    await waitFor(() =>
+      expect(screen.getByTestId("vips-card").getAttribute("data-refresh")).not.toBe(before)
+    );
   });
 
   it("refreshes every source from the refresh button", async () => {

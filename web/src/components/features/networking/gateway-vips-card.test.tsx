@@ -285,6 +285,26 @@ describe("GatewayVIPsCard", () => {
     expect(screen.queryByTestId("vips-error")).toBeNull();
   });
 
+  it("a refreshKey change re-reads the list and recovers from a failed initial list", async () => {
+    let refused = true;
+    fetchMock.mockImplementation(async (url, init) => {
+      if (methodOf(init) === "GET" && String(url) === LIST_URL && !refused) {
+        return jsonResponse(200, { code: 200, success: true, payload: { vips: [listedVIP] } });
+      }
+      return jsonResponse(500, { code: 500, success: false, error: "lb: list failed" });
+    });
+    const { rerender } = render(<GatewayVIPsCard refreshKey={0} />);
+    await waitFor(() => expect(calls("GET", LIST_URL).length).toBe(1));
+    expect((await screen.findByTestId("vips-list-error")).textContent).toContain("lb: list failed");
+
+    refused = false;
+    rerender(<GatewayVIPsCard refreshKey={1} />);
+
+    await waitFor(() => expect(calls("GET", LIST_URL).length).toBe(2));
+    expect(await screen.findByTestId(`vip-${KEY}`)).toBeTruthy();
+    expect(screen.queryByTestId("vips-list-error")).toBeNull();
+  });
+
   it("each write carries its capability op", async () => {
     await renderCard();
     await screen.findByTestId(`vip-${KEY}`);

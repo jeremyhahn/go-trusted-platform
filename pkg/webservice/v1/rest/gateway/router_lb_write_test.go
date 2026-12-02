@@ -185,3 +185,22 @@ func TestGatewayRouter_LBWriteNilServerAnswers503(t *testing.T) {
 		})
 	}
 }
+
+// The load balancer is one shared table with no tenant in its VIP keys, so
+// a router mounted without a system-tenant guard must refuse every LB route
+// rather than serve it to any admin.
+func TestGatewayRouter_LBRoutesFailClosedWithoutASystemTenantGuard(t *testing.T) {
+	cases := append(lbWriteRouteCases(), lbRouteCases()...)
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			svc := &fakeGatewayService{reply: tc.reply}
+			rec := serveGatewayCase(newUnguardedGatewayTestRouter(svc), tc, tc.body)
+			if rec.Code != http.StatusForbidden {
+				t.Fatalf("status = %d, want 403 (body=%s)", rec.Code, rec.Body.String())
+			}
+			if svc.lastReq != nil {
+				t.Fatalf("the service was called with %v without a system-tenant guard", svc.lastReq)
+			}
+		})
+	}
+}

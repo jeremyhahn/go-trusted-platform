@@ -238,6 +238,16 @@ func newGatewayTestRouter(svc platformv1.GatewayServiceServer) *mux.Router {
 	return parent
 }
 
+// newUnguardedGatewayTestRouter mounts the gateway routes with no
+// system-tenant guard, as a mis-wired caller would.
+func newUnguardedGatewayTestRouter(svc platformv1.GatewayServiceServer) *mux.Router {
+	logger := logging.NewLogger(slog.LevelError, io.Discard)
+	parent := mux.NewRouter()
+	NewGatewayRouter(logger, svc, response.NewResponseWriter(logger, nil)).
+		RegisterRoutes(parent.PathPrefix("/api/v1").Subrouter())
+	return parent
+}
+
 func serveGatewayCase(router http.Handler, tc gatewayRouteCase, body string) *httptest.ResponseRecorder {
 	var reader io.Reader
 	if body != "" {
