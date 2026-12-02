@@ -139,24 +139,53 @@ async function expectListShows(page: Page, a: Answer, key: string, errorText: Re
 
 const badge = (state: string | undefined, prefix: string) => (state ?? '').replace(prefix, '').toLowerCase();
 
-async function seedVM(sdk: PlatformClient, name: string, start?: boolean): Promise<string | null> {
+/** A seed's outcome: the created id, or off when compute is verifiably absent. */
+type Seeded = { id: string } | { off: true };
+
+/** The id a seed created; null only for an off seed (seedOutcome fails the case otherwise). */
+const seededId = (s: Seeded): string | null => ('id' in s ? s.id : null);
+
+interface SeedAnswer {
+  success: boolean;
+  error?: { status?: number; message?: string; details?: { reason?: string } };
+}
+
+/**
+ * Judges a seed create. A created resource must carry its id. A refused one
+ * is off only when it is the service registry's 503 SERVICE_NOT_CONFIGURED or
+ * the capability list shows the create op off; any other refusal fails the
+ * case with the status and body, so a broken compute backend cannot skip the
+ * lifecycle cases.
+ */
+async function seedOutcome(sdk: PlatformClient, op: string, res: SeedAnswer, id: string | undefined): Promise<Seeded> {
+  if (res.success) {
+    if (!id) throw new Error(`${op} answered success with no id`);
+    return { id };
+  }
+  const refused: Answer = { status: res.error?.status ?? 0, body: { reason: res.error?.details?.reason } };
+  if (notConfigured(refused)) return { off: true };
+  if (isOff((await capabilityMap(sdk)).get(op))) return { off: true };
+  throw new Error(`${op} refused: ${res.error?.status ?? 'no status'} ${JSON.stringify(res.error ?? null)}`);
+}
+
+async function seedVM(sdk: PlatformClient, name: string, start?: boolean): Promise<Seeded> {
   const res = await sdk.compute.createVM({
     config: { name, cpu: { cores: 1 }, memory: { sizeMb: 256 }, disks: [], networks: [] },
     ...(start ? { start: true } : {}),
   });
-  return res.success && res.data?.vm?.id ? res.data.vm.id : null;
+  return seedOutcome(sdk, 'POST /api/v1/compute/vms', res, res.data?.vm?.id);
 }
 
-async function seedContainer(sdk: PlatformClient, name: string, start?: boolean): Promise<string | null> {
+async function seedContainer(sdk: PlatformClient, name: string, start?: boolean): Promise<Seeded> {
   // The orchestrator creates a container that is not running; a started one
   // runs a long-lived command so it stays running until the test stops it.
   const config = start
     ? { name, image: 'busybox:latest', command: ['sleep', '3600'] }
     : { name, image: 'busybox:latest' };
   const res = await sdk.compute.createContainer({ config });
-  const id = res.success && res.data?.container?.id ? res.data.container.id : null;
-  if (id && start) await sdk.compute.startContainer(id).catch(() => null);
-  return id;
+  const seed = await seedOutcome(sdk, 'POST /api/v1/compute/containers', res, res.data?.container?.id);
+  if ('id' in seed && start) await sdk.compute.startContainer(seed.id).catch(() => null);
+  return seed;
 }
 
 const unique = (prefix: string) => `${prefix}-${Date.now().toString(36)}`;
@@ -213,7 +242,7 @@ test.describe('Compute, real server', () => {
     });
 
     test('shows each VM state as a lowercase badge', async ({ adminPage, sdk }) => {
-      const id = await seedVM(sdk, unique('e2e-badge-vm'));
+      const id = seededId(await seedVM(sdk, unique('e2e-badge-vm')));
       try {
         const a = await open(adminPage, sdk, '/compute/vms', '/api/v1/compute/vms');
         await expectListShows(adminPage, a, 'vms', /failed to fetch vms/i, /no virtual machines found/i);
@@ -237,7 +266,7 @@ test.describe('Compute, real server', () => {
 
     test('filters VMs by the status dropdown', async ({ adminPage, sdk }) => {
       const name = unique('e2e-filter-vm');
-      const id = await seedVM(sdk, name);
+      const id = seededId(await seedVM(sdk, name));
       try {
         const a = await open(adminPage, sdk, '/compute/vms', '/api/v1/compute/vms');
         const vms = items(a, 'vms');
@@ -322,11 +351,11 @@ test.describe('Compute, real server', () => {
     ]) {
       test(`${op.label}, or shows the server's refusal`, async ({ adminPage, sdk }) => {
         const name = unique('e2e-op-vm');
-        const id = await seedVM(sdk, name, op.start);
+        const id = seededId(await seedVM(sdk, name, op.start));
         try {
           const a = await open(adminPage, sdk, '/compute/vms', '/api/v1/compute/vms');
           if (!id) {
-            // No VM could be seeded (no hypervisor): the list shows what the server answers.
+            // Compute is off (seedVM fails the case on any other refusal): the list shows what the server answers.
             await expectListShows(adminPage, a, 'vms', /failed to fetch vms/i, /no virtual machines found/i);
             await expect(adminPage.getByRole('cell', { name })).toHaveCount(0);
             return;
@@ -361,11 +390,12 @@ test.describe('Compute, real server', () => {
 
     test('deletes a VM, or shows the server refusing it', async ({ adminPage, sdk }) => {
       const name = unique('e2e-del-vm');
-      const id = await seedVM(sdk, name);
+      const id = seededId(await seedVM(sdk, name));
       let deleted = false;
       try {
         const a = await open(adminPage, sdk, '/compute/vms', '/api/v1/compute/vms');
         if (!id) {
+          // Compute is off (seedVM fails the case on any other refusal).
           await expectListShows(adminPage, a, 'vms', /failed to fetch vms/i, /no virtual machines found/i);
           return;
         }
@@ -392,7 +422,7 @@ test.describe('Compute, real server', () => {
     });
 
     test('shows each container state as a lowercase badge', async ({ adminPage, sdk }) => {
-      const id = await seedContainer(sdk, unique('e2e-badge-ctr'));
+      const id = seededId(await seedContainer(sdk, unique('e2e-badge-ctr')));
       try {
         const a = await open(adminPage, sdk, '/compute/containers', '/api/v1/compute/containers');
         await expectListShows(adminPage, a, 'containers', /failed to fetch containers/i, /no containers found/i);
@@ -413,10 +443,11 @@ test.describe('Compute, real server', () => {
     ]) {
       test(`${op.label}, or shows the server's refusal`, async ({ adminPage, sdk }) => {
         const name = unique('e2e-op-ctr');
-        const id = await seedContainer(sdk, name, op.start);
+        const id = seededId(await seedContainer(sdk, name, op.start));
         try {
           const a = await open(adminPage, sdk, '/compute/containers', '/api/v1/compute/containers');
           if (!id) {
+            // Compute is off (seedContainer fails the case on any other refusal).
             await expectListShows(adminPage, a, 'containers', /failed to fetch containers/i, /no containers found/i);
             await expect(adminPage.getByRole('cell', { name })).toHaveCount(0);
             return;
@@ -456,7 +487,7 @@ test.describe('Compute, real server', () => {
 
   test.describe('Snapshots', () => {
     test('lists snapshots, or the state of the server answer', async ({ adminPage, sdk }) => {
-      const vmId = await seedVM(sdk, unique('e2e-snap-vm'));
+      const vmId = seededId(await seedVM(sdk, unique('e2e-snap-vm')));
       const snapName = unique('e2e-snap');
       let snapId: string | undefined;
       try {
@@ -489,7 +520,7 @@ test.describe('Compute, real server', () => {
     ]) {
       test(`${op.label}, or shows the server's refusal`, async ({ adminPage, sdk }) => {
         // QEMU takes a snapshot only of a running VM (an active QMP monitor).
-        const vmId = await seedVM(sdk, unique('e2e-snapop-vm'), true);
+        const vmId = seededId(await seedVM(sdk, unique('e2e-snapop-vm'), true));
         const snapName = unique('e2e-snapop');
         let snapId: string | undefined;
         let deleted = false;

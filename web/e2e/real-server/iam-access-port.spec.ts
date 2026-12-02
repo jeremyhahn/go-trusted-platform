@@ -11,9 +11,9 @@ import { test, expect } from './fixtures';
  * sdk.iam in the admin's tenant, under unique names, and deletes them in
  * afterEach: the harness runs one daemon for every spec. The tenant's
  * built-in roles are never edited or deleted. Each case drives the page as
- * the console does and asserts what the server answered: on success the
- * rendered row, value, toast or navigation, on a refusal the message the
- * page shows for it.
+ * the console does as the tenant admin, so every write must succeed: each
+ * case asserts a 2xx answer, then the rendered row, value, toast or
+ * navigation and the SDK read-back of what the server persisted.
  */
 
 /** A seed name no other case or spec uses. */
@@ -28,13 +28,6 @@ function idFromName(name: string): string {
   return name.toLowerCase().replace(/[^a-z0-9-]+/g, '-');
 }
 
-/** The message of a platform error envelope, in either of its two shapes. */
-function serverMessage(body: unknown): string {
-  const b = body as { error?: string | { message?: string } } | null;
-  if (typeof b?.error === 'string') return b.error;
-  return b?.error?.message ?? '';
-}
-
 /** A record the server answered: res.data is the record itself, not a wrapper. */
 function recordOf(data: unknown): { id?: string; name?: string; description?: string; permissions?: string[] } {
   return (data ?? {}) as { id?: string; name?: string; description?: string; permissions?: string[] };
@@ -46,13 +39,6 @@ function isCall(method: string, suffix: RegExp): (r: Response) => boolean {
 
 function escapeRe(s: string): string {
   return s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-}
-
-/** The toast title the console shows, then the server's message when it sent one. */
-async function expectRefusal(page: Page, title: string, res: Response): Promise<void> {
-  await expect(page.getByText(title, { exact: true }).first()).toBeVisible();
-  const msg = serverMessage(await res.json().catch(() => null));
-  if (msg) await expect(page.getByText(msg).first()).toBeVisible();
 }
 
 /** Narrows a list page's table to name through its search box. */
@@ -158,16 +144,13 @@ test.describe('IAM access, real server', () => {
       await adminPage.getByRole('button', { name: 'Create Role' }).click();
       const res = await answer;
 
-      if (res.ok()) {
-        await expect(adminPage.getByText('Role created', { exact: true }).first()).toBeVisible();
-        await expect(adminPage).toHaveURL(/\/iam\/roles\/?$/);
-        await search(adminPage, 'Search roles...', name);
-        await expect(adminPage.getByRole('row', { name: new RegExp(escapeRe(name)) })).toContainText('A custom role');
-        const got = await sdk.iam.getRole(tenant.id, idFromName(name));
-        expect(recordOf(got.data).permissions).toEqual(['e2e:read']);
-      } else {
-        await expectRefusal(adminPage, 'Failed to create role', res);
-      }
+      expect(res.status(), await res.text()).toBeLessThan(300);
+      await expect(adminPage.getByText('Role created', { exact: true }).first()).toBeVisible();
+      await expect(adminPage).toHaveURL(/\/iam\/roles\/?$/);
+      await search(adminPage, 'Search roles...', name);
+      await expect(adminPage.getByRole('row', { name: new RegExp(escapeRe(name)) })).toContainText('A custom role');
+      const got = await sdk.iam.getRole(tenant.id, idFromName(name));
+      expect(recordOf(got.data).permissions).toEqual(['e2e:read']);
     });
 
     test('should edit role permissions', async ({ adminPage, sdk, tenant }) => {
@@ -185,16 +168,13 @@ test.describe('IAM access, real server', () => {
       await adminPage.getByRole('button', { name: /save changes/i }).click();
       const res = await answer;
 
-      if (res.ok()) {
-        await expect(adminPage.getByText('Role updated', { exact: true }).first()).toBeVisible();
-        // The page re-reads the role after the save and leaves edit mode.
-        await expect(adminPage.getByText('Updated description', { exact: true })).toBeVisible();
-        const got = await sdk.iam.getRole(tenant.id, role.id);
-        expect(recordOf(got.data).description).toBe('Updated description');
-        expect(recordOf(got.data).permissions).toEqual(['read']);
-      } else {
-        await expectRefusal(adminPage, 'Error updating role', res);
-      }
+      expect(res.status(), await res.text()).toBeLessThan(300);
+      await expect(adminPage.getByText('Role updated', { exact: true }).first()).toBeVisible();
+      // The page re-reads the role after the save and leaves edit mode.
+      await expect(adminPage.getByText('Updated description', { exact: true })).toBeVisible();
+      const got = await sdk.iam.getRole(tenant.id, role.id);
+      expect(recordOf(got.data).description).toBe('Updated description');
+      expect(recordOf(got.data).permissions).toEqual(['read']);
     });
 
     test('should delete role', async ({ adminPage, sdk, tenant }) => {
@@ -211,15 +191,11 @@ test.describe('IAM access, real server', () => {
       await adminPage.getByRole('menuitem', { name: /delete/i }).click();
       const res = await answer;
 
-      if (res.ok()) {
-        await expect(adminPage.getByText('Role deleted', { exact: true }).first()).toBeVisible();
-        await expect(row).toHaveCount(0);
-        const got = await sdk.iam.getRole(tenant.id, role.id);
-        expect(got.success).toBe(false);
-      } else {
-        await expectRefusal(adminPage, 'Error deleting role', res);
-        await expect(row).toBeVisible();
-      }
+      expect(res.status(), await res.text()).toBeLessThan(300);
+      await expect(adminPage.getByText('Role deleted', { exact: true }).first()).toBeVisible();
+      await expect(row).toHaveCount(0);
+      const got = await sdk.iam.getRole(tenant.id, role.id);
+      expect(got.success).toBe(false);
     });
   });
 
@@ -249,16 +225,13 @@ test.describe('IAM access, real server', () => {
       await adminPage.getByRole('button', { name: 'Create Group' }).click();
       const res = await answer;
 
-      if (res.ok()) {
-        await expect(adminPage.getByText('Group created', { exact: true }).first()).toBeVisible();
-        await expect(adminPage).toHaveURL(/\/iam\/groups\/?$/);
-        await search(adminPage, 'Search groups...', name);
-        await expect(adminPage.getByRole('row', { name: new RegExp(escapeRe(name)) })).toContainText('A new group');
-        const got = await sdk.iam.getGroup(tenant.id, idFromName(name));
-        expect(recordOf(got.data).name).toBe(name);
-      } else {
-        await expectRefusal(adminPage, 'Failed to create group', res);
-      }
+      expect(res.status(), await res.text()).toBeLessThan(300);
+      await expect(adminPage.getByText('Group created', { exact: true }).first()).toBeVisible();
+      await expect(adminPage).toHaveURL(/\/iam\/groups\/?$/);
+      await search(adminPage, 'Search groups...', name);
+      await expect(adminPage.getByRole('row', { name: new RegExp(escapeRe(name)) })).toContainText('A new group');
+      const got = await sdk.iam.getGroup(tenant.id, idFromName(name));
+      expect(recordOf(got.data).name).toBe(name);
     });
 
     // gap: should add member to group: the console has no add-member control (groups/[id]/group-detail-client.tsx renders members read-only) and GetGroup (groupToResponse in pkg/webservice/v1/rest/iam/handlers.go) answers no member list, so no page can show a member the server added
@@ -278,15 +251,11 @@ test.describe('IAM access, real server', () => {
       await adminPage.getByRole('menuitem', { name: /delete/i }).click();
       const res = await answer;
 
-      if (res.ok()) {
-        await expect(adminPage.getByText('Group deleted', { exact: true }).first()).toBeVisible();
-        await expect(row).toHaveCount(0);
-        const got = await sdk.iam.getGroup(tenant.id, group.id);
-        expect(got.success).toBe(false);
-      } else {
-        await expectRefusal(adminPage, 'Error deleting group', res);
-        await expect(row).toBeVisible();
-      }
+      expect(res.status(), await res.text()).toBeLessThan(300);
+      await expect(adminPage.getByText('Group deleted', { exact: true }).first()).toBeVisible();
+      await expect(row).toHaveCount(0);
+      const got = await sdk.iam.getGroup(tenant.id, group.id);
+      expect(got.success).toBe(false);
     });
   });
 
@@ -355,16 +324,13 @@ test.describe('IAM access, real server', () => {
       await adminPage.getByRole('button', { name: 'Create Policy' }).click();
       const res = await answer;
 
-      if (res.ok()) {
-        await expect(adminPage.getByText('Policy created', { exact: true }).first()).toBeVisible();
-        await expect(adminPage).toHaveURL(/\/iam\/policies\/?$/);
-        await search(adminPage, 'Search policies...', name);
-        await expect(adminPage.getByRole('row', { name: new RegExp(escapeRe(name)) })).toBeVisible();
-        const got = await sdk.iam.getPolicy(tenant.id, name);
-        expect(got.success, JSON.stringify(got.error)).toBe(true);
-      } else {
-        await expectRefusal(adminPage, 'Failed to create policy', res);
-      }
+      expect(res.status(), await res.text()).toBeLessThan(300);
+      await expect(adminPage.getByText('Policy created', { exact: true }).first()).toBeVisible();
+      await expect(adminPage).toHaveURL(/\/iam\/policies\/?$/);
+      await search(adminPage, 'Search policies...', name);
+      await expect(adminPage.getByRole('row', { name: new RegExp(escapeRe(name)) })).toBeVisible();
+      const got = await sdk.iam.getPolicy(tenant.id, name);
+      expect(got.success, JSON.stringify(got.error)).toBe(true);
     });
 
     test('should delete policy', async ({ adminPage, sdk, tenant }) => {
@@ -381,15 +347,11 @@ test.describe('IAM access, real server', () => {
       await adminPage.getByRole('menuitem', { name: /delete/i }).click();
       const res = await answer;
 
-      if (res.ok()) {
-        await expect(adminPage.getByText('Policy deleted', { exact: true }).first()).toBeVisible();
-        await expect(row).toHaveCount(0);
-        const got = await sdk.iam.getPolicy(tenant.id, name);
-        expect(got.success).toBe(false);
-      } else {
-        await expectRefusal(adminPage, 'Error deleting policy', res);
-        await expect(row).toBeVisible();
-      }
+      expect(res.status(), await res.text()).toBeLessThan(300);
+      await expect(adminPage.getByText('Policy deleted', { exact: true }).first()).toBeVisible();
+      await expect(row).toHaveCount(0);
+      const got = await sdk.iam.getPolicy(tenant.id, name);
+      expect(got.success).toBe(false);
     });
   });
 });
