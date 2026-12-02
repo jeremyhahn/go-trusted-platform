@@ -48,7 +48,9 @@ type scopedPlatformToken struct {
 }
 
 func (v scopedPlatformToken) Validate(context.Context, string, string, string, string) (*platformtoken.AuthorizedContext, error) {
-	return &platformtoken.AuthorizedContext{Subject: "pxe-operator", Scopes: v.scopes}, nil
+	// The parity caller is the system tenant's operator: the PXE gRPC
+	// service refuses any other tenant, and since #2536 an unbound one.
+	return &platformtoken.AuthorizedContext{Subject: "pxe-operator", TenantID: pxeSDKSystemTenant, Scopes: v.scopes}, nil
 }
 
 // connectPXEREST serves the PXE webservice as the daemon mounts it — the

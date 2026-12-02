@@ -370,7 +370,9 @@ func pxeSDKRequests() map[string]proto.Message {
 // invokePXEServer calls method on server directly, as a gRPC caller reaches
 // it once authorized.
 func invokePXEServer(server platformv1.PXEServiceServer, method string, req proto.Message) (proto.Message, error) {
-	return invokeGRPCMethod(&platformv1.PXEService_ServiceDesc, server, method, req)
+	// The direct gRPC leg is the local socket caller: since #2536 an
+	// unbound caller without peer credentials is refused (#2006).
+	return invokeGRPCMethodAs(operatorContext(), &platformv1.PXEService_ServiceDesc, server, method, req)
 }
 
 // testSDKPXEMethods drives every PXEService method through connect, as a
