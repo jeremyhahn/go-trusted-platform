@@ -148,7 +148,7 @@ describe('coverage matrix: GatewayService VIPs, status and perf', () => {
       matrix.filter((line) => line === area),
       'GatewayService area row',
     ).toHaveLength(1);
-    const total = '| **Total** | **529** | **200** | **48** | **200** | **50** | **31** |';
+    const total = '| **Total** | **529** | **259** | **42** | **147** | **50** | **31** |';
     expect(
       matrix.filter((line) => line === total),
       'Total line',

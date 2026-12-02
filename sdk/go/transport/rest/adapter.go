@@ -1610,6 +1610,7 @@ var grpcMethodToRESTMap = map[string]struct {
 	"/platform.v1.SDNService/DeleteFlow":   {"/api/v1/sdn/flows", http.MethodDelete},
 	"/platform.v1.SDNService/ListFlows":    {"/api/v1/sdn/flows", http.MethodGet},
 	"/platform.v1.SDNService/ApplyPolicy":  {"/api/v1/sdn/policies", http.MethodPost},
+	"/platform.v1.SDNService/CreatePolicy": {"/api/v1/sdn/policies/create", http.MethodPost},
 	"/platform.v1.SDNService/ListPolicies": {"/api/v1/sdn/policies", http.MethodGet},
 	"/platform.v1.SDNService/CreateVLAN":   {"/api/v1/sdn/vlans", http.MethodPost},
 
