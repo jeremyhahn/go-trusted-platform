@@ -552,6 +552,45 @@ func TestGenericDAO_ConcurrentSaveAndGet_Mock(t *testing.T) {
 	assert.GreaterOrEqual(t, count, seeded+workers)
 }
 
+// TestGenericDAO_ConcurrentAutoIDsUnique_Mock saves many ID-0 entities from
+// parallel goroutines: every auto-assigned ID must be distinct, so no save
+// overwrites another and Count equals the number saved.
+func TestGenericDAO_ConcurrentAutoIDsUnique_Mock(t *testing.T) {
+	dao, mock := setupMockDAO(t)
+	defer mock.Stop(context.Background())
+
+	ctx := context.Background()
+	const n = 200
+	roles := make([]*TestRole, n)
+	errs := make(chan error, n)
+	var wg sync.WaitGroup
+	for i := range roles {
+		roles[i] = &TestRole{Name: fmt.Sprintf("auto-%d", i)}
+		wg.Add(1)
+		go func(r *TestRole) {
+			defer wg.Done()
+			errs <- dao.Save(ctx, r)
+		}(roles[i])
+	}
+	wg.Wait()
+	close(errs)
+	for err := range errs {
+		require.NoError(t, err)
+	}
+
+	seen := make(map[uint64]string, n)
+	for _, r := range roles {
+		require.NotZero(t, r.EntityID())
+		if prev, dup := seen[r.EntityID()]; dup {
+			t.Fatalf("ID %d assigned to both %q and %q", r.EntityID(), prev, r.Name)
+		}
+		seen[r.EntityID()] = r.Name
+	}
+	count, err := dao.Count(ctx)
+	require.NoError(t, err)
+	assert.EqualValues(t, n, count)
+}
+
 // errSeedMismatch reports a concurrent read that returned another entity.
 type errSeedMismatch struct{ want, got string }
 
