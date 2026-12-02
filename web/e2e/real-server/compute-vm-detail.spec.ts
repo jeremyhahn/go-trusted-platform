@@ -11,8 +11,8 @@ import { unwrapPayload } from './fixtures/wire';
  * reason SERVICE_NOT_CONFIGURED and the page shows "Compute is not available
  * on this node"; a server with compute configured refuses an unknown VM id
  * instead and the page shows its error state with the server's reason. Never
- * an endless spinner. The ops the page's controls gate are checked against
- * GET /api/v1/capabilities.
+ * an endless spinner. The ops the page's controls gate, among them the attest
+ * card's Attest and Verify, are checked against GET /api/v1/capabilities.
  *
  * Read-only: no page.route, no writes, and no write control is clicked.
  */
@@ -42,6 +42,7 @@ const DETAIL_OPS = [
   'DELETE /api/v1/compute/vms/{id}',
   'POST /api/v1/compute/vms/{id}/migrate',
   'POST /api/v1/compute/vms/{id}/attest',
+  'POST /api/v1/compute/vms/{id}/attest/verify',
   'GET /api/v1/compute/vms/{id}/metrics',
   'POST /api/v1/compute/vms/{id}/disks',
   'PATCH /api/v1/compute/vms/{id}/disks/{diskId}',

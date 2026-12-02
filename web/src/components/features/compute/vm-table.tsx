@@ -147,9 +147,12 @@ export function VMTable({ vms, onRefresh, onConsole }: VMTableProps) {
     rebootVMMutation.mutate(vmId);
   };
 
-  const handleDelete = (vmId: string) => {
-    setLoading(vmId);
-    deleteVMMutation.mutate(vmId);
+  const handleDelete = (vm: VM) => {
+    if (!window.confirm(`Delete VM "${vm.name || vm.id}"? This cannot be undone.`)) {
+      return;
+    }
+    setLoading(vm.id);
+    deleteVMMutation.mutate(vm.id);
   };
 
   const formatMemory = (mb: number) => {
@@ -268,7 +271,7 @@ export function VMTable({ vms, onRefresh, onConsole }: VMTableProps) {
                       <DropdownMenuSeparator />
                       <Gated op="DELETE /api/v1/compute/vms/{id}">
                         <DropdownMenuItem
-                          onClick={() => handleDelete(vm.id)}
+                          onClick={() => handleDelete(vm)}
                           className="text-destructive"
                         >
                           <Trash2 className="mr-2 h-4 w-4" />
