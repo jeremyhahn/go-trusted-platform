@@ -35,6 +35,8 @@ HERE = pathlib.Path(__file__).resolve().parent
 WORKFLOW = pathlib.Path(sys.argv[1]) if len(sys.argv) > 1 else HERE.parent / "code-review.yml"
 _ENV = WORKFLOW.read_text()
 NON_CODE = re.search(r"\n  NON_CODE_PATHS: '([^']*)'\n", _ENV).group(1)
+# v5.14.7: the paths never read as no-code, which the code step and the gates read with NON_CODE_PATHS.
+REVIEWED_ENV = {k: re.search(r"\n  " + k + r": '([^']*)'\n", _ENV).group(1) for k in ("REVIEWED_PATHS", "CONFIG_ONLY_EXCLUDE")}
 ROW_BRANCH = re.search(r"\n  ROW_BRANCH: '([^']*)'\n", _ENV).group(1)
 TRUSTED_AUTHORS = re.search(r"\n  TRUSTED_AUTHORS: '([^']*)'\n", _ENV).group(1)
 TRUSTED_PR = re.search(r"\n  TRUSTED_PR: '([^']*)'\n", _ENV).group(1)
@@ -149,7 +151,7 @@ def run(script, routes, run_id="77", review_result="skipped"):
                "FORGE": "github", "REVIEWER": REVIEWER, "REPO_API": API, "PR_NUM": "7",
                "EVENT_SHA": HEAD, "BASE_SHA": BASE, "BASE_REF": "main", "GITHUB_RUN_ID": run_id,
                "GH_API_TOKEN": "<REDACTED>",
-               "NON_CODE_PATHS": NON_CODE, "ROW_BRANCH": ROW_BRANCH, "HEAD_REF": "row/1-x", "TRUSTED_AUTHORS": TRUSTED_AUTHORS, "TRUSTED_PR": TRUSTED_PR,
+               "NON_CODE_PATHS": NON_CODE, **REVIEWED_ENV, "ROW_BRANCH": ROW_BRANCH, "HEAD_REF": "row/1-x", "TRUSTED_AUTHORS": TRUSTED_AUTHORS, "TRUSTED_PR": TRUSTED_PR,
                "SCOPE_SKIP": "false", "SCOPE_RESULT": "success", "REVIEW_RESULT": review_result}
         out = subprocess.run(["bash", "-c", script], cwd=tmp, env=env,
                              capture_output=True, text=True, check=False, timeout=60)

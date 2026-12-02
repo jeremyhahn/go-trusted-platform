@@ -35,6 +35,8 @@ import type {
   FlushTransientContextsResponse,
   ActivateCredentialRequest,
   ActivateCredentialResponse,
+  CreateLDevIDRequest,
+  CreateLDevIDResponse,
   IDevIDConfig,
   IAKConfig,
   DeviceKeyAlgorithmProtoName,
@@ -299,5 +301,23 @@ export class IDevIDService extends BaseService {
    */
   async activateCredential(request: ActivateCredentialRequest): Promise<ApiResponse<ActivateCredentialResponse>> {
     return this.client.post<ActivateCredentialResponse>(this.buildUrl('/activate-credential'), request);
+  }
+
+  /**
+   * Create an LDevID: the device generates the key at the handle, the
+   * platform CA signs its CSR, and the response carries the issued
+   * certificate. Sent once, without retries: a replay could fail on the
+   * handle the first attempt filled.
+   */
+  async createLDevID(request: CreateLDevIDRequest): Promise<ApiResponse<CreateLDevIDResponse>> {
+    const { algorithm, ...rest } = request;
+    return this.client.post<CreateLDevIDResponse>(
+      this.buildUrl('/ldevid'),
+      {
+        ...rest,
+        ...(algorithm !== undefined && { algorithm: encodeEnum('algorithm', DEVICE_KEY_ALGORITHM_PROTO_NAMES, algorithm) }),
+      },
+      { retry: { enabled: false } },
+    );
   }
 }
