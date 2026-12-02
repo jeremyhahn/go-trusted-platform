@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/json"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -97,4 +98,101 @@ func TestFactory_QRDBGettersReadRewrittenRecords(t *testing.T) {
 	assert.ErrorIs(t, err, ErrStorageNotStarted{})
 	_, err = bare.WebAuthnDAO()
 	assert.ErrorIs(t, err, ErrStorageNotStarted{})
+}
+
+// TestFactory_StartMigratesRecordsWrittenByOldDAO writes populated records
+// through the previous raw-KV DAOs on a real embedded backend, restarts the
+// factory on the same data directory (which runs the migration), reads every
+// field back through the facade getters, updates the user and checks the
+// update survives a second restart and is listed by Client.List.
+func TestFactory_StartMigratesRecordsWrittenByOldDAO(t *testing.T) {
+	ctx := context.Background()
+	cfg := TestConfig(t)
+	logger := logging.DefaultLogger()
+
+	start := func() *Factory {
+		t.Helper()
+		f, err := NewFactory(cfg, logger, nil)
+		require.NoError(t, err)
+		require.NoError(t, f.Start(ctx))
+		return f
+	}
+	stop := func(f *Factory) {
+		t.Helper()
+		stopCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
+		defer cancel()
+		require.NoError(t, f.Stop(stopCtx))
+	}
+
+	const userID, regID, blobID = uint64(7001), uint64(7002), uint64(7003)
+
+	// Factory A: write through the old raw-KV DAOs.
+	fA := start()
+	user := entities.NewUser("old@example.com")
+	user.SetEntityID(userID)
+	user.DisplayName = "Old Path"
+	user.TenantID = "tenant-a"
+	user.IsTenantOwner = true
+	user.ServiceRefs = []uint64{11, 12}
+	reg := &entities.Registration{
+		ID:          regID,
+		Email:       "reg@example.com",
+		OrgID:       9,
+		OrgName:     "Org Nine",
+		SessionData: []byte("session"),
+	}
+	blob := &entities.Blob{ID: blobID, Bytes: []byte("webauthn-bytes")}
+	require.NoError(t, NewUserDAO(fA.storage, fA.logger).Save(ctx, user))
+	require.NoError(t, NewRegistrationDAO(fA.storage, fA.logger).Save(ctx, reg))
+	require.NoError(t, NewWebAuthnDAO(fA.storage, fA.logger).Save(ctx, blob))
+	stop(fA)
+
+	// Factory B: Start migrates; every field reads back through the getters.
+	fB := start()
+	userDAO, err := fB.UserDAO()
+	require.NoError(t, err)
+	gotUser, err := userDAO.Get(ctx, userID)
+	require.NoError(t, err, "the user written through the old raw-KV path is not visible to the qrdb facade after Start")
+	assert.Equal(t, "old@example.com", gotUser.Email)
+	assert.Equal(t, "Old Path", gotUser.DisplayName)
+	assert.Equal(t, "tenant-a", gotUser.TenantID)
+	assert.True(t, gotUser.IsTenantOwner)
+	assert.Equal(t, []uint64{11, 12}, gotUser.ServiceRefs)
+
+	regDAO, err := fB.RegistrationDAO()
+	require.NoError(t, err)
+	gotReg, err := regDAO.Get(ctx, regID)
+	require.NoError(t, err, "the registration written through the old raw-KV path is not visible to the qrdb facade after Start")
+	assert.Equal(t, "reg@example.com", gotReg.Email)
+	assert.Equal(t, uint64(9), gotReg.OrgID)
+	assert.Equal(t, "Org Nine", gotReg.OrgName)
+	assert.Equal(t, []byte("session"), gotReg.SessionData)
+
+	blobDAO, err := fB.WebAuthnDAO()
+	require.NoError(t, err)
+	gotBlob, err := blobDAO.Get(ctx, blobID)
+	require.NoError(t, err, "the WebAuthn blob written through the old raw-KV path is not visible to the qrdb facade after Start")
+	assert.Equal(t, []byte("webauthn-bytes"), gotBlob.Bytes)
+
+	gotUser.Email = "new@example.com"
+	require.NoError(t, userDAO.Save(ctx, gotUser))
+	stop(fB)
+
+	// Factory C: the update persisted and the dump path lists the user.
+	fC := start()
+	defer stop(fC)
+	userDAO, err = fC.UserDAO()
+	require.NoError(t, err)
+	gotUser, err = userDAO.Get(ctx, userID)
+	require.NoError(t, err)
+	assert.Equal(t, "new@example.com", gotUser.Email)
+	assert.Equal(t, "Old Path", gotUser.DisplayName)
+
+	listed, _, err := fC.Client().List(ctx, "User", 100, "", 0)
+	require.NoError(t, err)
+	ids := make([]uint64, 0, len(listed))
+	for _, e := range listed {
+		ids = append(ids, e.ID)
+	}
+	assert.Contains(t, ids, userID)
 }
