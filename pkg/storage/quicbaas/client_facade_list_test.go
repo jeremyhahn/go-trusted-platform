@@ -4,6 +4,8 @@ package quicbaas
 
 import (
 	"context"
+	"encoding/json"
+	"errors"
 	"fmt"
 	"sort"
 	"testing"
@@ -13,6 +15,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/jeremyhahn/go-trusted-platform/pkg/logging"
+	"github.com/jeremyhahn/go-trusted-platform/pkg/store/datastore"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/store/datastore/entities"
 )
 
@@ -137,4 +140,136 @@ func TestClient_ListEntityTypesPagesMergedSet(t *testing.T) {
 	assert.Contains(t, names, "User")
 	assert.Contains(t, names, "Zone")
 	assert.Contains(t, names, "Device")
+}
+
+// TestClient_FacadeTypesRoundTripDAOAndClient writes the migrated types
+// through one interface (factory DAO or Client) and reads them back through
+// the other: both must use the same facade keyspace.
+func TestClient_FacadeTypesRoundTripDAOAndClient(t *testing.T) {
+	ctx := context.Background()
+	factory, err := NewFactory(TestConfig(t), logging.DefaultLogger(), nil)
+	require.NoError(t, err)
+	require.NoError(t, factory.Start(ctx))
+	defer func() {
+		stopCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
+		defer cancel()
+		assert.NoError(t, factory.Stop(stopCtx))
+	}()
+
+	client := factory.Client()
+	userDAO, err := factory.UserDAO()
+	require.NoError(t, err)
+
+	// (a) DAO to client.
+	saved := entities.NewUser("dao@example.com")
+	require.NoError(t, userDAO.Save(ctx, saved))
+	id := saved.EntityID()
+	require.NotZero(t, id)
+
+	data, found, err := client.Get(ctx, "User", id, 0)
+	require.NoError(t, err)
+	require.True(t, found, "a DAO-saved user must be found through the client")
+	var got entities.User
+	require.NoError(t, json.Unmarshal(data, &got))
+	assert.Equal(t, "dao@example.com", got.Email)
+
+	require.NoError(t, client.Delete(ctx, "User", id, 0))
+	_, err = userDAO.Get(ctx, id)
+	assert.True(t, errors.Is(err, datastore.ErrRecordNotFound), "DAO Get after client Delete: %v", err)
+	_, found, err = client.Get(ctx, "User", id, 0)
+	require.NoError(t, err)
+	assert.False(t, found)
+
+	// (b) Client to DAO.
+	u := entities.NewUser("client@example.com")
+	u.SetEntityID(77)
+	b, err := json.Marshal(u)
+	require.NoError(t, err)
+	require.NoError(t, client.Put(ctx, "User", 77, b, 0))
+	fromDAO, err := userDAO.Get(ctx, 77)
+	require.NoError(t, err)
+	assert.Equal(t, "client@example.com", fromDAO.Email)
+
+	listed, _, err := client.List(ctx, "User", 100, "", 0)
+	require.NoError(t, err)
+	listedIDs := make([]uint64, 0, len(listed))
+	for _, e := range listed {
+		listedIDs = append(listedIDs, e.ID)
+	}
+	assert.Contains(t, listedIDs, uint64(77))
+
+	queried, err := client.Query(ctx, "User", "email", []byte("client@example.com"), 0)
+	require.NoError(t, err)
+	queriedIDs := make([]uint64, 0, len(queried))
+	for _, e := range queried {
+		queriedIDs = append(queriedIDs, e.ID)
+	}
+	assert.Contains(t, queriedIDs, uint64(77))
+
+	// (c) Registration and WebAuthn.
+	regDAO, err := factory.RegistrationDAO()
+	require.NoError(t, err)
+	rb, err := json.Marshal(&entities.Registration{ID: 78, Email: "reg@example.com"})
+	require.NoError(t, err)
+	require.NoError(t, client.Put(ctx, "Registration", 78, rb, 0))
+	reg, err := regDAO.Get(ctx, 78)
+	require.NoError(t, err)
+	assert.Equal(t, "reg@example.com", reg.Email)
+
+	waDAO, err := factory.WebAuthnDAO()
+	require.NoError(t, err)
+	wb, err := json.Marshal(&entities.Blob{ID: 79, Bytes: []byte("wa")})
+	require.NoError(t, err)
+	require.NoError(t, client.Put(ctx, "WebAuthn", 79, wb, 0))
+	blob, err := waDAO.Get(ctx, 79)
+	require.NoError(t, err)
+	assert.Equal(t, []byte("wa"), blob.Bytes)
+
+	// (d) A non-migrated type still uses raw KV.
+	require.NoError(t, client.Put(ctx, "Zone", 5, []byte(`{"id":5}`), 0))
+	zone, found, err := client.Get(ctx, "Zone", 5, 0)
+	require.NoError(t, err)
+	require.True(t, found)
+	assert.JSONEq(t, `{"id":5}`, string(zone))
+	require.NoError(t, client.Delete(ctx, "Zone", 5, 0))
+	_, found, err = client.Get(ctx, "Zone", 5, 0)
+	require.NoError(t, err)
+	assert.False(t, found)
+}
+
+// TestClient_FacadeCRUDUsesSlashKeys drives Put, Get, Query and Delete for a
+// migrated type against the facade store alone, with no SDK started.
+func TestClient_FacadeCRUDUsesSlashKeys(t *testing.T) {
+	ctx := context.Background()
+	store := newCountingKVStore()
+	c := &Client{config: &Config{RequestTimeout: 5 * time.Second}, logger: logging.DefaultLogger()}
+	c.setFacadeStore(store)
+
+	require.NoError(t, c.Put(ctx, "User", 5, []byte(`{"id":5}`), 0))
+	assert.Contains(t, store.data, "User/5")
+	for key := range store.data {
+		assert.NotContains(t, key, "User:5")
+	}
+
+	data, found, err := c.Get(ctx, "User", 5, 0)
+	require.NoError(t, err)
+	assert.True(t, found)
+	assert.JSONEq(t, `{"id":5}`, string(data))
+
+	data, found, err = c.Get(ctx, "User", 6, 0)
+	require.NoError(t, err)
+	assert.False(t, found)
+	assert.Nil(t, data)
+
+	queried, err := c.Query(ctx, "User", "id", nil, 0)
+	require.NoError(t, err)
+	require.Len(t, queried, 1)
+	assert.Equal(t, uint64(5), queried[0].ID)
+
+	require.NoError(t, c.Delete(ctx, "User", 5, 0))
+	assert.NotContains(t, store.data, "User/5")
+
+	// A non-migrated type does not touch the facade: with no SDK it refuses.
+	err = c.Put(ctx, "Zone", 1, []byte(`{"id":1}`), 0)
+	assert.ErrorIs(t, err, ErrServerNotStarted{})
 }
