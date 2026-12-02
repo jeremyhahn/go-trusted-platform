@@ -58,9 +58,17 @@ async function json<T>(r: Response): Promise<T> {
 }
 
 /** Waits for the page's own GET /api/v1/capabilities: op -> enabled. */
+// The body is read inside the waitForResponse chain, the moment the response
+// arrives: once the page moves on the browser may drop it, and a later
+// r.json() fails with "No resource with given identifier found".
 async function capabilities(page: Page): Promise<Map<string, boolean>> {
-  const r = await apiResponse(page, 'GET', /^\/api\/v1\/capabilities$/);
-  const body = await json<{ capabilities: { op: string; enabled: boolean }[] }>(r);
+  const r = await page
+    .waitForResponse(
+      (res) => res.request().method() === 'GET' && new URL(res.url()).pathname === '/api/v1/capabilities',
+    )
+    .then(async (res) => ({ ok: res.ok(), status: res.status(), url: res.url(), body: await res.json() }));
+  expect(r.ok, `${r.url} answered ${r.status}`).toBe(true);
+  const body = unwrapPayload<{ capabilities: { op: string; enabled: boolean }[] }>(r.body);
   return new Map(body.capabilities.map((c) => [c.op, c.enabled === true]));
 }
 
