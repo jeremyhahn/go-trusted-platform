@@ -313,6 +313,24 @@ func (s *QuicBaaSKMSKeyStore) KeyExists(ctx context.Context, tenantID, zoneName 
 func (s *QuicBaaSKMSKeyStore) DeleteKey(ctx context.Context, tenantID, zoneName string, keyType KeyType) error {
 	keyID := makeKeyID(tenantID, zoneName, keyType)
 
+	// Read the metadata before the irreversible KMS deletion. The metadata
+	// is deleted only once it is confirmed to be this key's own: a record
+	// that belongs to another key stays in place, since its entity ID
+	// collides with this key's and deleting it would break that key. The
+	// read runs first, so a failed read deletes nothing, KMS key included.
+	deleteMetadata := true
+	switch _, err := s.getKeyMetadata(ctx, tenantID, zoneName, keyType); {
+	case err == nil:
+	case errors.Is(err, ErrKeyMetadataMismatch), errors.Is(err, ErrKeyMetadataNotFound):
+		deleteMetadata = false
+	default:
+		return &DNSSECError{
+			Op:   "DeleteKey",
+			Zone: zoneName,
+			Err:  &WrappedError{Msg: "failed to read metadata; KMS key kept", Err: err},
+		}
+	}
+
 	// Delete the KMS key
 	err := s.client.Security().KMS().DeleteKey(ctx, keyID)
 	if err != nil {
@@ -323,20 +341,8 @@ func (s *QuicBaaSKMSKeyStore) DeleteKey(ctx context.Context, tenantID, zoneName 
 		}
 	}
 
-	// Delete the metadata only once it is confirmed to be this key's own.
-	// A record that belongs to another key stays in place: its entity ID
-	// collides with this key's, and deleting it would break that key. A
-	// failed read confirms nothing, so it deletes nothing either.
-	switch _, err := s.getKeyMetadata(ctx, tenantID, zoneName, keyType); {
-	case err == nil:
-	case errors.Is(err, ErrKeyMetadataMismatch), errors.Is(err, ErrKeyMetadataNotFound):
+	if !deleteMetadata {
 		return nil
-	default:
-		return &DNSSECError{
-			Op:   "DeleteKey",
-			Zone: zoneName,
-			Err:  &WrappedError{Msg: "KMS key deleted but failed to read metadata", Err: err},
-		}
 	}
 
 	// Delete the metadata from KV store
@@ -346,8 +352,8 @@ func (s *QuicBaaSKMSKeyStore) DeleteKey(ctx context.Context, tenantID, zoneName 
 		ID:         entityID,
 	})
 	if err != nil {
-		// Log but don't fail - the KMS key is already deleted
-		// Orphaned metadata can be cleaned up later
+		// The KMS key is already deleted; orphaned metadata can be
+		// cleaned up later.
 		return &DNSSECError{
 			Op:   "DeleteKey",
 			Zone: zoneName,
