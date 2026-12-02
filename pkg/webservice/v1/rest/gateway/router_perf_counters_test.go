@@ -128,10 +128,24 @@ func TestGatewayRouter_PerfConntrackForwardsTheZone(t *testing.T) {
 			t.Fatalf("forwarded zone = %d, want none (every zone)", *req.Zone)
 		}
 	})
+
+	t.Run("highest zone", func(t *testing.T) {
+		svc := &fakeGatewayService{reply: &platformv1.GetPerfConntrackResponse{}}
+		tc := gatewayRouteCase{method: http.MethodGet, path: perfConntrackPath + "?zone=65535"}
+		rec := serveGatewayCase(newGatewayTestRouter(svc), tc, "")
+		if rec.Code != http.StatusOK {
+			t.Fatalf("status = %d, want 200 (body=%s)", rec.Code, rec.Body.String())
+		}
+		zone := uint32(65535)
+		want := &platformv1.GetPerfConntrackRequest{Zone: &zone}
+		if !proto.Equal(svc.lastReq, want) {
+			t.Fatalf("forwarded request = %v, want %v", svc.lastReq, want)
+		}
+	})
 }
 
 func TestGatewayRouter_PerfConntrackBadZoneAnswers400(t *testing.T) {
-	for _, q := range []string{"seven", "4294967296"} {
+	for _, q := range []string{"seven", "65536", "4294967296"} {
 		t.Run(q, func(t *testing.T) {
 			svc := &fakeGatewayService{reply: &platformv1.GetPerfConntrackResponse{}}
 			tc := gatewayRouteCase{method: http.MethodGet, path: perfConntrackPath + "?zone=" + q}
