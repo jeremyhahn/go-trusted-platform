@@ -207,6 +207,14 @@ func assertLiveBoot(t *testing.T, pki gatePKI, dial liveDial) {
 		})
 		assert.Equal(t, codes.PermissionDenied, status.Code(err), "err = %v", err)
 	})
+	// Owner ruling 369 d: at most one boot delivery per TLS connection.
+	t.Run("a second delivery on one connection is refused", func(t *testing.T) {
+		client := dial(t)
+		_, err := client.BootDelivery(context.Background(), quoteLive)
+		require.NoError(t, err)
+		_, err = client.BootDelivery(context.Background(), quoteLive)
+		assert.Equal(t, codes.PermissionDenied, status.Code(err), "err = %v", err)
+	})
 }
 
 func TestDeviceBootLive_GRPC(t *testing.T) {

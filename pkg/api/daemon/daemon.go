@@ -166,8 +166,11 @@ type Daemon struct {
 	// gRPC server that had already served: grpc.Server.Stop is permanent,
 	// so a Start retry on this instance cannot restore that transport and
 	// must be refused (construct a new Daemon instead).
-	retryUnsafe        bool
-	grpcListener       net.Listener
+	retryUnsafe  bool
+	grpcListener net.Listener
+	// grpcBootStats stamps each gRPC TCP accept for the boot delivery window
+	// (owner ruling 369 d); it is the stats handler of grpcServer.
+	grpcBootStats      *bootConnStats
 	grpcUDSServer      GRPCServerInterface // gRPC server for Unix socket
 	grpcUDSListener    net.Listener        // Unix socket listener for gRPC
 	quicServer         QUICServerInterface
@@ -397,6 +400,9 @@ func New(config *Config, opts ...DaemonOption) (*Daemon, error) {
 
 	// Create gRPC TCP server if enabled
 	var grpcServer *grpc.Server
+	// grpcBootStats is the gRPC TCP boot-delivery stats handler; Start wraps
+	// the listener with the same instance so the window starts at accept.
+	var grpcBootStats *bootConnStats
 	grpcTLSCredsAttached := false
 	if config.EnableGRPCTCP {
 		// Recover handler panics before anything else in the chain so a single
@@ -408,7 +414,8 @@ func New(config *Config, opts ...DaemonOption) (*Daemon, error) {
 			grpc.ChainStreamInterceptor(RecoveryStreamInterceptor(logger)),
 		)
 
-		tlsOpts, tlsErr := grpcTCPServerTLS(config, logger)
+		grpcBootStats = newBootConnStats()
+		tlsOpts, tlsErr := grpcTCPServerTLS(config, logger, grpcBootStats)
 		if tlsErr != nil {
 			return nil, tlsErr
 		}
@@ -1417,6 +1424,7 @@ func New(config *Config, opts ...DaemonOption) (*Daemon, error) {
 		platformTokenValidatorShared: platformTokenValidatorShared,
 		iamTokenService:              iamTokenService,
 		grpcServer:                   grpcServerIntf,
+		grpcBootStats:                grpcBootStats,
 		grpcTLSCredsAttached:         grpcTLSCredsAttached,
 		grpcUDSServer:                grpcUDSServerIntf,
 		clusterGRPCService:           clusterGRPCService,
@@ -3006,6 +3014,9 @@ func (d *Daemon) Start(ctx context.Context) error {
 			d.rollbackPartialStart(ctx)
 			return err
 		}
+		// The boot delivery window starts at TCP accept, not when grpc-go
+		// tags the connection after the HTTP/2 preface (Codex round 4 P1).
+		listener = d.grpcBootStats.wrap(listener)
 		d.grpcListener = listener
 		d.logger.Info("gRPC TCP server starting...", "addr", d.config.GRPCListenAddr)
 
@@ -3028,16 +3039,13 @@ func (d *Daemon) Start(ctx context.Context) error {
 			d.logger.Warn("Failed to remove existing gRPC socket", "error", err)
 		}
 
-		listener, err := net.Listen("unix", d.config.GRPCSocketPath)
+		// The socket is created under a restrictive umask and set to
+		// SocketMode; a mode it cannot be given fails Start.
+		listener, err := listenUnixSocket(d.config.GRPCSocketPath, d.config.SocketMode)
 		if err != nil {
 			d.logger.Error(err, "component", "grpc_uds_listener")
 			d.rollbackPartialStart(ctx)
 			return err
-		}
-
-		// Set socket permissions
-		if err := os.Chmod(d.config.GRPCSocketPath, d.config.SocketMode); err != nil {
-			d.logger.Warn("Failed to set gRPC socket permissions", "error", err)
 		}
 
 		d.grpcUDSListener = listener
