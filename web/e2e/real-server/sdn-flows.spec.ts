@@ -7,10 +7,12 @@ import { unwrapPayload } from './fixtures/wire';
  * page.route mocks: each assertion compares the page with what the server
  * answered the page itself. Without an SDN service the bridges read is
  * refused and the page shows its error alert; with one, the spec checks the
- * Gated Flush flows header control, creates its own bridge, seeds a flow on
- * the bridge the page shows (the first one listed), checks that flow's Gated
- * Flow Statistics row action against the server's capabilities, and removes
- * the flow and bridge again. It never clicks Flush.
+ * Gated Flush flows header control, creates its own bridge and seeds a drop
+ * flow only on that bridge, checks that flow's Gated Flow Statistics row
+ * action against the server's capabilities, and force-deletes its bridge
+ * (with the flow), checking the bridge is gone. The page shows the first
+ * bridge listed and has no picker: when that is another bridge, the row
+ * check is skipped and nothing is seeded. It never clicks Flush.
  */
 
 /** The reason the capability gate shows for an op the server does not list. */
@@ -92,32 +94,37 @@ test.describe('SDN flows page', () => {
     const created = await sdk.sdn.createBridge({ config: { name } });
     expect(created.success, JSON.stringify(created.error)).toBeTruthy();
     const bridgeId = created.data?.bridge?.id ?? name;
-    let target: string | undefined;
-    let flowId: string | undefined;
     try {
       // The page shows the first bridge the server lists; it has no bridge
-      // picker. Read that bridge from the page's own answer (its own bridge
-      // makes sure there is one) and seed the flow there.
+      // picker. The flow is seeded only on this test's own bridge, so the row
+      // check runs only when the page shows that bridge first.
       const bridgesRes = apiResponse(adminPage, BRIDGES_PATH);
       await adminPage.goto('/networking/flows');
       const listedBridges = unwrapPayload<{ bridges?: Array<{ id: string }> }>(
         await (await bridgesRes).json(),
       ).bridges ?? [];
-      target = listedBridges[0]?.id;
-      expect(target).toBeDefined();
+      if (listedBridges[0]?.id !== bridgeId) {
+        test.skip(
+          true,
+          'the flows page shows bridge ' +
+            listedBridges[0]?.id +
+            ' first and has no bridge picker; no flow is seeded on a bridge this test does not own',
+        );
+      }
 
       // The daemon keeps no flow metadata: the page names the flow by the ID
-      // the add answers, so the row is found by that ID.
+      // the add answers, so the row is found by that ID. A drop rule: the
+      // test's own bridge forwards nothing.
       const added = await sdk.sdn.addFlow({
         config: {
-          bridgeId: target!,
+          bridgeId: bridgeId,
           priority: 100,
           match: {},
-          actions: [{ type: 'FLOW_ACTION_OUTPUT' }],
+          actions: [{ type: 'FLOW_ACTION_DROP' }],
         },
       });
       expect(added.success, JSON.stringify(added.error)).toBeTruthy();
-      flowId = added.data?.flow?.id;
+      const flowId = added.data?.flow?.id;
       expect(flowId).toBeTruthy();
 
       await adminPage.reload();
@@ -132,10 +139,11 @@ test.describe('SDN flows page', () => {
       );
       await adminPage.keyboard.press('Escape');
     } finally {
-      if (target && target !== bridgeId && flowId) {
-        await sdk.sdn.deleteFlow(target, flowId);
-      }
-      await sdk.sdn.deleteBridge(bridgeId, true);
+      // The force delete of the test's own bridge removes its flows too.
+      const removed = await sdk.sdn.deleteBridge(bridgeId, true);
+      expect(removed.success, JSON.stringify(removed.error)).toBeTruthy();
+      const after = await sdk.sdn.listBridges();
+      expect((after.data?.bridges ?? []).map((b) => b.id)).not.toContain(bridgeId);
     }
   });
 });

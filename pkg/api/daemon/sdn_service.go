@@ -1076,8 +1076,11 @@ func (s *SDNService) GetFlowStats(ctx context.Context, req *platformv1.GetFlowSt
 	if len(flows) == 0 {
 		return nil, status.Error(codes.NotFound, "flow not found")
 	}
+	if len(flows) > 1 {
+		return nil, status.Errorf(codes.FailedPrecondition, "flow %s is ambiguous: %d installed flows on bridge %s share its cookie; its counters cannot be told apart", req.GetFlowId(), len(flows), bridgeName)
+	}
 
-	// Return stats from the first matching flow
+	// Exactly one flow carries the cookie: its counters
 	flow := flows[0]
 	stats := &platformv1.FlowStats{
 		PacketCount:     uint64(flow.PacketCount),
