@@ -2049,10 +2049,11 @@ jobs:
     name: Integration image
     runs-on: ${{ github.server_url == 'https://github.com' && fromJSON(needs.preflight.outputs.runner_docker) || 'ubuntu-latest' }}   # v1.48
     if: ${{ (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'ci:full')) && !github.event.pull_request.draft && (needs.preflight.outputs.verdict == 'run') }}
-    # As the legs had: nothing is built for a run whose image job failed, so
-    # no image is left for legs that never run. v1.29.3: the guard
-    # (preflight, v1.34) as the template has it, as on every bigdisk job.
-    needs: [image, preflight]
+    # The job builds its own integration image (`make docker-build-it`) and
+    # reads nothing from the Devcontainer image job, as in the handbook's CI
+    # template, so it does not wait for it. It keeps the guard (preflight,
+    # v1.34) as the template has it, as on every bigdisk job.
+    needs: [preflight]
     # A cold build on a loaded runner (#1299, run 72198): `make
     # docker-build-it` 47.5 min + `docker save` 3.5 min + the 3.2 GB upload
     # at about 5.7 MB/s, about 9.5 min, is about 61 min. 90 leaves margin
