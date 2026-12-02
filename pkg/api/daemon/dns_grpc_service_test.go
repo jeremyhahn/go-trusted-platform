@@ -795,6 +795,74 @@ func TestDNSServiceServer_AddRecord_SaveError(t *testing.T) {
 	assert.Equal(t, codes.Internal, st.Code())
 }
 
+// TestDNSServiceServer_RecordMutationsClearPendingAddressRecords checks that
+// an operator add, delete or update of an address record through the gRPC
+// handlers (which REST and QUIC delegate to) clears the pending template
+// entry of that owner, so a restart never restores a record the operator
+// deleted or replaced.
+func TestDNSServiceServer_RecordMutationsClearPendingAddressRecords(t *testing.T) {
+	aWWW := func(value string) *platformv1.Record {
+		return &platformv1.Record{
+			Type:   platformv1.RecordType_RECORD_TYPE_A,
+			Record: &platformv1.Record_A{A: &platformv1.ARecord{Name: "www", Value: value, Ttl: 3600}},
+		}
+	}
+	seed := func(withRecord bool) *mockDNSService {
+		mock := newMockDNSService()
+		zone := &entities.Zone{
+			ID:                    1,
+			Name:                  "example.com.",
+			PendingAddressRecords: []string{"A/www", "AAAA/mail"},
+		}
+		if withRecord {
+			zone.RecordSet.ARecords = []*entities.ARecord{{Name: "www", Value: "192.0.2.1", TTL: 3600}}
+		}
+		mock.zones["example.com."] = zone
+		return mock
+	}
+	assertCleared := func(t *testing.T, mock *mockDNSService) {
+		t.Helper()
+		saved := mock.zones["example.com."]
+		require.NotNil(t, saved)
+		assert.Equal(t, []string{"AAAA/mail"}, saved.PendingAddressRecords)
+	}
+
+	t.Run("add", func(t *testing.T) {
+		mock := seed(false)
+		server := NewDNSServiceServer(mock, testLogger())
+		_, err := server.AddRecord(context.Background(), &platformv1.AddRecordRequest{
+			ZoneName: "example.com.",
+			Record:   aWWW("192.0.2.10"),
+		})
+		require.NoError(t, err)
+		assertCleared(t, mock)
+	})
+
+	t.Run("delete", func(t *testing.T) {
+		mock := seed(true)
+		server := NewDNSServiceServer(mock, testLogger())
+		_, err := server.DeleteRecord(context.Background(), &platformv1.DeleteRecordRequest{
+			ZoneName: "example.com.",
+			Type:     platformv1.RecordType_RECORD_TYPE_A,
+			Name:     "www",
+		})
+		require.NoError(t, err)
+		assertCleared(t, mock)
+	})
+
+	t.Run("update", func(t *testing.T) {
+		mock := seed(true)
+		server := NewDNSServiceServer(mock, testLogger())
+		_, err := server.UpdateRecord(context.Background(), &platformv1.UpdateRecordRequest{
+			ZoneName:  "example.com.",
+			OldRecord: aWWW("192.0.2.1"),
+			NewRecord: aWWW("192.0.2.20"),
+		})
+		require.NoError(t, err)
+		assertCleared(t, mock)
+	})
+}
+
 func TestDNSServiceServer_DeleteRecord_Success(t *testing.T) {
 	mock := newMockDNSService()
 	mock.zones["example.com."] = &entities.Zone{
