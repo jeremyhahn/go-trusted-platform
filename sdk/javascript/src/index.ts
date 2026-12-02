@@ -110,10 +110,9 @@ export {
   ProxyService,
   InvitationService,
   EABService,
-  // QuicBaaS Services (28 services)
-  // Core Data Services (6)
+  // QuicBaaS Services (27 services)
+  // Core Data Services (5)
   KVService,
-  BatchService,
   TransactionService,
   QueryService,
   TimeSeriesService,
@@ -400,6 +399,7 @@ export type {
   GetDeviceAttributesRequest,
   FlushTransientContextsRequest,
   ActivateCredentialRequest,
+  CreateLDevIDRequest,
   IDevIDStatus,
   GenerateIDevIDResponse,
   GetIDevIDInfoResponse,
@@ -420,6 +420,7 @@ export type {
   GetDeviceAttributesResponse,
   FlushTransientContextsResponse,
   ActivateCredentialResponse,
+  CreateLDevIDResponse,
 } from './types/idevid.js';
 
 // TPM types
@@ -460,6 +461,9 @@ export type {
   GetRandomRequest,
   TPMStatus,
   TPMInfoResponse,
+  TPMCapabilitiesResponse,
+  TPMKeyRef,
+  TPMPlatformAttributesResponse,
   TPMProvisionResponse,
   TPMClearResponse,
   CreateEKResponse,
@@ -532,6 +536,7 @@ export type {
   FindMatchingProfileRequest,
   ActivateDeviceRequest,
   DeviceAttestRequest,
+  DeviceAttestChallengeResponse,
   DeviceAttestResponse,
   DisableDeviceRequest,
   DeviceLifecycleResponse,
@@ -716,6 +721,8 @@ export type {
   ExecContainerResponse,
   AttestVMResponse,
   VerifyVMAttestationResponse,
+  AttestContainerRequest,
+  AttestContainerResponse,
 } from './types/compute.js';
 
 // IAM types
@@ -1111,7 +1118,7 @@ export type {
 } from './types/vpn.js';
 
 // =============================================================================
-// QuicBaaS Type Exports (28 services)
+// QuicBaaS Type Exports (27 services)
 // =============================================================================
 
 // QuicBaaS types are exported from the quicbaas types index

@@ -8,6 +8,7 @@ import { DataTableRowActions } from "@/components/ui/data-table-row-actions";
 import { Badge } from "@/components/ui/badge";
 import type { Key } from "@/types/security";
 import type { TypedFilterColumn, TypedRowAction } from "@/components/ui/data-table.types";
+import type { CapabilityAnswer } from "@/hooks/use-capabilities";
 import { Eye, RefreshCw, Download, Trash2 } from "lucide-react";
 
 interface KeyTableProps {
@@ -17,6 +18,20 @@ interface KeyTableProps {
   onExport?: (key: Key) => void;
   onDelete?: (key: Key) => void;
   loading?: boolean;
+  /** Server capability answers for the row actions; an off gate disables
+   *  the action with the server's reason as its title (#2033 item 5). */
+  gates?: {
+    rotate?: CapabilityAnswer;
+    export?: CapabilityAnswer;
+    delete?: CapabilityAnswer;
+  };
+}
+
+type GatedRowAction = TypedRowAction<Key> & { disabled?: boolean; title?: string };
+
+function gateProps(gate?: CapabilityAnswer): { disabled?: boolean; title?: string } {
+  if (!gate || gate.enabled) return {};
+  return { disabled: true, title: gate.reason };
 }
 
 /**
@@ -36,6 +51,7 @@ export function KeyTable({
   onExport,
   onDelete,
   loading = false,
+  gates,
 }: KeyTableProps) {
   const columns: ColumnDef<Key>[] = React.useMemo(
     () => [
@@ -131,7 +147,7 @@ export function KeyTable({
         id: "actions",
         cell: ({ row }) => {
           const key = row.original;
-          const actions: TypedRowAction<Key>[] = [];
+          const actions: GatedRowAction[] = [];
 
           if (onView) {
             actions.push({
@@ -146,6 +162,7 @@ export function KeyTable({
               label: "Rotate Key",
               onClick: onRotate,
               icon: RefreshCw,
+              ...gateProps(gates?.rotate),
             });
           }
 
@@ -155,6 +172,7 @@ export function KeyTable({
               onClick: onExport,
               icon: Download,
               separator: actions.length > 0,
+              ...gateProps(gates?.export),
             });
           }
 
@@ -165,6 +183,7 @@ export function KeyTable({
               variant: "destructive",
               icon: Trash2,
               separator: true,
+              ...gateProps(gates?.delete),
             });
           }
 
@@ -172,7 +191,7 @@ export function KeyTable({
         },
       },
     ],
-    [onView, onRotate, onExport, onDelete]
+    [onView, onRotate, onExport, onDelete, gates]
   );
 
   const filterableColumns: TypedFilterColumn<Key>[] = [

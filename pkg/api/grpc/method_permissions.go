@@ -425,6 +425,7 @@ func buildGRPCMethodPermissions() map[string]string {
 		"/platform.v1.SDNService/AuthenticatePort":  scope(sdn, write),
 		"/platform.v1.SDNService/RevokePortAuth":    scope(sdn, write),
 		"/platform.v1.SDNService/ApplyPolicy":       scope(sdn, write),
+		"/platform.v1.SDNService/CreatePolicy":      scope(sdn, write),
 		"/platform.v1.SDNService/GetPolicy":         scope(sdn, read),
 		"/platform.v1.SDNService/ListPolicies":      scope(sdn, read),
 		"/platform.v1.SDNService/DeletePolicy":      scope(sdn, del),

@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { GetZoneResponse, ListZonesResponse, Zone } from 'trusted-platform-sdk';
-import { countZoneRecords, readZone, readZoneDetail } from './dns-wire';
+import { countZoneRecords, readWireRecord, readZone, readZoneDetail } from './dns-wire';
 
 // A GetZoneResponse payload as the webservice answers it: protojson with
 // EmitUnpopulated, so the uint64 id is a string and every list is present.
@@ -110,5 +110,52 @@ describe('readZoneDetail', () => {
     expect(detail.nameservers).toEqual([]);
     expect(detail.recordCount).toBe(0);
     expect(detail.adminEmail).toBe('admin@empty.test.');
+  });
+});
+
+describe('readWireRecord', () => {
+  it('reads an SRV record as priority weight port target', () => {
+    expect(
+      readWireRecord({
+        type: 'RECORD_TYPE_SRV',
+        srv: { name: '_sip._tcp', target: 'sip.example.com.', port: 5060, priority: 10, weight: 20, ttl: 300 },
+      }),
+    ).toEqual({ type: 'SRV', name: '_sip._tcp', value: '10 20 5060 sip.example.com.', ttl: 300 });
+  });
+
+  it('reads a TLSA record as usage selector matchingType data', () => {
+    expect(
+      readWireRecord({
+        type: 'RECORD_TYPE_TLSA',
+        tlsa: { name: '_443._tcp', usage: 3, selector: 1, matchingType: 1, data: 'abcd', ttl: 300 },
+      }),
+    ).toEqual({ type: 'TLSA', name: '_443._tcp', value: '3 1 1 abcd', ttl: 300 });
+  });
+
+  it('reads an MX record as priority value', () => {
+    expect(
+      readWireRecord({ type: 'RECORD_TYPE_MX', mx: { name: '@', value: 'mail.example.com.', priority: 10 } }),
+    ).toMatchObject({ type: 'MX', name: '@', value: '10 mail.example.com.' });
+  });
+
+  it('reads a CAA record as flags tag "value"', () => {
+    expect(
+      readWireRecord({ type: 'RECORD_TYPE_CAA', caa: { name: '@', flags: 0, tag: 'issue', value: 'ca.example' } }),
+    ).toMatchObject({ type: 'CAA', name: '@', value: '0 issue "ca.example"' });
+  });
+
+  it.each([
+    ['A', 'a', '192.0.2.10'],
+    ['AAAA', 'aaaa', '2001:db8::10'],
+    ['CNAME', 'cname', 'www.example.com.'],
+    ['NS', 'ns', 'ns1.example.com.'],
+    ['TXT', 'txt', 'v=spf1 -all'],
+  ])('reads a %s record value unchanged', (type, field, value) => {
+    expect(readWireRecord({ type: `RECORD_TYPE_${type}`, [field]: { name: 'www', value, ttl: 60 } })).toEqual({
+      type,
+      name: 'www',
+      value,
+      ttl: 60,
+    });
   });
 });
