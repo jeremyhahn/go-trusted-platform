@@ -294,17 +294,13 @@ func (s *InitOnlyServer) Start(_ context.Context) error {
 		_ = initLimiter.Close()
 		return &ErrInitOnlyListenerFailed{Address: s.cfg.SocketPath, Cause: rmErr}
 	}
-	unixListener, err := net.Listen("unix", s.cfg.SocketPath)
+	// Created under a restrictive umask and set to SocketMode; a mode it
+	// cannot be given is fatal.
+	unixListener, err := listenUnixSocket(s.cfg.SocketPath, s.cfg.SocketMode)
 	if err != nil {
 		_ = httpListener.Close()
 		_ = initLimiter.Close()
 		return &ErrInitOnlyListenerFailed{Address: s.cfg.SocketPath, Cause: err}
-	}
-	if chmodErr := os.Chmod(s.cfg.SocketPath, s.cfg.SocketMode); chmodErr != nil {
-		// Non-fatal: log and keep going. Tightening permissions is
-		// preferred but a working socket beats a missing one.
-		s.logger.Warn("init-only: failed to chmod unix socket",
-			"path", s.cfg.SocketPath, "error", chmodErr)
 	}
 	s.unixListener = unixListener
 

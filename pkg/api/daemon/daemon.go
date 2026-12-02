@@ -2887,16 +2887,13 @@ func (d *Daemon) Start(ctx context.Context) error {
 			d.logger.Warn("Failed to remove existing gRPC socket", "error", err)
 		}
 
-		listener, err := net.Listen("unix", d.config.GRPCSocketPath)
+		// The socket is created under a restrictive umask and set to
+		// SocketMode; a mode it cannot be given fails Start.
+		listener, err := listenUnixSocket(d.config.GRPCSocketPath, d.config.SocketMode)
 		if err != nil {
 			d.logger.Error(err, "component", "grpc_uds_listener")
 			d.rollbackPartialStart(ctx)
 			return err
-		}
-
-		// Set socket permissions
-		if err := os.Chmod(d.config.GRPCSocketPath, d.config.SocketMode); err != nil {
-			d.logger.Warn("Failed to set gRPC socket permissions", "error", err)
 		}
 
 		d.grpcUDSListener = listener
