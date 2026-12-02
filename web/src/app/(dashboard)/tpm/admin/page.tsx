@@ -144,6 +144,10 @@ export default function TPMAdminPage() {
       // passes it to tpmclear.Clear as lockoutAuth for TPM2_Clear.
       await clear.mutateAsync({ ownerPassword: lockoutPassword, confirm: true });
       toast({ title: "TPM cleared", variant: "success" });
+      // Clear erased the EK, SRK and AK: drop the old snapshots so a failed
+      // re-read never leaves the erased handles on screen.
+      getPlatformAttributes.reset();
+      getAK.reset();
       refresh();
     } catch (err) {
       fail("Clear failed", err);
@@ -164,7 +168,7 @@ export default function TPMAdminPage() {
   // key erased by a Clear) must not keep showing the previous key.
   const currentAK = getAK.error ? undefined : getAK.data;
   const tpmCaps = getCapabilities.data;
-  const platform = getPlatformAttributes.data;
+  const platform = getPlatformAttributes.error ? undefined : getPlatformAttributes.data;
 
   return (
     <div className="space-y-6">
