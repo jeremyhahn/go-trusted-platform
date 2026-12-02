@@ -135,6 +135,33 @@ describe('ManifestsPage verify and delete', () => {
     await waitFor(() => expect(hasToast('manifest is required', 'destructive')).toBe(true));
   });
 
+  it('shows no verdict after a success then a refusal (#2180 round 25)', async () => {
+    const r = routes({ [MANIFEST_VERIFY]: ok({ status: STATUS, result: VERIFIED }) });
+    stubControlPlane(r);
+    render(withControlPlane(<ManifestsPage />));
+    const card = await screen.findByTestId('manifest-actions');
+
+    fireEvent.click(await within(card).findByRole('button', { name: 'Verify manifest' }));
+    expect((await screen.findByTestId('manifest-verdict')).textContent).toContain('Nonce valid: Yes');
+
+    r[MANIFEST_VERIFY] = refused(400, 'nonce mismatch');
+    fireEvent.click(within(card).getByRole('button', { name: 'Verify manifest' }));
+    await waitFor(() => expect(hasToast('nonce mismatch', 'destructive')).toBe(true));
+    expect(screen.queryByTestId('manifest-verdict')).toBeNull();
+  });
+
+  it('clears the verdict when the expected nonce changes', async () => {
+    stubControlPlane(routes({ [MANIFEST_VERIFY]: ok({ status: STATUS, result: VERIFIED }) }));
+    render(withControlPlane(<ManifestsPage />));
+    const card = await screen.findByTestId('manifest-actions');
+
+    fireEvent.click(await within(card).findByRole('button', { name: 'Verify manifest' }));
+    await screen.findByTestId('manifest-verdict');
+
+    fireEvent.change(within(card).getByLabelText('Expected nonce'), { target: { value: 'b3RoZXI=' } });
+    expect(screen.queryByTestId('manifest-verdict')).toBeNull();
+  });
+
   it('deletes a manifest only after the confirm', async () => {
     const sent = stubControlPlane(routes({ [DELETE_M1]: ok({ status: STATUS }) }));
     render(withControlPlane(<ManifestsPage />));

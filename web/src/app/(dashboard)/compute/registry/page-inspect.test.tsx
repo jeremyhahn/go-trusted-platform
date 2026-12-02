@@ -107,6 +107,29 @@ describe("RegistryPage inspect", () => {
     expect(screen.queryByTestId("registry-inspect-panel")).toBeNull();
   });
 
+  it("drops an inspect reply made stale by a newer list (#2180 round 25)", async () => {
+    let resolve: (d: typeof detail) => void = () => {};
+    vi.mocked(registry.inspect).mockReturnValue(
+      new Promise((r) => {
+        resolve = r;
+      }),
+    );
+    const view = render(<RegistryPage />);
+
+    fireEvent.click(screen.getByRole("button", { name: "Inspect v1" }));
+    fireEvent.change(screen.getByLabelText("Repository"), { target: { value: "team/b" } });
+    fireEvent.click(screen.getByRole("button", { name: "List tags" }));
+    registry = { ...registry, tags: { name: "team/b", tags: ["v1"] } };
+    view.rerender(<RegistryPage />);
+
+    resolve(detail);
+    await waitFor(() =>
+      expect((screen.getByRole("button", { name: "Inspect v1" }) as HTMLButtonElement).disabled).toBe(false),
+    );
+    expect(screen.queryByTestId("registry-inspect-panel")).toBeNull();
+    expect(screen.queryByText("team/b:v1")).toBeNull();
+  });
+
   it("the Delete button still opens its confirm", async () => {
     render(<RegistryPage />);
 

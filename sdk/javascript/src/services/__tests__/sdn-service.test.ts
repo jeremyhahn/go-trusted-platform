@@ -10,7 +10,7 @@
 
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { SDNService } from '../sdn-service.js';
-import type { ApiClient } from '../../client/api-client.js';
+import { ApiClient } from '../../client/api-client.js';
 
 function createMockApiClient(): ApiClient {
   return {
@@ -122,5 +122,37 @@ describe('SDNService list query encoding', () => {
     vi.mocked(mockClient.get).mockRejectedValue(failure);
 
     await expect(service.listBridges({ page: 1 })).rejects.toBe(failure);
+  });
+});
+
+describe('SDNService flushFlows', () => {
+  it('sends one request when the first answer is a network error: no retry', async () => {
+    // The server may have flushed before the response was lost: a retry
+    // would flush the table a second time.
+    const fetchImpl = vi
+      .fn()
+      .mockRejectedValueOnce(new TypeError('Failed to fetch'))
+      .mockResolvedValue(
+        new Response(JSON.stringify({ flowsRemoved: 3 }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        })
+      );
+    const client = new ApiClient({
+      baseUrl: 'https://platform.test/api',
+      fetch: fetchImpl as unknown as typeof fetch,
+      retry: { maxRetries: 3, initialDelayMs: 1, maxDelayMs: 1 },
+    });
+
+    let result: { success: boolean } | undefined;
+    let thrown: unknown;
+    try {
+      result = await new SDNService(client).flushFlows({ bridgeId: 'br-int', table: 'FLOW_TABLE_1' });
+    } catch (err) {
+      thrown = err;
+    }
+
+    expect(fetchImpl).toHaveBeenCalledTimes(1);
+    expect(thrown !== undefined || result?.success === false).toBe(true);
   });
 });

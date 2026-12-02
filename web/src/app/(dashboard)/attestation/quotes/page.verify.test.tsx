@@ -164,6 +164,41 @@ describe('QuotesPage quote verify', () => {
     expect(screen.queryByTestId('quote-verdict')).toBeNull();
   });
 
+  it('drops a verify reply that arrives after the nonce was edited (#2180 round 25)', async () => {
+    stubControlPlane(
+      routes({
+        [QUOTE]: ok({ status: STATUS, quote: Q, channelBinding: 'Y2I=' }),
+        [QUOTE_VERIFY]: ok({ status: STATUS, verified: true }),
+      })
+    );
+    // Hold the verify answer until the test releases it.
+    const answer = globalThis.fetch;
+    let release: () => void = () => {};
+    const held = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = input instanceof Request ? input.url : String(input);
+        if (url.includes('/attestation/quote/verify')) await held;
+        return answer(input, init);
+      })
+    );
+    render(withControlPlane(<QuoteVerifyCard />));
+    const card = await askForQuote();
+    await screen.findByTestId('quote-result');
+
+    fireEvent.change(within(card).getByLabelText('AK public key (PEM)'), { target: { value: AK_PEM } });
+    fireEvent.click(within(card).getByRole('button', { name: 'Verify quote' }));
+    fireEvent.change(within(card).getByLabelText('Nonce'), { target: { value: 'b3RoZXI=' } });
+    release();
+
+    await waitFor(() => expect((within(card).getByRole('button', { name: 'Verify quote' }) as HTMLButtonElement).disabled).toBe(false));
+    expect(screen.queryByTestId('quote-verdict')).toBeNull();
+    expect(screen.queryByText(/Verified/)).toBeNull();
+  });
+
   it('shows a failed verification and a refused quote', async () => {
     const r = routes({
       [QUOTE]: ok({ status: STATUS, quote: Q, channelBinding: 'Y2I=' }),
