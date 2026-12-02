@@ -5,6 +5,7 @@ package quicbaas
 import (
 	"context"
 	"fmt"
+	"sort"
 	"testing"
 	"time"
 
@@ -82,4 +83,58 @@ func TestClient_ListEntityTypesIncludesFacadeTypes(t *testing.T) {
 	}
 	assert.Equal(t, 1, count, "ListEntityTypes must name User once: %v", types)
 	assert.NotContains(t, types, "Registration")
+}
+
+// TestClient_ListEntityTypesPagesMergedSet pages the merged set of upstream
+// and facade entity types one name at a time: every page holds at most one
+// name, the total is the same on every page, and no name appears twice.
+func TestClient_ListEntityTypesPagesMergedSet(t *testing.T) {
+	ctx := context.Background()
+	factory, err := NewFactory(TestConfig(t), logging.DefaultLogger(), nil)
+	require.NoError(t, err)
+	require.NoError(t, factory.Start(ctx))
+	defer func() {
+		stopCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
+		defer cancel()
+		assert.NoError(t, factory.Stop(stopCtx))
+	}()
+
+	userDAO, err := factory.UserDAO()
+	require.NoError(t, err)
+	require.NoError(t, userDAO.Save(ctx, entities.NewUser("pages@example.com")))
+
+	client := factory.Client()
+	require.NoError(t, client.Put(ctx, "Zone", 1, []byte(`{"id":1}`), 0))
+	require.NoError(t, client.Put(ctx, "Device", 1, []byte(`{"id":1}`), 0))
+	require.NoError(t, client.Put(ctx, "User", 99, []byte(`{"id":99}`), 0))
+
+	var names []string
+	totals := map[int]bool{}
+	token := ""
+	for page := 0; ; page++ {
+		require.Less(t, page, 10, "ListEntityTypes did not finish in 10 pages: %v", names)
+		types, next, total, err := client.ListEntityTypes(ctx, 1, token)
+		require.NoError(t, err)
+		assert.LessOrEqual(t, len(types), 1, "page %d holds %v", page, types)
+		totals[total] = true
+		names = append(names, types...)
+		if next == "" {
+			break
+		}
+		token = next
+	}
+
+	assert.Len(t, totals, 1, "total differs between pages: %v", totals)
+	for total := range totals {
+		assert.Equal(t, len(names), total, "total must equal the names paged: %v", names)
+	}
+	seen := map[string]bool{}
+	for _, name := range names {
+		assert.False(t, seen[name], "%s paged twice: %v", name, names)
+		seen[name] = true
+	}
+	assert.True(t, sort.StringsAreSorted(names), "names not in order: %v", names)
+	assert.Contains(t, names, "User")
+	assert.Contains(t, names, "Zone")
+	assert.Contains(t, names, "Device")
 }

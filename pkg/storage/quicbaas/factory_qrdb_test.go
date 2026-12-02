@@ -5,6 +5,8 @@ package quicbaas
 import (
 	"context"
 	"encoding/json"
+	"errors"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -195,4 +197,105 @@ func TestFactory_StartMigratesRecordsWrittenByOldDAO(t *testing.T) {
 		ids = append(ids, e.ID)
 	}
 	assert.Contains(t, ids, userID)
+}
+
+var errSealedForTest = errors.New("store sealed (test)")
+
+// sealedKVStore refuses every call while sealed, as the data store does
+// before the barrier gate unseals it. The embedded countingKVStore supplies
+// the index methods (nil interface, never called here).
+type sealedKVStore struct {
+	*countingKVStore
+	inner  *countingKVStore
+	sealed atomic.Bool
+}
+
+func (s *sealedKVStore) Put(ctx context.Context, key string, value []byte) error {
+	if s.sealed.Load() {
+		return errSealedForTest
+	}
+	return s.inner.Put(ctx, key, value)
+}
+
+func (s *sealedKVStore) Get(ctx context.Context, key string) ([]byte, error) {
+	if s.sealed.Load() {
+		return nil, errSealedForTest
+	}
+	return s.inner.Get(ctx, key)
+}
+
+func (s *sealedKVStore) Delete(ctx context.Context, key string) error {
+	if s.sealed.Load() {
+		return errSealedForTest
+	}
+	return s.inner.Delete(ctx, key)
+}
+
+func (s *sealedKVStore) Scan(ctx context.Context, prefix string, fn func(key string, value []byte) error) error {
+	if s.sealed.Load() {
+		return errSealedForTest
+	}
+	return s.inner.Scan(ctx, prefix, fn)
+}
+
+func (s *sealedKVStore) List(ctx context.Context, prefix string) ([]string, error) {
+	if s.sealed.Load() {
+		return nil, errSealedForTest
+	}
+	return s.inner.List(ctx, prefix)
+}
+
+func (s *sealedKVStore) Exists(ctx context.Context, key string) (bool, error) {
+	if s.sealed.Load() {
+		return false, errSealedForTest
+	}
+	return s.inner.Exists(ctx, key)
+}
+
+// TestFactory_AdoptDefersRewriteUntilStoreReadable adopts a sealed store: the
+// adoption succeeds without touching it, the DAOs exist but report the sealed
+// error, and the first call after unseal runs the rewrite once.
+func TestFactory_AdoptDefersRewriteUntilStoreReadable(t *testing.T) {
+	ctx := context.Background()
+	f := &Factory{storage: NewMockStorage(), logger: logging.DefaultLogger()}
+	inner := newCountingKVStore()
+
+	user := entities.NewUser("")
+	user.SetEntityID(42)
+	b, err := json.Marshal(user)
+	require.NoError(t, err)
+	userKey := rawKVKey(t, "User", 42)
+	inner.data[userKey] = b
+
+	store := &sealedKVStore{countingKVStore: inner, inner: inner}
+	store.sealed.Store(true)
+
+	require.NoError(t, f.adoptQRDBStore(ctx, store))
+	_, ok := inner.data[userKey]
+	assert.True(t, ok, "raw key moved while the store was sealed")
+
+	userDAO, err := f.UserDAO()
+	require.NoError(t, err)
+	_, err = userDAO.Get(ctx, 42)
+	assert.ErrorIs(t, err, errSealedForTest)
+
+	store.sealed.Store(false)
+	gotUser, err := userDAO.Get(ctx, 42)
+	require.NoError(t, err)
+	assert.Equal(t, uint64(42), gotUser.EntityID())
+	if userKey != "User/42" {
+		_, ok = inner.data[userKey]
+		assert.False(t, ok, "raw key %q left after rewrite", userKey)
+	}
+	_, ok = inner.data["User/42"]
+	assert.True(t, ok, "facade key User/42 missing")
+
+	inner.mu.Lock()
+	scans := inner.scans
+	inner.mu.Unlock()
+	_, err = userDAO.Get(ctx, 42)
+	require.NoError(t, err)
+	inner.mu.Lock()
+	assert.Equal(t, scans, inner.scans, "the rewrite ran again")
+	inner.mu.Unlock()
 }
