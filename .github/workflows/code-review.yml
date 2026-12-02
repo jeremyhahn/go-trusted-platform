@@ -4999,7 +4999,7 @@ jobs:
             [ "$rc" -le 1 ] || fail "NON_CODE_PATHS does not match"
             # v5.14.7: a workflow, release or excluded path is never no-code,
             # so a trusted author's change of one is not exempt.
-            [ -n "${REVIEWED_PATHS:-}" ] && [ -n "${CONFIG_ONLY_EXCLUDE:-}" ] || fail "REVIEWED_PATHS or CONFIG_ONLY_EXCLUDE is empty"
+            if [ -z "${REVIEWED_PATHS:-}" ] || [ -z "${CONFIG_ONLY_EXCLUDE:-}" ]; then fail "REVIEWED_PATHS or CONFIG_ONLY_EXCLUDE is empty"; fi
             rr=0
             grep -Eiq "$REVIEWED_PATHS|$CONFIG_ONLY_EXCLUDE" <<<"$names" || rr=$?
             [ "$rr" -le 1 ] || fail "REVIEWED_PATHS does not match"
@@ -6148,7 +6148,7 @@ jobs:
             [ "$rc" -le 1 ] || fail "NON_CODE_PATHS does not match"
             # v5.14.7: a workflow, release or excluded path is never no-code,
             # so a trusted author's change of one is not exempt.
-            [ -n "${REVIEWED_PATHS:-}" ] && [ -n "${CONFIG_ONLY_EXCLUDE:-}" ] || fail "REVIEWED_PATHS or CONFIG_ONLY_EXCLUDE is empty"
+            if [ -z "${REVIEWED_PATHS:-}" ] || [ -z "${CONFIG_ONLY_EXCLUDE:-}" ]; then fail "REVIEWED_PATHS or CONFIG_ONLY_EXCLUDE is empty"; fi
             rr=0
             grep -Eiq "$REVIEWED_PATHS|$CONFIG_ONLY_EXCLUDE" <<<"$names" || rr=$?
             [ "$rr" -le 1 ] || fail "REVIEWED_PATHS does not match"
