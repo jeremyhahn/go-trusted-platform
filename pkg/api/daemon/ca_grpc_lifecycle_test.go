@@ -15,6 +15,7 @@ package daemon
 
 import (
 	"context"
+	"crypto/x509"
 	"encoding/pem"
 	"errors"
 	"os"
@@ -487,6 +488,59 @@ func TestCAGRPCService_InstallCACertificates_CountsOnlyFilesWritten(t *testing.T
 		&platformv1.InstallCACertificatesRequest{IncludeIntermediates: true})
 	require.NoError(t, err)
 	assert.Equal(t, int32(1), resp.GetCertificatesInstalled(), "repairing the root writes one file")
+}
+
+// interErrCA is a CA whose intermediate lookup fails with err.
+type interErrCA struct {
+	*configurableMockCA
+	err error
+}
+
+func (c interErrCA) TrustedIntermediate() (*x509.Certificate, error) { return nil, c.err }
+
+// A failed intermediate lookup is not "no intermediate": Install and
+// Uninstall must refuse before reading or writing either trust file, or
+// Uninstall would remove the root and leave the installed intermediate.
+func TestCAGRPCService_IntermediateLookupErrorChangesNoTrustFile(t *testing.T) {
+	t.Run("lookup failure", func(t *testing.T) {
+		ca := lifecycleCA(t)
+		path := filepath.Join(t.TempDir(), "ca.crt")
+		interPath := filepath.Join(filepath.Dir(path), "ca-intermediate-1.crt")
+		_, err := NewCAGRPCService(nil, ca, nil).WithTrustInstallPath(path).InstallCACertificates(
+			context.Background(), &platformv1.InstallCACertificatesRequest{IncludeIntermediates: true})
+		require.NoError(t, err)
+		rootBefore, err := os.ReadFile(path)
+		require.NoError(t, err)
+		interBefore, err := os.ReadFile(interPath)
+		require.NoError(t, err)
+
+		svc := NewCAGRPCService(nil, interErrCA{configurableMockCA: ca, err: errors.New("store read failed")}, nil).
+			WithTrustInstallPath(path)
+		_, err = svc.UninstallCACertificates(context.Background(),
+			&platformv1.UninstallCACertificatesRequest{IncludeIntermediates: true})
+		assert.Equal(t, codes.Internal, status.Code(err))
+		_, err = svc.InstallCACertificates(context.Background(),
+			&platformv1.InstallCACertificatesRequest{IncludeIntermediates: true})
+		assert.Equal(t, codes.Internal, status.Code(err))
+
+		rootAfter, err := os.ReadFile(path)
+		require.NoError(t, err)
+		assert.Equal(t, rootBefore, rootAfter)
+		interAfter, err := os.ReadFile(interPath)
+		require.NoError(t, err)
+		assert.Equal(t, interBefore, interAfter)
+	})
+
+	t.Run("not found is root only", func(t *testing.T) {
+		path := filepath.Join(t.TempDir(), "ca.crt")
+		svc := NewCAGRPCService(nil,
+			interErrCA{configurableMockCA: lifecycleCA(t), err: errors.New("ca: intermediate certificate not found")}, nil).
+			WithTrustInstallPath(path)
+		resp, err := svc.InstallCACertificates(context.Background(),
+			&platformv1.InstallCACertificatesRequest{IncludeIntermediates: true})
+		require.NoError(t, err)
+		assert.Equal(t, int32(1), resp.GetCertificatesInstalled())
+	})
 }
 
 func TestCALifecycle_RequiresTheAdminScope(t *testing.T) {

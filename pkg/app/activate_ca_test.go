@@ -35,6 +35,16 @@ func stubActivateSeam(t *testing.T, seam func(ctx context.Context, app *App) err
 	t.Cleanup(func() { loadOrInitCAForActivate = orig })
 }
 
+// stubActivateCandidate makes the seam bring up candidate the way the
+// production seam brings up a loaded or initialized CA.
+func stubActivateCandidate(t *testing.T, candidate quicbaasca.CACertificateAuthority) {
+	t.Helper()
+	stubActivateSeam(t, func(_ context.Context, a *App) error {
+		a.publishCA(candidate)
+		return nil
+	})
+}
+
 // A CA brought up from an empty App and then refused by the embedded
 // QuicBaaS must not stay in App.CA: heartbeat and NTS read App.CA, while
 // the daemon holder that gRPC, REST, QUIC, attestation and boot read stays
@@ -127,5 +137,32 @@ func TestActivateCA_InjectionFailureRestoresTheEmbeddedCeremonyCA(t *testing.T) 
 
 	require.Error(t, err)
 	assert.Nil(t, es.ActiveCA(), "the ceremony must not keep a CA the platform refused")
+	assert.Nil(t, app.CurrentCA())
+}
+
+// While the embedded QuicBaaS is still taking the candidate CA, no consumer
+// (NTS renewal, heartbeat) may acquire it through CurrentCA: a certificate it
+// signed would outlive a refused activation.
+func TestActivateCA_NothingPublishedWhileInjectionRuns(t *testing.T) {
+	app := &App{Logger: logging.DefaultLogger(), CAConfig: &trustedca.CAConfig{}}
+	stubActivateCandidate(t, &anchorCA{})
+
+	injecting := make(chan struct{})
+	release := make(chan struct{})
+	seen := make(chan quicbaasca.CACertificateAuthority, 1)
+	go func() {
+		<-injecting
+		seen <- app.CurrentCA()
+		close(release)
+	}()
+
+	_, err := app.ActivateCA(context.Background(), func(quicbaasca.CACertificateAuthority) error {
+		close(injecting)
+		<-release
+		return errors.New("embedded CA adapter not ready")
+	})
+
+	require.Error(t, err)
+	assert.Nil(t, <-seen, "a consumer must not see the CA while its activation is pending")
 	assert.Nil(t, app.CurrentCA())
 }
