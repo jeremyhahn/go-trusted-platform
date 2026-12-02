@@ -41,4 +41,16 @@ assert.match(
   'after the DELETE the spec must assert the zone row is hidden on the refreshed page',
 );
 
+// A built-in zone's name cell also holds a "built-in" badge, so its accessible
+// name is "<zone> built-in": an exact cell-name lookup never matches it.
+assert.ok(
+  !spec.includes("getByRole('cell', { name: zone.name, exact: true })"),
+  'the list test must not look up a zone cell by its exact accessible name (a built-in badge shares the cell)',
+);
+assert.match(
+  spec,
+  /getByRole\('cell'\)\s*\.getByText\(zone\.name, \{ exact: true \}\)/,
+  'the list test must match the zone name with getByText(zone.name, { exact: true }) inside a cell',
+);
+
 console.log('networking-zones.check: ok');
