@@ -164,3 +164,54 @@ func TestEmbeddedGetGroupAnswersTheGroupWhenMembersAreUnavailable(t *testing.T) 
 		t.Fatalf("expected members_unavailable in the answer, got %s", body)
 	}
 }
+
+// TestEmbeddedGroupMemberWritesAnswer501WhenUnsupported drives the group
+// member writes through the real embedded adapter and handler: an operation
+// the pinned backend does not serve must answer 501, which the console reads
+// as unavailable, never 500.
+func TestEmbeddedGroupMemberWritesAnswer501WhenUnsupported(t *testing.T) {
+	const tenantID = "groups-members"
+	ctx := context.Background()
+	adapter := newEmbeddedIAMAdapter(t, tenantID, 0)
+	for _, id := range []string{"ops", "probe"} {
+		if _, err := adapter.CreateGroup(ctx, tenantID, &iamsdk.CreateGroupRequest{ID: id, Name: id}); err != nil {
+			t.Fatalf("CreateGroup %s: %v", id, err)
+		}
+	}
+	user, err := adapter.CreateUser(ctx, tenantID, &iamsdk.CreateUserRequest{
+		Username: "member",
+		Email:    "member@example.com",
+	})
+	if err != nil {
+		t.Fatalf("CreateUser: %v", err)
+	}
+
+	// Probe the backend on a separate group, so the handler call below sees
+	// the same answer on a fresh group.
+	addErr := adapter.AddGroupMember(ctx, tenantID, "probe", user.ID)
+	removeErr := adapter.RemoveGroupMember(ctx, tenantID, "probe", user.ID)
+
+	handlers := iam.NewIAMHandlers(logging.DefaultLogger(), adapter, nil, response.NewResponseWriter(logging.DefaultLogger(), nil))
+	call := func(method string, fn http.HandlerFunc) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(method, "/api/v1/iam/tenants/"+tenantID+"/groups/ops/members/"+user.ID, nil)
+		req.Header.Set("Accept", "application/json")
+		req = mux.SetURLVars(req, map[string]string{"tenant": tenantID, "id": "ops", "user": user.ID})
+		rec := httptest.NewRecorder()
+		fn(rec, req)
+		return rec
+	}
+	check := func(op string, rec *httptest.ResponseRecorder, opErr error) {
+		t.Helper()
+		if opErr != nil {
+			if rec.Code != http.StatusNotImplemented {
+				t.Fatalf("%s: backend answered %v, expected 501, got %d: %s", op, opErr, rec.Code, rec.Body.String())
+			}
+			return
+		}
+		if rec.Code != http.StatusOK {
+			t.Fatalf("%s: backend serves it, expected 200, got %d: %s", op, rec.Code, rec.Body.String())
+		}
+	}
+	check("AddGroupMember", call(http.MethodPost, handlers.AddGroupMember), addErr)
+	check("RemoveGroupMember", call(http.MethodDelete, handlers.RemoveGroupMember), removeErr)
+}
