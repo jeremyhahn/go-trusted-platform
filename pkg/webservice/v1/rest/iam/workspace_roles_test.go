@@ -404,12 +404,14 @@ func TestWorkspaceRoleResolverRolesRefusesAnInactiveWorkspaceAccount(t *testing.
 	}
 	for _, subject := range []string{"suspended@platform", "disabled@platform", "locked@platform", "held@platform"} {
 		roles, err = resolver.Roles(ctx, "workspace-a", subject)
-		var inactive ErrInactiveAccount
+		// One refusal type for every inactive path (main's lifecycle rule and
+		// a suspended Status with no lifecycle reported alike).
+		var inactive ErrWorkspaceAccountInactive
 		if !errors.As(err, &inactive) || roles != nil {
 			t.Fatalf("%s must be refused: got roles=%v err=%v", subject, roles, err)
 		}
-		if inactive.TenantID != "workspace-a" || inactive.Subject != subject {
-			t.Fatalf("%s: error names %q in %q", subject, inactive.Subject, inactive.TenantID)
+		if inactive.TenantID != "workspace-a" || inactive.Subject != subject || inactive.Lifecycle == "" {
+			t.Fatalf("%s: error names %q in %q as %q", subject, inactive.Subject, inactive.TenantID, inactive.Lifecycle)
 		}
 		_, found, perr := resolver.Principal(ctx, "workspace-a", subject)
 		if perr != nil || found {
@@ -767,6 +769,11 @@ func TestWorkspaceRoleResolverAdmitsAnActiveOrPendingAccount(t *testing.T) {
 			}
 			if !slices.Equal(roles, []string{"admin"}) {
 				t.Fatalf("a %q account must keep its roles, got %v", lifecycle, roles)
+			}
+			// Refresh admits whom login admits (#646): one lifecycle rule.
+			roles, found, err := resolver.Principal(context.Background(), "workspace-a", "operator@platform")
+			if err != nil || !found || !slices.Equal(roles, []string{"admin"}) {
+				t.Fatalf("Principal for a %q account: roles=%v found=%v err=%v", lifecycle, roles, found, err)
 			}
 		})
 	}

@@ -54,32 +54,30 @@ func NewWorkspaceRoleResolver(client IAMClient) (*WorkspaceRoleResolver, error) 
 // A principal the IAM tenant does not hold has no roles there: that is an
 // empty answer, not an error, because an invited member is mirrored only by
 // the startup reconcile and must still be able to sign in as a member. A
-// principal the tenant holds but not as an active account is refused with
-// ErrInactiveAccount, as Principal refuses it at refresh (#646). Any other
-// failure is returned, so the caller refuses rather than guesses.
+// principal the tenant holds as an inactive account is refused with
+// ErrWorkspaceAccountInactive, as Principal refuses it at refresh (#646).
+// Any other failure is returned, so the caller refuses rather than guesses.
 //
 // Each stored role ID is named with GetRole (see roleNames); a transport
 // that does not route GetRole is named from the tenant's role list instead.
 //
-// An account whose lifecycle is suspended, locked, disabled or deleting is
-// refused with ErrWorkspaceAccountInactive before any role is named; an
-// active, pending (invited) or unreported ("") lifecycle is admitted.
+// An account whose lifecycle is suspended, locked, disabled or deleting (or,
+// when IAM reports no lifecycle, whose status is not active) is refused
+// before any role is named; an active, pending (invited) or unreported
+// ("") lifecycle is admitted (see refusedLifecycle).
 func (r *WorkspaceRoleResolver) Roles(ctx context.Context, tenantID, subject string) ([]string, error) {
-	user, active, err := r.activeUser(ctx, tenantID, subject)
+	user, refused, err := r.workspaceUser(ctx, tenantID, subject)
 	if err != nil {
 		return nil, err
 	}
 	if user == nil {
 		return nil, nil
 	}
-	if isInactiveLifecycle(user.Lifecycle) {
-		return nil, ErrWorkspaceAccountInactive{TenantID: tenantID, Subject: subject, Lifecycle: user.Lifecycle}
+	if refused != "" {
+		return nil, ErrWorkspaceAccountInactive{TenantID: tenantID, Subject: subject, Lifecycle: refused}
 	}
 	if len(user.Roles) == 0 {
 		return nil, nil
-	}
-	if !active {
-		return nil, ErrInactiveAccount{TenantID: tenantID, Subject: subject}
 	}
 	return r.roleNames(ctx, tenantID, user.Roles)
 }
@@ -115,17 +113,18 @@ func (r *WorkspaceRoleResolver) roleNames(ctx context.Context, tenantID string, 
 }
 
 // Principal returns the roles subject holds in tenantID's IAM tenant, and
-// whether that tenant holds subject as an active account. Unlike Roles it
-// tells a user IAM no longer admits from one with no roles, so a session
-// refresh fails closed on the first (#646): a user IAM no longer holds, or
-// holds as suspended, locked, disabled, pending or being deleted, is not
-// found.
+// whether that tenant admits subject's account. Unlike Roles it tells a
+// user IAM no longer admits from one with no roles, so a session refresh
+// fails closed on the first (#646): a user IAM no longer holds, or holds as
+// suspended, locked, disabled or being deleted, is not found. It admits
+// exactly whom Roles admits (refusedLifecycle), so a login and its refresh
+// never disagree.
 func (r *WorkspaceRoleResolver) Principal(ctx context.Context, tenantID, subject string) ([]string, bool, error) {
-	user, active, err := r.activeUser(ctx, tenantID, subject)
+	user, refused, err := r.workspaceUser(ctx, tenantID, subject)
 	if err != nil {
 		return nil, false, err
 	}
-	if !active {
+	if user == nil || refused != "" {
 		return nil, false, nil
 	}
 	roles, err := r.roleNames(ctx, tenantID, user.Roles)
@@ -135,36 +134,39 @@ func (r *WorkspaceRoleResolver) Principal(ctx context.Context, tenantID, subject
 	return roles, true, nil
 }
 
-// activeUser reads subject's user in tenantID and whether IAM holds it as
-// an active account (iamuser.Active). It is the one lifecycle check Roles
-// and Principal share, so login and refresh cannot disagree on who is
-// admitted. A user the tenant does not hold is a nil user, not an error;
-// any other lookup failure is returned.
-func (r *WorkspaceRoleResolver) activeUser(ctx context.Context, tenantID, subject string) (*iamsdk.User, bool, error) {
+// workspaceUser reads subject's user in tenantID and the lifecycle that
+// refuses it ("" when the account is admitted). It is the one lifecycle
+// check Roles and Principal share. A user the tenant does not hold is a nil
+// user, not an error; any other lookup failure is returned.
+func (r *WorkspaceRoleResolver) workspaceUser(ctx context.Context, tenantID, subject string) (*iamsdk.User, string, error) {
 	user, err := r.userByEmail(ctx, tenantID, subject)
 	if sdkerrors.IsNotFound(err) {
-		return nil, false, nil
+		return nil, "", nil
 	}
 	if err != nil {
-		return nil, false, err
+		return nil, "", err
 	}
 	if user == nil {
-		return nil, false, nil
+		return nil, "", nil
 	}
-	return user, iamuser.Active(user), nil
+	return user, refusedLifecycle(user), nil
 }
 
-// ErrInactiveAccount is Roles' refusal of a principal the workspace holds
-// as suspended, locked, disabled, pending or being deleted. The login
-// driver wraps it and aborts the login, so such an account gets no
-// workspace session even when its operating-tenant credential is valid.
-type ErrInactiveAccount struct {
-	TenantID string
-	Subject  string
-}
-
-func (e ErrInactiveAccount) Error() string {
-	return "iam: account " + e.Subject + " is not active in tenant " + e.TenantID
+// refusedLifecycle names the state that refuses user its workspace roles,
+// or "" when the account is admitted. A reported lifecycle decides
+// (isInactiveLifecycle: pending and active are admitted); with no lifecycle
+// reported, a status other than active or unspecified refuses it.
+func refusedLifecycle(user *iamsdk.User) string {
+	if user.Lifecycle != "" {
+		if isInactiveLifecycle(user.Lifecycle) {
+			return user.Lifecycle
+		}
+		return ""
+	}
+	if user.Status == iamsdk.UserStatusActive || user.Status == iamsdk.UserStatusUnspecified {
+		return ""
+	}
+	return user.Status.String()
 }
 
 // userByEmail reads the tenant's user named by email. The pinned SDK's
