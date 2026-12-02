@@ -1,0 +1,106 @@
+package zoneflows_test
+
+import (
+	"testing"
+
+	"github.com/jeremyhahn/go-trusted-platform/pkg/sdn/policy/zoneflows"
+	"github.com/jeremyhahn/go-trusted-platform/pkg/sdn/zone"
+)
+
+// replyWinner is winner with the source port matched too: reply permits
+// are told apart by tp_src.
+func replyWinner(rules []zoneflows.FlowRule, pkt map[string]string) (zoneflows.FlowRule, bool) {
+	var fits []zoneflows.FlowRule
+	for _, r := range rules {
+		if v, ok := matchFields(r.Match)["tp_src"]; ok && !tpDstMatches(v, pkt["tp_src"]) {
+			continue
+		}
+		fits = append(fits, r)
+	}
+	return winner(fits, pkt)
+}
+
+func replyTestRules(t *testing.T, zones []zone.ZoneConfig, from zone.Zone) []zoneflows.FlowRule {
+	t.Helper()
+	nets := map[zone.Zone]zoneflows.NetworkSummary{
+		zone.ZoneProvisioning: {VLAN: 201, Subnet: "192.0.2.0/24", Subnet6: "2001:db8:1::/64"},
+		zone.ZoneStorage:      {VLAN: 202, Subnet: "198.51.100.0/24", Subnet6: "2001:db8:2::/64"},
+		zone.ZoneBackup:       {VLAN: 203, Subnet: "203.0.113.0/24", Subnet6: "2001:db8:3::/64"},
+	}
+	return zoneflows.CompileMatrixRulesForPort(zoneflows.MatrixRuleConfig{
+		Matrix:         zone.CompileMatrix(zones),
+		Zones:          zones,
+		NetworksByZone: nets,
+	}, "7", from)
+}
+
+func udpPkt(dst, src, dstPort string) map[string]string {
+	return map[string]string{"dl_type": "0x0800", "nw_proto": "17", "nw_dst": dst, "tp_src": src, "tp_dst": dstPort}
+}
+
+// TestMatrixServiceRules_ReciprocalDNSQueryAndResponse proves a DNS query
+// and its response both pass when two zones permit dns to each other: the
+// response leaves the server's zone toward the client's ephemeral port, and
+// the destination deny of the server zone's own dns-scoped pair must not
+// drop it. Other traffic toward the client zone stays denied.
+func TestMatrixServiceRules_ReciprocalDNSQueryAndResponse(t *testing.T) {
+	zones := []zone.ZoneConfig{
+		{Name: zone.ZoneProvisioning, Isolate: true, AllowTo: []zone.ZonePath{{Zone: zone.ZoneStorage, Services: []string{"dns"}}}},
+		{Name: zone.ZoneStorage, Isolate: true, AllowTo: []zone.ZonePath{{Zone: zone.ZoneProvisioning, Services: []string{"dns"}}}},
+		{Name: zone.ZoneBackup, Isolate: true},
+	}
+	client := replyTestRules(t, zones, zone.ZoneProvisioning)
+	server := replyTestRules(t, zones, zone.ZoneStorage)
+
+	for _, tc := range []struct {
+		name  string
+		rules []zoneflows.FlowRule
+		pkt   map[string]string
+		want  string
+	}{
+		{"query to the server zone", client, udpPkt("198.51.100.10", "40000", "53"), "normal"},
+		{"response to the client", server, udpPkt("192.0.2.10", "53", "40000"), "normal"},
+		{"non-dns traffic to the client zone", server, udpPkt("192.0.2.10", "40001", "40000"), "drop"},
+		{"non-dns traffic to the server zone", client, udpPkt("198.51.100.10", "40001", "40000"), "drop"},
+		{"dns-sourced traffic to a denied zone", server, udpPkt("203.0.113.10", "53", "40000"), "drop"},
+	} {
+		w, ok := replyWinner(tc.rules, tc.pkt)
+		if !ok || w.Actions != tc.want {
+			t.Errorf("%s: winner %q (%s, priority %d), want %s", tc.name, w.Match, w.Actions, w.Priority, tc.want)
+		}
+	}
+}
+
+// TestMatrixServiceRules_DeniedReverseStillGetsReplies proves the response
+// to a one-way dns allowance passes the reverse pair's matrix deny.
+func TestMatrixServiceRules_DeniedReverseStillGetsReplies(t *testing.T) {
+	zones := []zone.ZoneConfig{
+		{Name: zone.ZoneProvisioning, Isolate: true, AllowTo: []zone.ZonePath{{Zone: zone.ZoneStorage, Services: []string{"dns"}}}},
+		{Name: zone.ZoneStorage, Isolate: true},
+		{Name: zone.ZoneBackup, Isolate: true},
+	}
+	server := replyTestRules(t, zones, zone.ZoneStorage)
+	if w, ok := replyWinner(server, udpPkt("192.0.2.10", "53", "40000")); !ok || w.Actions != "normal" {
+		t.Errorf("response: winner %q (%s), want normal", w.Match, w.Actions)
+	}
+	if w, ok := replyWinner(server, udpPkt("192.0.2.10", "40001", "53")); !ok || w.Actions != "drop" {
+		t.Errorf("a storage-initiated query: winner %q (%s), want drop", w.Match, w.Actions)
+	}
+}
+
+// TestMatrixServiceRules_OpenReverseKeepsNoDeny proves a service-scoped pair
+// whose reverse pair is open without a service scope emits no destination
+// deny: replies to the reverse pair's connections cannot be told apart by
+// port, so a deny would drop them.
+func TestMatrixServiceRules_OpenReverseKeepsNoDeny(t *testing.T) {
+	zones := []zone.ZoneConfig{
+		{Name: zone.ZoneProvisioning, Isolate: true, AllowTo: []zone.ZonePath{{Zone: zone.ZoneStorage, Services: []string{"dns"}}}},
+		{Name: zone.ZoneStorage, Isolate: true, AllowTo: []zone.ZonePath{{Zone: zone.ZoneProvisioning}}},
+		{Name: zone.ZoneBackup, Isolate: true},
+	}
+	client := replyTestRules(t, zones, zone.ZoneProvisioning)
+	ssh := map[string]string{"dl_type": "0x0800", "nw_proto": "6", "nw_dst": "198.51.100.10", "tp_src": "22", "tp_dst": "50000"}
+	if w, ok := replyWinner(client, ssh); ok && w.Actions == "drop" {
+		t.Errorf("reply to a storage-initiated connection: winner %q (%s), want no drop", w.Match, w.Actions)
+	}
+}

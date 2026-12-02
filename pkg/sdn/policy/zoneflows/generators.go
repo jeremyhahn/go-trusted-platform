@@ -279,8 +279,14 @@ func compileMatrix(cfg MatrixRuleConfig, onlyFrom zone.Zone, ingress func(Networ
 					Match:    fmt.Sprintf("%s,%s", in, f.ipMatch(f.toDst(toSubnet))),
 					Actions:  "drop",
 				}
+				// Replies to the services the reverse pair (to→from)
+				// permits leave this zone toward the destination and
+				// must pass this pair's deny: table 0 has no conntrack,
+				// so they are permitted by source port (#1896).
+				replies, repliesScoped := reverseReplyRules(cfg, from.Name, to.Name, f, in, toSubnet)
 				if !verdict.Allowed {
 					// Emit a deny rule for this (from→to) pair.
+					flows = append(flows, replies...)
 					flows = append(flows, deny)
 					continue
 				}
@@ -308,7 +314,11 @@ func compileMatrix(cfg MatrixRuleConfig, onlyFrom zone.Zone, ingress func(Networ
 					}
 					flows = append(flows, rules...)
 				}
-				if !unmapped {
+				// When the reverse pair is open beyond mapped services,
+				// its replies cannot be scoped by port, so the deny is
+				// left out as for an unmapped service.
+				if !unmapped && repliesScoped {
+					flows = append(flows, replies...)
 					flows = append(flows, deny)
 				}
 			}
@@ -316,6 +326,49 @@ func compileMatrix(cfg MatrixRuleConfig, onlyFrom zone.Zone, ingress func(Networ
 	}
 
 	return ApplyTerminal(flows, cfg.Terminal)
+}
+
+// reverseReplyRules returns the permits, on from's ingress toward toSubnet,
+// for replies to the services the reverse pair (to→from) permits: each
+// service permit with its source and destination ports swapped, at
+// prioMatrixServiceAllow. scoped is false when the reverse pair is allowed
+// with no service scope or with a service that has no port mapping: its
+// replies cannot be told apart by port, so a deny on from→to would drop
+// them. A denied reverse pair needs no replies and is scoped.
+func reverseReplyRules(cfg MatrixRuleConfig, from, to zone.Zone, f family, in, toSubnet string) (rules []FlowRule, scoped bool) {
+	reverse := cfg.Matrix.Allowed(to, from)
+	if !reverse.Allowed {
+		return nil, true
+	}
+	if len(reverse.Services) == 0 {
+		return nil, false
+	}
+	for _, svc := range reverse.Services {
+		permits := serviceFlowRules(f, in, toSubnet, svc, prioMatrixServiceAllow)
+		if len(permits) == 0 {
+			return nil, false
+		}
+		for _, p := range permits {
+			p.Match = swapTransportPorts(p.Match)
+			rules = append(rules, p)
+		}
+	}
+	return rules, true
+}
+
+// swapTransportPorts swaps the tp_src and tp_dst fields of a match, turning
+// a request permit into its reply permit.
+func swapTransportPorts(match string) string {
+	parts := strings.Split(match, ",")
+	for i, p := range parts {
+		switch {
+		case strings.HasPrefix(p, "tp_dst="):
+			parts[i] = "tp_src=" + strings.TrimPrefix(p, "tp_dst=")
+		case strings.HasPrefix(p, "tp_src="):
+			parts[i] = "tp_dst=" + strings.TrimPrefix(p, "tp_src=")
+		}
+	}
+	return strings.Join(parts, ",")
 }
 
 // Conntrack pipeline table numbers. These mirror the overlay pipeline
