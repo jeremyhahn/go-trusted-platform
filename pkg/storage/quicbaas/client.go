@@ -44,9 +44,10 @@ type Client struct {
 	sdk     quicbaas.Client
 	service service.QuicBaaS
 
-	// facade is the qrdb data store the factory adopted; when set, List and
-	// ListEntityTypes read the migrated types (User, Registration,
-	// WebAuthn) from its slash-separated keys instead of the raw-KV API.
+	// facade is the qrdb data store the factory adopted; when set, Put, Get,
+	// Delete, Query, List and ListEntityTypes serve the migrated types
+	// (User, Registration, WebAuthn) from its slash-separated keys instead
+	// of the raw-KV API.
 	facade quicbaas.QRDBKVStore
 
 	started atomic.Bool
@@ -55,10 +56,11 @@ type Client struct {
 }
 
 // facadeEntityTypes are the entity types the factory serves from the qrdb
-// facade after the one-time raw-KV key rewrite.
+// facade after the one-time raw-KV key rewrite: Put, Get, Delete, Query and
+// List all use the facade for them.
 var facadeEntityTypes = []string{entityTypeRegistration, entityTypeUser, entityTypeWebAuthn}
 
-// setFacadeStore points List and ListEntityTypes at the qrdb data store for
+// setFacadeStore points Put, Get, Delete, Query, List and ListEntityTypes at the qrdb data store for
 // the migrated entity types.
 func (c *Client) setFacadeStore(store quicbaas.QRDBKVStore) {
 	c.mu.Lock()
@@ -75,6 +77,11 @@ func (c *Client) facadeStoreFor(entityType string) quicbaas.QRDBKVStore {
 		return nil
 	}
 	return store
+}
+
+// facadeKey is the slash-separated facade key of one migrated record.
+func facadeKey(entityType string, id uint64) string {
+	return entityType + "/" + strconv.FormatUint(id, 10)
 }
 
 // listFacade pages entityType out of the facade store in ascending id
@@ -347,6 +354,13 @@ func (c *Client) IsEmbedded() bool {
 // Put stores a key-value pair in QuicBaaS.
 // shardID specifies which Raft shard handles this operation (0 = default shard).
 func (c *Client) Put(ctx context.Context, entityType string, id uint64, data []byte, shardID uint64) error {
+	if store := c.facadeStoreFor(entityType); store != nil {
+		if err := store.Put(c.ensureDeadline(ctx), facadeKey(entityType, id), data); err != nil {
+			return ErrOperationFailed{Operation: "put", Cause: err}
+		}
+		return nil
+	}
+
 	sdk := c.SDK()
 	if sdk == nil {
 		return ErrServerNotStarted{}
@@ -370,6 +384,22 @@ func (c *Client) Put(ctx context.Context, entityType string, id uint64, data []b
 // Get retrieves a value by entity type and ID.
 // shardID specifies which Raft shard handles this operation (0 = default shard).
 func (c *Client) Get(ctx context.Context, entityType string, id uint64, shardID uint64) ([]byte, bool, error) {
+	if store := c.facadeStoreFor(entityType); store != nil {
+		ctx = c.ensureDeadline(ctx)
+		key := facadeKey(entityType, id)
+		data, err := store.Get(ctx, key)
+		if err != nil {
+			if exists, xerr := store.Exists(ctx, key); xerr == nil && !exists {
+				return nil, false, nil
+			}
+			return nil, false, ErrOperationFailed{Operation: "get", Cause: err}
+		}
+		if data == nil {
+			return nil, false, nil
+		}
+		return data, true, nil
+	}
+
 	sdk := c.SDK()
 	if sdk == nil {
 		return nil, false, ErrServerNotStarted{}
@@ -399,6 +429,13 @@ func (c *Client) Get(ctx context.Context, entityType string, id uint64, shardID 
 // Delete removes an entity from QuicBaaS.
 // shardID specifies which Raft shard handles this operation (0 = default shard).
 func (c *Client) Delete(ctx context.Context, entityType string, id uint64, shardID uint64) error {
+	if store := c.facadeStoreFor(entityType); store != nil {
+		if err := store.Delete(c.ensureDeadline(ctx), facadeKey(entityType, id)); err != nil {
+			return ErrOperationFailed{Operation: "delete", Cause: err}
+		}
+		return nil
+	}
+
 	sdk := c.SDK()
 	if sdk == nil {
 		return ErrServerNotStarted{}
@@ -459,6 +496,19 @@ func (c *Client) List(ctx context.Context, entityType string, pageSize uint64, p
 // Query searches for entities using secondary indexes.
 // shardID specifies which Raft shard handles this operation (0 = default shard).
 func (c *Client) Query(ctx context.Context, entityType, indexField string, value []byte, shardID uint64) ([]*service.Entity, error) {
+	if store := c.facadeStoreFor(entityType); store != nil {
+		// Same first-1000, no-filter behaviour as the raw-KV path below.
+		entities, _, err := listFacade(c.ensureDeadline(ctx), store, entityType, 1000, "")
+		if err != nil {
+			var opErr ErrOperationFailed
+			if errors.As(err, &opErr) {
+				err = opErr.Cause
+			}
+			return nil, ErrOperationFailed{Operation: "query", Cause: err}
+		}
+		return entities, nil
+	}
+
 	sdk := c.SDK()
 	if sdk == nil {
 		return nil, ErrServerNotStarted{}
