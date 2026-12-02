@@ -47,10 +47,15 @@ assert.ok(
   !spec.includes("getByRole('cell', { name: zone.name, exact: true })"),
   'the list test must not look up a zone cell by its exact accessible name (a built-in badge shares the cell)',
 );
-assert.match(
-  spec,
-  /getByRole\('cell'\)\s*\.getByText\(zone\.name, \{ exact: true \}\)/,
-  'the list test must match the zone name with getByText(zone.name, { exact: true }) inside a cell',
+// A zone name can equal its lifecycle role (quarantine), so a text lookup inside
+// any cell matches both the name and the role badge: find the name by its test id.
+assert.ok(
+  !spec.includes("getByRole('cell').getByText(zone.name"),
+  'the list test must not match the zone name by text inside a cell (the Lifecycle Role badge can hold the same text)',
+);
+assert.ok(
+  spec.includes('getByTestId(`zone-name-${zone.name}`)'),
+  'the list test must find each zone name by getByTestId(`zone-name-${zone.name}`)',
 );
 
 console.log('networking-zones.check: ok');

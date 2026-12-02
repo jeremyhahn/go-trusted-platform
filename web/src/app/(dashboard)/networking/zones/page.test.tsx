@@ -136,6 +136,8 @@ describe("ZonesPage", () => {
 
     expect(await screen.findByText("lab")).toBeTruthy();
     expect(screen.getByText("management")).toBeTruthy();
+    expect(screen.getByTestId("zone-name-lab").textContent).toBe("lab");
+    expect(screen.getByTestId("zone-name-management").textContent).toBe("management");
     expect(callsTo("GET", "/api/v1/sdn/zones")).toHaveLength(1);
     expect(globalFetch).not.toHaveBeenCalled();
   });
