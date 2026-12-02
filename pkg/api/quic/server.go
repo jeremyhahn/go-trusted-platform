@@ -25,6 +25,7 @@ import (
 
 	quicgo "github.com/quic-go/quic-go"
 
+	"github.com/jeremyhahn/go-trusted-platform/pkg/attestation/channelbind"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/logging"
 	"github.com/jeremyhahn/go-trusted-platform/sdk/go/wire/quicwire"
 )
@@ -130,6 +131,8 @@ func (s *Server) Start() error {
 
 	// Configure QUIC transport
 	quicConfig := &quicgo.Config{
+		// Owner ruling 369 d: no early data where boot delivery is served.
+		Allow0RTT:                      false,
 		MaxIdleTimeout:                 s.config.MaxIdleTimeout,
 		MaxIncomingStreams:             s.config.MaxIncomingStreams,
 		MaxIncomingUniStreams:          s.config.MaxIncomingUniStreams,
@@ -234,7 +237,10 @@ func (s *Server) handleConnection(conn *quicgo.Conn) {
 	// handlers that bind a request to its own connection (diskless boot)
 	// read the handshake's exporter.
 	tlsState := conn.ConnectionState().TLS
-	connCtx := WithConnectionTLS(s.ctx, &tlsState)
+	// Accept returns after the handshake: the boot delivery window starts
+	// here, and the connection carries at most one delivery (owner ruling
+	// 369 d).
+	connCtx := channelbind.WithBootConn(WithConnectionTLS(s.ctx, &tlsState), channelbind.NewBootConn(time.Now()))
 
 	for s.running.Load() {
 		stream, err := conn.AcceptStream(s.ctx)
