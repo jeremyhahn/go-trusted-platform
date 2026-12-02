@@ -64,7 +64,6 @@ export function PXEDeviceDialog({ deviceId, mac, open, onOpenChange, onChanged }
   useEffect(() => {
     if (!open || (!deviceId && !mac)) return;
     let live = true;
-    setLoadError(null);
     const read = async () => {
       try {
         const res = deviceId ? await pxe.getDevice(deviceId) : await pxe.getDeviceByMAC(mac ?? '');
@@ -73,6 +72,7 @@ export function PXEDeviceDialog({ deviceId, mac, open, onOpenChange, onChanged }
           setLoadError(pxeErrorMessage(res));
           return;
         }
+        setLoadError(null);
         setDevice(res.data.device);
       } catch (err) {
         if (live) setLoadError(pxeErrorMessage(err));
@@ -103,14 +103,19 @@ export function PXEDeviceDialog({ deviceId, mac, open, onOpenChange, onChanged }
     };
   }, [open, id, eventsEnabled, pxe, reload]);
 
-  useEffect(() => {
+  // Reset when the dialog closes, during render rather than in an effect
+  // (react.dev "adjusting state when a prop changes").
+  const [prevOpen, setPrevOpen] = useState(open);
+  if (open !== prevOpen) {
+    setPrevOpen(open);
     if (!open) {
       setDevice(null);
+      setLoadError(null);
       setEvents(null);
       setPending(null);
       setSerial('');
     }
-  }, [open]);
+  }
 
   const write = async (title: string, call: () => Promise<ApiResponse<unknown>>) => {
     setBusy(true);
