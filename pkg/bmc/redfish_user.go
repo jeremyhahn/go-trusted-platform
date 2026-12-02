@@ -169,7 +169,6 @@ func (m *redfishUserManager) ListUsers(ctx context.Context) ([]User, error) {
 // Some BMCs require all four fields (UserName, Password, RoleId,
 // Enabled) on creation; we always send them.
 func (m *redfishUserManager) CreateUser(ctx context.Context, u User, password *memguard.MemoryEnclave) (uint8, error) {
-	requested := u.Slot
 	if err := validateUsername(u.Username); err != nil {
 		return 0, err
 	}
@@ -279,7 +278,7 @@ func (m *redfishUserManager) CreateUser(ctx context.Context, u User, password *m
 			if err := enable(created); err != nil {
 				return 0, err
 			}
-			return requested, nil
+			return assigned, nil
 		case gerr == nil && assigned == u.Slot:
 			gerr = fmt.Errorf("bmc: created Redfish account %s holds user %q, want %q", created, acc.Username, u.Username)
 		}
@@ -334,7 +333,7 @@ func (m *redfishUserManager) CreateUser(ctx context.Context, u User, password *m
 			if err := enable(accountPath(found.Slot)); err != nil {
 				return 0, err
 			}
-			return requested, nil
+			return found.Slot, nil
 		}
 		notHonored := ErrRedfishSlotNotHonored{Requested: u.Slot, Assigned: found.Slot}
 		if derr := cleanup(func(c context.Context) error { return m.DeleteUser(c, found.Slot) }); derr != nil {

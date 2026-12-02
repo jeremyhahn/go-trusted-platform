@@ -631,15 +631,17 @@ func (h *handler) CreateUser(w http.ResponseWriter, r *http.Request) {
 		Channel:   req.Channel,
 	}
 
-	if _, err := h.bmcService.CreateUser(r.Context(), profileID, user, req.Password); err != nil {
+	slot, err := h.bmcService.CreateUser(r.Context(), profileID, user, req.Password)
+	if err != nil {
 		h.writeBMCError(w, r, profileID, "create user", err)
 		return
 	}
+	user.Slot = slot
 
 	h.logger.Info("bmc: user created",
 		slog.Uint64("profile_id", profileID),
 		slog.String("username", req.Username),
-		slog.Uint64("slot", uint64(req.Slot)))
+		slog.Uint64("slot", uint64(slot)))
 
 	h.responseWriter.Success201(w, r, user)
 }
