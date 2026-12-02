@@ -399,6 +399,7 @@ export type {
   GetDeviceAttributesRequest,
   FlushTransientContextsRequest,
   ActivateCredentialRequest,
+  CreateLDevIDRequest,
   IDevIDStatus,
   GenerateIDevIDResponse,
   GetIDevIDInfoResponse,
@@ -419,6 +420,7 @@ export type {
   GetDeviceAttributesResponse,
   FlushTransientContextsResponse,
   ActivateCredentialResponse,
+  CreateLDevIDResponse,
 } from './types/idevid.js';
 
 // TPM types
