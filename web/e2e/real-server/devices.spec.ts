@@ -86,7 +86,7 @@ test.describe('Devices against the real server', () => {
     await adminPage.goto('/devices');
     await adminPage.getByLabel('Find by serial').fill(a.serial);
     await adminPage.getByRole('button', { name: 'Find' }).click();
-    await expect(adminPage).toHaveURL(new RegExp(`/devices/${a.id}$`));
+    await expect(adminPage).toHaveURL(new RegExp(`/devices/${a.id}/?$`));
   });
 
   test('the model edit is saved and re-read', async ({ adminPage, sdk }) => {

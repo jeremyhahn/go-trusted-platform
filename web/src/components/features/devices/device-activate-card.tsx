@@ -28,6 +28,10 @@ export const DEVICE_ACTIVATE_OP = 'POST /api/v1/device/activate-json';
 
 export interface DeviceActivateCardProps {
   serial?: string | undefined;
+  /** The device's recorded state; a change (a disable) invalidates a result. */
+  state?: string | undefined;
+  /** The device's model; a change can match a different profile. */
+  model?: string | undefined;
   /** Called after a successful check; the page re-reads the device. */
   onChecked: () => void;
 }
@@ -35,6 +39,8 @@ export interface DeviceActivateCardProps {
 interface ActivateVars {
   serial: string;
   macAddress: string;
+  /** The device state and model the check was sent under. */
+  revision: string;
 }
 
 /** An answer with the trimmed serial and MAC it was checked for. */
@@ -42,21 +48,29 @@ interface CheckedResult extends ActivateVars {
   answer: ActivateDeviceResponse;
 }
 
-export function DeviceActivateCard({ serial, onChecked }: DeviceActivateCardProps) {
+export function DeviceActivateCard({ serial, state, model, onChecked }: DeviceActivateCardProps) {
   const deviceService = useDevice();
   const { toast } = useToast();
   const [serialValue, setSerialValue] = useState(serial ?? '');
   const [mac, setMac] = useState('');
-  // A result belongs to the serial and MAC it checked: any change to either
-  // clears it, and an answer for inputs the user has since changed is dropped.
+  // A result belongs to the serial and MAC it checked, and to the device state
+  // and model it was checked under: any change to one of them clears it, and an
+  // answer for inputs or a device that has since changed is dropped.
   const [result, setResult] = useState<CheckedResult | undefined>(undefined);
-  const current = useRef<ActivateVars>({ serial: (serial ?? '').trim(), macAddress: '' });
-  current.current = { serial: serialValue.trim(), macAddress: mac.trim() };
+  const revision = `${state ?? ''}|${model ?? ''}`;
+  const current = useRef<ActivateVars>({ serial: (serial ?? '').trim(), macAddress: '', revision });
+  current.current = { serial: serialValue.trim(), macAddress: mac.trim(), revision };
 
   useEffect(() => {
     setSerialValue(serial ?? '');
     setResult(undefined);
   }, [serial]);
+
+  // Cleared on the values, not on object identity: the re-read the card asks
+  // for after a check returns the same state and model and keeps the result.
+  useEffect(() => {
+    setResult(undefined);
+  }, [revision]);
 
   const activateMutation = useMutation(
     ({ serial: s, macAddress }: ActivateVars) =>
@@ -64,7 +78,7 @@ export function DeviceActivateCard({ serial, onChecked }: DeviceActivateCardProp
     {
       onSuccess: (answer: ActivateDeviceResponse, vars: ActivateVars) => {
         const now = current.current;
-        if (vars.serial !== now.serial || vars.macAddress !== now.macAddress) {
+        if (vars.serial !== now.serial || vars.macAddress !== now.macAddress || vars.revision !== now.revision) {
           return;
         }
         setResult({ ...vars, answer });
@@ -126,7 +140,7 @@ export function DeviceActivateCard({ serial, onChecked }: DeviceActivateCardProp
           <Button
             data-testid="device-activate-submit"
             disabled={activateMutation.isLoading || trimmedSerial === ''}
-            onClick={() => activateMutation.mutate({ serial: trimmedSerial, macAddress: trimmedMac })}
+            onClick={() => activateMutation.mutate({ serial: trimmedSerial, macAddress: trimmedMac, revision })}
           >
             Check activation
           </Button>
