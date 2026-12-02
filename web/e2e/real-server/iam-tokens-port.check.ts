@@ -62,9 +62,20 @@ assert.ok(!port.includes('const data = b.data;'), 'iam-tokens-port.spec.ts reads
 // Codex round 4 P1: the register, rotate and copy cases require the credentials
 // dialog with the one-time secret; no branch accepts a page that drops it.
 assert.ok(!port.includes('pageRead'), 'iam-tokens-port.spec.ts has no pageRead branch that accepts a missing secret');
-assert.ok(
-  !port.includes('await expect(credentials).toBeHidden()'),
-  'iam-tokens-port.spec.ts never accepts a hidden credentials dialog',
-);
+// Codex round 5 on #2509: a hidden credentials dialog is accepted only as the
+// result of the test's own Close click, never as an early-success branch.
+{
+  const lines = port.split('\n');
+  lines.forEach((line, i) => {
+    if (!line.includes('await expect(credentials).toBeHidden()')) return;
+    let j = i - 1;
+    while (j >= 0 && lines[j].trim() === '') j--;
+    const prev = j >= 0 ? lines[j] : '';
+    assert.ok(
+      prev.includes("getByRole('button', { name: 'Close'") && prev.includes('.click()'),
+      `iam-tokens-port.spec.ts accepts a hidden credentials dialog only after clicking Close (line ${i + 1})`,
+    );
+  });
+}
 
 console.log('iam-tokens-port.check: ok');

@@ -178,6 +178,27 @@ async function rowAction(page: Page, rowName: string, item: RegExp, method: stri
   return a;
 }
 
+/**
+ * Drives the snapshots page's own controls: the row's `Restore <name>` or
+ * `Delete <name>` button, then the confirm dialog's button, and asserts the
+ * toast for the server's answer.
+ */
+async function snapshotAction(page: Page, snapName: string, kind: 'Restore' | 'Delete', method: string, snapId: string) {
+  const res = page.waitForResponse((r) => r.request().method() === method && r.url().includes(snapId));
+  await page.getByRole('button', { name: `${kind} ${snapName}` }).click();
+  await page.getByRole('dialog').getByRole('button', { name: kind, exact: true }).click();
+  const a = await answerOf(await res);
+  const success = kind === 'Restore' ? 'Restore initiated' : 'Snapshot deleted';
+  const failure = kind === 'Restore' ? 'Error restoring snapshot' : 'Error deleting snapshot';
+  if (a.status < 400) {
+    await expect(page.getByText(success, { exact: true }).first()).toBeVisible({ timeout: 10_000 });
+  } else {
+    await expect(page.getByText(failure, { exact: true }).first()).toBeVisible({ timeout: 10_000 });
+    await expect(page.getByText(success, { exact: true })).toHaveCount(0);
+  }
+  return a;
+}
+
 test.describe('Compute, real server', () => {
   test.describe('VMs list', () => {
     test('shows the VM table, or the state of the list answer', async ({ adminPage, sdk }) => {
@@ -463,29 +484,33 @@ test.describe('Compute, real server', () => {
     });
 
     for (const op of [
-      { item: /restore/i, method: 'POST', success: /restore.*initiated|restoring/i, label: 'restores from a snapshot' },
-      { item: /delete/i, method: 'DELETE', success: /^Snapshot deleted$/, label: 'deletes a snapshot' },
+      { kind: 'Restore' as const, method: 'POST', label: 'restores from a snapshot' },
+      { kind: 'Delete' as const, method: 'DELETE', label: 'deletes a snapshot' },
     ]) {
       test(`${op.label}, or shows the server's refusal`, async ({ adminPage, sdk }) => {
-        const vmId = await seedVM(sdk, unique('e2e-snapop-vm'));
+        // QEMU takes a snapshot only of a running VM (an active QMP monitor).
+        const vmId = await seedVM(sdk, unique('e2e-snapop-vm'), true);
         const snapName = unique('e2e-snapop');
         let snapId: string | undefined;
+        let deleted = false;
         try {
           if (vmId) {
             const snap = await sdk.compute.createSnapshot({ vmId, config: { name: snapName } });
             snapId = snap.data?.snapshot?.id;
           }
+          test.skip(
+            !snapId,
+            'no snapshot could be created (no compute backend with a running VM); restore and delete are covered by compute/snapshots/page.test.tsx',
+          );
           await open(adminPage, sdk, '/compute/snapshots', '/api/v1/compute/vms');
-          if (!snapId) {
-            // No VM or snapshot could be seeded: the seeded name is not listed.
-            await expect(adminPage.getByText(snapName)).toHaveCount(0);
-            return;
-          }
-          adminPage.on('dialog', (d) => d.accept());
           await expect(adminPage.getByText(snapName)).toBeVisible();
-          await rowAction(adminPage, snapName, op.item, op.method, snapId, op.success);
+          const a = await snapshotAction(adminPage, snapName, op.kind, op.method, snapId as string);
+          deleted = op.kind === 'Delete' && a.status < 400;
         } finally {
-          if (vmId && snapId) await sdk.compute.deleteSnapshot({ vmId, snapshotId: snapId });
+          // After a successful delete the snapshot is gone: tolerate the refusal.
+          if (vmId && snapId && !deleted) {
+            await sdk.compute.deleteSnapshot({ vmId, snapshotId: snapId }).catch(() => null);
+          }
           if (vmId) await sdk.compute.deleteVM({ id: vmId });
         }
       });
