@@ -128,8 +128,9 @@ export default function EABCredentialsPage() {
   // while a request is in flight, so an answer is applied only while it still
   // belongs to this credential: a late one never swaps the panel back.
   const selected = React.useRef<number | undefined>(undefined);
-  // Counts detail reads. A lifecycle write (Revoke, Mark used) bumps it, so a
-  // View still in flight that captured the state before the write is dropped
+  // Counts detail reads. A lifecycle write (Revoke, Mark used) bumps it when it
+  // starts and again when it succeeds, so a View still in flight that captured
+  // the state before the write, or while it was pending, is dropped
   // and never puts an ACTIVE status back over REVOKED or USED.
   const detailRead = React.useRef(0);
   const [cleanupTenant, setCleanupTenant] = React.useState("");
@@ -229,6 +230,8 @@ export default function EABCredentialsPage() {
     detailRead.current++;
     try {
       await revoke.mutateAsync(c.id);
+      // A View sent while the revocation was pending may still answer ACTIVE.
+      detailRead.current++;
       toast({ title: "Credential revoked", variant: "success" });
       // The open panel shows the revocation, so Mark used cannot overwrite
       // it; another credential opened while the request was in flight stays.
@@ -244,6 +247,8 @@ export default function EABCredentialsPage() {
     detailRead.current++;
     try {
       await markUsed.mutateAsync(c.id);
+      // A View sent while Mark used was pending may still answer ACTIVE.
+      detailRead.current++;
       toast({ title: "Credential marked used", variant: "success" });
       // Only the open credential's panel changes: another one opened while
       // the request was in flight stays.
