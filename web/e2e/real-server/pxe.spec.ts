@@ -1,6 +1,7 @@
 import type { Page, Response } from '@playwright/test';
 import type { PlatformClient } from 'trusted-platform-sdk';
 import { expect, test } from './fixtures';
+import { unwrapPayload } from './fixtures/wire';
 
 /*
  * The PXE page on /networking/pxe against the real server (#2062, UI epic
@@ -146,14 +147,22 @@ test.describe('PXE page (real server)', () => {
       const authorize = adminPage.getByRole('button', { name: `Authorize ${TEST_MAC}` });
       await expect(authorize).toBeVisible();
 
-      // Authorize and retry answer at once; quarantine waits for the confirm.
-      const authorized = writeResponse(adminPage, 'POST', '/authorize');
+      // Retry answers at once; authorize waits for a target VLAN and quarantine
+      // for a reason, each typed into the confirmation dialog.
       await authorize.click();
+      const authorizeDialog = adminPage.getByRole('dialog');
+      await expect(authorizeDialog).toContainText(`Authorize device ${TEST_MAC}?`);
+      await authorizeDialog.getByLabel('Target VLAN *').fill('100');
+      const authorized = writeResponse(adminPage, 'POST', '/authorize');
+      await authorizeDialog.getByRole('button', { name: 'Authorize', exact: true }).click();
       await expectAnswered(adminPage, await authorized);
+      // A refused authorize leaves the dialog open; close it before going on.
+      if (await authorizeDialog.isVisible()) await adminPage.keyboard.press('Escape');
 
       await adminPage.getByRole('button', { name: `Quarantine ${TEST_MAC}` }).click();
       const confirm = adminPage.getByRole('dialog');
       await expect(confirm).toContainText(`Quarantine device ${TEST_MAC}?`);
+      await confirm.getByLabel('Reason *').fill('e2e quarantine');
       const quarantined = writeResponse(adminPage, 'POST', '/quarantine');
       await confirm.getByRole('button', { name: 'Quarantine' }).click();
       await expectAnswered(adminPage, await quarantined);
@@ -186,6 +195,73 @@ test.describe('PXE page (real server)', () => {
       const left = await sdk.pxe.getDeviceByMAC(TEST_MAC).catch(() => null);
       if (left?.success && left.data?.device?.id) {
         await sdk.pxe.removeDevice(left.data.device.id).catch(() => null);
+      }
+    }
+  });
+});
+
+/** Waits for the page's own GET on exactly this path. */
+function apiResponse(page: Page, path: string): Promise<Response> {
+  return page.waitForResponse(
+    (r) => r.request().method() === 'GET' && new URL(r.url()).pathname === path,
+  );
+}
+
+test.describe('PXE page', () => {
+  test('the PXE page shows what the server answers for its devices', async ({ adminPage }) => {
+    const devicesRes = apiResponse(adminPage, '/api/v1/pxe/devices');
+    const statusRes = apiResponse(adminPage, '/api/v1/pxe/status');
+    await adminPage.goto('/networking/pxe');
+    const devices = await devicesRes;
+    const status = await statusRes;
+
+    if (devices.ok() && status.ok()) {
+      const body = unwrapPayload<{ devices?: Array<{ macAddress: string }> }>(await devices.json());
+      const listed = body.devices ?? [];
+      await expect(adminPage.getByText('All Devices', { exact: true })).toBeVisible();
+      // The All Devices table is the page's last table.
+      const rows = adminPage.getByRole('table').last().locator('tbody tr');
+      if (listed.length === 0) {
+        await expect(rows).toHaveCount(1);
+        await expect(rows.first()).toContainText('No devices found');
+      } else {
+        await expect(rows).toHaveCount(listed.length);
+        for (const device of listed) {
+          await expect(rows.filter({ hasText: device.macAddress })).toHaveCount(1);
+        }
+      }
+    } else {
+      // A refused read: the service-unavailable state (503) or the error state.
+      await expect(
+        adminPage.getByText(/not configured on this node|Error Loading PXE Boot/).first(),
+      ).toBeVisible();
+      await expect(adminPage.getByText('All Devices', { exact: true })).toHaveCount(0);
+    }
+  });
+});
+
+test.describe('PXE device page', () => {
+  test('the PXE device page gates its controls on the server\'s capabilities', async ({
+    adminPage,
+    sdk,
+  }) => {
+    const res = await sdk.capabilities.list();
+    expect(res.success, JSON.stringify(res.error)).toBeTruthy();
+    const listed = new Map((res.data?.capabilities ?? []).map((c) => [c.op, c]));
+
+    await adminPage.goto('/networking/pxe/devices/02:00:00:00:00:01');
+    for (const [name, op] of [
+      ['Start PXE service', 'POST /api/v1/pxe/start'],
+      ['Stop PXE service', 'POST /api/v1/pxe/stop'],
+    ] as const) {
+      const button = adminPage.getByRole('button', { name, exact: true });
+      const cap = listed.get(op);
+      const enabled = cap?.enabled === true;
+      await expect(button).toHaveAttribute('data-capability-op', op);
+      await expect(button).toHaveAttribute('data-capability-enabled', enabled ? 'true' : 'false');
+      if (!enabled) {
+        await expect(button).toBeDisabled();
+        await expect(button).toHaveAttribute('title', cap ? (cap.reason ?? '') : NOT_OFFERED);
       }
     }
   });

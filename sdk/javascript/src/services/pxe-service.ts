@@ -116,19 +116,19 @@ export class PXEService extends BaseService {
         filters.state = request.filter.state;
       }
       if (request.filter.macAddress !== undefined) {
-        filters.macAddress = request.filter.macAddress;
+        filters.mac_address = request.filter.macAddress;
       }
       if (request.filter.vlan !== undefined) {
         filters.vlan = request.filter.vlan;
       }
+      if (request.filter.limit !== undefined) {
+        filters.limit = request.filter.limit;
+      }
+      if (request.filter.offset !== undefined) {
+        filters.offset = request.filter.offset;
+      }
     }
-    return this.client.get<ListPXEDevicesResponse>(this.buildUrl('/devices', {
-      page: request?.filter?.offset !== undefined && request?.filter?.limit !== undefined
-        ? Math.floor(request.filter.offset / request.filter.limit) + 1
-        : undefined,
-      limit: request?.filter?.limit,
-      filters,
-    }));
+    return this.client.get<ListPXEDevicesResponse>(this.buildUrl('/devices', { filters }));
   }
 
   /**

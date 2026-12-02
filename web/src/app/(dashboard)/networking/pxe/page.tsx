@@ -1,6 +1,7 @@
 'use client';
 
 import { useMemo, useState } from 'react';
+import Link from 'next/link';
 import {
   Plus,
   RefreshCw,
@@ -48,7 +49,7 @@ import { Gated } from '@/components/features/capabilities/gated';
 import { PXE_OPS, PXEDeviceDialog, pxeErrorMessage } from '@/components/features/pxe';
 
 /** A device write that waits for the operator's confirmation. */
-type PendingDeviceAction = { kind: 'quarantine' | 'remove'; device: PXEDeviceInfo };
+type PendingDeviceAction = { kind: 'authorize' | 'quarantine' | 'remove'; device: PXEDeviceInfo };
 
 /** The device the details dialog shows, by id (a row) or by MAC (Find by MAC). */
 type DeviceLookup = { deviceId: string } | { mac: string };
@@ -60,6 +61,7 @@ export default function PXEBootPage() {
   const [createMac, setCreateMac] = useState('');
   const [createSubmitting, setCreateSubmitting] = useState(false);
   const [pendingAction, setPendingAction] = useState<PendingDeviceAction | null>(null);
+  const [actionValue, setActionValue] = useState('');
   const [stopConfirm, setStopConfirm] = useState(false);
   const [lookup, setLookup] = useState<DeviceLookup | null>(null);
   const [findMac, setFindMac] = useState('');
@@ -163,11 +165,39 @@ export default function PXEBootPage() {
     }
   };
 
+  // Authorize needs a target VLAN (the server refuses 0 and anything above
+  // 4094) and Quarantine a reason (the server refuses an empty one), so both
+  // are typed into the confirmation dialog before it can be confirmed.
+  const actionVlan = Number(actionValue);
+  const actionReady =
+    pendingAction?.kind === 'authorize'
+      ? actionValue.trim() !== '' && Number.isInteger(actionVlan) && actionVlan >= 1 && actionVlan <= 4094
+      : pendingAction?.kind === 'quarantine'
+        ? actionValue.trim() !== ''
+        : pendingAction !== null;
+
+  const openDeviceAction = (kind: PendingDeviceAction['kind'], device: PXEDeviceInfo) => {
+    setActionValue(kind === 'authorize' && device.targetVlan ? String(device.targetVlan) : '');
+    setPendingAction({ kind, device });
+  };
+
   const onConfirmDeviceAction = () => {
     if (!pendingAction) return;
     const { kind, device } = pendingAction;
-    if (kind === 'quarantine') {
-      void write('Device quarantined', device.macAddress, () => pxe.quarantineDevice({ deviceId: device.id }), refetchDevices);
+    if (kind === 'authorize') {
+      void write(
+        'Device authorized',
+        device.macAddress,
+        () => pxe.authorizeDevice({ deviceId: device.id, targetVlan: actionVlan }),
+        refetchDevices,
+      );
+    } else if (kind === 'quarantine') {
+      void write(
+        'Device quarantined',
+        device.macAddress,
+        () => pxe.quarantineDevice({ deviceId: device.id, reason: actionValue.trim() }),
+        refetchDevices,
+      );
     } else {
       void write('Device removed', device.macAddress, () => pxe.removeDevice(device.id), refetchDevices);
     }
@@ -377,19 +407,58 @@ export default function PXEBootPage() {
       >
         <DialogContent>
           <DialogHeader>
-            <DialogTitle>{pendingAction?.kind === 'remove' ? 'Remove device' : 'Quarantine device'}</DialogTitle>
+            <DialogTitle>
+              {pendingAction?.kind === 'remove'
+                ? 'Remove device'
+                : pendingAction?.kind === 'authorize'
+                  ? 'Authorize device'
+                  : 'Quarantine device'}
+            </DialogTitle>
             <DialogDescription>
               {pendingAction?.kind === 'remove'
                 ? `Remove device ${pendingAction.device.macAddress}? Its PXE registration and provisioning history are deleted.`
-                : `Quarantine device ${pendingAction?.device.macAddress ?? ''}? It is moved to the quarantine VLAN.`}
+                : pendingAction?.kind === 'authorize'
+                  ? `Authorize device ${pendingAction.device.macAddress}? It is moved to the target VLAN.`
+                  : `Quarantine device ${pendingAction?.device.macAddress ?? ''}? It is moved to the quarantine VLAN.`}
             </DialogDescription>
           </DialogHeader>
+          {pendingAction?.kind === 'authorize' && (
+            <div className="space-y-2">
+              <Label htmlFor="pxe-action-vlan">Target VLAN *</Label>
+              <Input
+                id="pxe-action-vlan"
+                type="number"
+                min={1}
+                max={4094}
+                value={actionValue}
+                onChange={(e) => setActionValue(e.target.value)}
+              />
+            </div>
+          )}
+          {pendingAction?.kind === 'quarantine' && (
+            <div className="space-y-2">
+              <Label htmlFor="pxe-action-reason">Reason *</Label>
+              <Input
+                id="pxe-action-reason"
+                value={actionValue}
+                onChange={(e) => setActionValue(e.target.value)}
+              />
+            </div>
+          )}
           <DialogFooter>
             <Button variant="outline" disabled={busy} onClick={() => setPendingAction(null)}>
               Cancel
             </Button>
-            <Button variant="destructive" disabled={busy} onClick={onConfirmDeviceAction}>
-              {pendingAction?.kind === 'remove' ? 'Remove' : 'Quarantine'}
+            <Button
+              variant={pendingAction?.kind === 'authorize' ? 'default' : 'destructive'}
+              disabled={busy || !actionReady}
+              onClick={onConfirmDeviceAction}
+            >
+              {pendingAction?.kind === 'remove'
+                ? 'Remove'
+                : pendingAction?.kind === 'authorize'
+                  ? 'Authorize'
+                  : 'Quarantine'}
             </Button>
           </DialogFooter>
         </DialogContent>
@@ -617,7 +686,12 @@ export default function PXEBootPage() {
                   {devices.slice(0, 5).map((device: PXEDeviceInfo) => (
                     <TableRow key={device.id}>
                       <TableCell className="font-mono text-sm">
-                        {device.macAddress}
+                        <Link
+                          href={`/networking/pxe/devices/${device.macAddress}`}
+                          className="hover:underline"
+                        >
+                          {device.macAddress}
+                        </Link>
                       </TableCell>
                       <TableCell>
                         <Badge
@@ -678,7 +752,12 @@ export default function PXEBootPage() {
                   devices.map((device: PXEDeviceInfo) => (
                     <TableRow key={device.id}>
                       <TableCell className="font-mono text-sm">
-                        {device.macAddress}
+                        <Link
+                          href={`/networking/pxe/devices/${device.macAddress}`}
+                          className="hover:underline"
+                        >
+                          {device.macAddress}
+                        </Link>
                       </TableCell>
                       <TableCell>
                         <Badge
@@ -732,14 +811,7 @@ export default function PXEBootPage() {
                             size="icon"
                             aria-label={`Authorize ${device.macAddress}`}
                             disabled={busy}
-                            onClick={() =>
-                              void write(
-                                'Device authorized',
-                                device.macAddress,
-                                () => pxe.authorizeDevice({ deviceId: device.id }),
-                                refetchDevices,
-                              )
-                            }
+                            onClick={() => openDeviceAction('authorize', device)}
                           >
                             <ShieldCheck className="h-4 w-4" />
                           </Button>
@@ -750,7 +822,7 @@ export default function PXEBootPage() {
                             size="icon"
                             aria-label={`Quarantine ${device.macAddress}`}
                             disabled={busy}
-                            onClick={() => setPendingAction({ kind: 'quarantine', device })}
+                            onClick={() => openDeviceAction('quarantine', device)}
                           >
                             <ShieldAlert className="h-4 w-4" />
                           </Button>
@@ -779,7 +851,7 @@ export default function PXEBootPage() {
                             size="icon"
                             aria-label={`Remove ${device.macAddress}`}
                             disabled={busy}
-                            onClick={() => setPendingAction({ kind: 'remove', device })}
+                            onClick={() => openDeviceAction('remove', device)}
                           >
                             <Trash2 className="h-4 w-4" />
                           </Button>
