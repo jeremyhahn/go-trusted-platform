@@ -2343,7 +2343,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        leg: [1, 2, 3, 4, 5]
+        leg: [1, 2, 3, 4, 5, 6, 7]
     # Backstop above the 20-minute target, for a leg that hangs. A leg whose
     # daemon lacks the image also downloads and `docker load`s the 3.2 GB
     # artifact: about 9.5 min at the 5.7 MB/s of #1299 (run 72198) plus the
