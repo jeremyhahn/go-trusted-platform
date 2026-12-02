@@ -308,7 +308,7 @@ func TestPXEGRPCService_RegisterDevice(t *testing.T) {
 	mockService := newMockPXEService()
 	svc := NewPXEGRPCService(logger, mockService)
 
-	ctx := context.Background()
+	ctx := operatorContext()
 
 	t.Run("success", func(t *testing.T) {
 		req := &platformv1.RegisterPXEDeviceRequest{
@@ -392,7 +392,7 @@ func TestPXEGRPCService_GetDevice(t *testing.T) {
 	mockService := newMockPXEService()
 	svc := NewPXEGRPCService(logger, mockService)
 
-	ctx := context.Background()
+	ctx := operatorContext()
 
 	// Register a device first
 	regReq := &platformv1.RegisterPXEDeviceRequest{
@@ -448,7 +448,7 @@ func TestPXEGRPCService_GetDeviceByMAC(t *testing.T) {
 	mockService := newMockPXEService()
 	svc := NewPXEGRPCService(logger, mockService)
 
-	ctx := context.Background()
+	ctx := operatorContext()
 
 	// Register a device first
 	macAddress := "00:11:22:33:44:99"
@@ -504,7 +504,7 @@ func TestPXEGRPCService_ListDevices(t *testing.T) {
 	mockService := newMockPXEService()
 	svc := NewPXEGRPCService(logger, mockService)
 
-	ctx := context.Background()
+	ctx := operatorContext()
 
 	// Register some devices
 	for i := 0; i < 3; i++ {
@@ -567,7 +567,7 @@ func TestPXEGRPCService_RemoveDevice(t *testing.T) {
 	mockService := newMockPXEService()
 	svc := NewPXEGRPCService(logger, mockService)
 
-	ctx := context.Background()
+	ctx := operatorContext()
 
 	// Register a device first
 	regReq := &platformv1.RegisterPXEDeviceRequest{
@@ -623,7 +623,7 @@ func TestPXEGRPCService_UpdateState(t *testing.T) {
 	mockService := newMockPXEService()
 	svc := NewPXEGRPCService(logger, mockService)
 
-	ctx := context.Background()
+	ctx := operatorContext()
 
 	// Register a device first
 	regReq := &platformv1.RegisterPXEDeviceRequest{
@@ -671,7 +671,7 @@ func TestPXEGRPCService_SetDeviceEnrolled(t *testing.T) {
 	mockService := newMockPXEService()
 	svc := NewPXEGRPCService(logger, mockService)
 
-	ctx := context.Background()
+	ctx := operatorContext()
 
 	// Register a device first
 	regReq := &platformv1.RegisterPXEDeviceRequest{
@@ -731,7 +731,7 @@ func TestPXEGRPCService_Authorize(t *testing.T) {
 	mockService := newMockPXEService()
 	svc := NewPXEGRPCService(logger, mockService)
 
-	ctx := context.Background()
+	ctx := operatorContext()
 
 	// Register a device first
 	regReq := &platformv1.RegisterPXEDeviceRequest{
@@ -824,7 +824,7 @@ func TestPXEGRPCService_Quarantine(t *testing.T) {
 	mockService := newMockPXEService()
 	svc := NewPXEGRPCService(logger, mockService)
 
-	ctx := context.Background()
+	ctx := operatorContext()
 
 	// Register a device first
 	regReq := &platformv1.RegisterPXEDeviceRequest{
@@ -884,7 +884,7 @@ func TestPXEGRPCService_Retry(t *testing.T) {
 	mockService := newMockPXEService()
 	svc := NewPXEGRPCService(logger, mockService)
 
-	ctx := context.Background()
+	ctx := operatorContext()
 
 	// Register a device and quarantine it
 	regReq := &platformv1.RegisterPXEDeviceRequest{
@@ -929,7 +929,7 @@ func TestPXEGRPCService_GetEvents(t *testing.T) {
 	mockService := newMockPXEService()
 	svc := NewPXEGRPCService(logger, mockService)
 
-	ctx := context.Background()
+	ctx := operatorContext()
 
 	// Register a device first
 	regReq := &platformv1.RegisterPXEDeviceRequest{
@@ -970,7 +970,7 @@ func TestPXEGRPCService_GetStatus(t *testing.T) {
 	mockService := newMockPXEService()
 	svc := NewPXEGRPCService(logger, mockService)
 
-	ctx := context.Background()
+	ctx := operatorContext()
 
 	t.Run("success", func(t *testing.T) {
 		req := &platformv1.GetPXEStatusRequest{}
@@ -1003,7 +1003,7 @@ func TestPXEGRPCService_StartService(t *testing.T) {
 	mockService := newMockPXEService()
 	svc := NewPXEGRPCService(logger, mockService)
 
-	ctx := context.Background()
+	ctx := operatorContext()
 
 	t.Run("success", func(t *testing.T) {
 		req := &platformv1.StartPXEServiceRequest{}
@@ -1051,7 +1051,7 @@ func TestPXEGRPCService_StopService(t *testing.T) {
 	mockService := newMockPXEService()
 	svc := NewPXEGRPCService(logger, mockService)
 
-	ctx := context.Background()
+	ctx := operatorContext()
 
 	// Start the service first
 	_, err := svc.StartService(ctx, &platformv1.StartPXEServiceRequest{})
@@ -1103,7 +1103,7 @@ func TestPXEGRPCService_WebhookComplete(t *testing.T) {
 	mockService := newMockPXEService()
 	svc := NewPXEGRPCService(logger, mockService)
 
-	ctx := context.Background()
+	ctx := operatorContext()
 
 	// Register a device first
 	macAddress := "00:11:22:33:44:f3"
@@ -1374,7 +1374,7 @@ func isPXEServiceNotConfigured(err error) bool {
 // enabled section reaches a real backend, and an invalid enabled section
 // fails daemon start with a typed error.
 func TestPXEGRPCServiceFromConfig_DaemonPXESection(t *testing.T) {
-	ctx := context.Background()
+	ctx := operatorContext()
 	logger := logging.DefaultLogger()
 
 	notConfigured := func(t *testing.T, svc *PXEGRPCService) {
@@ -1436,7 +1436,7 @@ func TestPXEGRPCServiceFromConfig_DaemonPXESection(t *testing.T) {
 // builds its plan from the resolved zones, so enabling PXE still starts
 // (#1694, Codex round 17).
 func TestPXEGRPCServiceFromConfig_PartialZoneOverride(t *testing.T) {
-	ctx := context.Background()
+	ctx := operatorContext()
 	logger := logging.DefaultLogger()
 
 	partialApp := func(t *testing.T) *app.App {
@@ -1564,7 +1564,7 @@ func pxeEnabledSection(t *testing.T) *pxe.DaemonConfig {
 // quarantine, provisioning and authorization flows; with one, a quarantine
 // reaches the flow manager (Codex P1 on #1896).
 func TestDaemonPXEBackendRequiresFlowManager(t *testing.T) {
-	ctx := context.Background()
+	ctx := operatorContext()
 	logger := logging.DefaultLogger()
 
 	t.Run("no flow manager fails start", func(t *testing.T) {
@@ -1684,7 +1684,7 @@ func TestDaemonRollbackKeepsPXEBackendUsable(t *testing.T) {
 	require.NoError(t, err, "the PXE listener is still bound after rollback")
 	_ = l.Close()
 
-	ctx := context.Background()
+	ctx := operatorContext()
 	_, err = svc.ListDevices(ctx, &platformv1.ListPXEDevicesRequest{})
 	require.NoError(t, err)
 	_, err = svc.RegisterDevice(ctx, &platformv1.RegisterPXEDeviceRequest{MacAddress: "00:11:22:33:44:ee", PortId: "port-1"})
@@ -1757,7 +1757,7 @@ func TestDaemonRollbackStopsPXEAfterTheTransports(t *testing.T) {
 // UpdateState RPC on the configured backend fails, and the device keeps
 // its state, when the flow manager cannot move the device (#1694).
 func TestPXEGRPC_UpdateStateFailsWhenTheVLANMoveFails(t *testing.T) {
-	ctx := context.Background()
+	ctx := operatorContext()
 	port := &pxeRecordingPort{}
 	svc, err := pxeGRPCServiceFromConfig(ctx, logging.DefaultLogger(), pxeSectionApp(), pxeEnabledSection(t), pxeTestFlowManager(t, port))
 	require.NoError(t, err)
@@ -1785,7 +1785,7 @@ func TestPXEGRPC_UpdateStateFailsWhenTheVLANMoveFails(t *testing.T) {
 // server's HTTP port, from which the device fetches its boot script and
 // payloads (docs/SPEC.md provisioning ports, #1694).
 func TestPXEGRPC_BootingAllowsTheIPXEHTTPPort(t *testing.T) {
-	ctx := context.Background()
+	ctx := operatorContext()
 	port := &pxeRecordingPort{}
 	svc, err := pxeGRPCServiceFromConfig(ctx, logging.DefaultLogger(), pxeSectionApp(), pxeEnabledSection(t), pxeTestFlowManager(t, port))
 	require.NoError(t, err)
@@ -1816,7 +1816,7 @@ func TestPXEGRPC_BootingAllowsTheIPXEHTTPPort(t *testing.T) {
 // (http-port+1), so the daemon backend refuses it rather than starting with
 // no provisioning HTTP allowance.
 func TestDaemonPXEBackendRefusesHTTPPort65535(t *testing.T) {
-	ctx := context.Background()
+	ctx := operatorContext()
 	port := &pxeRecordingPort{}
 	section := pxeEnabledSection(t)
 	section.HTTPPort = 65535
@@ -1834,7 +1834,7 @@ func TestDaemonPXEBackendRefusesHTTPPort65535(t *testing.T) {
 // transition replaces the port's flows, so each must be carried into the
 // generator and installed as an allow rule.
 func TestPXEGRPC_BootingAllowsEveryProvisioningBootPort(t *testing.T) {
-	ctx := context.Background()
+	ctx := operatorContext()
 	port := &pxeRecordingPort{}
 	svc, err := pxeGRPCServiceFromConfig(ctx, logging.DefaultLogger(), pxeSectionApp(), pxeEnabledSection(t), pxeTestFlowManager(t, port))
 	require.NoError(t, err)
@@ -1882,7 +1882,7 @@ func TestPXEGRPC_BootPortsReachOnlyTheBootServer(t *testing.T) {
 
 	bootRules := func(t *testing.T, bindHost string) map[int][]string {
 		t.Helper()
-		ctx := context.Background()
+		ctx := operatorContext()
 		section := pxeEnabledSection(t)
 		section.BindHost = bindHost
 		port := &pxeRecordingPort{}
@@ -1985,7 +1985,7 @@ func TestPXEGRPC_BootingDeviceReachesNoStorageAddressOverHTTP(t *testing.T) {
 	target := storage.Gateway
 	require.True(t, target.IsValid(), "storage zone has no gateway address")
 
-	ctx := context.Background()
+	ctx := operatorContext()
 	port := &pxeRecordingPort{}
 	svc, err := pxeGRPCServiceFromConfig(ctx, logging.DefaultLogger(), pxeSectionApp(), pxeEnabledSection(t), pxeTestFlowManager(t, port))
 	require.NoError(t, err)
@@ -2062,7 +2062,7 @@ func TestPXEGRPC_BootingDeviceReachesConfiguredDNSAndACME(t *testing.T) {
 	type allow struct{ proto, port, dst string }
 	booting := func(t *testing.T, section *pxe.DaemonConfig) []allow {
 		t.Helper()
-		ctx := context.Background()
+		ctx := operatorContext()
 		port := &pxeRecordingPort{}
 		svc, err := pxeGRPCServiceFromConfig(ctx, logging.DefaultLogger(), pxeSectionApp(), section, pxeTestFlowManager(t, port))
 		require.NoError(t, err)
@@ -2139,7 +2139,7 @@ func TestPXEGRPC_BootingDeviceReachesConfiguredDNSAndACME(t *testing.T) {
 // delegates to the shared flow manager, so a pxe.bridge-name other than
 // the manager's sdn.ovs.bridge is refused at startup (#1694).
 func TestDaemonPXEBackendRefusesABridgeMismatch(t *testing.T) {
-	ctx := context.Background()
+	ctx := operatorContext()
 	zones, env := zoneServiceSeed(pxeSectionApp())
 	require.NotNil(t, env)
 	if len(zones) == 0 {
@@ -2215,10 +2215,16 @@ func TestDaemonStopWaitsForAPXECallInFlight(t *testing.T) {
 
 			registered := make(chan error, 1)
 			go func() {
-				_, err := svc.RegisterDevice(context.Background(), &platformv1.RegisterPXEDeviceRequest{MacAddress: "00:11:22:33:44:ee", PortId: "port-1"})
+				_, err := svc.RegisterDevice(operatorContext(), &platformv1.RegisterPXEDeviceRequest{MacAddress: "00:11:22:33:44:ee", PortId: "port-1"})
 				registered <- err
 			}()
-			<-vlan.entered
+			select {
+			case <-vlan.entered:
+			case err := <-registered:
+				t.Fatalf("RegisterDevice returned before reaching the VLAN integration: %v", err)
+			case <-time.After(10 * time.Second):
+				t.Fatal("RegisterDevice never reached the VLAN integration")
+			}
 
 			stopped := make(chan struct{})
 			go func() { stop(d); close(stopped) }()
@@ -2453,9 +2459,16 @@ func TestPXEGRPCService_RefusesNonSystemTenant(t *testing.T) {
 			reached, err := pxeCallReachesBackend(func() error { return call(tokenCallerContext("sys")) })
 			assert.True(t, reached, "backend must be called, got %v", err)
 		})
-		t.Run(name+" unbound caller admitted", func(t *testing.T) {
-			reached, err := pxeCallReachesBackend(func() error { return call(context.Background()) })
+		// #2006 (#2536): an unbound caller is admitted only over the local
+		// socket, where it carries peer credentials.
+		t.Run(name+" unbound socket caller admitted", func(t *testing.T) {
+			reached, err := pxeCallReachesBackend(func() error { return call(operatorContext()) })
 			assert.True(t, reached, "backend must be called, got %v", err)
+		})
+		t.Run(name+" unbound caller without peer credentials refused", func(t *testing.T) {
+			reached, err := pxeCallReachesBackend(func() error { return call(context.Background()) })
+			assert.False(t, reached, "backend must not be called")
+			assert.Equal(t, codes.PermissionDenied, status.Code(err))
 		})
 	}
 }
