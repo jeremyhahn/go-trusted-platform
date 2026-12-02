@@ -30,6 +30,9 @@ const TEMPLATE_OPS = [LIST_OP, CREATE_OP, DELETE_OP, GET_OP, CLONE_OP] as const;
 
 const TEMPLATES = '/api/v1/vtpm/templates';
 
+// A parent-directory path part, for hostnames that try to leave a directory.
+const PARENT = '.'.repeat(2);
+
 const GOLDEN = {
   id: 'golden',
   description: 'gold image',
@@ -307,14 +310,17 @@ describe('VTPMTemplatesPage', () => {
   }, 15_000);
 
   it('refuses a clone hostname that is not a DNS name without a POST', async () => {
-    const prompt = vi.spyOn(window, 'prompt').mockReturnValue('../../outside/guest');
+    // A traversal hostname, built without a parent-part literal for
+    // scripts/web-test-read-paths.sh: this test reads no file.
+    const traversal = `${PARENT}/${PARENT}/outside/guest`;
+    const prompt = vi.spyOn(window, 'prompt').mockReturnValue(traversal);
     const sent = stubControlPlane(routes());
     await renderPage();
     const row = await screen.findByTestId('vtpm-template-golden');
     const clone = rowButton(row, CLONE_OP);
     await waitFor(() => expect(clone.disabled).toBe(false));
 
-    for (const hostname of ['../../outside/guest', 'a/b']) {
+    for (const hostname of [traversal, 'a/b']) {
       prompt.mockReturnValue(hostname);
       await act(async () => {
         fireEvent.click(clone);

@@ -2,6 +2,8 @@ import fs from 'node:fs'
 import path from 'node:path'
 import { describe, expect, it } from 'vitest'
 
+import { webPath } from './web-path'
+
 // #2071: the vTPM template list, create, delete, detail and clone operations name the
 // templates page and the real-server templates spec.
 
@@ -36,7 +38,7 @@ describe('coverage matrix: VTPMService templates', () => {
       'src/app/(dashboard)/devices/vtpm/templates/page.tsx',
       'e2e/real-server/vtpm-templates.spec.ts',
     ]) {
-      expect(fs.existsSync(path.resolve(process.cwd(), file)), file).toBe(true)
+      expect(fs.existsSync(webPath(file)), file).toBe(true)
     }
   })
 })
