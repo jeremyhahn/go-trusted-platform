@@ -1011,15 +1011,11 @@ func TestEAB_CallerTenantIsEnforced(t *testing.T) {
 		}
 		_, err = p.EABListCredentials(tenantA, mcp.EABListParams{TenantID: "tenant-b"})
 		denied(t, "EABListCredentials tenant-b", err)
-		_, err = p.EABListCredentials(tenantA, mcp.EABListParams{ProfileID: 1})
-		denied(t, "EABListCredentials profile without tenant", err)
 
 		expired, _ := svc.Generate(context.Background(), eab.GenerateParams{ProfileID: 1, TenantID: "tenant-b"})
 		expired.ExpiresAt = time.Now().Add(-time.Hour)
 		_, err = p.EABCleanupExpiredCredentials(tenantA, "tenant-b")
 		denied(t, "EABCleanupExpiredCredentials tenant-b", err)
-		_, err = p.EABCleanupExpiredCredentials(tenantA, "")
-		denied(t, "EABCleanupExpiredCredentials empty tenant", err)
 		if _, getErr := svc.Get(context.Background(), expired.ID); getErr != nil {
 			t.Error("a refused cleanup deleted another tenant's credential")
 		}
@@ -1075,6 +1071,108 @@ func TestEAB_CallerTenantIsEnforced(t *testing.T) {
 		ok(t, "EABCleanupExpiredCredentials", err)
 		_, err = p.EABDeleteCredential(tenantA, own.ID)
 		ok(t, "EABDeleteCredential", err)
+	})
+
+	// Codex round 3 (#1906): the MCP tools apply the gRPC EABService tenant
+	// rule, so an omitted tenant means the caller's own tenant, not a refusal
+	// and not every tenant.
+	t.Run("omitted tenant is the caller's tenant", func(t *testing.T) {
+		p, svc := newFixture()
+		created, err := p.EABCreateCredential(tenantA, 1, "", 0, 0)
+		ok(t, "EABCreateCredential without tenant", err)
+		if m, _ := created.(map[string]interface{}); m == nil {
+			t.Fatalf("EABCreateCredential result = %#v", created)
+		}
+		for _, c := range svc.byID {
+			if c.TenantID != "tenant-a" {
+				t.Errorf("EABCreateCredential without tenant stored tenant %q, want tenant-a", c.TenantID)
+			}
+		}
+		_, _ = svc.Generate(context.Background(), eab.GenerateParams{ProfileID: 1, TenantID: "tenant-b"})
+
+		listed, err := p.EABListCredentials(tenantA, mcp.EABListParams{ProfileID: 1})
+		ok(t, "EABListCredentials profile without tenant", err)
+		m, _ := listed.(map[string]interface{})
+		if m["tenant_id"] != "tenant-a" || m["total"] != 1 {
+			t.Errorf("EABListCredentials without tenant = tenant %v total %v, want tenant-a and 1", m["tenant_id"], m["total"])
+		}
+
+		ownExpired, _ := svc.Generate(context.Background(), eab.GenerateParams{ProfileID: 1, TenantID: "tenant-a"})
+		ownExpired.ExpiresAt = time.Now().Add(-time.Hour)
+		otherExpired, _ := svc.Generate(context.Background(), eab.GenerateParams{ProfileID: 1, TenantID: "tenant-b"})
+		otherExpired.ExpiresAt = time.Now().Add(-time.Hour)
+		cleaned, err := p.EABCleanupExpiredCredentials(tenantA, "")
+		ok(t, "EABCleanupExpiredCredentials empty tenant", err)
+		if m, _ := cleaned.(map[string]interface{}); m["tenant_id"] != "tenant-a" || m["deleted_count"] != 1 {
+			t.Errorf("cleanup without tenant = tenant %v deleted %v, want tenant-a and 1", m["tenant_id"], m["deleted_count"])
+		}
+		if _, getErr := svc.Get(context.Background(), ownExpired.ID); getErr == nil {
+			t.Error("cleanup without tenant kept the caller's expired credential")
+		}
+		if _, getErr := svc.Get(context.Background(), otherExpired.ID); getErr != nil {
+			t.Error("cleanup without tenant deleted another tenant's credential")
+		}
+	})
+
+	t.Run("bound caller with no tenant is refused", func(t *testing.T) {
+		p, svc := newFixture()
+		noTenant := mcp.ContextWithAuthorizedContext(context.Background(), &platformtoken.AuthorizedContext{})
+		if _, bound := eabCallerTenant(noTenant); !bound {
+			t.Skip("an empty-tenant token context is not a bound caller")
+		}
+		_, err := p.EABListCredentials(noTenant, mcp.EABListParams{})
+		denied(t, "EABListCredentials", err)
+		_, err = p.EABCreateCredential(noTenant, 1, "", 0, 0)
+		denied(t, "EABCreateCredential", err)
+		if len(svc.byID) != 0 {
+			t.Error("a refused create reached Generate")
+		}
+	})
+
+	t.Run("system tenant administers other tenants", func(t *testing.T) {
+		svc := newFakeEABService()
+		p := NewMCPServiceProvider(&MCPServiceProviderConfig{
+			EABService:       svc,
+			EABDelivery:      &fakeEABDelivery{qrPayload: []byte{1}, url: "https://acme.example/enroll"},
+			PlatformTenantID: "platform",
+		})
+		system := mcp.ContextWithAuthorizedContext(context.Background(), &platformtoken.AuthorizedContext{TenantID: "platform"})
+		other, _ := svc.Generate(context.Background(), eab.GenerateParams{ProfileID: 1, TenantID: "tenant-b"})
+		expired, _ := svc.Generate(context.Background(), eab.GenerateParams{ProfileID: 1, TenantID: "tenant-b"})
+		expired.ExpiresAt = time.Now().Add(-time.Hour)
+
+		_, err := p.EABCreateCredential(system, 1, "tenant-b", 0, 0)
+		ok(t, "EABCreateCredential tenant-b", err)
+		listed, err := p.EABListCredentials(system, mcp.EABListParams{TenantID: "tenant-b"})
+		ok(t, "EABListCredentials tenant-b", err)
+		if m, _ := listed.(map[string]interface{}); m["total"] != 3 {
+			t.Errorf("system list of tenant-b total = %v, want 3", m["total"])
+		}
+		_, err = p.EABGetCredential(system, other.ID)
+		ok(t, "EABGetCredential", err)
+		_, err = p.EABGetCredentialByKeyID(system, other.KeyID)
+		ok(t, "EABGetCredentialByKeyID", err)
+		_, err = p.EABGetCredentialQRCode(system, other.ID, 256)
+		ok(t, "EABGetCredentialQRCode", err)
+		_, err = p.EABGetEnrollmentURL(system, other.ID, "")
+		ok(t, "EABGetEnrollmentURL", err)
+		_, err = p.EABMarkCredentialUsed(system, other.ID)
+		ok(t, "EABMarkCredentialUsed", err)
+		_, err = p.EABRevokeCredential(system, other.ID, 0)
+		ok(t, "EABRevokeCredential", err)
+		cleaned, err := p.EABCleanupExpiredCredentials(system, "tenant-b")
+		ok(t, "EABCleanupExpiredCredentials tenant-b", err)
+		if m, _ := cleaned.(map[string]interface{}); m["deleted_count"] != 1 {
+			t.Errorf("system cleanup of tenant-b deleted_count = %v, want 1", m["deleted_count"])
+		}
+		_, err = p.EABDeleteCredential(system, other.ID)
+		ok(t, "EABDeleteCredential", err)
+
+		// Without a configured system tenant the same caller is an ordinary
+		// tenant and is refused another tenant's credentials.
+		plain, _ := newFixture()
+		_, err = plain.EABListCredentials(system, mcp.EABListParams{TenantID: "tenant-b"})
+		denied(t, "EABListCredentials with no system tenant configured", err)
 	})
 
 	t.Run("Unix-socket operator is unchanged", func(t *testing.T) {

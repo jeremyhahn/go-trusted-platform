@@ -176,7 +176,8 @@ func (p *MCPServiceProvider) EABCreateCredential(
 	if err := p.requireEABService(); err != nil {
 		return nil, err
 	}
-	if err := eabToolTenantCheck(ctx, tenantID); err != nil {
+	tenantID, err := p.eabToolScope(ctx, tenantID)
+	if err != nil {
 		return nil, err
 	}
 	params := eab.GenerateParams{
@@ -197,28 +198,54 @@ func (p *MCPServiceProvider) EABCreateCredential(
 	return eabCredentialJSON(cred, true), nil
 }
 
-// eabToolTenantCheck applies authorizeIAMTenant to an EAB tool call and
-// reports a refusal as a PermissionDenied tool failure, so a tenant-bound
-// caller never acts on another tenant's credentials.
-func eabToolTenantCheck(ctx context.Context, tenantID string) error {
-	if err := authorizeIAMTenant(ctx, tenantID); err != nil {
-		return ErrEABToolFailure{Class: codes.PermissionDenied, Cause: err}
+// eabSystemTenant is the platform (system) tenant the provider's IAM
+// service was given; empty when there is none, so no caller is the system
+// tenant.
+func (p *MCPServiceProvider) eabSystemTenant() string {
+	if p.iam == nil {
+		return ""
 	}
-	return nil
+	return p.iam.systemTenantID
 }
 
-// eabToolCredentialCheck admits a bound caller to a credential-ID tool
-// only for a credential of its own tenant. An unbound caller is admitted
-// without the extra fetch, so its calls behave exactly as before (#2006).
-func (p *MCPServiceProvider) eabToolCredentialCheck(ctx context.Context, credentialID uint64) error {
-	if _, bound := callerTenant(ctx); !bound {
-		return nil
-	}
-	cred, err := p.eabService.Get(ctx, credentialID)
+// eabToolScope applies the EAB tenant rule of the gRPC EABService
+// (scopeEABTenant) to an EAB tool call and returns the tenant the call
+// may act on: an omitted tenant is the caller's own, and the system tenant
+// may name any tenant. A refusal is a PermissionDenied tool failure.
+func (p *MCPServiceProvider) eabToolScope(ctx context.Context, tenantID string) (string, error) {
+	scoped, err := scopeEABTenant(ctx, p.eabSystemTenant(), tenantID)
 	if err != nil {
-		return eabServiceFailure(err)
+		return "", ErrEABToolFailure{Class: codes.PermissionDenied, Cause: err}
 	}
-	return eabToolTenantCheck(ctx, cred.TenantID)
+	return scoped, nil
+}
+
+// eabToolTenantCheck admits a tool call on a credential of tenantID with
+// the rule of eabToolScope.
+func (p *MCPServiceProvider) eabToolTenantCheck(ctx context.Context, tenantID string) error {
+	_, err := p.eabToolScope(ctx, tenantID)
+	return err
+}
+
+// eabToolCredentialCheck admits a credential-ID tool call as the gRPC
+// EABService does (ownedEABCredential): a bound caller acts only on a
+// credential of its own tenant, the system tenant and an unbound caller
+// with kernel peer credentials on any.
+func (p *MCPServiceProvider) eabToolCredentialCheck(ctx context.Context, credentialID uint64) error {
+	var getErr error
+	err := ownedEABCredential(ctx, p.eabSystemTenant(), func() (*eab.Credential, error) {
+		cred, err := p.eabService.Get(ctx, credentialID)
+		getErr = err
+		return cred, err
+	})
+	switch {
+	case err == nil:
+		return nil
+	case getErr != nil:
+		return eabServiceFailure(getErr)
+	default:
+		return ErrEABToolFailure{Class: codes.PermissionDenied, Cause: err}
+	}
 }
 
 // EABGetCredential retrieves a credential by its numeric ID. The HMAC
@@ -231,7 +258,7 @@ func (p *MCPServiceProvider) EABGetCredential(ctx context.Context, credentialID 
 	if err != nil {
 		return nil, eabServiceFailure(err)
 	}
-	if err := eabToolTenantCheck(ctx, cred.TenantID); err != nil {
+	if err := p.eabToolTenantCheck(ctx, cred.TenantID); err != nil {
 		return nil, err
 	}
 	return eabCredentialJSON(cred, false), nil
@@ -247,7 +274,7 @@ func (p *MCPServiceProvider) EABGetCredentialByKeyID(ctx context.Context, keyID 
 	if err != nil {
 		return nil, eabServiceFailure(err)
 	}
-	if err := eabToolTenantCheck(ctx, cred.TenantID); err != nil {
+	if err := p.eabToolTenantCheck(ctx, cred.TenantID); err != nil {
 		return nil, err
 	}
 	return eabCredentialJSON(cred, false), nil
@@ -278,9 +305,11 @@ func (p *MCPServiceProvider) EABListCredentials(
 		filter.status, filter.byStatus = statusFilter, true
 	}
 
-	if err := eabToolTenantCheck(ctx, params.TenantID); err != nil {
+	tenantID, err := p.eabToolScope(ctx, params.TenantID)
+	if err != nil {
 		return nil, err
 	}
+	params.TenantID = tenantID
 	creds, err := collectEABCredentials(ctx, p.eabService, params.ProfileID, params.TenantID)
 	if err != nil {
 		return nil, eabServiceFailure(err)
@@ -423,7 +452,8 @@ func (p *MCPServiceProvider) EABCleanupExpiredCredentials(ctx context.Context, t
 	if err := p.requireEABService(); err != nil {
 		return nil, err
 	}
-	if err := eabToolTenantCheck(ctx, tenantID); err != nil {
+	tenantID, err := p.eabToolScope(ctx, tenantID)
+	if err != nil {
 		return nil, err
 	}
 	deleted, err := cleanupExpiredEABCredentials(ctx, p.eabService, tenantID)
@@ -461,7 +491,7 @@ func (p *MCPServiceProvider) EABGetCredentialQRCode(
 	if err != nil {
 		return nil, eabServiceFailure(err)
 	}
-	if err := eabToolTenantCheck(ctx, cred.TenantID); err != nil {
+	if err := p.eabToolTenantCheck(ctx, cred.TenantID); err != nil {
 		return nil, err
 	}
 	png, err := p.eabDelivery.ToQRCodeSized(cred, size)
@@ -493,7 +523,7 @@ func (p *MCPServiceProvider) EABGetEnrollmentURL(
 	if err != nil {
 		return nil, eabServiceFailure(err)
 	}
-	if err := eabToolTenantCheck(ctx, cred.TenantID); err != nil {
+	if err := p.eabToolTenantCheck(ctx, cred.TenantID); err != nil {
 		return nil, err
 	}
 	var url string
