@@ -9,6 +9,8 @@
  * - FlushTransientContexts: flush the TPM's transient contexts (behind a confirm dialog)
  * - ActivateCredential: TPM2_ActivateCredential on a credential blob and
  *   encrypted secret (behind a confirm dialog), showing the decrypted secret
+ * - CreateLDevID: create a locally significant identity from a common name
+ *   (the server's default algorithm and handle), showing the issued certificate
  *
  * The certificate PEM is protobuf bytes on the wire, so the page sends the
  * pasted PEM text base64-encoded. The credential blob, the encrypted secret
@@ -30,6 +32,7 @@ import {
   CardTitle,
 } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
+import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Textarea } from "@/components/ui/textarea";
 import { Gated } from "@/components/features/capabilities/gated";
@@ -41,6 +44,15 @@ const OP_ATTRIBUTES = "GET /api/v1/idevid/attributes";
 const OP_INSTALL = "POST /api/v1/idevid/certificate";
 const OP_FLUSH = "POST /api/v1/idevid/flush";
 const OP_ACTIVATE = "POST /api/v1/idevid/activate-credential";
+const OP_LDEVID = "POST /api/v1/idevid/ldevid";
+
+/** The issued LDevID certificate fields the page shows. */
+interface IssuedLDevID {
+  subjectCn?: string;
+  issuerCn?: string;
+  serialNumber?: string;
+  expiresAt?: string;
+}
 
 /** The TCG device attributes the page lists, in order, with their labels. */
 const ATTRIBUTE_ROWS = [
@@ -85,6 +97,8 @@ export default function IDevIDIdentityPage() {
   const [credentialBlob, setCredentialBlob] = React.useState("");
   const [encryptedSecret, setEncryptedSecret] = React.useState("");
   const [decryptedSecret, setDecryptedSecret] = React.useState<string | null>(null);
+  const [ldevidName, setLdevidName] = React.useState("");
+  const [ldevidCertificate, setLdevidCertificate] = React.useState<IssuedLDevID | null>(null);
 
   const exists = useApi(() => idevid.hasIDevID(), [idevid], { enabled: existsEnabled });
   const attributes = useApi(() => idevid.getDeviceAttributes(), [idevid], { enabled: attributesEnabled });
@@ -92,6 +106,7 @@ export default function IDevIDIdentityPage() {
   const install = useMutation((pem: string) => idevid.installIDevIDCertificate({ certificatePem: pem }));
   const flush = useMutation(() => idevid.flushTransientContexts());
   const activate = useMutation((req: { credentialBlob: string; secret: string }) => idevid.activateCredential(req));
+  const ldevid = useMutation((commonName: string) => idevid.createLDevID({ template: { commonName } }));
 
   const refresh = async () => {
     if (existsEnabled) await exists.refetch();
@@ -131,6 +146,18 @@ export default function IDevIDIdentityPage() {
       const resp = await activate.mutateAsync({ credentialBlob: credentialBlob.trim(), secret: encryptedSecret.trim() });
       setDecryptedSecret(resp.decryptedSecret ?? "");
     });
+  };
+
+  const onCreateLDevID = () => {
+    setLdevidCertificate(null);
+    void run(
+      "CreateLDevID",
+      async () => {
+        const resp = await ldevid.mutateAsync(ldevidName.trim());
+        setLdevidCertificate(resp.certificate ?? {});
+      },
+      "LDevID created",
+    );
   };
 
   const present = exists.data?.exists === true;
@@ -300,6 +327,44 @@ export default function IDevIDIdentityPage() {
             <p data-testid="decrypted-secret" className="break-all font-mono text-xs">
               {decryptedSecret}
             </p>
+          )}
+        </CardContent>
+      </Card>
+
+      <Card>
+        <CardHeader>
+          <CardTitle>Locally significant identity (LDevID)</CardTitle>
+          <CardDescription>
+            Create an LDevID key on the TPM and have the platform CA issue its certificate
+          </CardDescription>
+        </CardHeader>
+        <CardContent className="space-y-4">
+          <div className="space-y-2">
+            <Label htmlFor="ldevid-common-name">LDevID common name</Label>
+            <Input id="ldevid-common-name" value={ldevidName} onChange={(e) => setLdevidName(e.target.value)} />
+          </div>
+          <div className="flex flex-wrap gap-2">
+            <Gated op={OP_LDEVID}>
+              <Button onClick={onCreateLDevID} disabled={!ldevidName.trim() || ldevid.isLoading}>
+                {ldevid.isLoading && <Loader2 className="mr-2 h-4 w-4 animate-spin" />}
+                Create LDevID
+              </Button>
+            </Gated>
+          </div>
+          {ldevidCertificate !== null && (
+            <dl
+              data-testid="ldevid-certificate"
+              className="grid grid-cols-[max-content_1fr] gap-x-4 gap-y-1 text-sm"
+            >
+              <dt className="text-muted-foreground">Subject</dt>
+              <dd>{ldevidCertificate.subjectCn ?? ""}</dd>
+              <dt className="text-muted-foreground">Issuer</dt>
+              <dd>{ldevidCertificate.issuerCn ?? ""}</dd>
+              <dt className="text-muted-foreground">Serial number</dt>
+              <dd className="font-mono">{ldevidCertificate.serialNumber ?? ""}</dd>
+              <dt className="text-muted-foreground">Expires</dt>
+              <dd>{ldevidCertificate.expiresAt ?? ""}</dd>
+            </dl>
           )}
         </CardContent>
       </Card>

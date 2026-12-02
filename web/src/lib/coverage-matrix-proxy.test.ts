@@ -74,4 +74,11 @@ describe('coverage matrix: ProxyService', () => {
     const proxyPoolsSpec = path.resolve(process.cwd(), 'e2e/real-server/proxy-pools.spec.ts')
     expect(fs.existsSync(proxyPoolsSpec), 'e2e/real-server/proxy-pools.spec.ts').toBe(true)
   })
+
+  it('says the ProxyService slice has no operations left', () => {
+    const slice = matrix.filter((line) => line.startsWith('24. **ProxyService'))
+    expect(slice).toHaveLength(1)
+    expect(slice[0]).toContain('0 operations left')
+    expect(slice[0]).not.toContain('missing')
+  })
 })
