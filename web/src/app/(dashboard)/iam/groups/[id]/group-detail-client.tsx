@@ -30,6 +30,10 @@ interface GroupWire {
   role_ids?: string[];
   roles?: string[];
   roleIds?: string[];
+  // Set when the server could not list the group's members: the listing is
+  // unknown, not empty.
+  members_unavailable?: string;
+  membersUnavailable?: string;
 }
 
 
@@ -174,6 +178,9 @@ export default function GroupDetailClient() {
   const g: GroupWire | null = rawGroup?.group ?? rawGroup ?? null;
   const members: string[] = g?.member_ids ?? g?.members ?? g?.memberIds ?? [];
   const roles: string[] = g?.role_ids ?? g?.roles ?? g?.roleIds ?? [];
+  // The member listing failed on the server; distinct from the mutation
+  // 501/503 state, so Add member stays available.
+  const listingUnavailable = g?.members_unavailable ?? g?.membersUnavailable;
 
   return (
     <div className="container mx-auto py-6 space-y-6">
@@ -203,7 +210,9 @@ export default function GroupDetailClient() {
         </CardHeader>
         <CardContent className="space-y-4">
           <div className="flex items-center gap-4">
-            <Badge variant="outline">{members.length} members</Badge>
+            <Badge variant="outline">
+              {listingUnavailable ? 'members unavailable' : `${members.length} members`}
+            </Badge>
             <Badge variant="outline">{roles.length} roles</Badge>
           </div>
           <div>
@@ -229,6 +238,10 @@ export default function GroupDetailClient() {
                   </li>
                 ))}
               </ul>
+            ) : listingUnavailable ? (
+              <p data-testid="iam-group-members-listing-unavailable" className="text-sm text-muted-foreground">
+                {listingUnavailable}
+              </p>
             ) : (
               <p className="text-sm text-muted-foreground">No members</p>
             )}
