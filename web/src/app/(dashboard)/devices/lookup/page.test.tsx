@@ -555,6 +555,32 @@ describe('DeviceLookupPage', () => {
     );
   });
 
+  it('a device ID whose EK differs from the bound profile is refused by the server', async () => {
+    vi.stubGlobal('confirm', vi.fn(() => true));
+    const { sent } = await findConfig(
+      {
+        [FIND_CONFIG]: ok(boundHere),
+        ['POST /api/v1/device/profiles/7/assign']: refused(
+          400,
+          'device: device 12 has EK serial EK2, not EK1; unassign the profile before binding other hardware',
+        ),
+      },
+      { mac: 'AA:BB:CC:00:00:01' },
+    );
+    fireEvent.change(inputOf('Device ID'), { target: { value: '12' } });
+    await waitFor(() => expect(button('Assign').disabled).toBe(false));
+    await click('Assign');
+
+    await waitFor(() =>
+      expect(sent).toContainEqual({
+        method: 'POST',
+        path: '/api/v1/device/profiles/7/assign',
+        body: { ek_serial: 'EK1', mac_address: 'AA:BB:CC:00:00:01', device_id: '12' },
+      }),
+    );
+    await findToast('Error assigning profile');
+  });
+
   it('EK serial compares case-insensitively', async () => {
     await findConfig({ [FIND_CONFIG]: ok(boundHere) }, { ek: 'ek1', mac: 'aa:bb:cc:00:00:01' });
 
