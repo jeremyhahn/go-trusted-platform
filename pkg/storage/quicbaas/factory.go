@@ -15,6 +15,7 @@ package quicbaas
 
 import (
 	"context"
+	"fmt"
 	"sync"
 
 	quicbaas "github.com/jeremyhahn/go-quicbaas/sdk/go"
@@ -206,8 +207,8 @@ func (f *Factory) Start(ctx context.Context) error {
 
 	f.storage = sdkStorage
 
-	// Adopt the qrdb data store and rewrite raw-KV keys to facade keys
-	// before any getter can read. Fail closed on either error.
+	// Adopt the qrdb data store. The raw-KV to facade key rewrite now runs
+	// on first use of a migrated DAO, after unseal. Fail closed on error.
 	store, err := f.sdkClient.Client().DataStore()
 	if err == nil {
 		err = f.adoptQRDBStore(ctx, store)
@@ -228,20 +229,21 @@ func (f *Factory) Start(ctx context.Context) error {
 	return nil
 }
 
-// adoptQRDBStore runs the one-time raw-KV to facade key rewrite for the user,
-// registration and WebAuthn entity types only (owner ruling (a) for #2412: no
-// compatibility path, no dual-key read) and then serves those DAOs from the
-// store. It runs once per Start; a second run finds no raw keys and moves
-// nothing.
-func (f *Factory) adoptQRDBStore(ctx context.Context, store quicbaas.QRDBKVStore) error {
-	moved, err := RewriteRawKVKeys(ctx, store, entityTypeUser, entityTypeRegistration, entityTypeWebAuthn)
-	if err != nil {
-		return err
+// adoptQRDBStore serves the user, registration and WebAuthn DAOs, and the
+// client's facade reads, from the store through a migratingKVStore. The
+// one-time raw-KV to facade key rewrite for those entity types only (owner
+// ruling (a) for #2412: no compatibility path, no dual-key read) runs on the
+// first use of the store, not here: the store stays sealed until the barrier
+// gate unseals it after Start. A run after migration finds no raw keys and
+// moves nothing.
+func (f *Factory) adoptQRDBStore(_ context.Context, store quicbaas.QRDBKVStore) error {
+	if store == nil {
+		return fmt.Errorf("adopt qrdb store: store cannot be nil")
 	}
-	f.logger.Info("qrdb facade key rewrite done", "moved", moved)
-	f.kvStore = store
+	migrating := newMigratingKVStore(store, f.logger, entityTypeUser, entityTypeRegistration, entityTypeWebAuthn)
+	f.kvStore = migrating
 	if f.client != nil {
-		f.client.setFacadeStore(store)
+		f.client.setFacadeStore(migrating)
 	}
 	return nil
 }

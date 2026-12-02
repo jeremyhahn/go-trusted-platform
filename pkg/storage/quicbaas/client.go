@@ -507,43 +507,90 @@ func (c *Client) ListEntityTypes(ctx context.Context, pageSize int, pageToken st
 
 	ctx = c.ensureDeadline(ctx)
 
-	// The SDK's KV client has no ListEntityTypes method; every transport
-	// answers the quicbaas.KV ListEntityTypes request.
+	c.mu.RLock()
+	facade := c.facade
+	c.mu.RUnlock()
+	if facade == nil {
+		resp, err := c.listEntityTypesPage(ctx, pageSize, pageToken)
+		if err != nil {
+			return nil, "", 0, err
+		}
+		return resp.EntityTypes, resp.NextPageToken, resp.TotalCount, nil
+	}
+
+	// With the facade store set, the upstream pages and the facade types are
+	// merged into one sorted, de-duplicated set, and that set is paged: the
+	// page token is the last name of the previous page.
+	var merged []string
+	token := ""
+	for page := 0; ; page++ {
+		if page >= maxEntityTypePages {
+			return nil, "", 0, ErrOperationFailed{
+				Operation: "listEntityTypes",
+				Cause:     fmt.Errorf("upstream entity types exceed %d pages", maxEntityTypePages),
+			}
+		}
+		resp, err := c.listEntityTypesPage(ctx, pageSize, token)
+		if err != nil {
+			return nil, "", 0, err
+		}
+		merged = append(merged, resp.EntityTypes...)
+		if resp.NextPageToken == "" {
+			break
+		}
+		token = resp.NextPageToken
+	}
+	present, err := c.facadeTypesPresent(ctx)
+	if err != nil {
+		return nil, "", 0, err
+	}
+	merged = append(merged, present...)
+	sort.Strings(merged)
+	merged = slices.Compact(merged)
+
+	start := 0
+	if pageToken != "" {
+		start = sort.Search(len(merged), func(i int) bool { return merged[i] > pageToken })
+	}
+	end := len(merged)
+	if pageSize > 0 && start+pageSize < end {
+		end = start + pageSize
+	}
+	types := merged[start:end]
+	next := ""
+	if end < len(merged) && len(types) > 0 {
+		next = types[len(types)-1]
+	}
+	return types, next, len(merged), nil
+}
+
+// maxEntityTypePages bounds the upstream pages ListEntityTypes reads when it
+// merges facade types into the upstream set.
+const maxEntityTypePages = 1000
+
+// listEntityTypesPage requests one upstream page of entity type names. The
+// SDK's KV client has no ListEntityTypes method; every transport answers the
+// quicbaas.KV ListEntityTypes request.
+func (c *Client) listEntityTypesPage(ctx context.Context, pageSize int, pageToken string) (*service.ListEntityTypesResponse, error) {
+	sdk := c.SDK()
+	if sdk == nil {
+		return nil, ErrServerNotStarted{}
+	}
 	raw, err := sdk.Transport().Request(ctx, "quicbaas.KV", "ListEntityTypes", &service.ListEntityTypesRequest{
 		PageSize:  pageSize,
 		PageToken: pageToken,
 	})
 	if err != nil {
-		return nil, "", 0, ErrOperationFailed{Operation: "listEntityTypes", Cause: err}
+		return nil, ErrOperationFailed{Operation: "listEntityTypes", Cause: err}
 	}
-
 	resp, ok := raw.(*service.ListEntityTypesResponse)
 	if !ok || resp == nil {
-		return nil, "", 0, ErrOperationFailed{
+		return nil, ErrOperationFailed{
 			Operation: "listEntityTypes",
 			Cause:     ErrUnexpectedResponse{Method: "ListEntityTypes", Got: raw},
 		}
 	}
-
-	types, total := resp.EntityTypes, resp.TotalCount
-	if pageToken == "" {
-		present, err := c.facadeTypesPresent(ctx)
-		if err != nil {
-			return nil, "", 0, err
-		}
-		added := false
-		for _, typ := range present {
-			if !slices.Contains(types, typ) {
-				types = append(types, typ)
-				total++
-				added = true
-			}
-		}
-		if added {
-			sort.Strings(types)
-		}
-	}
-	return types, resp.NextPageToken, total, nil
+	return resp, nil
 }
 
 // ensureDeadline returns a context with a deadline if the provided context doesn't have one.
