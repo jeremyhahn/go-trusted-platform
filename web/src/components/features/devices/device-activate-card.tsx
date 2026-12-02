@@ -14,7 +14,7 @@
  * is a destructive toast.
  */
 
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { useDevice, useMutation } from 'trusted-platform-sdk';
 import type { ActivateDeviceResponse } from 'trusted-platform-sdk';
 import { Button } from '@/components/ui/button';
@@ -37,23 +37,37 @@ interface ActivateVars {
   macAddress: string;
 }
 
+/** An answer with the trimmed serial and MAC it was checked for. */
+interface CheckedResult extends ActivateVars {
+  answer: ActivateDeviceResponse;
+}
+
 export function DeviceActivateCard({ serial, onChecked }: DeviceActivateCardProps) {
   const deviceService = useDevice();
   const { toast } = useToast();
   const [serialValue, setSerialValue] = useState(serial ?? '');
   const [mac, setMac] = useState('');
-  const [result, setResult] = useState<ActivateDeviceResponse | undefined>(undefined);
+  // A result belongs to the serial and MAC it checked: any change to either
+  // clears it, and an answer for inputs the user has since changed is dropped.
+  const [result, setResult] = useState<CheckedResult | undefined>(undefined);
+  const current = useRef<ActivateVars>({ serial: (serial ?? '').trim(), macAddress: '' });
+  current.current = { serial: serialValue.trim(), macAddress: mac.trim() };
 
   useEffect(() => {
     setSerialValue(serial ?? '');
+    setResult(undefined);
   }, [serial]);
 
   const activateMutation = useMutation(
     ({ serial: s, macAddress }: ActivateVars) =>
       deviceService.activateDevice(macAddress ? { serial: s, macAddress } : { serial: s }),
     {
-      onSuccess: (answer: ActivateDeviceResponse) => {
-        setResult(answer);
+      onSuccess: (answer: ActivateDeviceResponse, vars: ActivateVars) => {
+        const now = current.current;
+        if (vars.serial !== now.serial || vars.macAddress !== now.macAddress) {
+          return;
+        }
+        setResult({ ...vars, answer });
         toast({
           title: 'Activation check',
           description:
@@ -86,7 +100,14 @@ export function DeviceActivateCard({ serial, onChecked }: DeviceActivateCardProp
         <div className="grid gap-3 sm:grid-cols-2">
           <div className="space-y-2">
             <Label htmlFor="device-activate-serial">Serial</Label>
-            <Input id="device-activate-serial" value={serialValue} onChange={(e) => setSerialValue(e.target.value)} />
+            <Input
+              id="device-activate-serial"
+              value={serialValue}
+              onChange={(e) => {
+                setSerialValue(e.target.value);
+                setResult(undefined);
+              }}
+            />
           </div>
           <div className="space-y-2">
             <Label htmlFor="device-activate-mac">MAC address</Label>
@@ -94,7 +115,10 @@ export function DeviceActivateCard({ serial, onChecked }: DeviceActivateCardProp
               id="device-activate-mac"
               placeholder="02:00:00:00:00:01"
               value={mac}
-              onChange={(e) => setMac(e.target.value)}
+              onChange={(e) => {
+                setMac(e.target.value);
+                setResult(undefined);
+              }}
             />
           </div>
         </div>
@@ -110,7 +134,7 @@ export function DeviceActivateCard({ serial, onChecked }: DeviceActivateCardProp
         {result && (
           <p data-testid="device-activate-result" className="text-sm text-muted-foreground">
             Profile matched
-            {result.vlan !== undefined && <> · admitted VLAN {result.vlan}</>}
+            {result.answer.vlan !== undefined && <> · admitted VLAN {result.answer.vlan}</>}
           </p>
         )}
       </CardContent>
