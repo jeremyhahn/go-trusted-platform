@@ -649,7 +649,7 @@ export default function ZonesPage() {
           >
             <RefreshCw className={`h-4 w-4 ${loading ? 'animate-spin' : ''}`} />
           </Button>
-          <Button type="button" onClick={openCreate}>
+          <Button type="button" onClick={openCreate} data-testid="zone-create">
             <Plus className="mr-2 h-4 w-4" />
             Create Zone
           </Button>
@@ -734,6 +734,7 @@ export default function ZonesPage() {
                 <Label htmlFor="zone-name">Name *</Label>
                 <Input
                   id="zone-name"
+                  data-testid="zone-name"
                   value={form.name}
                   onChange={(e) => setForm((f) => ({ ...f, name: e.target.value }))}
                   placeholder="my-zone"
@@ -961,6 +962,7 @@ export default function ZonesPage() {
               type="button"
               disabled={(!editTarget && !form.name.trim()) || submitting}
               onClick={handleSubmit}
+              data-testid="zone-submit"
             >
               {submitting && <Loader2 className="mr-2 h-4 w-4 animate-spin" />}
               {editTarget ? 'Save Changes' : 'Create Zone'}
@@ -1013,6 +1015,7 @@ export default function ZonesPage() {
               variant="destructive"
               onClick={handleDelete}
               disabled={deleting}
+              data-testid="zone-delete-confirm"
             >
               {deleting && <Loader2 className="mr-2 h-4 w-4 animate-spin" />}
               Delete
