@@ -84,6 +84,49 @@ describe('RegistryService', () => {
     expect(mockClient.get).toHaveBeenCalledWith('/v1/compute/images/status');
     expect(res.data?.Health).toBe(RegistryHealth.Healthy);
   });
+
+  it('listImages gets the image list with no query by default', async () => {
+    vi.mocked(mockClient.get).mockResolvedValue({
+      success: true,
+      data: { images: [{ repository: 'team/app', tag: 'v1', size: 10, layers: 1 }], total: 1 },
+    });
+
+    const res = await service.listImages();
+
+    expect(mockClient.get).toHaveBeenCalledWith('/v1/compute/images');
+    expect(res.data?.images[0]?.repository).toBe('team/app');
+    expect(res.data?.total).toBe(1);
+  });
+
+  it('listImages sends repository, limit and offset as query keys', async () => {
+    vi.mocked(mockClient.get).mockResolvedValue({ success: true, data: { images: [], total: 0 } });
+
+    await service.listImages({ repository: 'team/app', limit: 10, offset: 5 });
+
+    expect(mockClient.get).toHaveBeenCalledWith(
+      '/v1/compute/images?repository=team%2Fapp&limit=10&offset=5'
+    );
+  });
+
+  it('inspectImage gets repository:tag and keeps slashes in the name', async () => {
+    vi.mocked(mockClient.get).mockResolvedValue({
+      success: true,
+      data: { Artifact: { Repository: 'team/app', Tag: 'v1' }, Signatures: [], ScanResult: null, Tags: ['v1'] },
+    });
+
+    const res = await service.inspectImage('team/app', 'v1');
+
+    expect(mockClient.get).toHaveBeenCalledWith('/v1/compute/images/team/app:v1');
+    expect(res.data?.Tags).toEqual(['v1']);
+  });
+
+  it('inspectImage encodes each name segment and the tag', async () => {
+    vi.mocked(mockClient.get).mockResolvedValue({ success: true });
+
+    await service.inspectImage('a b/c', 'v 1');
+
+    expect(mockClient.get).toHaveBeenCalledWith('/v1/compute/images/a%20b/c:v%201');
+  });
 });
 
 describe('RegistryService with a real ApiClient', () => {
@@ -125,6 +168,18 @@ describe('RegistryService with a real ApiClient', () => {
     await service.getStatus();
 
     expect(calls).toEqual([{ url: '/api/v1/compute/images/status', method: 'GET' }]);
+  });
+
+  it('listImages and inspectImage keep the API prefix', async () => {
+    const { service, calls } = serviceWith('/api');
+
+    await service.listImages({ repository: 'app' });
+    await service.inspectImage('team/app', 'v1');
+
+    expect(calls).toEqual([
+      { url: '/api/v1/compute/images?repository=app', method: 'GET' },
+      { url: '/api/v1/compute/images/team/app:v1', method: 'GET' },
+    ]);
   });
 
   it('listTags resolves against the host root of an absolute baseUrl', async () => {
