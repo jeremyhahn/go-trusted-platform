@@ -36,6 +36,7 @@ const h = vi.hoisted(() => ({
     checkPermission: vi.fn(),
   },
 }));
+const api = vi.hoisted(() => ({ error: null as unknown }));
 vi.mock('@/hooks', () => ({
   useIAM: () => h.iam,
   useToast: () => ({ toast: vi.fn() }),
@@ -43,7 +44,7 @@ vi.mock('@/hooks', () => ({
     data: { groups: [], policies: [], roles: [] },
     loading: false,
     isLoading: false,
-    error: null,
+    error: api.error,
     refetch: vi.fn(),
   }),
 }));
@@ -67,6 +68,7 @@ describe('PermissionsPage check permission', () => {
     caps.capability.mockReset();
     caps.capability.mockImplementation(() => ({ enabled: true }));
     h.iam.checkPermission.mockReset();
+    api.error = null;
   });
 
   afterEach(() => {
@@ -161,5 +163,13 @@ describe('PermissionsPage check permission', () => {
     expect(button().getAttribute('title')).toBe('not-configured: iam');
     fireEvent.click(button());
     expect(h.iam.checkPermission).not.toHaveBeenCalled();
+  });
+
+  it('a failed listing still renders the Check permission card', () => {
+    api.error = new Error('policies: not implemented');
+    render(<PermissionsPage />);
+    expect(screen.getByText('Error Loading Data')).toBeTruthy();
+    expect(screen.getByText('policies: not implemented')).toBeTruthy();
+    expect(screen.getByTestId('iam-permission-check')).toBeTruthy();
   });
 });

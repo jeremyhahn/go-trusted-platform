@@ -25,6 +25,9 @@ config-dir: trusted-data/etc
 log-dir: trusted-data/log
 domain: localhost
 hostmaster: hostmaster@localhost
+# The admin-claim routes (/api/v1/admin/claim/*) are registered only when
+# admin-email is set; the system-tenant fixture (fixtures/system-admin.ts) claims through them.
+admin-email: admin@example.internal
 
 secrets:
   enabled: true
