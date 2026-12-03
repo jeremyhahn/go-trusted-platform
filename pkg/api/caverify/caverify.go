@@ -136,9 +136,12 @@ func CAStores(client objectstorage.Client, platformDir string) StoreFor {
 	}
 }
 
-// RevocationRecordKey is the key, relative to the issuing CA's object
-// store, of the record go-xkms's CA writes when it revokes serial.
-func RevocationRecordKey(serial *big.Int) string {
+// revocationRecordKey is the key, relative to the issuing CA's object
+// store, of the record go-xkms's CA writes when it revokes serial. It is
+// unexported: the layout is go-xkms's, and this lookup is a stopgap until
+// the go-quicbaas SDK exposes issuer-aware revocation for a CA the daemon
+// does not hold (docs/plans/2041.md, Known limit).
+func revocationRecordKey(serial *big.Int) string {
 	return fmt.Sprintf("revocations/%s.json", serial.Text(10))
 }
 
@@ -325,7 +328,7 @@ func recordSource(stores StoreFor, issuer *x509.Certificate) Source {
 		if store == nil {
 			return false, fmt.Errorf("no object store for CA %q", issuer.Subject.CommonName)
 		}
-		exists, err := store.Exists(ctx, RevocationRecordKey(cert.SerialNumber))
+		exists, err := store.Exists(ctx, revocationRecordKey(cert.SerialNumber))
 		if err != nil {
 			return false, fmt.Errorf("revocation record lookup: %w", err)
 		}

@@ -111,7 +111,7 @@ func TestVerify_RevokedIntermediateRevokesLeaf(t *testing.T) {
 	// Only the intermediate is revoked, recorded in the root's store; the
 	// leaf itself is in good standing with the intermediate.
 	stores := storesOf(map[string]fakeStore{
-		"Platform Root": {RevocationRecordKey(inter.cert.SerialNumber): true},
+		"Platform Root": {revocationRecordKey(inter.cert.SerialNumber): true},
 	})
 	res := Verify(context.Background(), ca, PlatformResolver(ca, stores), req)
 	if res.Valid || !res.Revoked {
