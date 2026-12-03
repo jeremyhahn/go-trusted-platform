@@ -140,8 +140,12 @@ test.describe('Certificate Authority - Certificates Page, real server', () => {
     await expect(adminPage.getByText(certs[0].commonName).first()).toBeVisible();
     await adminPage.getByRole('main').getByPlaceholder(/search/i).fill(certs[0].commonName);
     await expect(adminPage.getByText(certs[0].commonName).first()).toBeVisible();
-    for (const other of certs.slice(1).filter((c) => !c.commonName.includes(certs[0].commonName))) {
-      await expect(adminPage.getByRole('row').filter({ hasText: other.commonName })).toHaveCount(0);
+    // A row also shows its issuer, so a leaf row names its CA: match rows by
+    // the serial, which only the row's own certificate carries.
+    const rowOf = (serial: string) => adminPage.getByRole('row').filter({ has: adminPage.getByText(serial, { exact: true }) });
+    await expect(rowOf(certs[0].serial)).toHaveCount(1);
+    for (const other of certs.slice(1).filter((c) => !c.commonName.toLowerCase().includes(certs[0].commonName.toLowerCase()))) {
+      await expect(rowOf(other.serial)).toHaveCount(0);
     }
   });
 
@@ -281,16 +285,23 @@ test.describe('Certificate Authority - Requests Page, real server', () => {
 });
 
 test.describe('Certificate Authority - CRL Page, real server', () => {
-  test('shows the coming-soon CRL page with its controls disabled', async ({ adminPage }) => {
+  test('shows the CRL validity and revoked certificates, or that the CRL is not enabled', async ({ adminPage }) => {
     await adminPage.goto('/ca/crl');
-    await expect(adminPage.getByRole('heading', { name: /certificate revocation list/i }).first()).toBeVisible();
-    await expect(adminPage.getByText(/coming soon/i).first()).toBeVisible();
-    await expect(adminPage.getByText(/last updated/i).first()).toBeVisible();
-    await expect(adminPage.getByText(/next update/i).first()).toBeVisible();
-    await expect(adminPage.getByText('Revoked Certificates:', { exact: true })).toBeVisible();
-    await expect(adminPage.getByRole('heading', { name: /distribution points/i })).toBeVisible();
-    await expect(adminPage.getByRole('button', { name: /generate crl/i })).toBeDisabled();
-    await expect(adminPage.getByRole('button', { name: /download crl/i })).toBeDisabled();
+    await expect(adminPage.getByRole('heading', { name: 'Certificate Revocation List', exact: true })).toBeVisible();
+    await expect(adminPage.getByText('View revoked certificates and download the current CRL.')).toBeVisible();
+    const off = adminPage.getByTestId('ca-crl-not-enabled');
+    const validity = adminPage.getByText('Validity', { exact: true });
+    const failed = adminPage.getByText(/failed to load crl/i);
+    await expect(off.or(validity).or(failed).first()).toBeVisible();
+    await expect(failed).toHaveCount(0);
+    if (await off.isVisible()) return;
+    await expect(adminPage.getByText('Last update', { exact: true })).toBeVisible();
+    await expect(adminPage.getByText('Next update', { exact: true })).toBeVisible();
+    await expect(adminPage.getByText('Revoked count', { exact: true })).toBeVisible();
+    await expect(adminPage.getByText('Distribution', { exact: true })).toBeVisible();
+    await expect(adminPage.getByText('Revoked Certificates', { exact: true })).toBeVisible();
+    await expect(adminPage.getByRole('button', { name: 'Download PEM' })).toBeVisible();
+    await expect(adminPage.getByRole('button', { name: 'Download DER' })).toBeVisible();
   });
 });
 
@@ -310,26 +321,25 @@ test.describe('Certificate Authority - Access Control, real server', () => {
 });
 
 test.describe('Certificate Authority - CA Bundle, real server', () => {
-  test('shows the coming-soon bundle page with three disabled downloads', async ({ adminPage }) => {
+  test('shows the CA trust chain PEM with Download, or that the bundle is not enabled', async ({ adminPage }) => {
     await adminPage.goto('/ca/bundle');
     await expect(adminPage.getByRole('heading', { name: 'CA Bundle', exact: true })).toBeVisible();
-    await expect(adminPage.getByText('View and download certificate authority bundles and trust chains')).toBeVisible();
-    await expect(adminPage.getByRole('heading', { name: 'Certificate Bundle Management' })).toBeVisible();
-    await expect(adminPage.getByText('This feature is under development')).toBeVisible();
-    await expect(adminPage.getByRole('heading', { name: 'Coming Soon' })).toBeVisible();
-    await expect(adminPage.getByText(/in various formats \(PEM, DER, PKCS#7\)/)).toBeVisible();
-
-    const sections: Array<[string, string]> = [
-      ['Root CA Bundle', 'Download the root certificate authority bundle'],
-      ['Intermediate Bundle', 'Download intermediate CA certificates'],
-      ['Full Chain', 'Download the complete certificate chain'],
-    ];
-    for (const [heading, text] of sections) {
-      await expect(adminPage.getByRole('heading', { name: heading })).toBeVisible();
-      await expect(adminPage.getByText(text)).toBeVisible();
+    await expect(adminPage.getByText('View and download the certificate authority trust chain')).toBeVisible();
+    await expect(adminPage.getByText('Trust Chain', { exact: true })).toBeVisible();
+    const off = adminPage.getByTestId('ca-bundle-not-enabled');
+    const pem = adminPage.locator('pre').filter({ hasText: '-----BEGIN CERTIFICATE-----' });
+    const empty = adminPage.getByText('No CA bundle available.');
+    const failed = adminPage.getByText(/failed to load ca bundle/i);
+    await expect(off.or(pem).or(empty).or(failed).first()).toBeVisible();
+    await expect(failed).toHaveCount(0);
+    if (await off.isVisible()) return;
+    const download = adminPage.getByRole('button', { name: 'Download', exact: true });
+    if (await pem.isVisible()) {
+      await expect(adminPage.getByText(/\d+ certificates? in chain/)).toBeVisible();
+      await expect(download).toBeEnabled();
+      await expect(adminPage.getByRole('button', { name: 'Copy PEM' })).toBeEnabled();
+    } else {
+      await expect(download).toBeDisabled();
     }
-    const downloads = adminPage.getByRole('button', { name: 'Download' });
-    await expect(downloads).toHaveCount(3);
-    for (let i = 0; i < 3; i++) await expect(downloads.nth(i)).toBeDisabled();
   });
 });

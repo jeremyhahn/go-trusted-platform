@@ -243,13 +243,42 @@ test.describe('Device profiles, real server', () => {
       await expect(adminPage).toHaveURL(new RegExp(`/devices/profiles/${p.id}/?$`));
     });
 
-    // gap: should navigate to edit profile: the branch has no web/src/app/(dashboard)/devices/profiles/[id]/edit page; the case asserts the URL the row menu pushes, nothing the missing page would show
-    test('should navigate to edit profile', async ({ adminPage, sdk }) => {
+    // Ported from 'should navigate to edit profile' (Codex round 8 P1):
+    // Edit Profile opens DeviceProfileEditDialog on the list page (no route
+    // change); Save sends PUT /api/v1/device/profiles/{id} and the list and
+    // the server then carry the new name.
+    test('should edit a profile in the edit dialog', async ({ adminPage, sdk }) => {
+      const p = await seed(sdk, { name: uniqueName(), role: 'server' });
+      await openProfiles(adminPage, p.name);
+      const listUrl = adminPage.url();
+      await openRowMenu(adminPage, p.name);
+      await adminPage.getByRole('menuitem', { name: /edit profile/i }).click();
+      const dialog = adminPage.getByRole('dialog');
+      await expect(dialog.getByRole('heading', { name: 'Edit Profile' })).toBeVisible();
+      expect(adminPage.url()).toBe(listUrl);
+      const nameInput = dialog.getByLabel('Profile name');
+      await expect(nameInput).toHaveValue(p.name);
+
+      const renamed = `${p.name}-ed`;
+      await nameInput.fill(renamed);
+      await dialog.getByRole('button', { name: 'Save' }).click();
+      await expect(dialog).toBeHidden();
+      await expect(adminPage.getByText(renamed, { exact: true }).first()).toBeVisible();
+      await expect
+        .poll(async () => (await listed(sdk)).find((x) => String(x.id) === p.id)?.name)
+        .toBe(renamed);
+    });
+
+    test('should cancel the edit dialog without saving', async ({ adminPage, sdk }) => {
       const p = await seed(sdk, { name: uniqueName(), role: 'server' });
       await openProfiles(adminPage, p.name);
       await openRowMenu(adminPage, p.name);
       await adminPage.getByRole('menuitem', { name: /edit profile/i }).click();
-      await expect(adminPage).toHaveURL(new RegExp(`/devices/profiles/${p.id}/edit/?$`));
+      const dialog = adminPage.getByRole('dialog');
+      await dialog.getByLabel('Profile name').fill(`${p.name}-unsaved`);
+      await dialog.getByRole('button', { name: 'Cancel' }).click();
+      await expect(dialog).toBeHidden();
+      expect((await listed(sdk)).find((x) => String(x.id) === p.id)?.name).toBe(p.name);
     });
 
     test('should cancel delete when dialog is dismissed', async ({ adminPage, sdk }) => {

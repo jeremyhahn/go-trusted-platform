@@ -35,6 +35,15 @@ interface WorkerFixtures {
 }
 
 interface TestFixtures {
+  /**
+   * freshOwner: adminPage registers a new account for each test instead of
+   * logging the worker's account back in. Registration mints the session
+   * from the stored user record, so its JWT carries is_tenant_owner for the
+   * tenant the registration created; the login ceremony's session does not.
+   * A suite whose server routes check tenant ownership sets
+   * test.use({ freshOwner: true }).
+   */
+  freshOwner: boolean;
   adminPage: Page;
   sdk: PlatformClient;
   tenant: Tenant;
@@ -105,15 +114,23 @@ export const test = base.extend<TestFixtures, WorkerFixtures>({
     { scope: 'worker' },
   ],
 
-  adminPage: async ({ browser, adminAccount, baseURL }, use) => {
+  freshOwner: [false, { option: true }],
+
+  adminPage: async ({ browser, adminAccount, baseURL, freshOwner }, use, testInfo) => {
+    const account: AdminAccount = freshOwner
+      ? {
+          email: `e2e-owner-w${testInfo.workerIndex}-${Date.now().toString(36)}-${testInfo.testId.slice(0, 8)}@example.com`,
+          authenticator: new SoftAuthenticator(runAttestation()),
+        }
+      : adminAccount;
     const context = await authenticatedContext(
       await browser.newContext({ baseURL, ignoreHTTPSErrors: true }),
-      adminAccount.authenticator,
+      account.authenticator,
     );
     try {
       const page = await context.newPage();
-      if (adminAccount.authenticator.count === 0) {
-        await registerAdmin(page, adminAccount.email);
+      if (account.authenticator.count === 0) {
+        await registerAdmin(page, account.email);
       } else {
         await loginAdmin(page);
       }

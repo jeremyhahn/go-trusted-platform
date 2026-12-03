@@ -199,6 +199,11 @@ async function revokeThroughPage(page: Page, inv: { email: string; id: string })
 }
 
 test.describe('Invitations management, real server', () => {
+  // The invitation routes and the page check tenant ownership, which only a
+  // registration session's JWT carries (the login ceremony's does not):
+  // each test signs in a freshly registered tenant owner (Codex round 8 P1).
+  test.use({ freshOwner: true });
+
   test.afterEach(async ({ sdk }) => {
     const res = await sdk.invitation.list().catch(() => null);
     const all = ((res?.data ?? {}) as { invitations?: Inv[] }).invitations ?? [];

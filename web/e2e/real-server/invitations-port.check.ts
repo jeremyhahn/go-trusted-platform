@@ -74,4 +74,7 @@ assert.ok(
   "the page's Revoke sends DELETE, which removes the record: no case reads a retained record's status",
 );
 
+// Codex round 8 P1: only a registration session carries is_tenant_owner.
+assert.ok(port.includes('test.use({ freshOwner: true })'), 'invitations-port.spec.ts signs in a freshly registered tenant owner');
+
 console.log('invitations-port.check: ok');

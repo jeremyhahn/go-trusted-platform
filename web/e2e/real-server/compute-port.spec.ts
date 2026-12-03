@@ -164,8 +164,19 @@ async function seedOutcome(sdk: PlatformClient, op: string, res: SeedAnswer, id:
   }
   const refused: Answer = { status: res.error?.status ?? 0, body: { reason: res.error?.details?.reason } };
   if (notConfigured(refused)) return { off: true };
+  if (runtimeAbsent(res.error?.status, res.error?.message)) return { off: true };
   if (isOff((await capabilityMap(sdk)).get(op))) return { off: true };
   throw new Error(`${op} refused: ${res.error?.status ?? 'no status'} ${JSON.stringify(res.error ?? null)}`);
+}
+
+// runtimeAbsent names the two answers of a server whose compute orchestrator
+// cannot hold the seed: a container orchestrator refuses VM specs (409,
+// unsupported operation), and a podman orchestrator with no reachable podman
+// socket answers "client not connected". Neither is a defect of the page.
+function runtimeAbsent(status: number | undefined, message: string | undefined): boolean {
+  const msg = message ?? '';
+  if (status === 409 && msg.includes('unsupported operation')) return true;
+  return msg.includes('client not connected');
 }
 
 async function seedVM(sdk: PlatformClient, name: string, start?: boolean): Promise<Seeded> {
