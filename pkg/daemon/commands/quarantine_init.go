@@ -339,8 +339,9 @@ func newSharedZoneFlowManagerWithPXE(cfg policy.ZoneFlowManagerConfig, pxeCfg *p
 	// and neighbor discovery and nothing else. The PXE service
 	// configuration names them (#2541); what it leaves empty the platform
 	// serves: TFTP and the boot ports open to the address the iPXE server
-	// advertises (the plan's configuration pins it to the provisioning
-	// gateway) and, with an empty bind host, to the provisioning zone's
+	// advertises (configured, or detected on this host: never assumed to
+	// be the provisioning gateway, the router address the PXE host need
+	// not own) and, with an empty bind host, to the provisioning zone's
 	// gateway of a family it does not cover, ACME follows
 	// the boot servers, and DNS goes to the per-VRF host-services
 	// resolver, as for quarantine.

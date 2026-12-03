@@ -135,6 +135,28 @@ func TestSharedZoneFlowManagerQuarantineAllowsDNS(t *testing.T) {
 // the manager initSDNPolicy builds opens TFTP, the boot HTTP/NBD ports and
 // ACME to the provisioning gateway and DNS to the host-services resolver,
 // above the provisioning default drop, and to no other destination.
+// planBootServer is the IPv4 boot-server match the plan's PXE configuration
+// opens: the address its iPXE server advertises (GetServerIP: configured, or
+// detected on this host), or, when that yields no usable IPv4 address, the
+// provisioning gateway the zone flow manager falls back to. The plan's
+// configuration never pins the advertised address to the gateway, which is
+// the router (VRRP) address the PXE host need not own (#2541 Codex P1).
+func planBootServer(t *testing.T, plan *netplan.Plan) string {
+	t.Helper()
+	prov, ok := plan.Zone(zone.ZoneProvisioning)
+	require.True(t, ok)
+	planCfg := platformPXEServiceConfig(plan)
+	require.NotNil(t, planCfg)
+	require.NotNil(t, planCfg.IPXEConfig)
+	require.Empty(t, planCfg.IPXEConfig.DHCPServerIP, "the plan's PXE configuration advertises the router address")
+	if s, err := planCfg.IPXEConfig.GetServerIP(); err == nil {
+		if ip := net.ParseIP(s); ip != nil && ip.To4() != nil && !ip.IsLoopback() && !ip.IsUnspecified() {
+			return "nw_dst=" + s
+		}
+	}
+	return "nw_dst=" + prov.Gateway.String()
+}
+
 func TestSharedZoneFlowManagerProvisioningReachesBootServices(t *testing.T) {
 	zones := zone.Defaults()
 	plan, err := netplan.New(netplan.Environment{ID: 4}, zones)
@@ -155,7 +177,7 @@ func TestSharedZoneFlowManagerProvisioningReachesBootServices(t *testing.T) {
 	require.NoError(t, zfm.ApplyZoneFlows(context.Background(), "tap0", zone.ZoneProvisioning))
 
 	const provisioningDropPriority = 900
-	gateway := "nw_dst=" + prov.Gateway.String()
+	gateway := planBootServer(t, plan)
 	hostDNS := "nw_dst=" + netplan.HostServices4.String()
 	want := map[string]string{
 		"nw_proto=17,tp_dst=69":   gateway,
@@ -357,15 +379,23 @@ func TestSharedZoneFlowManagerProvisioningFollowsPXEConfig(t *testing.T) {
 		}
 	})
 
-	t.Run("the plan's configuration advertises the gateway it opens", func(t *testing.T) {
+	// #2541 Codex P1 (round 8): the plan's configuration does not assume
+	// the PXE host owns the router address; it opens what its server
+	// advertises, and a boot server bound to its own address is reached
+	// there, not at the gateway.
+	t.Run("the plan's configuration opens the address its server advertises", func(t *testing.T) {
 		planCfg := platformPXEServiceConfig(plan)
 		require.NotNil(t, planCfg)
-		advertised, err := planCfg.IPXEConfig.GetServerIP()
-		require.NoError(t, err)
-		require.Equal(t, prov.Gateway.String(), advertised)
+		want := planBootServer(t, plan)
 		got := permits(t, planCfg)
-		require.Equal(t, []string{"nw_dst=" + advertised}, got["nw_proto=6,tp_dst=8080"])
-		require.Equal(t, []string{"nw_dst=" + advertised}, got["nw_proto=17,tp_dst=69"])
+		require.Equal(t, []string{want}, got["nw_proto=6,tp_dst=8080"])
+		require.Equal(t, []string{want}, got["nw_proto=17,tp_dst=69"])
+
+		planCfg.IPXEConfig.BindHost = "10.4.5.10"
+		got = permits(t, planCfg)
+		for _, svc := range []string{"nw_proto=6,tp_dst=8080", "nw_proto=6,tp_dst=443", "nw_proto=17,tp_dst=69"} {
+			require.Equal(t, []string{"nw_dst=10.4.5.10"}, got[svc], svc)
+		}
 	})
 
 	t.Run("an auto-detected address is the boot server", func(t *testing.T) {

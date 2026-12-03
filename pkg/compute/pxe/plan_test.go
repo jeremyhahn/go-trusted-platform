@@ -53,6 +53,22 @@ func TestNewServiceConfig_NoPlan(t *testing.T) {
 	assert.Contains(t, err.Error(), "sdn.environment")
 }
 
+// TestNewServiceConfig_DoesNotAdvertiseTheGateway pins #2541's Codex P1: the
+// provisioning gateway is the router (VRRP) address, which the PXE host need
+// not own, so the plan's configuration leaves DHCPServerIP empty and the
+// server advertises the address it is bound to (or detects).
+func TestNewServiceConfig_DoesNotAdvertiseTheGateway(t *testing.T) {
+	cfg, err := NewServiceConfig(testNetPlan)
+	require.NoError(t, err)
+	require.NotNil(t, cfg.IPXEConfig)
+	require.Empty(t, cfg.IPXEConfig.DHCPServerIP)
+
+	cfg.IPXEConfig.BindHost = "10.4.5.10"
+	got, err := cfg.IPXEConfig.GetServerIP()
+	require.NoError(t, err)
+	require.Equal(t, "10.4.5.10", got)
+}
+
 // TestNoopVLANIntegration_NoPlan fails every zone operation without a plan.
 func TestNoopVLANIntegration_NoPlan(t *testing.T) {
 	vi := NewNoopVLANIntegration(nil)
