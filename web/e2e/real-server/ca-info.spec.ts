@@ -74,11 +74,30 @@ function firstCertificate(text: unknown): string | undefined {
   return /-----BEGIN CERTIFICATE-----[\s\S]*?-----END CERTIFICATE-----/.exec(text)?.[0];
 }
 
-/** Whether the server's CA is initialized, read through the SDK; false when it gives no answer. */
+/**
+ * Whether the server's CA is initialized, read through the SDK. Setup fails
+ * on an HTTP error or an answer with no initialization flag; only an explicit
+ * false takes the uninitialized branch.
+ */
 async function caInitialized(sdk: PlatformClient): Promise<boolean> {
   const res = await sdk.ca.getInfo();
-  if (!res.success || !res.data) return false;
-  return Boolean(infoFromAnswer(res.data)?.isInitialized);
+  if (!res.success || !res.data) {
+    throw new Error(`setup: GET /api/v1/ca/info failed: ${JSON.stringify(res.error ?? res)}`);
+  }
+  const flag = initializedFlag(res.data);
+  if (typeof flag !== 'boolean') {
+    throw new Error(`setup: GET /api/v1/ca/info answer has no boolean initialization flag: ${JSON.stringify(res.data)}`);
+  }
+  return flag;
+}
+
+/** The initialization flag exactly as the answer carries it (proto or flat shape), undefined when absent. */
+function initializedFlag(body: unknown): unknown {
+  if (!body || typeof body !== 'object') return undefined;
+  const wire = body as GetCAInfoResponse & { payload?: GetCAInfoResponse };
+  const proto: CAInfo | undefined = wire.caInfo ?? wire.payload?.caInfo;
+  if (proto) return (proto as { isInitialized?: unknown }).isInitialized;
+  return (body as { is_initialized?: unknown }).is_initialized;
 }
 
 /** The daemon's flat snake_case GET /api/v1/ca/info answer (CAInfoResponse). */
