@@ -29,6 +29,7 @@ import (
 	"google.golang.org/protobuf/types/known/timestamppb"
 
 	iamsdk "github.com/jeremyhahn/go-quicbaas/sdk/go/client/iam"
+	"github.com/jeremyhahn/go-quicbaas/sdk/go/transport/embedded"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/logging"
 	iammw "github.com/jeremyhahn/go-trusted-platform/pkg/webservice/v1/middleware/iam"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/webservice/v1/response"
@@ -314,6 +315,14 @@ func (h *IAMHandlers) handleError(w http.ResponseWriter, r *http.Request, err er
 	// The embedded transport answers an operation it does not serve with
 	// embedded.UnknownMethodError, which carries no gRPC status: normalise
 	// it to Unimplemented so it is written as 501, never 500.
+	// A backend the embedded transport has not configured (e.g. the PEP
+	// on the default embedded deployment) answers the structured
+	// SERVICE_NOT_CONFIGURED 503, never 500.
+	var notConfigured *embedded.ServiceNotConfiguredError
+	if errors.As(err, &notConfigured) {
+		protorest.WriteError(w, r, h.respWriter, &protorest.ErrServiceUnavailable{Service: notConfigured.Service})
+		return
+	}
 	if isUnknownMethod(err) && status.Code(err) != codes.Unimplemented {
 		err = status.Error(codes.Unimplemented, err.Error())
 	}
@@ -745,6 +754,27 @@ func membersUnavailableReason(err error) string {
 	return err.Error()
 }
 
+// GroupMemberLister lists a group's members: the IAM SDK's
+// Group().ListMembers, or IAMClient.ListGroupMembers.
+type GroupMemberLister func(ctx context.Context, tenantID, groupID string) (*iamsdk.ListMembersResponse, error)
+
+// GroupMemberIDs answers the user IDs of a group's members, or, when they
+// cannot be listed, why. REST and gRPC GetGroup both answer membership
+// through it, so the two transports agree on the same group.
+func GroupMemberIDs(ctx context.Context, list GroupMemberLister, tenantID, groupID string) (ids []string, unavailable string) {
+	members, err := list(ctx, tenantID, groupID)
+	if err != nil {
+		return nil, membersUnavailableReason(err)
+	}
+	if members == nil {
+		return nil, ""
+	}
+	for _, m := range members.Members {
+		ids = append(ids, m.UserID)
+	}
+	return ids, ""
+}
+
 // GetGroup handles GET /api/v1/iam/tenants/{tenant}/groups/{id}
 func (h *IAMHandlers) GetGroup(w http.ResponseWriter, r *http.Request) {
 	tenantID := h.getTenantID(r)
@@ -774,14 +804,7 @@ func (h *IAMHandlers) GetGroup(w http.ResponseWriter, r *http.Request) {
 	// IAM.Group/ListMembers): the answer keeps the metadata and says why
 	// in members_unavailable, so the detail page (and Delete) still render.
 	resp := groupToResponse(group)
-	members, err := h.iamClient.ListGroupMembers(ctx, tenantID, groupID)
-	if err != nil {
-		resp.MembersUnavailable = membersUnavailableReason(err)
-	} else if members != nil {
-		for _, m := range members.Members {
-			resp.Members = append(resp.Members, m.UserID)
-		}
-	}
+	resp.Members, resp.MembersUnavailable = GroupMemberIDs(ctx, h.iamClient.ListGroupMembers, tenantID, groupID)
 	h.respWriter.Success200(w, r, resp)
 }
 
@@ -1474,11 +1497,8 @@ func (h *IAMHandlers) TestPolicy(w http.ResponseWriter, r *http.Request) {
 // resource; the subject's tenant is always the request's resolved tenant.
 func (h *IAMHandlers) CheckPermission(w http.ResponseWriter, r *http.Request) {
 	if h.pepClient == nil {
-		err := ErrPEPClientMissing{}
-		h.respWriter.Write(w, r, http.StatusServiceUnavailable, restwire.WebServiceResponse{
-			Code:  http.StatusServiceUnavailable,
-			Error: err.Error(),
-		})
+		h.respWriter.Write(w, r, http.StatusServiceUnavailable,
+			response.NewServiceUnavailableResponse(pepServiceName, ErrPEPClientMissing{}.Error()))
 		return
 	}
 

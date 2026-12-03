@@ -18,6 +18,7 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"fmt"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
@@ -39,7 +40,9 @@ import (
 	"google.golang.org/protobuf/types/known/timestamppb"
 
 	iamsdk "github.com/jeremyhahn/go-quicbaas/sdk/go/client/iam"
+	"github.com/jeremyhahn/go-quicbaas/sdk/go/transport/embedded"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/logging"
+	"github.com/jeremyhahn/go-trusted-platform/pkg/webservice/v1/response"
 )
 
 // Mock SDK clients for testing
@@ -3519,9 +3522,36 @@ func TestCheckPermission_NoPEPIsServiceUnavailable(t *testing.T) {
 	handlers.CheckPermission(rec, req)
 
 	assert.Equal(t, http.StatusServiceUnavailable, writer.lastStatus)
-	payload, ok := writer.lastPayload.(restwire.WebServiceResponse)
-	require.True(t, ok)
+	payload, ok := writer.lastPayload.(response.ServiceUnavailableResponse)
+	require.True(t, ok, "payload %T", writer.lastPayload)
 	assert.Equal(t, ErrPEPClientMissing{}.Error(), payload.Error)
+	assert.Equal(t, response.ReasonServiceNotConfigured, payload.Reason)
+	assert.Equal(t, pepServiceName, payload.Service)
+}
+
+// The default embedded deployment wires a PEP client whose Check answers
+// embedded.ServiceNotConfiguredError: that is the structured
+// SERVICE_NOT_CONFIGURED 503, never a 500.
+func TestCheckPermission_EmbeddedPEPNotConfiguredIsServiceUnavailable(t *testing.T) {
+	t.Parallel()
+	pepClient := &mockPEPClient{
+		checkFn: func(ctx context.Context, req *iamsdk.CheckRequest) (*iamsdk.CheckResponse, error) {
+			return nil, fmt.Errorf("check: %w", embedded.NewServiceNotConfiguredError("IAM.PEP"))
+		},
+	}
+	handlers, writer := newTestHandlers(&mockIAMClient{}, pepClient)
+
+	body := CheckPermissionRequest{SubjectID: "user-123", Action: "read", Resource: "files/1"}
+	req := createRequestWithVars(http.MethodPost, "/api/v1/iam/tenants/tenant-1/permissions/check", body, map[string]string{"tenant": "tenant-1"})
+	rec := httptest.NewRecorder()
+
+	handlers.CheckPermission(rec, req)
+
+	assert.Equal(t, http.StatusServiceUnavailable, writer.lastStatus)
+	payload, ok := writer.lastPayload.(response.ServiceUnavailableResponse)
+	require.True(t, ok, "payload %T", writer.lastPayload)
+	assert.Equal(t, response.ReasonServiceNotConfigured, payload.Reason)
+	assert.Equal(t, "IAM.PEP", payload.Service)
 }
 
 func TestCheckPermission_MissingTenantID(t *testing.T) {
