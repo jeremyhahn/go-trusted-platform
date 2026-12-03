@@ -1188,21 +1188,29 @@ const IAM_APP_POLICY_OPS = [
   'POST /api/v1/iam/tenants/{tenant}/policies/test',
 ];
 
+/**
+ * Offers the app and policy ops only. The app, token and policy suites call
+ * it; the user, role and group suites keep the dashboard's own capability
+ * answer, so this listing never stands in for theirs.
+ */
+async function offerAppPolicyCapabilities(page: Page): Promise<void> {
+  await page.route('**/api/v1/capabilities*', (route: Route) =>
+    route.fulfill({
+      status: 200,
+      contentType: 'application/json',
+      body: JSON.stringify({
+        capabilities: IAM_APP_POLICY_OPS.map((op) => ({ op, kind: 'route', enabled: true })),
+        total: IAM_APP_POLICY_OPS.length,
+        enabled: IAM_APP_POLICY_OPS.length,
+      }),
+    }),
+  );
+}
+
 test.describe('IAM Management', () => {
-  test.beforeEach(async ({ page }) => {
+  test.beforeEach(async () => {
     resetIdCounters();
     resetIAMIdCounters();
-    await page.route('**/api/v1/capabilities*', (route: Route) =>
-      route.fulfill({
-        status: 200,
-        contentType: 'application/json',
-        body: JSON.stringify({
-          capabilities: IAM_APP_POLICY_OPS.map((op) => ({ op, kind: 'route', enabled: true })),
-          total: IAM_APP_POLICY_OPS.length,
-          enabled: IAM_APP_POLICY_OPS.length,
-        }),
-      }),
-    );
   });
 
   // ==========================================================================
@@ -2525,6 +2533,10 @@ test.describe('IAM Management', () => {
   // ==========================================================================
   test.describe('Policies', () => {
     test.beforeEach(async ({ page }) => {
+      await offerAppPolicyCapabilities(page);
+    });
+
+    test.beforeEach(async ({ page }) => {
       await createTenantOwnerSession(page.context());
     });
 
@@ -2868,6 +2880,10 @@ test.describe('IAM Management', () => {
   // API Credentials / Tokens Tests
   // ==========================================================================
   test.describe('API Credentials / Tokens', () => {
+    test.beforeEach(async ({ page }) => {
+      await offerAppPolicyCapabilities(page);
+    });
+
     test.beforeEach(async ({ page }) => {
       await createTenantOwnerSession(page.context());
     });
@@ -3600,6 +3616,10 @@ test.describe('IAM Management', () => {
   // Applications (OAuth Apps) Tests
   // ==========================================================================
   test.describe('Applications', () => {
+    test.beforeEach(async ({ page }) => {
+      await offerAppPolicyCapabilities(page);
+    });
+
     // ========================================================================
     // Application Types for /iam/apps page
     // ========================================================================
