@@ -95,4 +95,23 @@ describe('DeviceService profile write bodies', () => {
       enrollment_network: 'provisioning',
     });
   });
+
+  // pkg/webservice/v1/device/types.go FindMatchingProfileRequest reads
+  // mac_address, serial and model (#2049).
+  it('findMatchingProfile sends the MAC address as mac_address', async () => {
+    await service.findMatchingProfile({ macAddress: 'aa:bb:cc:dd:ee:ff', serial: 'S1', model: 'm1' });
+
+    expect(mockClient.post).toHaveBeenCalledWith('/v1/device/profiles/match', {
+      mac_address: 'aa:bb:cc:dd:ee:ff',
+      serial: 'S1',
+      model: 'm1',
+    });
+  });
+
+  it('findMatchingProfile leaves out the fields it is not given', async () => {
+    await service.findMatchingProfile({ serial: 'S1' });
+
+    expect(mockClient.post).toHaveBeenCalledWith('/v1/device/profiles/match', { serial: 'S1' });
+  });
+
 });

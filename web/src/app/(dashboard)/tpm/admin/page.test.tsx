@@ -208,6 +208,67 @@ describe('TPMAdminPage', () => {
     expect(screen.queryByTestId('ak-handle')).toBeNull();
   });
 
+  it('drops the erased EK and SRK handles after Clear when the platform read is refused', async () => {
+    const routes = allRoutes({ [CLEAR_PATH]: ok({ status: 'TPM_STATUS_SUCCESS' }) });
+    stubControlPlane(routes);
+    vi.spyOn(window, 'confirm').mockReturnValue(true);
+    renderPage();
+
+    await waitFor(() => expect(screen.getByTestId('platform-ek-handle').textContent).toBe('0x81010001'));
+    // The Clear erased the EK and SRK; the refresh's platform read now fails.
+    routes[PLATFORM_PATH] = refused(412, 'TPM platform read failed');
+    await waitEnabled('Clear');
+    await click('Clear');
+
+    await waitFor(() => expect(screen.getByTestId('platform-error').textContent).toContain('TPM platform read failed'));
+    expect(screen.queryByTestId('platform-ek-handle')).toBeNull();
+    expect(screen.queryByTestId('platform-srk-handle')).toBeNull();
+  });
+
+  it('keeps the post-Clear platform and AK when a pre-Clear read answers after them', async () => {
+    const routes = allRoutes({ [CLEAR_PATH]: ok({ status: 'TPM_STATUS_SUCCESS' }) });
+    stubControlPlane(routes);
+    // Hold the answers of the load's platform and AK reads (sent before the
+    // Clear) until the post-Clear reads have answered.
+    const stubbed = globalThis.fetch;
+    let release: () => void = () => {};
+    const held = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const holding = new Set(['/api/v1/tpm/platform', '/api/v1/tpm/ak']);
+    vi.stubGlobal('fetch', async (input: RequestInfo | URL, init?: RequestInit) => {
+      const answer = await stubbed(input, init);
+      const path = new URL(input instanceof Request ? input.url : String(input)).pathname;
+      if ((init?.method ?? 'GET').toUpperCase() === 'GET' && holding.delete(path)) {
+        await held;
+      }
+      return answer;
+    });
+    vi.spyOn(window, 'confirm').mockReturnValue(true);
+    renderPage();
+
+    await waitFor(() => expect(holding.size).toBe(0));
+    // After the Clear the platform has no EK or SRK and the AK read answers NotFound.
+    routes[PLATFORM_PATH] = ok({ device: '/dev/tpmrm0', isFips: true, isSimulator: false });
+    routes[GET_AK_PATH] = refused(404, 'IAK not found in the TPM');
+    await waitEnabled('Clear');
+    await click('Clear');
+    await waitFor(() => expect(screen.getByTestId('platform-ek-handle').textContent).toBe('-'));
+    await waitFor(() => expect(screen.getByTestId('ak-error').textContent).toContain('IAK not found'));
+
+    await act(async () => {
+      release();
+      await held;
+    });
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    });
+    expect(screen.getByTestId('platform-ek-handle').textContent).toBe('-');
+    expect(screen.getByTestId('platform-srk-handle').textContent).toBe('-');
+    expect(screen.queryByTestId('ak-handle')).toBeNull();
+    expect(screen.getByTestId('ak-error').textContent).toContain('IAK not found');
+  });
+
   it("shows the server's refusal of the capabilities read", async () => {
     stubControlPlane(allRoutes({ [TPM_CAPS_PATH]: refused(503, 'no TPM') }));
     renderPage();

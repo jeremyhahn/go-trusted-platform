@@ -83,9 +83,12 @@ test.describe('Overlay VNIs (real server)', () => {
 
     const [res] = await Promise.all([ownGet(adminPage, '/api/v1/capabilities'), adminPage.goto(PAGE)]);
     expect(res.ok(), `capabilities answered ${res.status()}`).toBeTruthy();
+    // The browser may already have dropped the page's response body, so the
+    // body is read again over the context's API request with the same session.
+    const caps = await adminPage.context().request.get(res.url());
     const { capabilities = [] } = unwrapPayload<{
       capabilities?: Array<{ op: string; enabled: boolean; reason?: string }>;
-    }>(await res.json());
+    }>(await caps.json());
     const answer = (op: string) => {
       const cap = capabilities.find((c) => c.op === op);
       return cap
