@@ -53,6 +53,8 @@ type zoneTestController struct {
 	trunkErr   error
 	trunks     [][]uint16
 	natives    []uint16
+	portStates []ovs.PortState
+	ofPortErr  error
 
 	// installBatches records the size of each InstallFlows batch.
 	installBatches []int
@@ -109,15 +111,32 @@ func (c *zoneTestController) DeleteFlow(bridge, _ string) error {
 	return nil
 }
 
-func (c *zoneTestController) DeleteFlowsByPort(bridge, _ string) error {
+// DeleteFlowsByPort deletes only the flows matching in_port=<port>, as the
+// real controller does: the bridge's shared rules survive.
+func (c *zoneTestController) DeleteFlowsByPort(bridge, port string) error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if c.deleteErr != nil {
 		return c.deleteErr
 	}
-	delete(c.flows, bridge)
+	kept := c.flows[bridge][:0]
+	for _, f := range c.flows[bridge] {
+		if !flowMatchesPort(f, port) {
+			kept = append(kept, f)
+		}
+	}
+	c.flows[bridge] = kept
 	return nil
 }
+
+// flowMatchesPort reports whether a recorded "p=<prio> <match> -> <actions>"
+// flow matches in_port=<port>.
+func flowMatchesPort(f, port string) bool {
+	return strings.Contains(f, " in_port="+port+",") || strings.Contains(f, " in_port="+port+" ->")
+}
+
+// testOFPort is the OpenFlow port number the fake gives every port name.
+const testOFPort = "7"
 
 func (c *zoneTestController) ListFlows(bridge string) ([]string, error) {
 	c.mu.Lock()
@@ -140,12 +159,18 @@ func (c *zoneTestController) SetPortTrunk(_ context.Context, _ string, allowed [
 	return c.trunkErr
 }
 
-func (c *zoneTestController) SetPortState(context.Context, string, ovs.PortState) error {
+func (c *zoneTestController) SetPortState(_ context.Context, _ string, state ovs.PortState) error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.portStates = append(c.portStates, state)
 	return nil
 }
 
 func (c *zoneTestController) GetOFPort(_ context.Context, _ string) (int32, error) {
-	return 1, nil
+	if c.ofPortErr != nil {
+		return 0, c.ofPortErr
+	}
+	return 7, nil
 }
 
 func (c *zoneTestController) count(bridge string) int {
@@ -353,14 +378,33 @@ func TestApplyZoneFlows_MatrixInstallErrorFailsClosed(t *testing.T) {
 
 	ctrl.mu.Lock()
 	last := ctrl.vlanCalls[len(ctrl.vlanCalls)-1]
-	flows := len(ctrl.flows["br0"])
 	ctrl.mu.Unlock()
 	assert.Equal(t, int64(provVLAN), last, "the prior VLAN tag is restored")
-	assert.Zero(t, flows, "no flow of the half-applied zone is left")
+	assertPortBlockedOnly(t, ctrl)
 	_, ok = m.GetPortZone("eth0")
 	assert.Error(t, ok, "the port reports no zone")
 	_, ok = m.GetPortVLAN("eth0")
 	assert.Error(t, ok)
+}
+
+// assertPortBlockedOnly checks that, with the bridge's shared rules still
+// installed (they forward what no port rule matches), the only rule left
+// for the test port is the top-priority drop of everything it sends.
+func assertPortBlockedOnly(t *testing.T, ctrl *zoneTestController) {
+	t.Helper()
+	flows, err := ctrl.ListFlows("br0")
+	require.NoError(t, err)
+	var portFlows, shared []string
+	for _, f := range flows {
+		if flowMatchesPort(f, testOFPort) {
+			portFlows = append(portFlows, f)
+		} else {
+			shared = append(shared, f)
+		}
+	}
+	assert.NotEmpty(t, shared, "the bridge's shared rules survive the failure")
+	assert.Equal(t, []string{fmt.Sprintf("p=%d in_port=%s -> drop", FailClosedBlockPriority, testOFPort)}, portFlows,
+		"the port is explicitly blocked, not merely stripped of its own rules")
 }
 
 // A template batch that fails part-way after the VLAN write fails closed
@@ -379,12 +423,73 @@ func TestApplyZoneFlows_TemplateInstallErrorFailsClosed(t *testing.T) {
 
 	ctrl.mu.Lock()
 	last := ctrl.vlanCalls[len(ctrl.vlanCalls)-1]
-	flows := len(ctrl.flows["br0"])
 	ctrl.mu.Unlock()
 	assert.Equal(t, int64(provVLAN), last)
-	assert.Zero(t, flows)
+	assertPortBlockedOnly(t, ctrl)
 	_, ok := m.GetPortZone("eth0")
 	assert.Error(t, ok)
+}
+
+// TestApplyZoneFlows_FailClosedBlockFailureTakesPortDown: when even the
+// drop rule cannot be installed, the port is taken administratively down.
+func TestApplyZoneFlows_FailClosedBlockFailureTakesPortDown(t *testing.T) {
+	ctrl := newZoneTestController()
+	m := newZFMWithMatrix(t, ctrl)
+	ctx := context.Background()
+	require.NoError(t, m.ApplyZoneFlows(ctx, "eth0", zone.ZoneProvisioning))
+
+	ctrl.failBatch = 3
+	ctrl.failBatchErr = &MessageError{Msg: "template refused"}
+	ctrl.installErr = &MessageError{Msg: "switch refuses every flow"}
+	err := m.ApplyZoneFlows(ctx, "eth0", zone.ZoneQuarantine)
+	require.ErrorIs(t, err, ErrFlowInstallFailed)
+
+	ctrl.mu.Lock()
+	defer ctrl.mu.Unlock()
+	assert.Equal(t, []ovs.PortState{ovs.PortStateDown}, ctrl.portStates)
+}
+
+// TestApplyZoneFlows_PortNameResolvedToOFPort: an OVSDB port name (port-1)
+// keeps naming the port for the VLAN change, while every flow matches its
+// OpenFlow port number, which the native OpenFlow parser requires.
+func TestApplyZoneFlows_PortNameResolvedToOFPort(t *testing.T) {
+	ctrl := newZoneTestController()
+	m := newZFMWithMatrix(t, ctrl)
+	ctx := context.Background()
+	require.NoError(t, m.ApplyZoneFlows(ctx, "port-1", zone.ZoneQuarantine))
+
+	flows, err := ctrl.ListFlows("br0")
+	require.NoError(t, err)
+	var portFlows int
+	for _, f := range flows {
+		assert.NotContains(t, f, "in_port=port-1", f)
+		if flowMatchesPort(f, testOFPort) {
+			portFlows++
+		}
+	}
+	assert.Positive(t, portFlows)
+	z, err := m.GetPortZone("port-1")
+	require.NoError(t, err, "the zone is recorded under the port name")
+	assert.Equal(t, zone.ZoneQuarantine, z)
+
+	require.NoError(t, m.RemoveFlows("port-1"))
+	flows, err = ctrl.ListFlows("br0")
+	require.NoError(t, err)
+	for _, f := range flows {
+		assert.False(t, flowMatchesPort(f, testOFPort), "remove deletes the port's flows: %s", f)
+	}
+}
+
+// TestApplyZoneFlows_UnresolvablePortNameChangesNothing: a port name with
+// no OpenFlow port is refused before its VLAN is touched.
+func TestApplyZoneFlows_UnresolvablePortNameChangesNothing(t *testing.T) {
+	ctrl := newZoneTestController()
+	ctrl.ofPortErr = &MessageError{Msg: "no such interface"}
+	m := newZFMWithMatrix(t, ctrl)
+	err := m.ApplyZoneFlows(context.Background(), "port-1", zone.ZoneQuarantine)
+	require.Error(t, err)
+	assert.Empty(t, ctrl.vlanCalls)
+	assert.Zero(t, ctrl.count("br0"))
 }
 
 func TestApplyZoneFlows_PortControllerSetVLANError(t *testing.T) {
@@ -605,7 +710,7 @@ func TestApplyPortClassFlows_HypervisorTrunk(t *testing.T) {
 	joined := fmt.Sprint(flows)
 	// Tagged zones match their VLAN; the native zone (405) arrives untagged
 	// in the flow tables, so its template matches untagged frames instead.
-	for _, vid := range []string{"dl_vlan=401", "dl_vlan=404", "dl_vlan=406", "in_port=eth0,vlan_tci=0x0000/0x1fff"} {
+	for _, vid := range []string{"dl_vlan=401", "dl_vlan=404", "dl_vlan=406", "in_port=" + testOFPort + ",vlan_tci=0x0000/0x1fff"} {
 		assert.Contains(t, joined, vid)
 	}
 	assert.NotContains(t, joined, "dl_vlan=405", "the native zone never arrives tagged")
@@ -738,7 +843,7 @@ func TestApplyZoneFlows_AccessPortMatchesUntagged(t *testing.T) {
 	// Each recorded flow reads "p=<priority> <match> -> <actions>".
 	var portTemplate, portMatrix int
 	for _, f := range flows {
-		if !strings.Contains(f, " in_port=eth0,") {
+		if !strings.Contains(f, " in_port="+testOFPort+",") {
 			continue
 		}
 		assert.Contains(t, f, "vlan_tci=0x0000/0x1fff", f)

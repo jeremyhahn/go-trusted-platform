@@ -17,10 +17,12 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
+	"strconv"
 	"sync"
 
 	"github.com/jeremyhahn/go-trusted-platform/pkg/sdn"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/sdn/netplan"
+	"github.com/jeremyhahn/go-trusted-platform/pkg/sdn/ovs"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/sdn/policy/zoneflows"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/sdn/zone"
 )
@@ -144,15 +146,23 @@ func (m *ZoneFlowManager) ApplyZoneFlows(ctx context.Context, portID string, z z
 	m.mu.Lock()
 	defer m.mu.Unlock()
 
+	// portID names the port in OVSDB; its flows match the OpenFlow port
+	// number, which the native OpenFlow parser requires.
+	flowPort, err := m.flowPort(ctx, portID)
+	if err != nil {
+		return err
+	}
+
 	// Port zone application audit: AC-4 (information flow enforcement).
 	m.logger.Info("applying zone flows",
 		slog.String("port_id", portID),
+		slog.String("flow_port", flowPort),
 		slog.String("zone", string(z)),
 		slog.Uint64("vlan", uint64(vlanID)),
 		complianceAttr(complianceAC4))
 
 	// Remove existing flows for this port before installing new ones.
-	if err := m.flowController.DeleteFlowsByPort(m.bridgeName, portID); err != nil {
+	if err := m.flowController.DeleteFlowsByPort(m.bridgeName, flowPort); err != nil {
 		m.logger.Warn("failed to delete existing flows",
 			slog.String("port_id", portID),
 			slog.String("error", err.Error()))
@@ -164,17 +174,21 @@ func (m *ZoneFlowManager) ApplyZoneFlows(ctx context.Context, portID string, z z
 	}
 
 	// From here on the port is on the new VLAN. A failure must not leave
-	// it there with part of a zone's rules: fail closed drops every flow
-	// of the port (so it forwards nothing), puts its prior VLAN tag back
-	// and forgets its zone, so the caller's record of the old state is
-	// not contradicted by a half-applied new one.
+	// it there with part of a zone's rules, and deleting the port's own
+	// rules is not enough: the bridge's shared rules (the gateway pipeline,
+	// its normal action) still forward what no port rule matches. Fail
+	// closed therefore installs an explicit drop of everything the port
+	// sends, puts its prior VLAN tag back and forgets its zone, so the
+	// caller's record of the old state is not contradicted by a half-applied
+	// new one.
 	prevVLAN, hadVLAN := m.portVLANMap[portID]
 	failClosed := func(cause error) error {
-		if delErr := m.flowController.DeleteFlowsByPort(m.bridgeName, portID); delErr != nil {
+		if delErr := m.flowController.DeleteFlowsByPort(m.bridgeName, flowPort); delErr != nil {
 			m.logger.Error("failed to drop flows of a partly applied zone",
 				slog.String("port_id", portID),
 				slog.String("error", delErr.Error()))
 		}
+		m.blockPort(ctx, portID, flowPort)
 		if hadVLAN {
 			if vErr := m.portController.SetPortVLAN(ctx, portID, int64(prevVLAN)); vErr != nil {
 				m.logger.Error("failed to restore the prior port VLAN",
@@ -190,7 +204,7 @@ func (m *ZoneFlowManager) ApplyZoneFlows(ctx context.Context, portID string, z z
 
 	// Install per-zone template flows as a single batch. The port is an
 	// access port, so its frames reach the flow tables untagged.
-	templateFlows := m.generators.Generate(portID, z, zoneflows.Untagged(vlanID))
+	templateFlows := m.generators.Generate(flowPort, z, zoneflows.Untagged(vlanID))
 	for _, f := range templateFlows {
 		m.logger.Debug("installing template flow",
 			slog.String("port_id", portID),
@@ -210,7 +224,7 @@ func (m *ZoneFlowManager) ApplyZoneFlows(ctx context.Context, portID string, z z
 	// Install inter-zone matrix rules as a single batch when matrix and
 	// network summaries are available: the shared tagged-ingress rules plus
 	// this port's untagged-ingress rules for its zone.
-	matrixFlows := append(m.compileMatrixFlows(), m.compilePortMatrixFlows(portID, z)...)
+	matrixFlows := append(m.compileMatrixFlows(), m.compilePortMatrixFlows(flowPort, z)...)
 	for _, f := range matrixFlows {
 		m.logger.Debug("installing matrix flow",
 			slog.String("port_id", portID),
@@ -245,6 +259,47 @@ func (m *ZoneFlowManager) ApplyZoneFlows(ctx context.Context, portID string, z z
 	return nil
 }
 
+// FailClosedBlockPriority is the priority of the drop rule a failed zone
+// change leaves on the port: above every zone template, matrix and shared
+// gateway rule, so nothing the port sends is forwarded until a later zone
+// change (which deletes the port's flows first) succeeds.
+const FailClosedBlockPriority = 65000
+
+// flowPort returns the value a flow's in_port match names for portID. A
+// numeric portID already is an OpenFlow port number; an OVSDB port name
+// (port-1, tap-client) is resolved to its OpenFlow port number.
+func (m *ZoneFlowManager) flowPort(ctx context.Context, portID string) (string, error) {
+	if _, err := strconv.ParseUint(portID, 10, 32); err == nil {
+		return portID, nil
+	}
+	ofport, err := m.portController.GetOFPort(ctx, portID)
+	if err != nil {
+		return "", &WrappedError{Msg: "zone flow manager: resolve OpenFlow port of " + portID, Err: err}
+	}
+	if ofport <= 0 {
+		return "", &MessageError{Msg: fmt.Sprintf("zone flow manager: port %s has no OpenFlow port number (%d)", portID, ofport)}
+	}
+	return strconv.FormatInt(int64(ofport), 10), nil
+}
+
+// blockPort makes the port forward nothing: a top-priority drop of
+// everything it sends, and the port administratively down when even that
+// rule cannot be installed.
+func (m *ZoneFlowManager) blockPort(ctx context.Context, portID, flowPort string) {
+	err := m.flowController.InstallFlow(m.bridgeName, FailClosedBlockPriority, "in_port="+flowPort, "drop")
+	if err == nil {
+		return
+	}
+	m.logger.Error("failed to install the fail-closed drop rule; taking the port down",
+		slog.String("port_id", portID),
+		slog.String("error", err.Error()))
+	if sErr := m.portController.SetPortState(ctx, portID, ovs.PortStateDown); sErr != nil {
+		m.logger.Error("failed to take the port down after a failed zone change",
+			slog.String("port_id", portID),
+			slog.String("error", sErr.Error()))
+	}
+}
+
 // RemoveFlows removes all OpenFlow rules for portID and clears zone/VLAN tracking.
 func (m *ZoneFlowManager) RemoveFlows(portID string) error {
 	if portID == "" {
@@ -256,7 +311,11 @@ func (m *ZoneFlowManager) RemoveFlows(portID string) error {
 
 	m.logger.Info("removing flows", slog.String("port_id", portID))
 
-	if err := m.flowController.DeleteFlowsByPort(m.bridgeName, portID); err != nil {
+	flowPort, err := m.flowPort(context.Background(), portID)
+	if err != nil {
+		return err
+	}
+	if err := m.flowController.DeleteFlowsByPort(m.bridgeName, flowPort); err != nil {
 		return &WrappedError{Msg: "zone flow manager: remove flows", Err: err}
 	}
 
@@ -336,7 +395,11 @@ func (m *ZoneFlowManager) ApplyPortClassFlows(ctx context.Context, portID string
 		slog.Uint64("native_vlan", uint64(pc.Native)),
 		complianceAttr(complianceAC4))
 
-	if err := m.flowController.DeleteFlowsByPort(m.bridgeName, portID); err != nil {
+	flowPort, err := m.flowPort(ctx, portID)
+	if err != nil {
+		return err
+	}
+	if err := m.flowController.DeleteFlowsByPort(m.bridgeName, flowPort); err != nil {
 		m.logger.Warn("failed to delete existing flows",
 			slog.String("port_id", portID),
 			slog.String("error", err.Error()))
@@ -360,13 +423,13 @@ func (m *ZoneFlowManager) ApplyPortClassFlows(ctx context.Context, portID string
 			in = zoneflows.Untagged(vid)
 			nativeZone = z
 		}
-		templateFlows = append(templateFlows, m.generators.Generate(portID, z, in)...)
+		templateFlows = append(templateFlows, m.generators.Generate(flowPort, z, in)...)
 	}
 	if err := m.flowController.InstallFlows(m.bridgeName, templateFlows); err != nil {
 		return &SentinelCauseError{Sentinel: ErrFlowInstallFailed, Cause: err}
 	}
 
-	matrixFlows := append(m.compileMatrixFlows(), m.compilePortMatrixFlows(portID, nativeZone)...)
+	matrixFlows := append(m.compileMatrixFlows(), m.compilePortMatrixFlows(flowPort, nativeZone)...)
 	if err := m.flowController.InstallFlows(m.bridgeName, matrixFlows); err != nil {
 		m.logger.Warn("failed to install matrix flows",
 			slog.String("port_id", portID),
