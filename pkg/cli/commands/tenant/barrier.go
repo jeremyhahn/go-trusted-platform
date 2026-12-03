@@ -15,6 +15,8 @@ package tenant
 
 import (
 	"context"
+	"encoding/base64"
+	"encoding/hex"
 	"fmt"
 
 	platformv1 "github.com/jeremyhahn/go-trusted-platform/sdk/go/gen"
@@ -48,13 +50,16 @@ func NewBarrierCommand(getFlags func() *cli.CommonFlags) *cobra.Command {
 		Short: "Per-tenant cryptographic barrier lifecycle",
 		Long: `Manage the per-tenant cryptographic barrier.
 
-Each tenant has an independent barrier that is auto-initialized when the tenant
-is created and auto-sealed when it is deleted. These subcommands provide
-explicit lifecycle control:
+A tenant with barrier, volume or raft isolation has its own barrier. Creating
+the tenant does not initialize it: an operator runs init once, with a
+passphrase, before the tenant's data can be read or written. Deleting the tenant
+does not seal it either: the barrier must be unsealed when the tenant is
+deleted, since IAM removes the tenant's users through it, and a tenant with a
+sealed barrier is refused. A prefix-isolated tenant has no per-tenant barrier:
+init, unseal and seal are refused for it, and status reports isolation "prefix".
 
-  - init     Explicitly initialize a tenant barrier (idempotent if already
-             initialized; required only when DEK isolation is enabled but
-             auto-init was skipped). The barrier initializes with the
+  - init     Initialize a tenant barrier with the operator passphrase (required
+             once for every barrier-isolated tenant). The barrier initializes with the
              operator passphrase (prompted, or --passphrase-file); Shamir
              sharing is refused.
   - unseal   Unseal a sealed barrier with the operator passphrase (prompted,
@@ -217,7 +222,7 @@ func barrierPassphrase(cmd *cobra.Command, passphraseFile string) (string, error
 // ---------------------------------------------------------------------------
 
 func newBarrierUnsealCommand(getFlags func() *cli.CommonFlags) *cobra.Command {
-	var passphraseFile string
+	var passphraseFile, keyHex, keyB64 string
 
 	cmd := &cobra.Command{
 		Use:   "unseal <tenant-name>",
@@ -226,21 +231,65 @@ func newBarrierUnsealCommand(getFlags func() *cli.CommonFlags) *cobra.Command {
 initialized with.
 
 The passphrase is read the same way as for init: prompted for on the terminal
-without echo, or read from --passphrase-file (a path, or - for stdin). It is
-never accepted on the command line, and an empty one is refused.`,
+without echo, or read from --passphrase-file (a path, or - for stdin). An
+empty one is refused.
+
+--key-hex and --key-base64 are deprecated: they still send the decoded key
+bytes, so existing automation keeps working, but they put the secret on the
+command line and print a deprecation warning. Move scripts to
+--passphrase-file; the two flags are retired in a later release, announced in
+docs/tenant/cli.md.`,
 		Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			passphrase, err := barrierPassphrase(cmd, passphraseFile)
+			key, legacy, err := legacyUnsealKey(keyHex, keyB64, passphraseFile)
 			if err != nil {
 				return err
 			}
-			return runBarrierUnseal(getFlags(), args[0], []byte(passphrase))
+			if !legacy {
+				passphrase, err := barrierPassphrase(cmd, passphraseFile)
+				if err != nil {
+					return err
+				}
+				key = []byte(passphrase)
+			}
+			return runBarrierUnseal(getFlags(), args[0], key)
 		},
 	}
 
 	cmd.Flags().StringVar(&passphraseFile, "passphrase-file", "", "read the operator barrier passphrase from this file, or from stdin when \"-\"; without it the passphrase is prompted for without echo")
+	cmd.Flags().StringVar(&keyHex, "key-hex", "", "Unseal key as hex-encoded bytes (deprecated: use --passphrase-file)")
+	cmd.Flags().StringVar(&keyB64, "key-base64", "", "Unseal key as base64-encoded bytes (deprecated: use --passphrase-file)")
+	_ = cmd.Flags().MarkDeprecated("key-hex", "put the key in a file and use --passphrase-file; --key-hex is retired in a later release")
+	_ = cmd.Flags().MarkDeprecated("key-base64", "put the key in a file and use --passphrase-file; --key-base64 is retired in a later release")
 
 	return cmd
+}
+
+// legacyUnsealKey decodes the deprecated --key-hex or --key-base64 flag.
+// legacy is false when neither is set, and the passphrase is read as for
+// init. Setting both, or either with --passphrase-file, is refused.
+func legacyUnsealKey(keyHex, keyB64, passphraseFile string) (key []byte, legacy bool, err error) {
+	if keyHex == "" && keyB64 == "" {
+		return nil, false, nil
+	}
+	if keyHex != "" && keyB64 != "" {
+		return nil, false, ErrInvalidArguments{Reason: "specify only one of --key-hex or --key-base64"}
+	}
+	if passphraseFile != "" {
+		return nil, false, ErrInvalidArguments{Reason: "--passphrase-file cannot be combined with the deprecated --key-hex or --key-base64"}
+	}
+	if keyHex != "" {
+		decoded, derr := hex.DecodeString(strings.TrimPrefix(keyHex, "0x"))
+		if derr != nil {
+			return nil, false, ErrInvalidArguments{Reason: "invalid --key-hex: not hex-encoded bytes"}
+		}
+		return decoded, true, nil
+	}
+	decoded, derr := base64.StdEncoding.DecodeString(keyB64)
+	if derr != nil {
+		return nil, false, ErrInvalidArguments{Reason: "invalid --key-base64: not base64-encoded bytes"}
+	}
+	return decoded, true, nil
 }
 
 func runBarrierUnseal(flags *cli.CommonFlags, tenantName string, key []byte) error {

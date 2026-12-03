@@ -187,3 +187,19 @@ func TestBarrierInitPassphrase_EmptyOrUnreadableRefused(t *testing.T) {
 		})
 	}
 }
+
+// Tenant create no longer initializes the barrier and delete no longer
+// seals it; the help says which tenants need an explicit init.
+func TestBarrierHelp_NoAutoInitOrAutoSeal(t *testing.T) {
+	cmd := NewBarrierCommand(func() *cli.CommonFlags { return nil })
+	for _, stale := range []string{"auto-initialized", "auto-sealed", "auto-init"} {
+		if strings.Contains(cmd.Long, stale) {
+			t.Errorf("barrier help still promises %q", stale)
+		}
+	}
+	for _, want := range []string{"does not initialize", "prefix-isolated tenant has no per-tenant barrier", "unseal"} {
+		if !strings.Contains(cmd.Long, want) {
+			t.Errorf("barrier help does not say %q", want)
+		}
+	}
+}

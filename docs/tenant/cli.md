@@ -176,11 +176,20 @@ platformctl tenant barrier seal tenant-a
 platformctl tenant barrier unseal tenant-a --passphrase-file /path/to/passphrase
 ```
 
-**The barrier passphrase is never a command-line argument.** Init and unseal
-read it from the no-echo prompt or from `--passphrase-file`, so it lands in
-neither the process table nor shell history. An empty passphrase is refused.
-The v1 `--key-hex` / `--key-base64` unseal flags are gone; see "Barrier
-passphrase contract, v1 to v2" in [api.md](api.md).
+**Pass the barrier passphrase by prompt or file, not on the command line.**
+Init and unseal read it from the no-echo prompt or from `--passphrase-file`,
+so it lands in neither the process table nor shell history. An empty
+passphrase is refused.
+
+The v1 `--key-hex` / `--key-base64` unseal flags still work, so existing
+automation is not broken: each sends its decoded bytes as the unseal key, as
+in v1, and is refused with `--passphrase-file` or with the other. They are
+deprecated (hidden from help, with a warning on use) because they put the
+secret in the process arguments. Retirement plan: move scripts to
+`--passphrase-file` (write the same key bytes to a 0600 file, or pipe them to
+`--passphrase-file -`); the flags are removed no earlier than the release
+after the one that deprecates them, announced in the release notes. See
+"Barrier passphrase contract, v1 to v2" in [api.md](api.md).
 
 **Per-tenant barriers may not be supported** in a given configuration — the
 error is `ErrBarrierNotSupported`, mapped to 501. That is a capability answer,

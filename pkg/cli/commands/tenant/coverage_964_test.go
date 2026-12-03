@@ -139,11 +139,25 @@ func TestBarrierUnsealPassphrase_ProtectedInput(t *testing.T) {
 	tenantID := srv.tenantIDByName(t, "acme")
 
 	cmd := newBarrierUnsealCommand(func() *cli.CommonFlags { return f })
-	for _, argv := range []string{"key-hex", "key-base64", "passphrase", "key"} {
+	for _, argv := range []string{"passphrase", "key"} {
 		assert.Nil(t, cmd.Flags().Lookup(argv), "--%s would put the credential in process arguments", argv)
 	}
-	_, err := execUnseal(t, f, nil, "acme", "--key-hex", "00112233")
-	require.Error(t, err)
+	// --key-hex and --key-base64 stay for existing automation, deprecated.
+	for _, argv := range []string{"key-hex", "key-base64"} {
+		fl := cmd.Flags().Lookup(argv)
+		require.NotNil(t, fl, "--%s is kept for existing scripts", argv)
+		assert.NotEmpty(t, fl.Deprecated, "--%s is deprecated", argv)
+	}
+	_, err := execUnseal(t, f, nil, "acme", "--key-hex", "0x00112233")
+	require.NoError(t, err)
+	_, err = execUnseal(t, f, nil, "acme", "--key-base64", "AAECAw==")
+	require.NoError(t, err)
+	_, err = execUnseal(t, f, nil, "acme", "--key-hex", "zz")
+	require.ErrorAs(t, err, new(ErrInvalidArguments))
+	_, err = execUnseal(t, f, nil, "acme", "--key-hex", "00", "--key-base64", "AA==")
+	require.ErrorAs(t, err, new(ErrInvalidArguments))
+	_, err = execUnseal(t, f, nil, "acme", "--key-hex", "00", "--passphrase-file", "-")
+	require.ErrorAs(t, err, new(ErrInvalidArguments))
 	assert.NotContains(t, cmd.Long, "deterministic", "no empty-key fallback is promised")
 
 	file := filepath.Join(t.TempDir(), "pp")
@@ -166,10 +180,10 @@ func TestBarrierUnsealPassphrase_ProtectedInput(t *testing.T) {
 	require.ErrorAs(t, err, new(ErrTenantNotFound))
 
 	reqs := srv.unsealRequests()
-	require.Len(t, reqs, 3, "one unseal RPC per accepted passphrase, none for an empty one or an unknown tenant")
-	for i, want := range []string{"file-pass", "stdin-pass", "typed-pass"} {
+	require.Len(t, reqs, 5, "one unseal RPC per accepted credential, none for a refused one or an unknown tenant")
+	for i, want := range [][]byte{{0x00, 0x11, 0x22, 0x33}, {0x00, 0x01, 0x02, 0x03}, []byte("file-pass"), []byte("stdin-pass"), []byte("typed-pass")} {
 		assert.Equal(t, tenantID, reqs[i].GetTenantId())
-		assert.Equal(t, []byte(want), reqs[i].GetKey())
+		assert.Equal(t, want, reqs[i].GetKey())
 	}
 }
 
