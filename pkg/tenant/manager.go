@@ -437,7 +437,12 @@ func (m *Manager) GetTenant(ctx context.Context, id string) (*TenantEntity, erro
 	// Fetch from IAM
 	iamTenant, err := m.getFromIAM(ctx, id)
 	if err != nil {
-		return nil, ErrTenantNotFound{ID: id}
+		// Only IAM's own not-found says the tenant is absent: an outage or
+		// a refusal says nothing about it, and DEK cleanup acts on absence.
+		if isIAMNotFound(err) {
+			return nil, ErrTenantNotFound{ID: id}
+		}
+		return nil, ErrStorageFailed{Operation: "GetTenant", Err: err}
 	}
 
 	entity := FromIAM(iamTenant)
@@ -612,9 +617,15 @@ func (m *Manager) DeleteTenant(ctx context.Context, id string) error {
 		// A tenant IAM already deleted may still owe its DEK cleanup
 		// (key-service error, or a process exit before it): a retry by
 		// tenant ID finishes it.
+		// GetTenant reports not-found only on IAM's own answer, and
+		// cleanupTenantDEK confirms the absence again before the key goes.
 		var nf ErrTenantNotFound
 		if errors.As(err, &nf) {
-			if pending, perr := m.pendingDEK.Has(ctx, id); perr == nil && pending {
+			pending, perr := m.pendingDEK.Has(ctx, id)
+			if perr != nil {
+				return ErrStorageFailed{Operation: "DeleteTenant read DEK cleanup", Err: perr}
+			}
+			if pending {
 				return m.cleanupTenantDEK(ctx, id)
 			}
 		}
@@ -634,21 +645,27 @@ func (m *Manager) DeleteTenant(ctx context.Context, id string) error {
 		return err
 	}
 
-	// Step 2: Set state to deleting
-	if err := entity.SetState(StateDeleting); err != nil {
-		return err
-	}
-	m.cache.Store(id, entity)
-
-	// Step 3: record the DEK cleanup the delete will owe, before the IAM
-	// record goes: a process exit between the IAM delete and the key delete
-	// then leaves a record a retry by tenant ID acts on.
+	// Step 2: record the DEK cleanup the delete will owe, before the state
+	// change is published and before the IAM record goes: a refused write
+	// leaves the tenant as it was, and a process exit between the IAM
+	// delete and the key delete leaves a record a retry acts on. The
+	// record alone never deletes a key: cleanupTenantDEK first confirms
+	// with IAM that the tenant is gone.
 	ownsDEK := m.config.EnableDEKIsolation && entity.DEKPath != ""
 	if ownsDEK {
 		if err := m.pendingDEK.Add(ctx, id); err != nil {
 			return ErrStorageFailed{Operation: "DeleteTenant record DEK cleanup", Err: err}
 		}
 	}
+
+	// Step 3: Set state to deleting. entity is GetTenant's clone, so the
+	// cached record changes only at the Store.
+	prior := entity.State
+	if err := entity.SetState(StateDeleting); err != nil {
+		m.dropPendingDEKRecord(ctx, id, ownsDEK)
+		return err
+	}
+	m.cache.Store(id, entity)
 
 	// Step 4: Delete from QuicBaaS IAM. The upstream delete deprovisions the
 	// tenant's users while the barrier is still open, then destroys it.
@@ -657,14 +674,25 @@ func (m *Manager) DeleteTenant(ctx context.Context, id string) error {
 			slog.String("tenant_id", id),
 			slog.Any("error", err),
 		)
-		if ownsDEK {
-			// The tenant is still live and still needs its key.
-			if rerr := m.pendingDEK.Remove(ctx, id); rerr != nil {
-				m.logger.Warn("pending DEK cleanup record not cleared after a refused IAM delete",
-					slog.String("tenant_id", id), slog.Any("error", rerr))
-			}
+		// The answer may be lost after IAM committed the delete: ask IAM
+		// which it was before the cleanup record goes.
+		_, gerr := m.getFromIAM(ctx, id)
+		switch {
+		case gerr == nil:
+			// Refused: the tenant is live and still needs its key.
+			m.dropPendingDEKRecord(ctx, id, ownsDEK)
+			restored := entity.Clone()
+			restored.State = prior
+			m.cache.Store(id, restored)
+			return ErrStorageFailed{Operation: "DeleteTenant", Err: err}
+		case isIAMNotFound(gerr):
+			// IAM committed the delete: carry on with the cleanup.
+		default:
+			// Unknown outcome: keep the record, and drop the cached entry so
+			// a retry asks IAM again rather than trusting StateDeleting.
+			m.cache.Delete(id)
+			return ErrStorageFailed{Operation: "DeleteTenant", Err: err}
 		}
-		return ErrStorageFailed{Operation: "DeleteTenant", Err: err}
 	}
 
 	// The IAM record is gone: drop the cached entry whatever the key

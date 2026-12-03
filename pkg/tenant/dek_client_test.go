@@ -16,6 +16,7 @@ package tenant
 import (
 	"context"
 	"errors"
+	sdkerrors "github.com/jeremyhahn/go-quicbaas/sdk/go/errors"
 	"testing"
 	"time"
 
@@ -128,6 +129,19 @@ func TestSDKTenantDEKClient_Delete_Errors(t *testing.T) {
 	var dekErr ErrDEKOperationFailed
 	if _, err := NewTenantDEKClient(&fakeDEK{deleted: &dek.DeleteDEKResponse{}}).DeleteTenantDEK(ctx, &DeleteTenantDEKRequest{TenantID: "t"}); !errors.As(err, &dekErr) || dekErr.Operation != "delete" {
 		t.Errorf("not deleted: error = %v, want ErrDEKOperationFailed delete", err)
+	}
+}
+
+// A key an earlier cleanup already deleted completes the delete.
+func TestSDKTenantDEKClient_Delete_AbsentKeyCompletes(t *testing.T) {
+	ctx := context.Background()
+	notFound := sdkerrors.NewNotFound("dek.Delete", "no such key")
+	if _, err := NewTenantDEKClient(&fakeDEK{deleteErr: notFound}).DeleteTenantDEK(ctx, &DeleteTenantDEKRequest{TenantID: "t"}); err != nil {
+		t.Errorf("delete of an absent key: error = %v, want nil", err)
+	}
+	f := &fakeDEK{deleted: &dek.DeleteDEKResponse{}, statusErr: notFound}
+	if _, err := NewTenantDEKClient(f).DeleteTenantDEK(ctx, &DeleteTenantDEKRequest{TenantID: "t"}); err != nil {
+		t.Errorf("Deleted=false on a confirmed-absent key: error = %v, want nil", err)
 	}
 }
 

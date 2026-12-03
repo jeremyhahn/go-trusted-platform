@@ -218,9 +218,17 @@ func (c *sdkTenantDEKClient) DeleteTenantDEK(ctx context.Context, req *DeleteTen
 		Force: true,
 	})
 	if err != nil {
+		if isIAMNotFound(err) {
+			// Already gone (an earlier cleanup run): the delete is complete.
+			return &DeleteTenantDEKResponse{DEKID: path, DeletedAt: time.Now().UTC()}, nil
+		}
 		return nil, err
 	}
 	if resp == nil || !resp.Deleted {
+		// Deleted=false is a success only when the key is confirmed absent.
+		if _, serr := c.dek.GetDEKStatus(ctx, path); isIAMNotFound(serr) {
+			return &DeleteTenantDEKResponse{DEKID: path, DeletedAt: time.Now().UTC()}, nil
+		}
 		return nil, ErrDEKOperationFailed{TenantID: req.TenantID, Operation: "delete"}
 	}
 

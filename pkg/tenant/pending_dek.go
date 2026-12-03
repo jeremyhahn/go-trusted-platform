@@ -5,6 +5,9 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	sdkerrors "github.com/jeremyhahn/go-quicbaas/sdk/go/errors"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 	"os"
 	"path/filepath"
 	"sort"
@@ -190,21 +193,63 @@ func sortedIDs(ids map[string]struct{}) []string {
 // cleanupTenantDEK deletes the tenant's DEK and clears its pending record.
 // On failure the record stays and ErrDEKCleanupPending is returned.
 func (m *Manager) cleanupTenantDEK(ctx context.Context, tenantID string) error {
-	if err := m.deleteTenantDEK(ctx, tenantID); err != nil {
+	// A record is written before the IAM delete, so it alone never proves
+	// the tenant is gone: only IAM's own not-found does.
+	if _, err := m.getFromIAM(ctx, tenantID); err == nil {
+		return ErrStorageFailed{Operation: "DeleteTenant DEK cleanup", Err: fmt.Errorf("%w: %w", ErrDEKCleanupPending, errTenantStillInIAM)}
+	} else if !isIAMNotFound(err) {
+		return ErrStorageFailed{Operation: "DeleteTenant DEK cleanup", Err: fmt.Errorf("%w: confirm tenant absence: %w", ErrDEKCleanupPending, err)}
+	}
+	m.cache.Delete(tenantID)
+	if err := m.deleteTenantDEK(ctx, tenantID); err != nil && !isIAMNotFound(err) {
 		return ErrStorageFailed{Operation: "DeleteTenant DEK cleanup", Err: fmt.Errorf("%w: %w", ErrDEKCleanupPending, err)}
 	}
+	// The key is gone (now, or by an earlier run): the cleanup is done only
+	// once its record is cleared.
 	if err := m.pendingDEK.Remove(ctx, tenantID); err != nil {
-		// The key is gone; a stale record only makes a later retry a no-op
-		// delete, so report it without failing the delete.
-		m.logger.Warn("DEK deleted but pending record not cleared", "tenant_id", tenantID, "error", err)
+		return ErrStorageFailed{Operation: "DeleteTenant clear DEK cleanup", Err: fmt.Errorf("%w: %w", ErrDEKCleanupPending, err)}
 	}
 	return nil
 }
 
+// dropPendingDEKRecord clears the cleanup record of a delete that did not
+// happen. A record left behind is harmless: cleanupTenantDEK confirms the
+// tenant's absence before it deletes any key.
+func (m *Manager) dropPendingDEKRecord(ctx context.Context, tenantID string, owned bool) {
+	if !owned {
+		return
+	}
+	if err := m.pendingDEK.Remove(ctx, tenantID); err != nil {
+		m.logger.Warn("pending DEK cleanup record not cleared after a refused delete",
+			"tenant_id", tenantID, "error", err)
+	}
+}
+
+// isIAMNotFound reports whether err is the backend's own not-found answer:
+// the SDK's typed error, or a gRPC NotFound status from an in-process
+// service. Every other error leaves the tenant's existence unknown.
+func isIAMNotFound(err error) bool {
+	if err == nil {
+		return false
+	}
+	if sdkerrors.IsNotFound(err) {
+		return true
+	}
+	var se interface{ GRPCStatus() *status.Status }
+	return errors.As(err, &se) && se.GRPCStatus().Code() == codes.NotFound
+}
+
+// errTenantStillInIAM marks a cleanup record whose tenant IAM still holds:
+// its delete never reached IAM (a process exit after the record was written)
+// or is still running, so its key stays.
+var errTenantStillInIAM = errors.New("tenant still exists in IAM")
+
 // RetryPendingDEKCleanup retries the DEK deletion of every tenant whose IAM
 // record was deleted but whose key cleanup did not finish (a key-service
-// error, or a process exit between the two). It returns the first error and
-// keeps the failed records for the next retry.
+// error, or a process exit between the two). Each record is reconciled with
+// IAM first: a tenant IAM still holds keeps its key and its record, and is
+// not an error. It returns the first error and keeps the failed records for
+// the next retry.
 func (m *Manager) RetryPendingDEKCleanup(ctx context.Context) error {
 	ids, err := m.pendingDEK.List(ctx)
 	if err != nil {
@@ -212,7 +257,12 @@ func (m *Manager) RetryPendingDEKCleanup(ctx context.Context) error {
 	}
 	var first error
 	for _, id := range ids {
-		if err := m.cleanupTenantDEK(ctx, id); err != nil && first == nil {
+		err := m.cleanupTenantDEK(ctx, id)
+		if errors.Is(err, errTenantStillInIAM) {
+			m.logger.Info("pending DEK cleanup skipped: tenant still in IAM", "tenant_id", id)
+			continue
+		}
+		if err != nil && first == nil {
 			first = err
 		}
 	}

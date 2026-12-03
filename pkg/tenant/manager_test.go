@@ -17,6 +17,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	sdkerrors "github.com/jeremyhahn/go-quicbaas/sdk/go/errors"
 	"log/slog"
 	"os"
 	"slices"
@@ -141,7 +142,7 @@ func (m *mockIAMClient) Get(ctx context.Context, tenantID string) (*iam.Tenant, 
 
 	tenant, ok := m.tenants[tenantID]
 	if !ok {
-		return nil, errors.New("tenant not found")
+		return nil, sdkerrors.NewNotFound("iam.Tenant", "tenant not found")
 	}
 
 	return tenant, nil
@@ -205,7 +206,7 @@ func (m *mockIAMClient) Update(ctx context.Context, tenantID string, req *iam.Up
 
 	tenant, ok := m.tenants[tenantID]
 	if !ok {
-		return nil, errors.New("tenant not found")
+		return nil, sdkerrors.NewNotFound("iam.Tenant", "tenant not found")
 	}
 
 	if req.DisplayName != "" {
@@ -230,7 +231,7 @@ func (m *mockIAMClient) Delete(ctx context.Context, tenantID string) error {
 	defer m.mu.Unlock()
 
 	if _, ok := m.tenants[tenantID]; !ok {
-		return errors.New("tenant not found")
+		return sdkerrors.NewNotFound("iam.Tenant", "tenant not found")
 	}
 
 	delete(m.tenants, tenantID)
@@ -322,7 +323,7 @@ func (m *mockDEKClient) DeleteTenantDEK(ctx context.Context, req *DeleteTenantDE
 
 	dek, ok := m.deks[req.TenantID]
 	if !ok {
-		return nil, errors.New("tenant DEK not found")
+		return nil, sdkerrors.NewNotFound("dek.Delete", "tenant DEK not found")
 	}
 
 	delete(m.deks, req.TenantID)
