@@ -35,7 +35,7 @@ func init() {
 	// (pkg/webservice/v1/rest/iam getPaginationParams); pages are 1-based.
 	listPolicies := tenantItemRoute(iamPoliciesPath, http.MethodGet)
 	listPolicies.queryParams = append(listPolicies.queryParams,
-		queryParam{name: "limit", field: "pagination", encode: encodePageLimit},
+		queryParam{name: "limit", field: "pagination", encode: encodePageLimit, check: checkPolicySort},
 		queryParam{name: "offset", field: "pagination", encode: encodePageOffset, check: checkPageOffset},
 	)
 	templatedRouteTable[platformv1.PlatformIAMService_ListPolicies_FullMethodName] = listPolicies
@@ -94,6 +94,20 @@ func checkPageOffset(v protoreflect.Value) error {
 			"REST adapter: page %d of size %d is past the largest offset the server takes (%d)", page, size, math.MaxInt32)
 	}
 	return nil
+}
+
+// checkPolicySort refuses an order the server does not apply: it pages
+// policies by name, ascending, and reads no sort parameter.
+func checkPolicySort(v protoreflect.Value) error {
+	if !v.IsValid() || !v.Message().IsValid() {
+		return nil
+	}
+	p, ok := v.Message().Interface().(*platformv1.PaginationRequest)
+	if !ok || p.GetSortBy() == "" || (p.GetSortBy() == "name" && p.GetAscending()) {
+		return nil
+	}
+	return status.Errorf(codes.InvalidArgument,
+		"REST adapter: policies are listed by name, ascending; sort_by %q ascending=%t is not supported", p.GetSortBy(), p.GetAscending())
 }
 
 // The server's IAM list paging (pkg/webservice/v1/rest/iam getPaginationParams):

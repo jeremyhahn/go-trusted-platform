@@ -399,3 +399,45 @@ func TestIAMListPolicies_UnrepresentableOffsetRejectedBeforeTheWire(t *testing.T
 		t.Fatal("the in-range page did not reach the server")
 	}
 }
+
+// TestIAMListPolicies_SortOtherThanNameAscendingRefused: the server pages
+// policies by name, ascending, and reads no sort parameter, so any other
+// requested order is refused before the wire rather than silently ignored.
+func TestIAMListPolicies_SortOtherThanNameAscendingRefused(t *testing.T) {
+	sent := false
+	a, _ := adapterAgainst(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/health/live" {
+			w.WriteHeader(http.StatusOK)
+			return
+		}
+		sent = true
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{}`))
+	})
+	invoke := func(p *platformv1.PaginationRequest) error {
+		return a.Connection().Invoke(context.Background(), platformv1.PlatformIAMService_ListPolicies_FullMethodName,
+			&platformv1.ListIAMPoliciesRequest{TenantId: "t1", Pagination: p}, &platformv1.ListIAMPoliciesResponse{})
+	}
+	for name, p := range map[string]*platformv1.PaginationRequest{
+		"created_at":       {SortBy: "created_at", Ascending: true},
+		"name descending":  {SortBy: "name"},
+		"page 2 by effect": {Page: 2, PageSize: 5, SortBy: "effect", Ascending: true},
+	} {
+		sent = false
+		if err := invoke(p); status.Code(err) != codes.InvalidArgument {
+			t.Fatalf("%s: err = %v, want InvalidArgument", name, err)
+		}
+		if sent {
+			t.Fatalf("%s: the request reached the server", name)
+		}
+	}
+	for name, p := range map[string]*platformv1.PaginationRequest{
+		"name ascending": {SortBy: "name", Ascending: true},
+		"default order":  {PageSize: 5},
+	} {
+		sent = false
+		if err := invoke(p); err != nil || !sent {
+			t.Fatalf("%s: err = %v sent = %v, want the request served", name, err, sent)
+		}
+	}
+}
