@@ -661,9 +661,10 @@ GOVET                       := $(GO) vet
 GOFMT                       := gofmt
 TEST_FLAGS                  := -v -race
 # COVERAGE_THRESHOLD is enforced as a HARD gate by `make coverage-report`
-# (exit 1 on miss). Kept at 90 to match the documented repo-wide floor; if a
-# CI run reports below this, ratchet down to the measured floor and raise over time.
-COVERAGE_THRESHOLD          := 90
+# (exit 1 on miss), and CI's coverage job runs that target. The gate is 80:
+# the measured floor is 80.9% (CI Wave 1); ratchet it up over time toward the
+# documented 90% repo-wide floor (#965).
+COVERAGE_THRESHOLD          ?= 80
 
 # Security scanning configuration
 # Gosec exclusions with rationale:

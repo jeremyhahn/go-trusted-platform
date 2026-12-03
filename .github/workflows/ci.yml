@@ -1,4 +1,5 @@
 # ci-template: v1.77 toolchain image cache on ghcr.io + v1.76 ci:full Integration by changed paths, preflight on ubuntu-latest + v1.75 + v1.73 draft skip under the merge queue + v1.72 main proof by merge_group + v1.70 held gate under the merge queue only + v1.69 needs-owner the only hold label + v1.68 queue label replaces the pool label + v1.67 held PR runs, merge-queue gate and queue runner label + v1.66 balanced preflight label fix and merge_group placement + v1.65 balanced preflight + v1.64 merge queue and hosted default + v1.63 main-only runner labels + v1.62 pool overflow + v1.61 main push group per commit + v1.60 runner selection + v1.35.1 + v1.42 hermetic gate + v1.51 reviewed + v1.52 fork check + v1.53 main group, gate and vars mask + v1.53 LAN mask script + v1.60 runner-selection events (customized)
+# v1.75 adopted: the template self-tests run in the handbook's Docs Gate, not in preflight.
 # v1.77 (2026-12-02, owner order 21:45Z via the Tenant Agent at 21:51Z): the
 # toolchain image cache on github.com, with no new credential. The new
 # workflow toolchain-image.yml (v1, ships beside this file) runs on a push to
@@ -335,9 +336,9 @@
 #     the tag set (`make -s print-build-tags`), and `make test` runs
 #     `make check-go-build-tags`, which fails if any CI target drops it.
 #   - The test stage is make test, make test-sdk-go and make test-race, not
-#     make coverage: coverage has no -race and no threshold, and the repo is
-#     at 80.9% against the 90% gate #965 waits on. COVERAGE_THRESHOLD is
-#     absent until #965 lands.
+#     make coverage: coverage has no -race. The coverage job runs
+#     make coverage-report, which gates at COVERAGE_THRESHOLD 80 (measured
+#     80.9%, CI Wave 1); #965's 90% floor is reached by ratcheting it up.
 #   - make build is followed by the CGO build (build-no-web), the untagged
 #     `go build ./...`, the Raspberry Pi cross-build and the sdk/go module.
 #   - lint-gates runs on the runner with setup-go: its gates are greps that
@@ -393,7 +394,7 @@
 #   PR tier       every ready PR. preflight, lint (deps-check from v1.28
 #                 and gosec from v1.30 included; a docs-only PR runs it),
 #                 lint-gates, and the docs tier: image (build and test),
-#                 sdkjs and race.
+#                 sdkjs, race and coverage.
 #   Full tier     push to main, workflow_dispatch, the schedule, or a PR
 #                 labelled `ci:full`. web, integration, fips, vuln, and the
 #                 image job's security and trivy steps.
@@ -507,6 +508,17 @@ env:
   # merge_group run and main never read it: they are always the full tier.
   # Here it gates the integration-image and integration jobs.
   INTEGRATION_PATTERN: '.'
+  # CI Wave 1 (DS-11236): on a pull request the image job leases, and builds
+  # when missing, the integration image only when a changed file matches this
+  # extended regex (preflight's it_inputs). CUSTOMIZE: the files the
+  # integration stage's layers are built from: the devcontainer Dockerfile and
+  # the scripts it copies, scripts/tool-pins.sh, build/tools-src, the root and
+  # sdk/go go.mod and go.sum, the content tag's apt and apk index scripts, the
+  # Makefile that names and builds the image, .dockerignore and this workflow.
+  # `make it-image` hashes the whole tree, but every other file reaches only
+  # the image's last COPY layer, which a source change cannot break. Push,
+  # merge_group, schedule and dispatch runs never read it: they always lease.
+  IT_INPUTS_PATTERN: '^(build/docker/devcontainer/|build/tools-src/|go\.(mod|sum)$|sdk/go/go\.(mod|sum)$|scripts/(tool-pins|apt-refresh-key|apk-index-sum)\.sh$|Makefile$|\.dockerignore$|\.github/workflows/ci\.yml$)'
   # CUSTOMIZE: the docs/ pages unit tests read; a PR that changes one runs
   # every PR-tier step. They are the doc-contract tests in pkg/config
   # (docs/daemon/*.md), cmd/platformd (docs/daemon/cli.md) and pkg/webservice
@@ -633,6 +645,7 @@ jobs:
       # it; Tenant 04:56Z 11-29: #2487 was Go only and skipped it).
       web_changed: ${{ steps.diff.outputs.web_changed }}
       integration_paths: ${{ steps.diff.outputs.integration_paths }}   # v1.76
+      it_inputs: ${{ steps.diff.outputs.it_inputs }}   # CI Wave 1
       verdict: ${{ steps.guard.outputs.verdict }}
       proof: ${{ steps.guard.outputs.proof }}   # v1.30
       hold: ${{ steps.hold.outputs.reason }}     # v1.67: why a run is held
@@ -1157,6 +1170,15 @@ jobs:
               printf '%s\n' "$files" | grep -qE "$INTEGRATION_PATTERN" || integration_paths=false
             fi
           fi
+          # CI Wave 1: it_inputs is false only on a pull request whose changed
+          # files all miss IT_INPUTS_PATTERN; any doubt (the diff unread or
+          # empty) and every other event leases the integration image.
+          it_inputs=true
+          if [ "$EVENT" = pull_request ]; then
+            if files=$(git diff --name-only --no-renames "$BASE...$HEAD") && [ -n "$files" ]; then
+              printf '%s\n' "$files" | grep -qE "$IT_INPUTS_PATTERN" || it_inputs=false
+            fi
+          fi
           if [ "$EVENT" = pull_request ]; then
             tested=$(bash scripts/web-test-read-paths.sh)
             if files=$(git diff --name-only --no-renames "$BASE...$HEAD") && [ -n "$files" ]; then
@@ -1185,18 +1207,8 @@ jobs:
           echo "web_changed=$web_changed" >> "$GITHUB_OUTPUT"
           echo "integration paths: $integration_paths"
           echo "integration_paths=$integration_paths" >> "$GITHUB_OUTPUT"
-
-      # ci-template v1.53 (ruling 1124): the LAN mask script, its step before
-      # the first build step of every job that builds, and the registry reads
-      # (testdata/ci-mask-lan-tests.py), and no job output that carries a
-      # registry address (testdata/job-output-handoff-tests.py), both run
-      # against this repository's copy.
-      - name: The CI template's LAN mask tests
-        if: ${{ steps.guard.outputs.verdict != 'held' }}   # v1.67
-        run: python3 -I testdata/ci-mask-lan-tests.py
-      - name: The CI template's job output handoff tests
-        if: ${{ steps.guard.outputs.verdict != 'held' }}   # v1.67
-        run: python3 -I testdata/job-output-handoff-tests.py .github/workflows/ci.yml
+          echo "integration image inputs: $it_inputs"
+          echo "it_inputs=$it_inputs" >> "$GITHUB_OUTPUT"
 
       - name: No direct go-objstore import outside the storage seam
         if: ${{ steps.guard.outputs.verdict != 'held' }}   # v1.67
@@ -1212,39 +1224,6 @@ jobs:
             echo "$hits"; exit 1
           fi
           echo "OK: no go-objstore import outside the storage seam"
-      # code-review v5.14.1 adoption: the suites the handbook's docs-ci runs
-      # at 6d217fc, v5.12.10 to v5.13.0 and v5.14.1 (v5.12.10 and v5.12.13
-      # load code-review-v5130-tests.py, v5.12.17 loads v5.12.14's). Not
-      # here: code-review-v5140-tests.py, which the handbook's CI does not
-      # run. v5.14.4 and v5.14.5 adoption: their own suites as well (the
-      # handbook's docs-ci runs them at a2d7cf9). v5.14.7 and v5.14.8
-      # adoption: the v5.14.6 and v5.14.7 suites as well.
-      - name: The code-review template's v5.12.10 to v5.13.0 and v5.14.1 to v5.14.8 tests
-        if: ${{ steps.guard.outputs.verdict != 'held' }}   # v1.67
-        run: |
-          python3 -I testdata/code-review-v51210-tests.py .github/workflows/code-review.yml
-          python3 -I testdata/code-review-v51211-tests.py .github/workflows/code-review.yml
-          python3 -I testdata/code-review-v51212-tests.py .github/workflows/code-review.yml
-          python3 -I testdata/code-review-v51213-tests.py .github/workflows/code-review.yml
-          python3 -I testdata/code-review-v51214-tests.py .github/workflows/code-review.yml
-          python3 -I testdata/code-review-v51215-tests.py .github/workflows/code-review.yml
-          python3 -I testdata/code-review-v51216-tests.py .github/workflows/code-review.yml
-          python3 -I testdata/code-review-v51217-tests.py .github/workflows/code-review.yml
-          python3 -I testdata/code-review-v51218-tests.py .github/workflows/code-review.yml
-          python3 -I testdata/code-review-v5130-tests.py .github/workflows/code-review.yml
-          python3 -I testdata/code-review-v5141-tests.py .github/workflows/code-review.yml
-          python3 -I testdata/code-review-v5142-tests.py .github/workflows/code-review.yml
-          python3 -I testdata/code-review-v5143-tests.py .github/workflows/code-review.yml
-          python3 -I testdata/code-review-v5144-tests.py .github/workflows/code-review.yml
-          python3 -I testdata/code-review-v5145-tests.py .github/workflows/code-review.yml
-          python3 -I testdata/code-review-v5146-tests.py .github/workflows/code-review.yml
-          python3 -I testdata/code-review-v5147-tests.py .github/workflows/code-review.yml
-      # ci-template v1.69 and v1.70 adoption: the hold step, the guard and CI
-      # Gate's held step run under bash (testdata/hold-tests.py), with
-      # automerge v13.7's restart of a held run.
-      - name: The CI template's held-run tests
-        if: ${{ steps.guard.outputs.verdict != 'held' }}   # v1.67
-        run: python3 -I testdata/hold-tests.py .github/workflows/ci.yml .github/workflows/automerge.yml
 
   # v1.30 (fix 1, parallel jobs; fix 5, gosec on the PR tier): the
   # lint-class stages, moved from the image job, in a job of their own that
@@ -1690,7 +1669,11 @@ jobs:
       # `docker save` trivy scans: the release step below ends it before the
       # toolchain build and the suites, so the reaper is never kept
       # from an image for the hours they take.
+      # CI Wave 1: on a pull request, only when an IT_INPUTS_PATTERN file
+      # changed (preflight's it_inputs); IT_LEASE then stays unset, which the
+      # release and tear-down steps tolerate.
       - name: Lease the integration image
+        if: ${{ needs.preflight.outputs.it_inputs != 'false' }}
         run: |
           lease="go-trusted-platform-ci-lease-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT-$(od -An -N4 -tx1 /dev/urandom | tr -d ' \n')"
           image_lock() {
@@ -2263,6 +2246,50 @@ jobs:
         env:
           GOFLAGS: -mod=readonly -buildvcs=false
         run: make check-insecure-tls check-go-build-tags test-noopa
+
+  # CUSTOMIZE (coverage, CI Wave 1): the unit suite with a coverage profile
+  # and the hard gate, `make coverage-report` (COVERAGE_THRESHOLD 80, measured
+  # 80.9%; ratchet it up toward #965's 90). Modelled on the race job: same
+  # runner, if: guard, preflight need, mask, setup-go and apt steps, no
+  # matrix, since the gate needs one profile of the whole package set.
+  coverage:
+    name: Coverage [make coverage-report, 80% gate]
+    runs-on: ${{ github.server_url == 'https://github.com' && fromJSON(needs.preflight.outputs.runner) || 'ubuntu-latest' }}   # v1.48
+    if: ${{ needs.preflight.outputs.docs_only != 'true' && !github.event.pull_request.draft && (needs.preflight.outputs.verdict == 'run') }}
+    needs: preflight
+    timeout-minutes: 120
+    env:
+      GOFLAGS: -buildvcs=false -mod=readonly   # ruling 869: modules are never rewritten on the pool
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+
+      # Ruling 887 (ci-template v1.53), as in the race job.
+      - name: Mask the LAN addresses
+        env:
+          # CUSTOMIZE: one such line per other *_REGISTRY secret this job reads
+          # (testdata/ci-mask-lan-tests.py M1 to M5).
+          CI_IMAGE_REGISTRY: ${{ runner.environment != 'github-hosted' && secrets.CI_IMAGE_REGISTRY || '' }}
+        run: scripts/ci-mask-lan.sh
+
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
+        with:
+          cache: ${{ runner.environment != 'self-hosted' }}
+          go-version: ${{ env.GO_VERSION }}
+
+      # cpio and libssl-dev, for the same tests as in the race job.
+      - name: Install cpio and the OpenSSL headers
+        if: runner.environment == 'github-hosted'
+        run: sudo apt-get update && sudo apt-get install -y cpio libssl-dev
+
+      - name: make coverage-report
+        # Ruling 869, as in the race job.
+        env:
+          GOFLAGS: -mod=readonly -buildvcs=false
+        run: |
+          scripts/ci-go-integrity.sh
+          make coverage-report
 
   # ==========================================================================
   # The full tier. These gate every push to main, the schedule, and a PR
@@ -3581,7 +3608,7 @@ jobs:
     # of its own (`ready_for_review`). With no merge queue a draft still
     # fails CI Gate (v1.70): a skipped required check counts as passed.
     if: ${{ ((github.event_name == 'merge_group' || (startsWith(github.event_name, 'pull_request') && vars.CI_MERGE_QUEUE != 'true')) && always() || !cancelled()) && (github.event_name != 'schedule' || needs.preflight.outputs.verdict != 'busy') && !(github.event_name == 'pull_request' && vars.CI_MERGE_QUEUE == 'true' && needs.preflight.result == 'success' && needs.preflight.outputs.verdict == 'held' && startsWith(needs.preflight.outputs.hold, 'draft')) }}
-    needs: [preflight, lint, vet, gosec, image, build-go, lint-gates, sdkjs, race, web, web-e2e, integration-image, integration, soak, fips, signatures]   # v1.34, v1.30 lint, v1.35 signatures, v1.42 no vuln
+    needs: [preflight, lint, vet, gosec, image, build-go, lint-gates, sdkjs, race, coverage, web, web-e2e, integration-image, integration, soak, fips, signatures]   # v1.34, v1.30 lint, v1.35 signatures, v1.42 no vuln
     steps:
       # v1.70 (a Codex P1 on v1.67): a held pull request run (a draft, a
       # conflict with the base, or a hold label; only a pull_request run is
@@ -3633,6 +3660,7 @@ jobs:
           RESULT_LINT_GATES: ${{ needs.lint-gates.result }}
           RESULT_SDK_JS: ${{ needs.sdkjs.result }}
           RESULT_RACE: ${{ needs.race.result }}
+          RESULT_COVERAGE: ${{ needs.coverage.result }}
           RESULT_WEB: ${{ needs.web.result }}
           RESULT_WEB_E2E: ${{ needs.web-e2e.result }}
           RESULT_INTEGRATION_IMAGE: ${{ needs.integration-image.result }}
@@ -3714,6 +3742,7 @@ jobs:
           check pr lint-gates "$RESULT_LINT_GATES"
           check docs sdkjs "$RESULT_SDK_JS"
           check docs race "$RESULT_RACE"
+          check docs coverage "$RESULT_COVERAGE"
           check full web "$RESULT_WEB"
           check full web-e2e "$RESULT_WEB_E2E"
           check full integration-image "$RESULT_INTEGRATION_IMAGE"
