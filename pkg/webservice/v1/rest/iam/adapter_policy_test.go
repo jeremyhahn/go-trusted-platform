@@ -21,6 +21,7 @@ type recordingPolicies struct {
 	iamsdk.PolicyClient
 	policies  []iamsdk.Policy
 	creates   int
+	updates   []*iamsdk.UpdatePolicyRequest
 	listLimit []int
 	tested    []*iamsdk.TestPolicyRequest
 	// orders, when set, gives the policy names List returns on each call
@@ -92,6 +93,53 @@ func TestQuicBaaSIAMAdapter_CreatePolicyRefusesConditions(t *testing.T) {
 	})
 	require.NoError(t, err)
 	assert.Equal(t, 1, up.creates)
+}
+
+func (p *recordingPolicies) Update(_ context.Context, _ string, name string, req *iamsdk.UpdatePolicyRequest) (*iamsdk.Policy, error) {
+	p.updates = append(p.updates, req)
+	return &iamsdk.Policy{Name: name}, nil
+}
+
+// A rule field the flat translation does not know (a conditions mapping)
+// and a rule whose known field has the wrong type are both refused before
+// the upstream is called: neither may be stored as an unconditional allow
+// or replaced by the default deny rule.
+func TestQuicBaaSIAMAdapter_CreatePolicyRefusesUnknownOrMalformedRuleFields(t *testing.T) {
+	t.Parallel()
+	for name, spec := range map[string]string{
+		"conditions mapping": "spec:\n  rules:\n    - name: r\n      effect: allow\n      actions: [\"read\"]\n      resources: [\"*\"]\n      conditions:\n        mfa: true\n",
+		"scalar actions":     "rules:\n  - name: r\n    effect: allow\n    actions: read\n    resources: [\"*\"]\n",
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			adapter, up := newRecordingAdapter()
+			_, err := adapter.CreatePolicy(context.Background(), "tenant-a", &CreatePolicyRequest{Name: "p", SpecYAML: spec})
+			require.Error(t, err)
+			assert.ErrorAs(t, err, new(ErrInvalidRequestBody))
+			assert.Zero(t, up.creates, "no create may reach the upstream")
+		})
+	}
+}
+
+// A description-only update over REST leaves the stored priority alone; a
+// body naming priority 0 still sets it.
+func TestQuicBaaSIAMAdapter_UpdatePolicyKeepsOmittedPriority(t *testing.T) {
+	t.Parallel()
+	adapter, up := newRecordingAdapter()
+	var onlyDesc, zeroPrio UpdatePolicyRequest
+	require.NoError(t, json.Unmarshal([]byte(`{"description":"d"}`), &onlyDesc))
+	require.NoError(t, json.Unmarshal([]byte(`{"priority":0}`), &zeroPrio))
+	_, err := adapter.UpdatePolicy(context.Background(), "tenant-a", "p", &onlyDesc)
+	require.NoError(t, err)
+	_, err = adapter.UpdatePolicy(context.Background(), "tenant-a", "p", &zeroPrio)
+	require.NoError(t, err)
+	require.Len(t, up.updates, 2)
+	require.NotNil(t, up.updates[0].Description)
+	assert.Equal(t, "d", *up.updates[0].Description)
+	assert.Nil(t, up.updates[0].Priority, "an omitted priority must not be sent")
+	assert.Nil(t, up.updates[1].Description, "an omitted description must not be sent")
+	require.NotNil(t, up.updates[1].Priority)
+	assert.Equal(t, 0, *up.updates[1].Priority)
 }
 
 // TestQuicBaaSIAMAdapter_CreatePolicyRefusesUnknownEffect pins that a rule

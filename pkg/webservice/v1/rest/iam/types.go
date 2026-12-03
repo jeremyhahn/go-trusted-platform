@@ -14,6 +14,7 @@
 package iam
 
 import (
+	"encoding/json"
 	"time"
 )
 
@@ -200,6 +201,47 @@ type UpdatePolicyRequest struct {
 	Priority    int32             `json:"priority,omitempty"`
 	SpecYAML    string            `json:"spec_yaml,omitempty"`
 	Labels      map[string]string `json:"labels,omitempty"`
+
+	// descriptionSet and prioritySet record that the JSON body named the
+	// field, so a partial update leaves an omitted one unchanged (and an
+	// explicit zero still clears it).
+	descriptionSet bool
+	prioritySet    bool
+}
+
+// UnmarshalJSON decodes the body and records which of description and
+// priority it carried.
+func (r *UpdatePolicyRequest) UnmarshalJSON(data []byte) error {
+	type plain UpdatePolicyRequest
+	var p plain
+	if err := json.Unmarshal(data, &p); err != nil {
+		return err
+	}
+	var keys map[string]json.RawMessage
+	if err := json.Unmarshal(data, &keys); err != nil {
+		return err
+	}
+	*r = UpdatePolicyRequest(p)
+	_, r.descriptionSet = keys["description"]
+	_, r.prioritySet = keys["priority"]
+	return nil
+}
+
+// updateFields returns the description and priority the update changes:
+// a field the body named, or (for a request built in Go) a non-zero one.
+// A nil pointer leaves the stored value alone.
+func (r *UpdatePolicyRequest) updateFields() (*string, *int) {
+	var desc *string
+	var prio *int
+	if r.descriptionSet || r.Description != "" {
+		d := r.Description
+		desc = &d
+	}
+	if r.prioritySet || r.Priority != 0 {
+		p := int(r.Priority)
+		prio = &p
+	}
+	return desc, prio
 }
 
 // PolicyResponse is the response for policy operations

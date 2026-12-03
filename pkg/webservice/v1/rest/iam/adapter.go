@@ -100,6 +100,39 @@ func policyYAMLRules(specYAML string) []policyYAMLRule {
 	return doc.Rules
 }
 
+// policyRulesStrict decodes every rule of specYAML (spec.rules, or the
+// top-level rules) strictly: a field the flat Rules translation does not
+// know (a conditions mapping, say) or a field of the wrong type is an
+// error, so that no constraint is dropped and no malformed rule is
+// replaced by the default rule on create.
+func policyRulesStrict(specYAML string) error {
+	if specYAML == "" {
+		return nil
+	}
+	var doc struct {
+		Spec struct {
+			Rules []yaml.Node `yaml:"rules"`
+		} `yaml:"spec"`
+		Rules []yaml.Node `yaml:"rules"`
+	}
+	if err := yaml.Unmarshal([]byte(specYAML), &doc); err != nil {
+		return fmt.Errorf("policy spec_yaml: %w", err)
+	}
+	for i, n := range slices.Concat(doc.Spec.Rules, doc.Rules) {
+		raw, err := yaml.Marshal(&n)
+		if err != nil {
+			return fmt.Errorf("policy rule %d: %w", i, err)
+		}
+		dec := yaml.NewDecoder(strings.NewReader(string(raw)))
+		dec.KnownFields(true)
+		var r policyYAMLRule
+		if err := dec.Decode(&r); err != nil {
+			return fmt.Errorf("policy rule %d: %w", i, err)
+		}
+	}
+	return nil
+}
+
 // policyRuleCondition names the first rule of a policy document carrying a
 // `when` or `unless` condition, and which; kind is "" when none does.
 func policyRuleCondition(specYAML string) (rule, kind string) {
@@ -483,6 +516,12 @@ func (a *QuicBaaSIAMAdapter) CreatePolicy(ctx context.Context, tenantID string, 
 	if hasSubjects {
 		return nil, ErrInvalidRequestBody{Reason: "policy subjects (spec.subjects) are not persisted by the IAM backend, which would apply the rules to every subject; remove them"}
 	}
+	// A rule field the translation does not know would be dropped, and a
+	// rule that does not decode would be replaced by the default rule:
+	// refuse both before anything is created.
+	if err := policyRulesStrict(req.SpecYAML); err != nil {
+		return nil, ErrInvalidRequestBody{Reason: err.Error()}
+	}
 	// The flat Rules translation maps every effect but "deny" to allow, and
 	// the pinned upstream never sees the original value: refuse any other
 	// effect before anything is created.
@@ -553,8 +592,8 @@ func (a *QuicBaaSIAMAdapter) ListPolicies(ctx context.Context, tenantID string, 
 	}
 	page := collected[start:end]
 	out := &ListPoliciesResponse{
-		Policies: make([]PolicyResponse, 0, len(page)),
-		Total:    int64(len(collected)),
+		PaginatedResponse: PaginatedResponse{Total: int64(len(collected)), Limit: limit, Offset: offset},
+		Policies:          make([]PolicyResponse, 0, len(page)),
 	}
 	for i := range page {
 		out.Policies = append(out.Policies, *decodePolicy(tenantID, &page[i]))
@@ -572,11 +611,10 @@ func (a *QuicBaaSIAMAdapter) UpdatePolicy(ctx context.Context, tenantID, policyN
 	if req.SpecYAML != "" {
 		return nil, ErrInvalidRequestBody{Reason: "spec_yaml cannot be updated in place; delete and re-create the policy"}
 	}
-	desc := req.Description
-	prio := int(req.Priority)
+	desc, prio := req.updateFields()
 	sdkReq := &iamsdk.UpdatePolicyRequest{
-		Description: &desc,
-		Priority:    &prio,
+		Description: desc,
+		Priority:    prio,
 		Labels:      req.Labels,
 	}
 	p, err := a.client.Policy().Update(ctx, tenantID, policyName, sdkReq)
