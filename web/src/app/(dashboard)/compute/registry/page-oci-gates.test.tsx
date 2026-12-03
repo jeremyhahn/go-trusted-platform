@@ -114,6 +114,6 @@ describe("RegistryPage OCI capability gates", () => {
     expect(button.getAttribute("data-capability-op")).toBe(DELETE_OP);
     expect(button.getAttribute("data-capability-enabled")).toBe("true");
     expect((button as HTMLButtonElement).disabled).toBe(true);
-    expect(button.getAttribute("title")).toBe("Registry is read-only");
+    expect(button.getAttribute("title")).toBe("The registry is read-only");
   });
 });
