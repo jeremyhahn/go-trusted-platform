@@ -17,6 +17,7 @@ import (
 	"fmt"
 	"net"
 	"os"
+	"time"
 
 	"github.com/jeremyhahn/go-trusted-platform/pkg/ipxe"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/sdn/netplan"
@@ -26,6 +27,22 @@ import (
 const (
 	// DefaultMaxRetries is the default number of retry attempts.
 	DefaultMaxRetries = 3
+
+	// DefaultInstallTimeout is the default timeout for OS installation.
+	//
+	// Deprecated: nothing in the PXE service reads InstallTimeout; it is
+	// kept so existing Go callers keep compiling.
+	DefaultInstallTimeout = 30 * time.Minute
+
+	// DefaultEnrollmentTimeout is the default timeout for device enrollment.
+	//
+	// Deprecated: nothing in the PXE service reads EnrollmentTimeout.
+	DefaultEnrollmentTimeout = 5 * time.Minute
+
+	// DefaultISORef is the default ISO registry reference.
+	//
+	// Deprecated: nothing in the PXE service reads DefaultISORef.
+	DefaultISORef = "iso/platform:latest"
 
 	// DefaultUpstreamFirmwareURL is the default URL for upstream iPXE firmware.
 	DefaultUpstreamFirmwareURL = "https://boot.ipxe.org/ipxe.efi"
@@ -65,6 +82,18 @@ type ServiceConfig struct {
 	// Firmware contains UEFI firmware verification configuration.
 	Firmware *FirmwareConfig
 
+	// RegistryAddr is the ISO registry endpoint address.
+	//
+	// Deprecated: nothing in the PXE service reads it, and platformd's
+	// pxe: section has no key for it. Kept for existing Go callers.
+	RegistryAddr string
+
+	// DefaultISORef is the default ISO registry reference.
+	//
+	// Deprecated: nothing in the PXE service reads it, and platformd's
+	// pxe: section has no key for it. Kept for existing Go callers.
+	DefaultISORef string
+
 	// ACMEServerIPs are the IP addresses of ACME servers accessible during provisioning.
 	ACMEServerIPs []net.IP
 
@@ -73,6 +102,18 @@ type ServiceConfig struct {
 
 	// MaxRetries is the maximum number of retry attempts (default: 3).
 	MaxRetries int
+
+	// InstallTimeout is the timeout for OS installation.
+	//
+	// Deprecated: nothing in the PXE service reads it, and platformd's
+	// pxe: section has no key for it. Kept for existing Go callers.
+	InstallTimeout time.Duration
+
+	// EnrollmentTimeout is the timeout for device enrollment.
+	//
+	// Deprecated: nothing in the PXE service reads it, and platformd's
+	// pxe: section has no key for it. Kept for existing Go callers.
+	EnrollmentTimeout time.Duration
 
 	// EnableAutoQuarantine enables automatic quarantine on security events (default: true).
 	EnableAutoQuarantine bool
@@ -133,6 +174,9 @@ func NewServiceConfig(plan *netplan.Plan) (*ServiceConfig, error) {
 		QuarantineVLAN:       quarantine.VLAN,
 		ProvisioningVLAN:     provisioning.VLAN,
 		Firmware:             DefaultFirmwareConfig(),
+		DefaultISORef:        DefaultISORef,
+		InstallTimeout:       DefaultInstallTimeout,
+		EnrollmentTimeout:    DefaultEnrollmentTimeout,
 		ACMEServerIPs:        nil,
 		DNSServerIPs:         nil,
 		MaxRetries:           DefaultMaxRetries,
@@ -153,8 +197,9 @@ type DaemonConfig struct {
 	// BridgeName is the OVS bridge for VLAN management (required when enabled).
 	BridgeName string `yaml:"bridge-name,omitempty" json:"bridge-name,omitempty" mapstructure:"bridge-name"`
 
-	// MaxRetries is the maximum number of retry attempts.
-	MaxRetries int `yaml:"max-retries,omitempty" json:"max-retries,omitempty" mapstructure:"max-retries"`
+	// MaxRetries is the maximum number of retry attempts. An absent key
+	// keeps DefaultMaxRetries; an explicit 0 permits no retry.
+	MaxRetries *int `yaml:"max-retries,omitempty" json:"max-retries,omitempty" mapstructure:"max-retries"`
 
 	// WebhookEnabled mounts the install-completion webhook; it needs WebhookSecret.
 	WebhookEnabled bool `yaml:"webhook-enabled,omitempty" json:"webhook-enabled,omitempty" mapstructure:"webhook-enabled"`
@@ -232,8 +277,8 @@ func (d *DaemonConfig) ToServiceConfig(plan *netplan.Plan) (*ServiceConfig, erro
 		return nil, err
 	}
 	cfg.BridgeName = d.BridgeName
-	if d.MaxRetries != 0 {
-		cfg.MaxRetries = d.MaxRetries
+	if d.MaxRetries != nil {
+		cfg.MaxRetries = *d.MaxRetries
 	}
 	cfg.WebhookEnabled = d.WebhookEnabled
 	cfg.WebhookSecret = d.WebhookSecret

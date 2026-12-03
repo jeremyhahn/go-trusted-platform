@@ -21,6 +21,8 @@ import (
 	"strings"
 	"testing"
 
+	"gopkg.in/yaml.v3"
+
 	"github.com/jeremyhahn/go-trusted-platform/pkg/ipxe"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/sdn/netplan"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/sdn/zone"
@@ -398,7 +400,7 @@ func TestDaemonPXEConfigDefaultsOff(t *testing.T) {
 		section := &DaemonConfig{
 			Enabled:         true,
 			BridgeName:      "br-pxe",
-			MaxRetries:      5,
+			MaxRetries:      func() *int { n := 5; return &n }(),
 			WebhookEnabled:  true,
 			WebhookSecret:   "s3cret",
 			LocalFilesDir:   "/srv/pxe/files",
@@ -474,7 +476,39 @@ func TestDaemonPXEConfigHasNoInertSettings(t *testing.T) {
 	for _, name := range []string{"InstallTimeout", "EnrollmentTimeout", "RegistryAddr", "DefaultISORef"} {
 		_, onDaemon := typ.FieldByName(name)
 		assert.False(t, onDaemon, "DaemonConfig.%s is back without a reader", name)
+		// The Go surface stays (deprecated) so existing callers compile.
 		_, onService := reflect.TypeOf(ServiceConfig{}).FieldByName(name)
-		assert.False(t, onService, "ServiceConfig.%s is back without a reader", name)
+		assert.True(t, onService, "ServiceConfig.%s must stay for existing Go callers", name)
 	}
+}
+
+// An existing Go caller that sets the deprecated fields and constants
+// still compiles and validates.
+func TestServiceConfigDeprecatedFieldsStillCompile(t *testing.T) {
+	cfg := &ServiceConfig{
+		RegistryAddr:      "registry.example:5000",
+		DefaultISORef:     DefaultISORef,
+		InstallTimeout:    DefaultInstallTimeout,
+		EnrollmentTimeout: DefaultEnrollmentTimeout,
+	}
+	assert.Equal(t, "iso/platform:latest", cfg.DefaultISORef)
+	assert.Positive(t, cfg.InstallTimeout)
+	assert.Positive(t, cfg.EnrollmentTimeout)
+}
+
+// An explicit max-retries: 0 permits no retry; an absent key keeps the default.
+func TestDaemonConfigMaxRetriesExplicitZero(t *testing.T) {
+	plan, err := netplan.New(netplan.Environment{ID: 4}, zone.Defaults())
+	require.NoError(t, err)
+
+	var section DaemonConfig
+	require.NoError(t, yaml.Unmarshal([]byte("enabled: true\nbridge-name: br0\nmax-retries: 0\n"), &section))
+	require.NotNil(t, section.MaxRetries, "an explicit max-retries: 0 is kept as present")
+	cfg, err := section.ToServiceConfig(plan)
+	require.NoError(t, err)
+	assert.Equal(t, 0, cfg.MaxRetries)
+
+	cfg, err = (&DaemonConfig{Enabled: true, BridgeName: "br0"}).ToServiceConfig(plan)
+	assert.NoError(t, err)
+	assert.Equal(t, DefaultMaxRetries, cfg.MaxRetries)
 }

@@ -20,6 +20,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"path/filepath"
 	"testing"
@@ -273,6 +274,25 @@ func TestServer_NewServer_InvalidServerIP(t *testing.T) {
 	if err != nil {
 		assert.Contains(t, err.Error(), "IP")
 	}
+}
+
+// An IPv6 bind host yields a bracketed, usable advertised boot URL.
+func TestServer_NewServer_IPv6BindHostBracketsURL(t *testing.T) {
+	config := DefaultServerConfig()
+	config.BindHost = "2001:db8::10"
+	config.HTTPPort = 18089
+	config.LocalFilesDir = t.TempDir()
+	config.InstallsDir = t.TempDir()
+	config.BootEntries = []BootEntry{{Name: "test", Description: "Test", Kernel: "https://example.com/kernel"}}
+
+	_, err := NewServer(config, logging.DefaultLogger())
+	require.NoError(t, err)
+	assert.Equal(t, "http://[2001:db8::10]:18089", config.ExternalURL)
+	assert.Equal(t, "http://[2001:db8::10]:18089/boot.ipxe", config.IPXEScript)
+	u, err := url.Parse(config.IPXEScript)
+	require.NoError(t, err)
+	assert.Equal(t, "2001:db8::10", u.Hostname())
+	assert.Equal(t, "18089", u.Port())
 }
 
 // TestTFTPServer_getCacheDir_UserCacheDirAvailable tests getCacheDir when
