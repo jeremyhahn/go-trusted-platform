@@ -118,6 +118,12 @@ func policyRulesStrict(specYAML string) error {
 	if err := yaml.Unmarshal([]byte(specYAML), &doc); err != nil {
 		return fmt.Errorf("policy spec_yaml: %w", err)
 	}
+	// A supplied document with no rules under spec.rules or rules would
+	// reach the backend as a policy with no rule, which it stores as a
+	// wildcard deny; refuse it rather than install a rule nobody wrote.
+	if len(doc.Spec.Rules) == 0 && len(doc.Rules) == 0 {
+		return errors.New("policy spec_yaml has no rules under spec.rules or rules")
+	}
 	for i, n := range slices.Concat(doc.Spec.Rules, doc.Rules) {
 		raw, err := yaml.Marshal(&n)
 		if err != nil {

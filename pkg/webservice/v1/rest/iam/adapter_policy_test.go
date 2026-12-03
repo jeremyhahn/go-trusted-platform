@@ -174,6 +174,28 @@ func TestQuicBaaSIAMAdapter_CreatePolicyRefusesUnknownEffect(t *testing.T) {
 	}
 }
 
+// A supplied document with no rules under spec.rules or rules would be
+// stored upstream as a wildcard deny; it is refused before the upstream.
+func TestQuicBaaSIAMAdapter_CreatePolicyRefusesADocumentWithNoRules(t *testing.T) {
+	t.Parallel()
+	for name, spec := range map[string]string{
+		"metadata only":    "metadata:\n  name: p\n",
+		"empty rules":      "rules: []\n",
+		"empty spec rules": "spec:\n  rules: []\n",
+		"misspelled key":   "rule:\n  - effect: allow\n    actions: [\"read\"]\n    resources: [\"*\"]\n",
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			adapter, up := newRecordingAdapter()
+			_, err := adapter.CreatePolicy(context.Background(), "tenant-a", &CreatePolicyRequest{Name: "p", SpecYAML: spec})
+			require.Error(t, err)
+			assert.ErrorAs(t, err, new(ErrInvalidRequestBody))
+			assert.Contains(t, err.Error(), "no rules")
+			assert.Zero(t, up.creates, "no create may reach the upstream")
+		})
+	}
+}
+
 // TestQuicBaaSIAMAdapter_CreatePolicyRefusesSubjects: the pinned backend
 // stores only the flat rules and drops the subject selector, and an empty
 // selector matches every subject, so a subject-scoped policy would grant its
