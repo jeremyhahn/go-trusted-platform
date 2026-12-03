@@ -270,8 +270,15 @@ func (h *Handlers) RevokeInvitation(w http.ResponseWriter, r *http.Request) {
 	// The revoker is the verified session's user, as CreateInvitation takes
 	// its inviter from it: the browser and the JS SDK send no revoker_id, and
 	// the service refuses a zero revoker. A body value never outranks the
-	// session; without a session the body's revoker_id stands.
-	if userID := resolveUserID(r); userID != 0 {
+	// session; without a session the body's revoker_id stands. A session
+	// whose user does not resolve to a user ID revokes nothing, and the
+	// service refuses a revoker the user store does not hold.
+	if session, ok := iammw.GetSessionFromContext(r.Context()); ok && session != nil {
+		userID := resolveUserID(r)
+		if userID == 0 {
+			h.respWriter.Error403(w, r, errors.New("invitation: the session's user is not a known user"), nil)
+			return
+		}
 		req.RevokerId = userID
 	}
 	resp, err := h.server.RevokeInvitation(r.Context(), req)

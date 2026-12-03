@@ -461,6 +461,16 @@ func (s *InvitationService) Revoke(ctx context.Context, id uint64, revokerID uin
 		return ErrInvalidInvitationStatus{Status: string(invitation.Status)}
 	}
 
+	// The revoker must be a known user: an ID the user store does not hold
+	// (a forged or stale revoker_id) never revokes an invitation.
+	if s.userDAO == nil {
+		return ErrInvalidInvitation{Reason: "revoker cannot be verified"}
+	}
+	if _, err := s.userDAO.Get(ctx, revokerID); err != nil {
+		s.logger.Debug("unknown revoker", "invitation_id", id, "revoker_id", revokerID)
+		return ErrInvalidInvitation{Reason: "revoker is not a known user"}
+	}
+
 	invitation.Revoke(s.clk.Now())
 
 	if err := s.invitationDAO.Save(ctx, invitation); err != nil {

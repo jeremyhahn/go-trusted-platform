@@ -90,3 +90,14 @@ func TestRevokeDeleteInvitation_RefusesAnotherTenantsInvitation(t *testing.T) {
 		assert.True(t, srv.revoked)
 	})
 }
+
+// TestRevokeInvitation_RefusesASessionUserWithNoUserID covers a session whose
+// user does not resolve to a user ID: the body's revoker_id must not stand in
+// for it, so the revoke is refused before the service.
+func TestRevokeInvitation_RefusesASessionUserWithNoUserID(t *testing.T) {
+	srv := &tenantBInvitationServer{}
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/invitations/42/revoke", strings.NewReader(`{"revoker_id": 99}`))
+	rec := serve(srv, withSession(req, "tenant-b", "alice"))
+	assert.Equal(t, http.StatusForbidden, rec.Code, rec.Body.String())
+	assert.False(t, srv.revoked, "RevokeInvitation must not reach the service")
+}
