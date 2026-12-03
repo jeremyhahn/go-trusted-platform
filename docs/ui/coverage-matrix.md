@@ -706,11 +706,11 @@ Issue #1666, slice 1 of the UI epic #1665. One row per gRPC operation (`Service.
 | `VTPMService.GetBundle` | `GET /bundles/{id}` | `(dashboard)/devices/vtpm/[id]/page.tsx` | - | `real-server/vtpm-bundle-detail.spec.ts` | covered |
 | `VTPMService.DeleteBundle` | `DELETE /bundles/{id}` | `(dashboard)/devices/vtpm/[id]/page.tsx`<br>`(dashboard)/devices/vtpm/page.tsx` | - | `devices.spec.ts` | covered |
 | `VTPMService.ListBundles` | `GET /bundles` | `(dashboard)/devices/vtpm/page.tsx` | - | `devices.spec.ts` | covered |
-| `VTPMService.CreateTemplate` | `POST /templates` | - | - | - | missing |
-| `VTPMService.GetTemplate` | `GET /templates/{id}` | - | - | - | missing |
-| `VTPMService.DeleteTemplate` | `DELETE /templates/{id}` | - | - | - | missing |
-| `VTPMService.ListTemplates` | `GET /templates` | - | - | - | missing |
-| `VTPMService.CloneTemplate` | `POST /templates/{id}/clone` | - | - | - | missing |
+| `VTPMService.CreateTemplate` | `POST /templates` | `(dashboard)/devices/vtpm/templates/page.tsx` | - | `real-server/vtpm-templates.spec.ts` | covered |
+| `VTPMService.GetTemplate` | `GET /templates/{id}` | `(dashboard)/devices/vtpm/templates/page.tsx` | - | `real-server/vtpm-templates.spec.ts` | covered |
+| `VTPMService.DeleteTemplate` | `DELETE /templates/{id}` | `(dashboard)/devices/vtpm/templates/page.tsx` | - | `real-server/vtpm-templates.spec.ts` | covered |
+| `VTPMService.ListTemplates` | `GET /templates` | `(dashboard)/devices/vtpm/templates/page.tsx` | - | `real-server/vtpm-templates.spec.ts` | covered |
+| `VTPMService.CloneTemplate` | `POST /templates/{id}/clone` | `(dashboard)/devices/vtpm/templates/page.tsx` | - | `real-server/vtpm-templates.spec.ts` | covered |
 | `VTPMService.ExportBundle` | `GET /bundles/{id}/export` | - | - | - | not-UI: streaming plumbing |
 | `VTPMService.ImportBundle` | `POST /bundles/import` | `(dashboard)/devices/vtpm/[id]/page.tsx`<br>`(dashboard)/devices/vtpm/page.tsx` (read-only) | - | - | partial |
 | `VTPMService.ValidateBundle` | `POST /bundles/{id}/validate` | `(dashboard)/devices/vtpm/[id]/page.tsx` | - | `real-server/vtpm-bundle-detail.spec.ts` | covered |
@@ -765,8 +765,8 @@ Issue #1666, slice 1 of the UI epic #1665. One row per gRPC operation (`Service.
 | TenantService | 19 | 4 | 4 | 11 | 0 | 0 |
 | TPMService | 31 | 23 | 7 | 1 | 0 | 0 |
 | VPNService | 8 | 8 | 0 | 0 | 0 | 0 |
-| VTPMService | 23 | 8 | 9 | 5 | 1 | 0 |
-| **Total** | **529** | **279** | **39** | **127** | **53** | **31** |
+| VTPMService | 23 | 13 | 9 | 0 | 1 | 0 |
+| **Total** | **529** | **284** | **39** | **122** | **53** | **31** |
 
 ## Proposed slices
 
@@ -805,7 +805,7 @@ Each slice builds the missing pages and the missing specs for at most 15 operati
 31. **TPMService (1/2): Provision, Clear, Capability, PlatformAttribute, EK, EKCertificate…**: 15 operations (8 missing, 7 partial): Provision, Clear, GetCapabilities, GetPlatformAttributes, CreateEK, DeleteEK, ImportEKCertificate, CreateSRK, DeleteSRK, CreateAK, GetAK, DeleteAK, Quote, VerifyQuote, Certify.
 32. **TPMService (2/2): EventLog, PCR, Credential, Random**: covered (#2069): the 5 operations GetEventLog, ExtendPCR, MakeCredential, ActivateCredential and GetRandom, plus GetAK (its AK name fills the credential page), each through the SDK with a capability-gated control and `real-server/tpm-ops.spec.ts`.
 33. **VPNService: Peer, Status, PosturePolicy**: 8 operations (0 missing, 8 partial): EnrolPeer, ListPeers, RevokePeer, GetStatus, GetPosturePolicy, SetPosturePolicy, DeletePosturePolicy, ListPosturePolicies.
-34. **VTPMService (1/2): Bundle, Template, BundlePath, TPMSocketPath, NVRAMPath**: 11 operations (9 missing, 2 partial): GetBundle, ImportBundle, ValidateBundle, CreateTemplate, GetTemplate, DeleteTemplate, ListTemplates, CloneTemplate, GetBundlePath, GetTPMSocketPath, GetNVRAMPath.
+34. **VTPMService (1/2): Bundle, Template, BundlePath, TPMSocketPath, NVRAMPath**: 1 operation left (0 missing, 1 partial): ImportBundle. (done: GetBundle, ValidateBundle, CreateTemplate, GetTemplate, DeleteTemplate, ListTemplates, CloneTemplate, GetBundlePath, GetTPMSocketPath, GetNVRAMPath)
 35. **VTPMService (2/2): VTPM, VTPMRunning, VTPMPCR**: 8 operations (8 missing, 0 partial): StartVTPM, StopVTPM, QuoteVTPM, SealVTPM, UnsealVTPM, IsVTPMRunning, ExtendVTPMPCR, ReadVTPMPCR.
 
 ## Method and limits
