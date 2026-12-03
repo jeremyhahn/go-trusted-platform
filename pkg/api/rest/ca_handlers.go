@@ -24,7 +24,6 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
-	"math/big"
 	"net/http"
 	"strconv"
 	"strings"
@@ -1001,90 +1000,23 @@ func (h *CAHandlers) handleVerifyCertificate(w http.ResponseWriter, r *http.Requ
 		return
 	}
 
-	// Build verification pool from CA bundle
-	roots := x509.NewCertPool()
-	intermediates := x509.NewCertPool()
-
-	rootCert, err := h.ca.TrustedRoot()
-	if err == nil && rootCert != nil {
-		roots.AddCert(rootCert)
+	extraRoots, err := caverify.ParseTrustedRoots(req.TrustedRoots)
+	if err != nil {
+		h.writeError(w, http.StatusBadRequest, ErrInvalidCertificateRequest{Reason: err.Error()})
+		return
 	}
-
-	intermediateCert, err := h.ca.TrustedIntermediate()
-	if err == nil && intermediateCert != nil {
-		intermediates.AddCert(intermediateCert)
+	result := caverify.Verify(r.Context(), h.ca, caverify.PlatformResolver(h.ca, caverify.CAStores(h.objStorage, h.platformDir)), caverify.Request{
+		Cert:             cert,
+		TrustedRoots:     extraRoots,
+		VerifyExpiration: req.VerifyExpiration,
+		VerifyRevocation: req.VerifyRevocation,
+	})
+	if result.RevocationErr != nil {
+		h.logger.Warn("CA verify: revocation status could not be determined",
+			"serial", cert.SerialNumber.Text(10),
+			"error", result.RevocationErr)
 	}
-
-	// Add any additional trusted roots from request
-	for _, rootDER := range req.TrustedRoots {
-		extraRoot, err := x509.ParseCertificate(rootDER)
-		if err == nil {
-			roots.AddCert(extraRoot)
-		}
-	}
-
-	// Verify the certificate chain
-	opts := x509.VerifyOptions{
-		Roots:         roots,
-		Intermediates: intermediates,
-		CurrentTime:   time.Now(),
-		// Any purpose the leaf names, provided every issuer in the chain permits it too.
-		KeyUsages: caverify.KeyUsages(cert),
-	}
-
-	chains, verifyErr := cert.Verify(opts)
-
-	var errors []string
-	var warnings []string
-
-	if verifyErr != nil {
-		errors = append(errors, verifyErr.Error())
-	}
-
-	// Check certificate validity period if requested
-	now := time.Now()
-	if req.VerifyExpiration {
-		if now.Before(cert.NotBefore) {
-			warnings = append(warnings, "certificate is not yet valid")
-		} else if now.After(cert.NotAfter) {
-			errors = append(errors, "certificate has expired")
-		}
-	}
-
-	// Check CRL revocation status if requested
-	var revoked bool
-	if req.VerifyRevocation {
-		type revokeChecker interface {
-			IsRevoked(serial *big.Int) (bool, error)
-		}
-		var lookup func(*big.Int) (bool, error)
-		if checker, ok := h.ca.(revokeChecker); ok {
-			lookup = checker.IsRevoked
-		}
-		// go-xkms's IsRevoked reads an in-memory map Revoke() does not
-		// update, so the record the issuing CA persisted is read as well.
-		var revErr error
-		revoked, revErr = caverify.RevocationStatus(r.Context(), cert, lookup, caverify.CAStores(h.objStorage, h.platformDir))
-		switch {
-		case revoked:
-			errors = append(errors, "certificate has been revoked")
-		case revErr != nil:
-			h.logger.Warn("CA verify: revocation status could not be determined",
-				"serial", cert.SerialNumber.Text(10),
-				"error", revErr)
-			errors = append(errors, caverify.ErrRevocationUndetermined.Error())
-		}
-	}
-
-	// Build chain response as serial numbers
-	var chainSerials []string
-	if len(chains) > 0 {
-		for _, c := range chains[0] {
-			chainSerials = append(chainSerials, hex.EncodeToString(c.SerialNumber.Bytes()))
-		}
-	}
-
-	valid := len(errors) == 0 && verifyErr == nil
+	valid, errors, warnings, revoked, chainSerials := result.Valid, result.Errors, result.Warnings, result.Revoked, result.Chain
 
 	var message string
 	switch {

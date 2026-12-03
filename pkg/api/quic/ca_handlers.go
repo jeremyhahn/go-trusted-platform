@@ -712,28 +712,7 @@ func (h *CAHandler) handleVerify(ctx context.Context, req *quicwire.Request) *qu
 		return h.errorResponse(quicwire.StatusInvalidArgument, ErrCAParseFailed{Cause: err})
 	}
 
-	roots := x509.NewCertPool()
-	intermediates := x509.NewCertPool()
-
-	rootCert, err := h.ca.TrustedRoot()
-	if err == nil && rootCert != nil {
-		roots.AddCert(rootCert)
-	}
-
-	intermediateCert, err := h.ca.TrustedIntermediate()
-	if err == nil && intermediateCert != nil {
-		intermediates.AddCert(intermediateCert)
-	}
-
-	opts := x509.VerifyOptions{
-		Roots:         roots,
-		Intermediates: intermediates,
-		CurrentTime:   time.Now(),
-		// Any purpose the leaf names, provided every issuer in the chain permits it too.
-		KeyUsages: caverify.KeyUsages(cert),
-	}
-
-	chains, err := cert.Verify(opts)
+	chains, err := caverify.Chains(h.ca, nil, cert)
 	if err != nil {
 		resp := &CAVerifyResponse{
 			Valid:     false,
@@ -763,14 +742,17 @@ func (h *CAHandler) handleVerify(ctx context.Context, req *quicwire.Request) *qu
 	var revoked bool
 	var verifyErrors []string
 	if verifyReq.CheckRevoked {
-		// go-xkms's IsRevoked reads an in-memory map Revoke() does not
-		// update, so the record the issuing CA persisted is read as well.
+		// Every certificate below the anchor is checked against its own
+		// issuer's authoritative source; one chain must pass.
 		var revErr error
-		revoked, revErr = caverify.RevocationStatus(ctx, cert, h.ca.IsRevoked, caverify.CAStores(h.objStorage, h.platformDir))
+		var passing []*x509.Certificate
+		revoked, passing, revErr = caverify.ChainsRevocation(ctx, chains, caverify.PlatformResolver(h.ca, caverify.CAStores(h.objStorage, h.platformDir)))
 		switch {
 		case revoked:
 			certStatus = "REVOKED"
-		case revErr != nil:
+		case revErr == nil:
+			chains = [][]*x509.Certificate{passing}
+		default:
 			if h.logger != nil {
 				h.logger.Warn("CA verify: revocation status could not be determined",
 					"serial", cert.SerialNumber.Text(10),
