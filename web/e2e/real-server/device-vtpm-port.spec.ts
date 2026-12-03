@@ -197,18 +197,23 @@ test.describe('Device vTPM, real server', () => {
     });
 
     test('should filter vTPM instances by state', async ({ adminPage, sdk }) => {
-      // The page re-reads the list on a state change but neither sends the
-      // state nor filters by it, and every bundle is `active`: a Sealed
-      // filter still shows the seeded bundle (gap for the route audit).
+      // The list route takes no state, so the page filters the rows itself:
+      // every real bundle is `active`, so Sealed hides the seeded bundle and
+      // Active shows it again.
       const seeds = await seedAndOpen(adminPage, sdk, 1);
+      const row = rowOf(adminPage, seeds[0].name);
       const reread = adminPage.waitForResponse(isList);
       await adminPage.getByRole('combobox').click();
       await adminPage.getByRole('option', { name: 'Sealed' }).click();
-      const list = await answerOf(await reread);
-      expect(new URL((await reread).url()).searchParams.has('state')).toBe(false);
-      expect(list.ok).toBe(true);
-      await expect(rowOf(adminPage, seeds[0].name).getByRole('cell').nth(2)).toHaveText('Active');
+      expect((await answerOf(await reread)).ok).toBe(true);
+      await expect(row).toHaveCount(0);
       await expect(adminPage.getByRole('button', { name: 'Clear filters' })).toBeVisible();
+
+      const back = adminPage.waitForResponse(isList);
+      await adminPage.getByRole('combobox').click();
+      await adminPage.getByRole('option', { name: 'Active', exact: true }).click();
+      expect((await answerOf(await back)).ok).toBe(true);
+      await expect(row.getByRole('cell').nth(2)).toHaveText('Active');
     });
 
     test('should clear filters', async ({ adminPage, sdk }) => {
