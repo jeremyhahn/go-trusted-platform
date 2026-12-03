@@ -3,21 +3,18 @@ import { expect, test } from './fixtures';
 /**
  * Real-server spec for the IAM policy and app pages (row #2054, epic #1665).
  *
- * Seeds a policy with a valid spec through the SDK's CreatePolicy, then drives
- * GetPolicy, UpdatePolicy (description only: the server
- * refuses a spec on update), ValidatePolicy, GetApp and UpdateApp through the
- * console against the real server: no page.route, every answer comes from the
- * API. Each gated control is checked to be enabled by the server's
- * capabilities.
+ * Creates a policy through the console's new-policy form, then drives
+ * GetPolicy, ValidatePolicy, UpdatePolicy (description only: the server
+ * refuses a spec on update), GetApp and UpdateApp through the console against
+ * the real server: no page.route, every answer comes from the API. Each gated
+ * control is checked to be enabled by the server's capabilities.
  *
- * The pinned IAM server does not offer every operation driven here: its
- * GetPolicy returns no policy spec, and it lacks App update (UpdateApp answers
- * 501). The spec covers both answers through the page's own states: with no
- * stored spec the page shows the no-spec notice and keeps Validate disabled;
- * with a spec, Validate POSTs it and answers 200 with a valid result. Each
- * edit either answers 200 and persists (page text and SDK read), or answers
- * 501 and the page shows the refusal while the SDK read keeps the old value.
- * Any other status fails.
+ * The pinned server's GetPolicy may return no spec; the validate card then
+ * takes a pasted spec, so Validate always sends a real POST that must answer
+ * 200 with a valid result. A policy edit must answer 200 and persist (page
+ * text and SDK read). The pinned server lacks App update: a rename answers
+ * 200 and persists, or 501 and the page shows the refusal while the SDK read
+ * keeps the old name. Any other status fails.
  */
 
 function unique(prefix: string): string {
@@ -31,67 +28,72 @@ function unwrap(data: unknown, key: string): Record<string, unknown> {
 }
 
 test.describe('IAM policies and apps (real server)', () => {
-  test('seeds a policy, views, validates and edits it', async ({ adminPage, sdk, tenant }) => {
+  test('creates a policy through the form, views, validates and edits it', async ({ adminPage, sdk, tenant }) => {
     const name = unique('e2e-policy');
+    const description = 'created by the real-server spec';
 
-    // CreatePolicy through the SDK with a valid spec: the server refuses an
-    // update of a policy stored without one. The UI create form is covered by
-    // the new-policy page's component test.
-    const specYaml = [
-      'apiVersion: v1',
-      'kind: Policy',
-      'metadata:',
-      `  name: "${name}"`,
-      `  tenant: "${tenant.id}"`,
-      '  description: "created by the real-server spec"',
-      'spec:',
-      '  rules:',
-      '    - name: rule-1',
-      '      effect: allow',
-      '      actions: ["read"]',
-      '      resources: ["kv://e2e/*"]',
-    ].join('\n');
-    const created = await sdk.iam.createPolicy({
-      tenantId: tenant.id,
-      name,
-      description: 'created by the real-server spec',
-      specYaml,
-    } as Parameters<typeof sdk.iam.createPolicy>[0]);
-    expect(created.success).toBe(true);
+    // CreatePolicy through the console's form: the POST the page sends must
+    // answer 2xx and the policy must then read back through the SDK.
+    await adminPage.goto('/iam/policies/new');
+    await adminPage.getByLabel('Name *', { exact: true }).fill(name);
+    await adminPage.getByLabel('Description', { exact: true }).fill(description);
+    await adminPage.getByLabel('Actions (comma-separated)', { exact: true }).fill('read');
+    await adminPage.getByLabel('Resources (comma-separated)', { exact: true }).fill('kv://e2e/*');
+    const create = adminPage.getByRole('button', { name: 'Create Policy', exact: true });
+    await expect(create).toHaveAttribute('data-capability-enabled', 'true');
+    const posted = adminPage.waitForResponse(
+      (r) =>
+        r.request().method() === 'POST' &&
+        new URL(r.url()).pathname === `/api/v1/iam/tenants/${tenant.id}/policies`,
+      { timeout: 15_000 },
+    );
+    await create.click();
+    const createResponse = await posted;
+    expect(createResponse.ok(), await createResponse.text()).toBe(true);
+    const created = await sdk.iam.getPolicy(tenant.id, name);
+    expect(created.success, JSON.stringify(created.error)).toBe(true);
 
     // GetPolicy
     await adminPage.goto(`/iam/policies/${encodeURIComponent(name)}`);
     await expect(adminPage.getByText(name, { exact: true }).first()).toBeVisible({ timeout: 15_000 });
-    await expect(adminPage.getByText('created by the real-server spec')).toBeVisible();
+    await expect(adminPage.getByText(description, { exact: true })).toBeVisible();
 
-    // ValidatePolicy: when GetPolicy returns the seeded spec, Validate POSTs
-    // it; when the pinned server returns none, the page says so and keeps
-    // Validate disabled.
-    const before = await sdk.iam.getPolicy(tenant.id, name);
-    expect(before.success).toBe(true);
-    const fetched = unwrap(before.data, 'policy');
-    const storedSpec = String(fetched.spec_yaml ?? fetched.specYaml ?? '');
+    // ValidatePolicy: the card validates the YAML in its field. The pinned
+    // server's GetPolicy may return no spec, so the spec pastes a valid one
+    // whenever the field is empty; either way a real POST must answer 200.
+    const yamlField = adminPage.getByLabel('Policy YAML to validate', { exact: true });
+    if ((await yamlField.inputValue()).trim() === '') {
+      await yamlField.fill(
+        [
+          'apiVersion: v1',
+          'kind: Policy',
+          'metadata:',
+          `  name: "${name}"`,
+          `  tenant: "${tenant.id}"`,
+          `  description: "${description}"`,
+          'spec:',
+          '  rules:',
+          '    - name: rule-1',
+          '      effect: allow',
+          '      actions: ["read"]',
+          '      resources: ["kv://e2e/*"]',
+        ].join('\n'),
+      );
+    }
     const validate = adminPage.getByRole('button', { name: 'Validate', exact: true });
     await expect(validate).toHaveAttribute('data-capability-enabled', 'true');
-    if (storedSpec === '') {
-      await expect(adminPage.getByTestId('policy-validate-no-spec')).toBeVisible({ timeout: 15_000 });
-      await expect(validate).toBeDisabled();
-    } else {
-      const validated = adminPage.waitForResponse(
-        (r) =>
-          r.request().method() === 'POST' &&
-          r.url().includes('/iam/tenants/') &&
-          r.url().includes('validate'),
-        { timeout: 15_000 },
-      );
-      await validate.click();
-      const validation = await validated;
-      expect(validation.status(), await validation.text()).toBe(200);
-      await expect(adminPage.getByText('Policy is valid')).toBeVisible({ timeout: 15_000 });
-    }
+    const validated = adminPage.waitForResponse(
+      (r) =>
+        r.request().method() === 'POST' &&
+        new URL(r.url()).pathname === `/api/v1/iam/tenants/${tenant.id}/policies/validate`,
+      { timeout: 15_000 },
+    );
+    await validate.click();
+    const validation = await validated;
+    expect(validation.status(), await validation.text()).toBe(200);
+    await expect(adminPage.getByText('Policy is valid', { exact: true })).toBeVisible({ timeout: 15_000 });
 
-    // UpdatePolicy: the edit answers 200 and persists, or 501 and the stored
-    // description stays.
+    // UpdatePolicy: the edit must answer 200 and persist (page text and SDK read).
     await adminPage.getByRole('button', { name: 'Edit' }).click();
     await adminPage.getByLabel('Description', { exact: true }).fill('edited by the real-server spec');
     const save = adminPage.getByRole('button', { name: 'Save', exact: true });
@@ -99,18 +101,12 @@ test.describe('IAM policies and apps (real server)', () => {
     const put = adminPage.waitForResponse(
       (r) =>
         r.request().method() === 'PUT' &&
-        r.url().includes('/iam/tenants/') &&
-        r.url().includes(`/policies/${encodeURIComponent(name)}`),
+        new URL(r.url()).pathname ===
+          `/api/v1/iam/tenants/${tenant.id}/policies/${encodeURIComponent(name)}`,
       { timeout: 15_000 },
     );
     await save.click();
     const response = await put;
-    if (response.status() === 501) {
-      const kept = await sdk.iam.getPolicy(tenant.id, name);
-      expect(kept.success).toBe(true);
-      expect(unwrap(kept.data, 'policy').description).toBe('created by the real-server spec');
-      return;
-    }
     expect(response.status(), await response.text()).toBe(200);
     await expect(adminPage.getByText('edited by the real-server spec', { exact: true })).toBeVisible({
       timeout: 15_000,
