@@ -57,6 +57,12 @@ type StateManager struct {
 	// now is the time source for every timestamp the state machine stamps.
 	// time.Now in production; tests inject a clock they step by hand (#284).
 	now func() time.Time
+
+	// path is the state file every change is written through to, so the
+	// devices and their IDevID bindings survive a daemon restart (#2590
+	// Codex item 5). Empty keeps the state in memory only.
+	path   string
+	saveMu sync.Mutex
 }
 
 // NewStateManager creates a new StateManager instance.
@@ -150,7 +156,7 @@ func (sm *StateManager) Register(device *DeviceInfo) error {
 		}
 	}
 
-	return nil
+	return sm.persist()
 }
 
 // Unregister removes a device from the state manager.
@@ -172,7 +178,7 @@ func (sm *StateManager) Unregister(deviceID string) error {
 	sm.devices.Delete(deviceID)
 	sm.byMAC.Delete(macKey)
 
-	return nil
+	return sm.persist()
 }
 
 // Get retrieves a device by its ID.
@@ -306,6 +312,9 @@ func (sm *StateManager) Transition(deviceID string, newState ProvisioningState, 
 		if sm.devices.CompareAndSwap(deviceID, currentEntry, newEntry) {
 			// Handlers get their own copy: they run concurrently with
 			// readers of the stored event.
+			if err := sm.persist(); err != nil {
+				return err
+			}
 			emitted := *event
 			emitted.Details = maps.Clone(event.Details)
 			sm.emitEvent(&emitted)
@@ -376,7 +385,7 @@ func (sm *StateManager) UpdateDevice(deviceID string, fn func(*DeviceInfo) error
 
 		// Attempt atomic swap
 		if sm.devices.CompareAndSwap(deviceID, entry, newEntry) {
-			return nil
+			return sm.persist()
 		}
 		// CAS failed, retry
 	}

@@ -219,6 +219,12 @@ type DaemonConfig struct {
 	// InstallsDir is the iPXE server's installs directory.
 	InstallsDir string `yaml:"installs-dir,omitempty" json:"installs-dir,omitempty" mapstructure:"installs-dir"`
 
+	// StateFile is where the backend keeps each device's provisioning
+	// state and IDevID binding across restarts; empty keeps
+	// DefaultStateFile. It must not be under a directory the iPXE server
+	// serves.
+	StateFile string `yaml:"state-file,omitempty" json:"state-file,omitempty" mapstructure:"state-file"`
+
 	// FirmwareDir is the iPXE server's firmware directory.
 	FirmwareDir string `yaml:"firmware-dir,omitempty" json:"firmware-dir,omitempty" mapstructure:"firmware-dir"`
 
