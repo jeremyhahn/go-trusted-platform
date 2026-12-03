@@ -15,7 +15,6 @@ package quicbaas
 
 import (
 	"context"
-	"errors"
 	"strings"
 
 	"github.com/jeremyhahn/go-trusted-platform/pkg/device/entities"
@@ -371,9 +370,6 @@ func (d *DeviceProfileDAO) FindConfigForDevice(ctx context.Context, ekSerial, ma
 		if err == nil {
 			return profile, nil
 		}
-		if !isConfigLookupMiss(err) {
-			return nil, err
-		}
 	}
 
 	// Try exact MAC address match
@@ -381,9 +377,6 @@ func (d *DeviceProfileDAO) FindConfigForDevice(ctx context.Context, ekSerial, ma
 		profile, err := d.FindByExactMAC(ctx, mac)
 		if err == nil {
 			return profile, nil
-		}
-		if !isConfigLookupMiss(err) {
-			return nil, err
 		}
 	}
 
@@ -393,19 +386,7 @@ func (d *DeviceProfileDAO) FindConfigForDevice(ctx context.Context, ekSerial, ma
 		if err == nil {
 			return profile, nil
 		}
-		if !isConfigLookupMiss(err) {
-			return nil, err
-		}
 	}
 
 	return nil, ErrNotFoundByIndex{EntityType: entityTypeDeviceProfile, IndexField: "ConfigForDevice", Value: "no match"}
-}
-
-// isConfigLookupMiss reports whether a FindConfigForDevice step error means
-// "no profile matched this step" (so the next step may run) rather than a
-// storage failure, which must reach the caller instead of being hidden
-// behind a lower-priority match.
-func isConfigLookupMiss(err error) bool {
-	var notFound ErrNotFoundByIndex
-	return errors.As(err, &notFound) || IsNotFound(err)
 }

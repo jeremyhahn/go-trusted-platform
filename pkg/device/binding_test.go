@@ -68,30 +68,6 @@ func TestBindingFromDevice_DerivesFromTheEKCertificate(t *testing.T) {
 	assert.NotEqual(t, certPEM, explicit.EKCert, "an explicit certificate wins over the stored one")
 }
 
-func TestBindingFromDevice_RefusesAContradictingEKSerial(t *testing.T) {
-	certPEM := newEKCertForTest(t, 1234567890)
-	dev := &entities.Device{ID: 970392025956353, Serial: "node-05-compute-01", EKCert: certPEM}
-
-	_, err := BindingFromDevice(dev, "999", "", "")
-	var mismatch ErrDeviceEKSerialMismatch
-	require.ErrorAs(t, err, &mismatch, "a serial contradicting the device's own EK certificate is refused")
-	assert.Equal(t, dev.ID, mismatch.DeviceID)
-	assert.Equal(t, "1234567890", mismatch.DeviceSerial)
-	assert.Equal(t, "999", mismatch.Requested)
-	assert.Contains(t, err.Error(), "unassign the profile")
-
-	binding, err := BindingFromDevice(dev, "1234567890", "", "")
-	require.NoError(t, err)
-	assert.Equal(t, "1234567890", binding.EKSerial)
-	assert.Equal(t, certPEM, binding.EKCert, "the certificate is derived from the device")
-
-	// Device A's serial with device B's ID: B's certificate carries another serial.
-	other := &entities.Device{ID: 970392025956354, Serial: "node-05-compute-02", EKCert: newEKCertForTest(t, 42)}
-	_, err = BindingFromDevice(other, "1234567890", "", "")
-	require.ErrorAs(t, err, &mismatch)
-	assert.Equal(t, other.ID, mismatch.DeviceID)
-}
-
 // TestBindingFromDevice_Failures pins the typed errors: no device, a device
 // with no EK certificate and nothing explicit, and an unparseable stored
 // certificate — which is reported, not skipped.

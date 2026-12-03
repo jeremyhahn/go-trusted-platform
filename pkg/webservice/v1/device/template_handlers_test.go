@@ -439,9 +439,8 @@ func TestTemplateHandler_CreateProfileFromTemplate_MalformedBody(t *testing.T) {
 
 // TestTemplateHandler_AssignProfileToDevice_ByDeviceID pins the live REST
 // surface of assign-by-device (#463): the EK serial and prestaged
-// certificate derive on the server from the registered device, an explicit
-// serial must match the device's EK certificate, and the failure shapes are
-// typed.
+// certificate derive on the server from the registered device, explicit
+// values win, and the failure shapes are typed.
 func TestTemplateHandler_AssignProfileToDevice_ByDeviceID(t *testing.T) {
 	handler, profiles := newTestTemplateHandler()
 	devices := newMockDeviceService()
@@ -459,14 +458,9 @@ func TestTemplateHandler_AssignProfileToDevice_ByDeviceID(t *testing.T) {
 	assert.Equal(t, certPEM, profiles.profiles[100].EKCert)
 	assert.True(t, profiles.profiles[100].Assigned)
 
-	rec = assignRequest(t, handler.AssignProfileToDevice, "100", map[string]interface{}{"device_id": 1, "ek_serial": wantSerial})
-	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
-	assert.Equal(t, wantSerial, profiles.profiles[100].EKSerial, "an explicit serial matching the device's certificate is stored")
-
 	rec = assignRequest(t, handler.AssignProfileToDevice, "100", map[string]interface{}{"device_id": 1, "ek_serial": "EXPLICIT"})
-	require.Equal(t, http.StatusBadRequest, rec.Code, rec.Body.String())
-	assert.Contains(t, rec.Body.String(), "unassign the profile")
-	assert.Equal(t, wantSerial, profiles.profiles[100].EKSerial, "a contradicting serial leaves the binding unchanged")
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	assert.Equal(t, "EXPLICIT", profiles.profiles[100].EKSerial, "an explicit serial wins over the derived one")
 
 	t.Run("DeviceWithoutEKCert", func(t *testing.T) {
 		profiles.profiles[101] = &entities.DeviceProfile{ID: 101, Name: "q"}

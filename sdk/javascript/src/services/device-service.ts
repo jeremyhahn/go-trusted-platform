@@ -57,17 +57,6 @@ import type {
  * `/v1/device`. No route is served under both.
  */
 const SINGULAR_BASE_PATH = '/v1/device';
-
-/**
- * Refuse a profile id that is not the decimal string the server emits
- * (pkg/device/wire_id.go): a uint64 does not fit a JS number, and the id
- * goes into the request path unescaped.
- */
-function assertDecimalProfileId(profileId: string): void {
-  if (typeof profileId !== 'string' || !/^[0-9]+$/.test(profileId)) {
-    throw new Error('profileId must be a decimal string');
-  }
-}
 import type { DeviceSelfServiceProfile } from '../types/device-self-service.js';
 import type { NetworkPhaseConfig } from '../types/device.js';
 import { AUTH_METHOD_WIRE_NAMES } from '../types/device.js';
@@ -614,37 +603,10 @@ export class DeviceService extends BaseService {
   async assignProfileToDevice(
     request: AssignProfileToDeviceRequest
   ): Promise<ApiResponse<DeviceProfile>> {
-    // template_types.go AssignProfileToDeviceRequest decodes snake_case
-    // keys; the profile id travels in the path (#2049).
-    assertDecimalProfileId(request.profileId);
-    const body: Record<string, string> = {};
-    if (request.ekSerial) {
-      body.ek_serial = request.ekSerial;
-    }
-    if (request.macAddress) {
-      body.mac_address = request.macAddress;
-    }
-    if (request.deviceId) {
-      body.device_id = request.deviceId;
-    }
-    if (request.ekCert) {
-      body.ek_cert = request.ekCert;
-    }
     return this.client.post<DeviceProfile>(
       this.singularUrl(`/profiles/${request.profileId}/assign`),
-      body
+      request
     );
-  }
-
-  /**
-   * Clear a profile's device binding
-   *
-   * @param profileId - Profile ID as the decimal string the server emits
-   * @returns The unassigned profile
-   */
-  async unassignProfileFromDevice(profileId: string): Promise<ApiResponse<DeviceProfile>> {
-    assertDecimalProfileId(profileId);
-    return this.client.post<DeviceProfile>(this.singularUrl(`/profiles/${profileId}/unassign`));
   }
 
   // =========================================================================

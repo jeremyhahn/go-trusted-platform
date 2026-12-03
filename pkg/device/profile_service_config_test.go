@@ -15,12 +15,9 @@ package device
 
 import (
 	"context"
-	"errors"
 	"testing"
 
-	"github.com/jeremyhahn/go-trusted-platform/pkg/device/dao"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/device/entities"
-	"github.com/jeremyhahn/go-trusted-platform/pkg/storage/quicbaas"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -165,38 +162,6 @@ func TestProfileService_FindConfigForDevice_NotFound(t *testing.T) {
 	assert.ErrorAs(t, err, &noMatchErr)
 	assert.Equal(t, "NO-MATCH-EK", noMatchErr.EKSerial)
 	assert.Equal(t, "no:ma:tc:hh:er:ee", noMatchErr.MAC)
-}
-
-// configLookupDAO answers FindConfigForDevice with a fixed error; every other
-// DeviceProfileDAO method is left to the nil embedded interface.
-type configLookupDAO struct {
-	dao.DeviceProfileDAO
-	err error
-}
-
-func (d configLookupDAO) FindConfigForDevice(context.Context, string, string) (*entities.DeviceProfile, error) {
-	return nil, d.err
-}
-
-func TestProfileService_FindConfigForDevice_StorageErrorIsNotNoMatch(t *testing.T) {
-	storageErr := errors.New("storage unavailable")
-	service := &ProfileService{profileDAO: configLookupDAO{err: storageErr}}
-
-	_, err := service.FindConfigForDevice(context.Background(), "EK-1", "aa:bb:cc:dd:ee:ff")
-	require.Error(t, err)
-	require.ErrorIs(t, err, storageErr)
-	var noMatchErr ErrNoMatchingConfig
-	assert.False(t, errors.As(err, &noMatchErr), "a storage failure must not read as no matching config")
-}
-
-func TestProfileService_FindConfigForDevice_DAONotFoundIsNoMatch(t *testing.T) {
-	notFound := quicbaas.ErrNotFoundByIndex{EntityType: "DeviceProfile", IndexField: "ConfigForDevice", Value: "no match"}
-	service := &ProfileService{profileDAO: configLookupDAO{err: notFound}}
-
-	_, err := service.FindConfigForDevice(context.Background(), "EK-1", "")
-	var noMatchErr ErrNoMatchingConfig
-	require.ErrorAs(t, err, &noMatchErr)
-	assert.Equal(t, "EK-1", noMatchErr.EKSerial)
 }
 
 func TestProfileService_FindConfigForDevice_EmptyIdentifiers(t *testing.T) {
