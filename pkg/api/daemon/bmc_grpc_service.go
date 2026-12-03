@@ -296,6 +296,17 @@ func (s *BMCGRPCService) SetSystemTenant(tenantID string) {
 func (s *BMCGRPCService) authorizeSystemTenant(ctx context.Context, method string) error {
 	caller, isToken, tenantKnown := tokenCaller(ctx)
 	if !isToken {
+		// A gRPC mTLS caller: the certificate's subject OU is its tenant.
+		// The operator certificate (OU = the system tenant) passes; a
+		// trusted certificate of any other tenant is refused. With no
+		// system tenant configured the certificate keeps operator access.
+		identity := IdentityFromContext(ctx)
+		if identity == nil || s.systemTenantID == "" {
+			return nil
+		}
+		if err := systemCallerDecision(s.systemTenantID, identity.TenantID, method); err != nil {
+			return status.Error(codes.PermissionDenied, err.Error())
+		}
 		return nil
 	}
 	if !tenantKnown {
