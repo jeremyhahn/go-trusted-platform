@@ -1725,7 +1725,21 @@ func (s *SDNService) ListPolicies(ctx context.Context, req *platformv1.ListPolic
 
 // DeletePolicy removes a policy and its associated OpenFlow rules
 func (s *SDNService) DeletePolicy(ctx context.Context, req *platformv1.DeletePolicyRequest) (*platformv1.DeletePolicyResponse, error) {
-	if req.GetPolicyId() == "" {
+	return s.deletePolicy(ctx, req.GetPolicyId(), false)
+}
+
+// DeletePolicyByID deletes the policy whose ID is exactly id. Unlike
+// DeletePolicy it never falls back to a policy name: a missing ID is
+// NotFound even when another policy is named after it. The REST route
+// DELETE /policies/{id} uses it.
+func (s *SDNService) DeletePolicyByID(ctx context.Context, id string) (*platformv1.DeletePolicyResponse, error) {
+	return s.deletePolicy(ctx, id, true)
+}
+
+// deletePolicy removes the policy keyed by key: by exact ID only when
+// exactID is set, else by ID or name.
+func (s *SDNService) deletePolicy(ctx context.Context, key string, exactID bool) (*platformv1.DeletePolicyResponse, error) {
+	if key == "" {
 		return nil, status.Error(codes.InvalidArgument, "policy_id is required")
 	}
 
@@ -1736,7 +1750,15 @@ func (s *SDNService) DeletePolicy(ctx context.Context, req *platformv1.DeletePol
 	// Find policy by ID or name and snapshot its data under read lock
 	s.mu.RLock()
 	var record policyResource
-	foundID, found := s.findPolicyLocked(req.GetPolicyId())
+	var foundID string
+	var found *policyResource
+	if exactID {
+		if p, ok := s.policies[key]; ok {
+			foundID, found = key, p
+		}
+	} else {
+		foundID, found = s.findPolicyLocked(key)
+	}
 	if found != nil {
 		record = *found
 	}

@@ -76,6 +76,33 @@ func TestPolicyIDWithSlash_RoundTrip(t *testing.T) {
 	assert.Equal(t, http.StatusNotFound, rec.Code, rec.Body.String())
 }
 
+// exactDeleteStore offers the exact-ID delete: DELETE /policies/{id} must
+// use it, so a name matching the ID never stands in for a missing policy.
+type exactDeleteStore struct {
+	policyStore
+	byID   []string
+	byName int
+}
+
+func (s *exactDeleteStore) DeletePolicyByID(_ context.Context, id string) (*platformv1.DeletePolicyResponse, error) {
+	s.byID = append(s.byID, id)
+	return &platformv1.DeletePolicyResponse{Status: &platformv1.Status{Success: true}}, nil
+}
+
+func (s *exactDeleteStore) DeletePolicy(_ context.Context, _ *platformv1.DeletePolicyRequest) (*platformv1.DeletePolicyResponse, error) {
+	s.byName++
+	return &platformv1.DeletePolicyResponse{Status: &platformv1.Status{Success: true}}, nil
+}
+
+func TestDeletePolicyRoute_UsesExactIDDelete(t *testing.T) {
+	store := &exactDeleteStore{policyStore: policyStore{policies: map[string]*platformv1.Policy{}}}
+
+	rec := serve(store, http.MethodDelete, "/api/v1/sdn/policies/team%2Fweb", "")
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	assert.Equal(t, []string{"team/web"}, store.byID)
+	assert.Zero(t, store.byName, "the route never falls back to the by-ID-or-name delete")
+}
+
 // TestPolicyIDWithSlash_UnencodedIsNotThePolicy: a raw slash splits the path,
 // so it never reaches the policy routes as one ID.
 func TestPolicyIDWithSlash_UnencodedIsNotThePolicy(t *testing.T) {

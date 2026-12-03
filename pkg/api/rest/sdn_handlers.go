@@ -210,6 +210,23 @@ func sdnRPC[Req any, PReq interface {
 	return protoRPC(h.proto, h.sdnService, rpc)
 }
 
+// PolicyByIDDeleter is the exact-ID policy delete a service may offer.
+// DELETE /api/v1/sdn/policies/{policy_id} names an ID, so it must never
+// remove a policy whose name happens to equal a missing ID, which
+// DeletePolicy's ID-or-name lookup would.
+type PolicyByIDDeleter interface {
+	DeletePolicyByID(ctx context.Context, id string) (*platformv1.DeletePolicyResponse, error)
+}
+
+// deletePolicyExactID answers the REST policy delete through the service's
+// exact-ID delete when it has one.
+func deletePolicyExactID(s platformv1.SDNServiceServer, ctx context.Context, req *platformv1.DeletePolicyRequest) (*platformv1.DeletePolicyResponse, error) {
+	if exact, ok := s.(PolicyByIDDeleter); ok {
+		return exact.DeletePolicyByID(ctx, req.GetPolicyId())
+	}
+	return s.DeletePolicy(ctx, req)
+}
+
 // sdnRPCCreated is sdnRPC for a create-only route: 201 on success (#2533).
 func sdnRPCCreated[Req any, PReq interface {
 	*Req
@@ -259,7 +276,7 @@ func (h *SDNHandlers) RegisterRoutes(router *mux.Router) {
 	router.HandleFunc("/api/v1/sdn/policies/create", sdnRPCCreated(h, platformv1.SDNServiceServer.CreatePolicy)).Methods(http.MethodPost)
 	router.HandleFunc("/api/v1/sdn/policies", sdnRPC(h, platformv1.SDNServiceServer.ListPolicies)).Methods(http.MethodGet)
 	router.HandleFunc("/api/v1/sdn/policies/{policy_id}", sdnRPC(h, platformv1.SDNServiceServer.GetPolicy)).Methods(http.MethodGet)
-	router.HandleFunc("/api/v1/sdn/policies/{policy_id}", sdnRPC(h, platformv1.SDNServiceServer.DeletePolicy)).Methods(http.MethodDelete)
+	router.HandleFunc("/api/v1/sdn/policies/{policy_id}", sdnRPC(h, deletePolicyExactID)).Methods(http.MethodDelete)
 
 	// Network Zone operations
 	router.HandleFunc("/api/v1/sdn/zones", h.handleCreateNetworkZone).Methods(http.MethodPost)
