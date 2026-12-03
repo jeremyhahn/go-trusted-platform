@@ -50,6 +50,8 @@ interface CheckResult {
  */
 /** The subject's IAM record as GetUser answers it: its assigned roles and groups. */
 interface SubjectWire {
+  id?: string;
+  attributes?: Record<string, string> | null;
   roles?: string[] | null;
   groups?: string[] | null;
 }
@@ -81,9 +83,13 @@ function CheckPermissionCard({ tenantId }: { tenantId: string }) {
       // granted the action through a role is not shown as Denied.
       const subjectRes = await iam.getUser(tenantId, asked.subject);
       if (subjectRes.success === false) throw subjectRes.error;
-      const raw = subjectRes.data as { user?: SubjectWire } | SubjectWire | undefined;
-      const subjectRecord: SubjectWire | undefined =
-        raw && 'user' in raw && raw.user ? raw.user : (raw as SubjectWire | undefined);
+      // Only a record of the very subject asked for is evaluated: an empty
+      // body, a null user or a record of another id is no subject at all.
+      const raw = subjectRes.data as { user?: SubjectWire | null } | SubjectWire | null | undefined;
+      const candidate: SubjectWire | null | undefined =
+        raw && typeof raw === 'object' && 'user' in raw ? raw.user : (raw as SubjectWire | null | undefined);
+      const subjectRecord =
+        candidate && typeof candidate === 'object' && candidate.id === asked.subject ? candidate : undefined;
       if (!subjectRecord) {
         setFailure(`The server returned no record for subject ${asked.subject}`);
         return;
@@ -93,6 +99,9 @@ function CheckPermissionCard({ tenantId }: { tenantId: string }) {
         subjectId: asked.subject,
         roles: subjectRecord.roles ?? [],
         groups: subjectRecord.groups ?? [],
+        ...(subjectRecord.attributes && Object.keys(subjectRecord.attributes).length > 0
+          ? { attributes: subjectRecord.attributes }
+          : {}),
         resource: asked.resource,
         action: asked.action,
       });

@@ -153,6 +153,42 @@ describe('PermissionsPage check permission', () => {
     expect(screen.queryByTestId('iam-permission-check-result')).toBeNull();
   });
 
+  it("forwards the subject's attributes so an attribute-based verdict is right", async () => {
+    h.iam.getUser.mockResolvedValue({
+      success: true,
+      data: { user: { id: 'alice', roles: [], groups: [], attributes: { clearance: 'secret' } } },
+    });
+    h.iam.checkPermission.mockImplementation(async (req: { attributes?: Record<string, string> }) => ({
+      success: true,
+      data: { allowed: req.attributes?.clearance === 'secret' },
+    }));
+    render(<PermissionsPage />);
+
+    fill();
+    await submit();
+    expect(h.iam.checkPermission).toHaveBeenCalledWith(
+      expect.objectContaining({ subjectId: 'alice', attributes: { clearance: 'secret' } })
+    );
+    const result = await screen.findByTestId('iam-permission-check-result');
+    expect(result.textContent).toContain('Allowed');
+  });
+
+  it.each([
+    ['an empty body', {}],
+    ['a null user', { user: null }],
+    ['a record for another subject', { user: { id: 'bob', roles: ['admin'] } }],
+    ['a record with no id', { user: { roles: ['admin'] } }],
+  ])('sends no check when the lookup returns %s', async (_label, data) => {
+    h.iam.getUser.mockResolvedValue({ success: true, data });
+    render(<PermissionsPage />);
+
+    fill();
+    fireEvent.submit(button().closest('form') as HTMLFormElement);
+    expect(await screen.findByText(/no record for subject alice/)).toBeTruthy();
+    expect(h.iam.checkPermission).not.toHaveBeenCalled();
+    expect(screen.queryByTestId('iam-permission-check-result')).toBeNull();
+  });
+
   it('hides the verdict once the subject no longer matches the checked request', async () => {
     h.iam.checkPermission.mockResolvedValue({ success: true, data: { allowed: true } });
     render(<PermissionsPage />);
