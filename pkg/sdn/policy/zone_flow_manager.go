@@ -81,6 +81,7 @@ type ZoneFlowManager struct {
 	portZoneMap    map[string]zone.Zone      // portID → current zone (access ports)
 	portClassMap   map[string]zone.PortClass // portID → current class (trunk ports)
 	portVLANMap    map[string]uint16         // portID → access or native VLAN
+	blockedPorts   map[string]bool           // portID → taken down by a failed change
 }
 
 // NewZoneFlowManager constructs a ZoneFlowManager from the supplied config.
@@ -161,27 +162,14 @@ func (m *ZoneFlowManager) ApplyZoneFlows(ctx context.Context, portID string, z z
 		slog.Uint64("vlan", uint64(vlanID)),
 		complianceAttr(complianceAC4))
 
-	// Remove existing flows for this port before installing new ones.
-	if err := m.flowController.DeleteFlowsByPort(m.bridgeName, flowPort); err != nil {
-		m.logger.Warn("failed to delete existing flows",
-			slog.String("port_id", portID),
-			slog.String("error", err.Error()))
-	}
-
-	// Set VLAN tag via OVSDB.
-	if err := m.portController.SetPortVLAN(ctx, portID, int64(vlanID)); err != nil {
-		return &WrappedError{Msg: "zone flow manager: set port VLAN", Err: err}
-	}
-
-	// From here on the port is on the new VLAN. A failure must not leave
-	// it there with part of a zone's rules, and deleting the port's own
-	// rules is not enough: the bridge's shared rules (the gateway pipeline,
-	// its normal action) still forward what no port rule matches. Fail
-	// closed therefore installs an explicit drop of everything the port
-	// sends, puts its prior VLAN tag back and forgets its zone, so the
-	// caller's record of the old state is not contradicted by a half-applied
-	// new one.
-	prevVLAN, hadVLAN := m.portVLANMap[portID]
+	// Any failure from here on fails closed: the port's zone is no longer
+	// the recorded one, and neither the old rules (some may be deleted)
+	// nor the bridge's shared rules (the gateway pipeline, its normal
+	// action, flooding towards the port) can be trusted to isolate it.
+	// failClosed takes the port down, which stops what it receives as well
+	// as what it sends, adds a top-priority drop of everything it sends,
+	// and forgets its zone. The port stays down until a later change
+	// installs a complete policy (see unblockPort).
 	failClosed := func(cause error) error {
 		if delErr := m.flowController.DeleteFlowsByPort(m.bridgeName, flowPort); delErr != nil {
 			m.logger.Error("failed to drop flows of a partly applied zone",
@@ -189,17 +177,24 @@ func (m *ZoneFlowManager) ApplyZoneFlows(ctx context.Context, portID string, z z
 				slog.String("error", delErr.Error()))
 		}
 		m.blockPort(ctx, portID, flowPort)
-		if hadVLAN {
-			if vErr := m.portController.SetPortVLAN(ctx, portID, int64(prevVLAN)); vErr != nil {
-				m.logger.Error("failed to restore the prior port VLAN",
-					slog.String("port_id", portID),
-					slog.String("error", vErr.Error()))
-			}
-		}
 		delete(m.portZoneMap, portID)
 		delete(m.portClassMap, portID)
 		delete(m.portVLANMap, portID)
 		return cause
+	}
+
+	// Remove existing flows for this port before installing new ones: a
+	// rule of the old zone that survived would still apply in the new one.
+	if err := m.flowController.DeleteFlowsByPort(m.bridgeName, flowPort); err != nil {
+		m.logger.Error("failed to delete existing flows",
+			slog.String("port_id", portID),
+			slog.String("error", err.Error()))
+		return failClosed(&WrappedError{Msg: "zone flow manager: delete port flows", Err: err})
+	}
+
+	// Set VLAN tag via OVSDB.
+	if err := m.portController.SetPortVLAN(ctx, portID, int64(vlanID)); err != nil {
+		return failClosed(&WrappedError{Msg: "zone flow manager: set port VLAN", Err: err})
 	}
 
 	// Install per-zone template flows as a single batch. The port is an
@@ -243,6 +238,12 @@ func (m *ZoneFlowManager) ApplyZoneFlows(ctx context.Context, portID string, z z
 		return failClosed(&SentinelCauseError{Sentinel: ErrFlowInstallFailed, Cause: err})
 	}
 
+	// The complete policy is installed: a port an earlier failure took
+	// down may forward again.
+	if err := m.unblockPort(ctx, portID); err != nil {
+		return failClosed(err)
+	}
+
 	m.portZoneMap[portID] = z
 	delete(m.portClassMap, portID)
 	m.portVLANMap[portID] = vlanID
@@ -269,10 +270,19 @@ const failClosedBlockPriority = 65000
 // numeric portID already is an OpenFlow port number; an OVSDB port name
 // (port-1, tap-client) is resolved to its OpenFlow port number.
 func (m *ZoneFlowManager) flowPort(ctx context.Context, portID string) (string, error) {
-	if _, err := strconv.ParseUint(portID, 10, 32); err == nil {
-		return portID, nil
+	// OpenFlow port numbers are local to a bridge: a controller that can
+	// check the port's bridge resolves the number on m.bridgeName only, so
+	// neither the VLAN write nor the flows can reach a port of another
+	// bridge. A numeric name is resolved like any other.
+	var (
+		ofport int32
+		err    error
+	)
+	if r, ok := m.portController.(bridgeOFPortResolver); ok {
+		ofport, err = r.bridgeOFPort(ctx, m.bridgeName, portID)
+	} else {
+		ofport, err = m.portController.GetOFPort(ctx, portID)
 	}
-	ofport, err := m.portController.GetOFPort(ctx, portID)
 	if err != nil {
 		return "", &WrappedError{Msg: "zone flow manager: resolve OpenFlow port of " + portID, Err: err}
 	}
@@ -282,22 +292,46 @@ func (m *ZoneFlowManager) flowPort(ctx context.Context, portID string) (string, 
 	return strconv.FormatInt(int64(ofport), 10), nil
 }
 
+// bridgeOFPortResolver is implemented by a port controller that can check
+// which bridge a port belongs to (OVSFlowController): bridgeOFPort returns
+// the port's OpenFlow number only when the port is on bridgeName.
+type bridgeOFPortResolver interface {
+	bridgeOFPort(ctx context.Context, bridgeName, portName string) (int32, error)
+}
+
 // blockPort makes the port forward nothing: a top-priority drop of
 // everything it sends, and the port administratively down when even that
 // rule cannot be installed.
 func (m *ZoneFlowManager) blockPort(ctx context.Context, portID, flowPort string) {
-	err := m.flowController.InstallFlow(m.bridgeName, failClosedBlockPriority, "in_port="+flowPort, "drop")
-	if err == nil {
-		return
+	if m.blockedPorts == nil {
+		m.blockedPorts = make(map[string]bool)
 	}
-	m.logger.Error("failed to install the fail-closed drop rule; taking the port down",
-		slog.String("port_id", portID),
-		slog.String("error", err.Error()))
-	if sErr := m.portController.SetPortState(ctx, portID, ovs.PortStateDown); sErr != nil {
+	// Recorded first: even when taking the port down fails, the next
+	// successful change must try to bring it up again.
+	m.blockedPorts[portID] = true
+	if err := m.portController.SetPortState(ctx, portID, ovs.PortStateDown); err != nil {
 		m.logger.Error("failed to take the port down after a failed zone change",
 			slog.String("port_id", portID),
-			slog.String("error", sErr.Error()))
+			slog.String("error", err.Error()))
 	}
+	if err := m.flowController.InstallFlow(m.bridgeName, failClosedBlockPriority, "in_port="+flowPort, "drop"); err != nil {
+		m.logger.Error("failed to install the fail-closed drop rule",
+			slog.String("port_id", portID),
+			slog.String("error", err.Error()))
+	}
+}
+
+// unblockPort brings a port blockPort took down up again, once a complete
+// policy is installed on it. A port that was never blocked is left as it is.
+func (m *ZoneFlowManager) unblockPort(ctx context.Context, portID string) error {
+	if !m.blockedPorts[portID] {
+		return nil
+	}
+	if err := m.portController.SetPortState(ctx, portID, ovs.PortStateUp); err != nil {
+		return &WrappedError{Msg: "zone flow manager: bring the port up after a complete policy", Err: err}
+	}
+	delete(m.blockedPorts, portID)
+	return nil
 }
 
 // RemoveFlows removes all OpenFlow rules for portID and clears zone/VLAN tracking.
@@ -435,6 +469,10 @@ func (m *ZoneFlowManager) ApplyPortClassFlows(ctx context.Context, portID string
 			slog.String("port_id", portID),
 			slog.String("port_class", string(c)),
 			slog.String("error", err.Error()))
+	}
+
+	if err := m.unblockPort(ctx, portID); err != nil {
+		return err
 	}
 
 	delete(m.portZoneMap, portID)

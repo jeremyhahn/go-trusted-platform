@@ -28,7 +28,7 @@ import (
 // the absence of an 802.1Q header.
 func TestIngress_Match(t *testing.T) {
 	assert.Equal(t, "dl_vlan=405", zoneflows.Tagged(405).Match())
-	assert.Equal(t, "vlan_tci=0x0000/0x1fff", zoneflows.Untagged(405).Match())
+	assert.Equal(t, "vlan_vid=0x0000", zoneflows.Untagged(405).Match())
 	assert.True(t, zoneflows.Tagged(1).Tagged)
 	assert.False(t, zoneflows.Untagged(1).Tagged)
 }
@@ -40,7 +40,7 @@ func TestGenerate_UntaggedIngress(t *testing.T) {
 	flows := gs.Generate("eth0", zone.ZoneProvisioning, zoneflows.Untagged(405))
 	require.NotEmpty(t, flows)
 	for _, f := range flows {
-		assert.Contains(t, f.Match, "in_port=eth0,vlan_tci=0x0000/0x1fff", f.Match)
+		assert.Contains(t, f.Match, "in_port=eth0,vlan_vid=0x0000", f.Match)
 		assert.NotContains(t, f.Match, "dl_vlan", f.Match)
 	}
 }
@@ -67,7 +67,7 @@ func TestCompileMatrixRulesForPort(t *testing.T) {
 	require.NotEmpty(t, port)
 	assert.Equal(t, taggedFromBackup, len(port), "one untagged rule per tagged rule of the zone")
 	for _, f := range port {
-		assert.True(t, strings.HasPrefix(f.Match, "in_port=eth0,vlan_tci=0x0000/0x1fff,"), f.Match)
+		assert.True(t, strings.HasPrefix(f.Match, "in_port=eth0,vlan_vid=0x0000,"), f.Match)
 	}
 }
 

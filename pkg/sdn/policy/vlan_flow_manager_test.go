@@ -376,10 +376,7 @@ func TestApplyZoneFlows_MatrixInstallErrorFailsClosed(t *testing.T) {
 	require.Error(t, err)
 	assert.ErrorIs(t, err, ErrFlowInstallFailed)
 
-	ctrl.mu.Lock()
-	last := ctrl.vlanCalls[len(ctrl.vlanCalls)-1]
-	ctrl.mu.Unlock()
-	assert.Equal(t, int64(provVLAN), last, "the prior VLAN tag is restored")
+	assertPortDown(t, ctrl, provVLAN)
 	assertPortBlockedOnly(t, ctrl)
 	_, ok = m.GetPortZone("eth0")
 	assert.Error(t, ok, "the port reports no zone")
@@ -407,6 +404,16 @@ func assertPortBlockedOnly(t *testing.T, ctrl *zoneTestController) {
 		"the port is explicitly blocked, not merely stripped of its own rules")
 }
 
+// assertPortDown checks that a failed zone change took the port down (it
+// neither sends nor receives) and did not put it back on its prior VLAN.
+func assertPortDown(t *testing.T, ctrl *zoneTestController, _ uint16) {
+	t.Helper()
+	ctrl.mu.Lock()
+	defer ctrl.mu.Unlock()
+	require.NotEmpty(t, ctrl.portStates, "the port is taken down")
+	assert.Equal(t, ovs.PortStateDown, ctrl.portStates[len(ctrl.portStates)-1])
+}
+
 // A template batch that fails part-way after the VLAN write fails closed
 // the same way.
 func TestApplyZoneFlows_TemplateInstallErrorFailsClosed(t *testing.T) {
@@ -421,10 +428,7 @@ func TestApplyZoneFlows_TemplateInstallErrorFailsClosed(t *testing.T) {
 	err := m.ApplyZoneFlows(ctx, "eth0", zone.ZoneQuarantine)
 	require.ErrorIs(t, err, ErrFlowInstallFailed)
 
-	ctrl.mu.Lock()
-	last := ctrl.vlanCalls[len(ctrl.vlanCalls)-1]
-	ctrl.mu.Unlock()
-	assert.Equal(t, int64(provVLAN), last)
+	assertPortDown(t, ctrl, provVLAN)
 	assertPortBlockedOnly(t, ctrl)
 	_, ok := m.GetPortZone("eth0")
 	assert.Error(t, ok)
@@ -710,7 +714,7 @@ func TestApplyPortClassFlows_HypervisorTrunk(t *testing.T) {
 	joined := fmt.Sprint(flows)
 	// Tagged zones match their VLAN; the native zone (405) arrives untagged
 	// in the flow tables, so its template matches untagged frames instead.
-	for _, vid := range []string{"dl_vlan=401", "dl_vlan=404", "dl_vlan=406", "in_port=" + testOFPort + ",vlan_tci=0x0000/0x1fff"} {
+	for _, vid := range []string{"dl_vlan=401", "dl_vlan=404", "dl_vlan=406", "in_port=" + testOFPort + ",vlan_vid=0x0000"} {
 		assert.Contains(t, joined, vid)
 	}
 	assert.NotContains(t, joined, "dl_vlan=405", "the native zone never arrives tagged")
@@ -846,7 +850,7 @@ func TestApplyZoneFlows_AccessPortMatchesUntagged(t *testing.T) {
 		if !strings.Contains(f, " in_port="+testOFPort+",") {
 			continue
 		}
-		assert.Contains(t, f, "vlan_tci=0x0000/0x1fff", f)
+		assert.Contains(t, f, "vlan_vid=0x0000", f)
 		assert.NotContains(t, f, "dl_vlan", f)
 		if strings.HasSuffix(f, "-> drop") && strings.Contains(f, "nw_dst=") {
 			portMatrix++

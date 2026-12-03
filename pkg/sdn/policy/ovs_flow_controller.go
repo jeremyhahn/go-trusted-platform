@@ -265,6 +265,40 @@ func (c *OVSFlowController) GetOFPort(ctx context.Context, portName string) (int
 	return ofPort, nil
 }
 
+// bridgePortLister lists the ports of one bridge (ovs.Client has it).
+type bridgePortLister interface {
+	ListPorts(ctx context.Context, bridgeName string) ([]*ovs.Port, error)
+}
+
+// bridgeOFPort returns portName's OpenFlow port number when the port is on
+// bridgeName: OpenFlow port numbers are local to a bridge, and an interface
+// name looked up in the whole OVSDB may belong to another one. A client that
+// cannot list a bridge's ports cannot prove that, so the lookup fails.
+func (c *OVSFlowController) bridgeOFPort(ctx context.Context, bridgeName, portName string) (int32, error) {
+	if portName == "" {
+		return 0, ErrInvalidPortID
+	}
+	lister, ok := c.client.(bridgePortLister)
+	if !ok {
+		return 0, &MessageError{Msg: "OVS client cannot list the ports of bridge " + bridgeName}
+	}
+	ports, err := lister.ListPorts(ctx, bridgeName)
+	if err != nil {
+		return 0, &WrappedError{Msg: "failed to list the ports of bridge " + bridgeName, Err: err}
+	}
+	found := false
+	for _, p := range ports {
+		if p != nil && p.Name == portName {
+			found = true
+			break
+		}
+	}
+	if !found {
+		return 0, &MessageError{Msg: fmt.Sprintf("port %s is not on bridge %s", portName, bridgeName)}
+	}
+	return c.GetOFPort(ctx, portName)
+}
+
 // formatFlow formats a Flow into a string representation
 func formatFlow(flow *ovs.Flow) string {
 	var parts []string

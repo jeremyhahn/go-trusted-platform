@@ -146,7 +146,7 @@ func CompileMatrixRules(cfg MatrixRuleConfig) []FlowRule {
 // flow tables see an access port's frames, and a trunk's native-VLAN frames,
 // without a VLAN header (see Ingress). Those frames are identified by their
 // ingress port instead: the same verdicts, keyed on
-// in_port=<port>,vlan_tci=0x0000/0x1fff. The rules carry in_port, so the
+// in_port=<port>,vlan_vid=0x0000. The rules carry in_port, so the
 // per-port flow cleanup removes them with the port's template rules.
 func CompileMatrixRulesForPort(cfg MatrixRuleConfig, portID string, from zone.Zone) []FlowRule {
 	if portID == "" || from == "" {
@@ -543,7 +543,8 @@ func (gs *GeneratorSet) quarantine(portID string, in Ingress) []FlowRule {
 		Priority: prioQDropDefault,
 		Match:    matchInVLAN(portID, in, ""),
 		Actions:  "drop",
-		Cookie:   fmt.Sprintf("quarantine:%s", portID),
+		// No cookie: an OpenFlow cookie is a number, and the rule is
+		// removed with the port's other rules by its in_port match.
 	})
 
 	return flows

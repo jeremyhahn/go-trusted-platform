@@ -128,8 +128,10 @@ type ManagementConfig struct {
 type generator func(portID string, in Ingress) []FlowRule
 
 // untaggedMatch matches a frame that carries no 802.1Q header: the VLAN
-// CFI/present bit and the VID are all zero (OVS vlan_tci).
-const untaggedMatch = "vlan_tci=0x0000/0x1fff"
+// present bit and the VID are all zero (the OXM VLAN_VID value
+// OFPVID_NONE). It is written as vlan_vid, which both ovs-ofctl and the
+// native OpenFlow encoder (pkg/sdn/ovs) accept; vlan_tci is ovs-ofctl only.
+const untaggedMatch = "vlan_vid=0x0000"
 
 // Ingress is how a zone's frames reach the OpenFlow tables on one port.
 //
