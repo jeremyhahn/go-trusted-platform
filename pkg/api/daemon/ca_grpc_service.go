@@ -20,15 +20,13 @@ import (
 	"encoding/hex"
 	"encoding/pem"
 	"errors"
-	"fmt"
 	"strings"
 	"time"
 
-	qberrors "github.com/jeremyhahn/go-quicbaas/pkg/errors"
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/client/objectstorage"
-	sdkerrors "github.com/jeremyhahn/go-quicbaas/sdk/go/errors"
 	xkmssdk "github.com/jeremyhahn/go-quicbaas/sdk/go/xkms"
 	quicbaasca "github.com/jeremyhahn/go-quicbaas/sdk/go/xkms/ca"
+	"github.com/jeremyhahn/go-trusted-platform/pkg/api/caverify"
 	grpcapi "github.com/jeremyhahn/go-trusted-platform/pkg/api/grpc"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/ca/issuance"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/logging"
@@ -60,8 +58,18 @@ type CAGRPCService struct {
 	logger     *logging.Logger
 	ca         quicbaasca.CACertificateAuthority
 	objStorage objectstorage.Client
+	// platformDir roots the per-CA object stores (<platformDir>/ca/<cn>)
+	// the issuing CA persists its revocation records in.
+	platformDir string
 	// kms holds the keys SignCSR certifies; without it SignCSR fails closed.
 	kms issuance.KMS
+}
+
+// WithPlatformDir sets the platform directory the per-CA object stores
+// are rooted at, and returns s.
+func (s *CAGRPCService) WithPlatformDir(dir string) *CAGRPCService {
+	s.platformDir = dir
+	return s
 }
 
 // WithKMS sets the KMS whose keys SignCSR certifies, and returns s.
@@ -482,8 +490,8 @@ func (s *CAGRPCService) VerifyCertificate(ctx context.Context, req *platformv1.V
 		Roots:         roots,
 		Intermediates: intermediates,
 		CurrentTime:   time.Now(),
-		// The generic verify control checks chain trust for any certificate purpose, not only TLS server auth.
-		KeyUsages: []x509.ExtKeyUsage{x509.ExtKeyUsageAny},
+		// Any purpose the leaf names, provided every issuer in the chain permits it too.
+		KeyUsages: caverify.KeyUsages(cert),
 	}
 
 	chains, verifyErr := cert.Verify(opts)
@@ -508,28 +516,20 @@ func (s *CAGRPCService) VerifyCertificate(ctx context.Context, req *platformv1.V
 	// Check CRL revocation status if requested
 	var revoked bool
 	if req.GetVerifyRevocation() {
-		var checkErr, storeErr error
-		revoked, checkErr = s.ca.IsRevoked(cert.SerialNumber)
-		// Workaround: go-trusted-ca's IsRevoked() delegates to go-xkms's
-		// in-memory map which is not updated by Revoke(). Check the object store
-		// directly using the same key pattern that Revoke() uses to persist
-		// revocation information.
-		if !revoked {
-			revoked, storeErr = s.checkRevocationViaObjectStore(cert)
-		}
+		// go-xkms's IsRevoked reads an in-memory map Revoke() does not
+		// update, so the record the issuing CA persisted is read as well.
+		var revErr error
+		revoked, revErr = caverify.RevocationStatus(ctx, cert, s.ca.IsRevoked, caverify.CAStores(s.objStorage, s.platformDir))
 		switch {
 		case revoked:
 			errors = append(errors, "certificate has been revoked")
-		case checkErr != nil || storeErr != nil:
-			// Neither lookup found the certificate revoked, but one failed:
-			// the status is unknown, so the verdict must not be Valid.
+		case revErr != nil:
 			if s.logger != nil {
 				s.logger.Warn("CA verify: revocation status could not be determined",
 					"serial", cert.SerialNumber.Text(10),
-					"ca_error", checkErr,
-					"store_error", storeErr)
+					"error", revErr)
 			}
-			errors = append(errors, "revocation status could not be determined")
+			errors = append(errors, caverify.ErrRevocationUndetermined.Error())
 		}
 	}
 
@@ -727,30 +727,6 @@ func (s *CAGRPCService) findCertByIdentifier(identifier string) *x509.Certificat
 	}
 
 	return nil
-}
-
-// =============================================================================
-// Revocation Helpers
-// =============================================================================
-
-// checkRevocationViaObjectStore checks if a certificate has been revoked by
-// querying the QuicBaaS ObjectStorage directly. Revocation records are written
-// by go-xkms CA at "revocations/<serial-decimal>.json".
-func (s *CAGRPCService) checkRevocationViaObjectStore(cert *x509.Certificate) (bool, error) {
-	if s.objStorage == nil {
-		return false, nil
-	}
-	key := fmt.Sprintf("revocations/%s.json", cert.SerialNumber.Text(10))
-	_, err := s.objStorage.GetObject(context.Background(), &objectstorage.GetObjectRequest{Key: key})
-	if err == nil {
-		return true, nil
-	}
-	// A missing record means not revoked: remote transports answer with the
-	// SDK not-found error, the embedded transport with the server QBError.
-	if sdkerrors.IsNotFound(err) || qberrors.IsNotFound(err) {
-		return false, nil
-	}
-	return false, err
 }
 
 // Helper functions

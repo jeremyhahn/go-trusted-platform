@@ -623,7 +623,7 @@ func New(config *Config, opts ...DaemonOption) (*Daemon, error) {
 		if config.App != nil {
 			caObjStorage = config.App.Storage
 		}
-		caService = NewCAGRPCService(caLogger, config.CAService, caObjStorage).WithKMS(config.csrKMS())
+		caService = NewCAGRPCService(caLogger, config.CAService, caObjStorage).WithPlatformDir(config.caPlatformDir()).WithKMS(config.csrKMS())
 
 		// Register with TCP gRPC server if available
 		if grpcServer != nil {
@@ -1199,7 +1199,7 @@ func New(config *Config, opts ...DaemonOption) (*Daemon, error) {
 			if config.App != nil {
 				quicObjStorage = config.App.Storage
 			}
-			quicHandler.SetCAHandler(quic.NewCAHandler(quicLogger, config.CAService, quicObjStorage).WithKMS(config.csrKMS()))
+			quicHandler.SetCAHandler(quic.NewCAHandler(quicLogger, config.CAService, quicObjStorage).WithPlatformDir(config.caPlatformDir()).WithKMS(config.csrKMS()))
 			quicHandler.SetDeviceAKTrust(config.CAService)
 		}
 

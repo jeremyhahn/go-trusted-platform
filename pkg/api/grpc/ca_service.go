@@ -19,7 +19,6 @@ import (
 	"crypto/x509"
 	"encoding/hex"
 	"encoding/pem"
-	"fmt"
 	"strconv"
 	"strings"
 	"time"
@@ -27,6 +26,7 @@ import (
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/client/objectstorage"
 	xkmssdk "github.com/jeremyhahn/go-quicbaas/sdk/go/xkms"
 	quicbaasca "github.com/jeremyhahn/go-quicbaas/sdk/go/xkms/ca"
+	"github.com/jeremyhahn/go-trusted-platform/pkg/api/caverify"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/ca/issuance"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/logging"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/util/peercred"
@@ -130,11 +130,21 @@ type CAGRPCService struct {
 	objStorage objectstorage.Client
 	// kms holds the keys SignCSR certifies; without it SignCSR fails closed.
 	kms issuance.KMS
+	// platformDir locates each CA's object store (<platformDir>/ca/<cn>),
+	// where the CA persists its revocation records.
+	platformDir string
 }
 
 // WithKMS sets the KMS whose keys SignCSR certifies, and returns s.
 func (s *CAGRPCService) WithKMS(kms issuance.KMS) *CAGRPCService {
 	s.kms = kms
+	return s
+}
+
+// WithPlatformDir sets the platform directory the per-CA object stores live
+// under, and returns s.
+func (s *CAGRPCService) WithPlatformDir(dir string) *CAGRPCService {
+	s.platformDir = dir
 	return s
 }
 
@@ -675,8 +685,8 @@ func (s *CAGRPCService) VerifyCertificate(
 		Roots:         roots,
 		Intermediates: intermediates,
 		CurrentTime:   time.Now(),
-		// The generic verify control checks chain trust for any certificate purpose, not only TLS server auth.
-		KeyUsages: []x509.ExtKeyUsage{x509.ExtKeyUsageAny},
+		// Any purpose the leaf names, provided every issuer in the chain permits it too.
+		KeyUsages: caverify.KeyUsages(cert),
 	}
 
 	chains, verifyErr := cert.Verify(opts)
@@ -701,16 +711,15 @@ func (s *CAGRPCService) VerifyCertificate(
 	// Check CRL revocation status if requested
 	var revoked bool
 	if req.GetVerifyRevocation() {
-		revoked, _ = s.ca.IsRevoked(cert.SerialNumber)
-		// Workaround: go-trusted-ca's IsRevoked() delegates to go-xkms's
-		// in-memory map which is not updated by Revoke(). Check the object store
-		// directly using the same key pattern that Revoke() uses to persist
-		// revocation information.
-		if !revoked {
-			revoked = s.checkRevocationViaObjectStore(cert)
-		}
-		if revoked {
+		// go-xkms's IsRevoked reads an in-memory map Revoke() does not
+		// update, so the record the issuing CA persisted is read as well.
+		var revErr error
+		revoked, revErr = caverify.RevocationStatus(ctx, cert, s.ca.IsRevoked, caverify.CAStores(s.objStorage, s.platformDir))
+		switch {
+		case revoked:
 			errors = append(errors, "certificate has been revoked")
+		case revErr != nil:
+			errors = append(errors, caverify.ErrRevocationUndetermined.Error())
 		}
 	}
 
@@ -919,22 +928,6 @@ func (s *CAGRPCService) findCertByIdentifier(identifier string) *x509.Certificat
 	}
 
 	return nil
-}
-
-// =============================================================================
-// Revocation Helpers
-// =============================================================================
-
-// checkRevocationViaObjectStore checks if a certificate has been revoked by
-// querying the QuicBaaS ObjectStorage directly. Revocation records are written
-// by go-xkms CA at "revocations/<serial-decimal>.json".
-func (s *CAGRPCService) checkRevocationViaObjectStore(cert *x509.Certificate) bool {
-	if s.objStorage == nil {
-		return false
-	}
-	key := fmt.Sprintf("revocations/%s.json", cert.SerialNumber.Text(10))
-	_, err := s.objStorage.GetObject(context.Background(), &objectstorage.GetObjectRequest{Key: key})
-	return err == nil
 }
 
 // Helper functions
