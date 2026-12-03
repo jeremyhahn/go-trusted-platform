@@ -4,6 +4,7 @@ import (
 	"context"
 	"net/http"
 	"reflect"
+	"strings"
 	"testing"
 
 	platformv1 "github.com/jeremyhahn/go-trusted-platform/sdk/go/gen"
@@ -240,6 +241,11 @@ func TestKMSAdmin_ImportKeyRefusesUnsupportedSpec(t *testing.T) {
 			}
 			if captured.method != "" {
 				t.Fatalf("request reached the server: %s %s", captured.method, captured.path)
+			}
+			// The advice must never be to import the key unprotected: that
+			// leaves a window in which the key can be deleted.
+			if msg := status.Convert(err).Message(); strings.Contains(msg, "without it") || !strings.Contains(msg, "gRPC") {
+				t.Fatalf("message = %q, want advice to import over gRPC, not to drop the property", msg)
 			}
 		})
 	}

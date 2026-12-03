@@ -106,11 +106,11 @@ func encodeKMSImportKey(req *platformv1.ImportKeyRequest) (map[string]interface{
 	// import a key without the requested protection or size.
 	switch {
 	case spec.GetDeletionProtection():
-		return nil, fmt.Errorf("REST ImportKey request cannot carry key_spec.deletion_protection; import the key without it and protect it over gRPC")
+		return nil, fmt.Errorf("REST ImportKey request cannot carry key_spec.deletion_protection; import the key over gRPC, which sets it at import")
 	case spec.GetExportable():
 		return nil, fmt.Errorf("REST ImportKey request cannot carry key_spec.exportable; use gRPC")
 	case spec.GetKeySize() != 0:
-		return nil, fmt.Errorf("REST ImportKey request cannot carry key_spec.key_size (%d); the algorithm fixes the size", spec.GetKeySize())
+		return nil, fmt.Errorf("REST ImportKey request cannot carry key_spec.key_size (%d); the algorithm fixes the size, or use gRPC", spec.GetKeySize())
 	}
 	// The webservice reads algorithm and usage at the top level
 	// (pkg/webservice/v1/rest/kms ImportKeyRequest); the daemon listener
