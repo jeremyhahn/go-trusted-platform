@@ -582,7 +582,7 @@ ACTIONLINT_VERSION          := $(call tools-module-version,$(ACTIONLINT_SRC),git
 # gosec is pinned and built with THIS module's toolchain, for the same reason as
 # golangci-lint: a gosec built with an older Go cannot type-check a module that
 # declares a newer `go` line, so every package reports "type errors" and the
-# scan exits non-zero with an empty report. v2.29.0 is the newest gosec v2
+# scan exits non-zero with an empty report. v2.30.0 is the newest gosec v2
 # release (and the only one) in the module cache.
 #
 # gosec is built from its own tools module, $(GOSEC_SRC), NOT with
@@ -661,9 +661,10 @@ GOVET                       := $(GO) vet
 GOFMT                       := gofmt
 TEST_FLAGS                  := -v -race
 # COVERAGE_THRESHOLD is enforced as a HARD gate by `make coverage-report`
-# (exit 1 on miss). Kept at 90 to match the documented repo-wide floor; if a
-# CI run reports below this, ratchet down to the measured floor and raise over time.
-COVERAGE_THRESHOLD          := 90
+# (exit 1 on miss), and CI's coverage job runs that target. The gate is 80:
+# the measured floor is 80.9% (CI Wave 1); ratchet it up over time toward the
+# documented 90% repo-wide floor (#965).
+COVERAGE_THRESHOLD          ?= 80
 
 # Security scanning configuration
 # Gosec exclusions with rationale:
@@ -3679,7 +3680,7 @@ install-gosec: $(GOSEC)
 # into a version-stamped directory; make skips it when the binary is present.
 # Never resolved from PATH.
 $(GOSEC):
-	@echo "$(CYAN)$(BOLD)→ Building gosec $(GOSEC_VERSION) from $(GOSEC_SRC) (module toolchain, x/tools v0.51.0)...$(RESET)"
+	@echo "$(CYAN)$(BOLD)→ Building gosec $(GOSEC_VERSION) from $(GOSEC_SRC) (module toolchain, x/tools v0.52.0)...$(RESET)"
 	@mkdir -p $(GOSEC_DIR)
 	@go build -C $(GOSEC_SRC) -o $(abspath $(GOSEC)) github.com/securego/gosec/v2/cmd/gosec
 

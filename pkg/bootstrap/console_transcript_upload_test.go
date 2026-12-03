@@ -192,3 +192,30 @@ func TestForensicUploadBudget_CoversEveryAttempt(t *testing.T) {
 		t.Errorf("budget %s cannot fund %d attempts of %s", forensicUploadBudget, forensicUploadAttempts, forensicUploadTimeout)
 	}
 }
+
+func TestUploadForensic_RejectsPathElementsThatLeaveTheHostDir(t *testing.T) {
+	cases := []struct{ hostname, filename string }{
+		{"node-05", "../x"},
+		{"node-05", ".."},
+		{"node-05", "a/b"},
+		{"node-05", ""},
+		{"..", "c.log"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.hostname+"|"+tc.filename, func(t *testing.T) {
+			sink := &discardingSink{handle: func(_ int, w http.ResponseWriter, _ *http.Request) {
+				w.WriteHeader(http.StatusOK)
+			}}
+			srv := httptest.NewServer(sink)
+			t.Cleanup(srv.Close)
+
+			o := uploadTestOrchestrator(io.Discard)
+			if _, err := o.uploadForensic(t.Context(), srv.URL, tc.hostname, tc.filename, []byte("x"), "text/plain"); err == nil {
+				t.Fatal("a path element that leaves installs/<host>/ must be an error")
+			}
+			if sink.count() != 0 {
+				t.Errorf("requests = %d, want 0 — a refused path makes no request", sink.count())
+			}
+		})
+	}
+}
