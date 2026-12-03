@@ -1,4 +1,4 @@
-# ci-template: v1.77 toolchain image cache on ghcr.io + v1.76 ci:full Integration by changed paths, preflight on ubuntu-latest + v1.75 + v1.73 draft skip under the merge queue + v1.72 main proof by merge_group + v1.70 held gate under the merge queue only + v1.69 needs-owner the only hold label + v1.68 queue label replaces the pool label + v1.67 held PR runs, merge-queue gate and queue runner label + v1.66 balanced preflight label fix and merge_group placement + v1.65 balanced preflight + v1.64 merge queue and hosted default + v1.63 main-only runner labels + v1.62 pool overflow + v1.61 main push group per commit + v1.60 runner selection + v1.35.1 + v1.42 hermetic gate + v1.51 reviewed + v1.52 fork check + v1.53 main group, gate and vars mask + v1.53 LAN mask script + v1.60 runner-selection events (customized)
+# ci-template: v1.79 two-way runner overflow + v1.78 template-harness job + v1.74 govulncheck on go.mod change + v1.77 toolchain image cache on ghcr.io + v1.76 ci:full Integration by changed paths, preflight on ubuntu-latest + v1.75 + v1.73 draft skip under the merge queue + v1.72 main proof by merge_group + v1.70 held gate under the merge queue only + v1.69 needs-owner the only hold label + v1.68 queue label replaces the pool label + v1.67 held PR runs, merge-queue gate and queue runner label + v1.66 balanced preflight label fix and merge_group placement + v1.65 balanced preflight + v1.64 merge queue and hosted default + v1.63 main-only runner labels + v1.62 pool overflow + v1.61 main push group per commit + v1.60 runner selection + v1.35.1 + v1.42 hermetic gate + v1.51 reviewed + v1.52 fork check + v1.53 main group, gate and vars mask + v1.53 LAN mask script + v1.60 runner-selection events (customized)
 # v1.75 adopted: the template self-tests run in the handbook's Docs Gate, not in preflight.
 # v1.77 (2026-12-02, owner order 21:45Z via the Tenant Agent at 21:51Z): the
 # toolchain image cache on github.com, with no new credential. The new
@@ -35,6 +35,26 @@
 # CI_PREFLIGHT_RUNS_ON fallback are withdrawn from preflight. The
 # `Runner labels (ruling 633)` lint is unchanged. testdata/merge-queue-tests.py
 # M7, M8 and M24 hold the cases.
+# v1.79 (2026-12-03, Tenant Agent order 05:45Z; DS-11261): two-way overflow
+# in `Balanced runner pool (ruling 1137)`, ahead of every other choice, for
+# a public repository. A backlog is a queued job of this repository that has
+# waited more than OW (90 s): HW for hosted, W1/W2 for bigdisk and
+# bigdisk-docker. Self-hosted backlogged and hosted not: the run goes hosted,
+# whatever CI_HOSTED_SHARE says. Hosted backlogged and self-hosted not (and
+# under C1 and C2): the run goes self-hosted. Both or neither backlogged: the
+# v1.62 choice, unchanged. A private repository keeps the v1.62 choice.
+# v1.78 (2026-12-03, DS-11247; DS-11255): the new job template-harness runs
+# the template's harness scripts through the repository's Go wrappers on a
+# hosted ubuntu-latest runner with python3 and CI_REQUIRE_PYTHON3=1. This
+# repository has no wrapper, so TEMPLATE_HARNESS_TEST is `none` and the job
+# passes at once. The toolchain image gets no python3. CI Gate checks it in
+# the docs tier (the template's `code`: skipped only on a docs-only PR).
+# v1.74 (2026-12-02, ruling 1744 item 409; DS-11255): a pull_request run
+# whose diff changes a go.mod or go.sum (preflight output `gomod`, also true
+# when the diff cannot be read) runs govulncheck in the gosec job, step
+# `govulncheck (go.mod or go.sum changed, v1.74)`, with the network for the
+# vulnerability database; every other PR stays hermetic. scans.yml still
+# covers main nightly. codeql.yml (codeql-template v1.0) is not adopted here.
 # v1.73 (2026-12-02, Tenant Agent order 17:34Z, item 408; ruling 1744):
 # under the merge queue (repository variable CI_MERGE_QUEUE `true`) CI Gate
 # skips a draft pull request's run instead of reporting it: the job's `if:`
@@ -532,6 +552,10 @@ env:
   # builds, run alone on a docs-only PR. CUSTOMIZE: empty, this repo has no
   # releasability test yet, so the step skips.
   RELEASABILITY_TEST: ""
+  # v1.78 (DS-11247): the `go test` arguments of the repository's template
+  # harness wrappers (package and -run pattern). CUSTOMIZE: `none`, this
+  # repository has no wrapper; empty fails the template-harness job.
+  TEMPLATE_HARNESS_TEST: none
 
 jobs:
   # v1.34 (Company Agent m2211 item 2(b)): one preflight job instead of three.
@@ -646,6 +670,7 @@ jobs:
       web_changed: ${{ steps.diff.outputs.web_changed }}
       integration_paths: ${{ steps.diff.outputs.integration_paths }}   # v1.76
       it_inputs: ${{ steps.diff.outputs.it_inputs }}   # CI Wave 1
+      gomod: ${{ steps.diff.outputs.gomod }}             # v1.74: the PR changes a go.mod or go.sum
       verdict: ${{ steps.guard.outputs.verdict }}
       proof: ${{ steps.guard.outputs.proof }}   # v1.30
       hold: ${{ steps.hold.outputs.reason }}     # v1.67: why a run is held
@@ -904,6 +929,7 @@ jobs:
           C2: ${{ vars.CI_SELF_HOSTED_BIGDISK_DOCKER }}
           PRIVATE: ${{ github.event.repository.private }}
           WAIT_LIMIT: 600
+          OW: 90                                              # v1.79 two-way overflow
           POOL: ${{ vars.CI_RUNNER_POOL }}                    # v1.64
           ML: ${{ vars.CI_MAIN_RUNNER_LABEL }}                # v1.63
           MLD: ${{ vars.CI_MAIN_RUNNER_LABEL_DOCKER }}        # v1.63
@@ -1087,7 +1113,8 @@ jobs:
           # self-hosted (both kinds) ones; W1, W2: the seconds the oldest
           # queued bigdisk and bigdisk-docker job has waited (0 for none,
           # v1.62). A job of this run is not counted.
-          read -r H S1 S2 HQ SQ W1 W2 < <(jq -rs --argjson run "$RUN_ID" --argjson now "$(date -u +%s)" '
+          # v1.79: HW, the seconds the oldest queued hosted job has waited.
+          read -r H S1 S2 HQ SQ W1 W2 HW < <(jq -rs --argjson run "$RUN_ID" --argjson now "$(date -u +%s)" '
               [.[] | select(.run_id != $run and (.status == "queued" or .status == "in_progress"))
                    | (.labels // []) as $l
                    | {q: (.status == "queued"),
@@ -1102,16 +1129,28 @@ jobs:
               [n(.p == "h"), n(.p == "s1"), n(.p == "s2"), n(.p == "h" and .q),
                n((.p == "s1" or .p == "s2") and .q),
                ([$j[] | select(.p == "s1" and .q) | .w] | max // 0),
-               ([$j[] | select(.p == "s2" and .q) | .w] | max // 0)]
+               ([$j[] | select(.p == "s2" and .q) | .w] | max // 0),
+               ([$j[] | select(.p == "h" and .q) | .w] | max // 0)]
               | map(tostring) | join(" ")' "$RUNNER_TEMP/sel-jobs.jsonl") || hosted "the job list could not be counted"
-          [ -n "${W2:-}" ] || hosted "the job list could not be counted"
+          [ -n "${HW:-}" ] || hosted "the job list could not be counted"
           echo "this repository: hosted $H of CI_HOSTED_SHARE=$HS ($HQ queued); bigdisk $S1 of CI_SELF_HOSTED_BIGDISK=$C1, bigdisk-docker $S2 of CI_SELF_HOSTED_BIGDISK_DOCKER=$C2 ($SQ self-hosted queued); oldest queued bigdisk ${W1}s, bigdisk-docker ${W2}s"
           # v1.59: a short listing is a lower bound; still choose.
           [ -z "$SHORT" ] || echo "::notice::runner selection: the listing returned fewer entries than its total ($SHORT); the counts are a lower bound and the choice below uses them (ci-template v1.59)"
           pick=hosted hfull=0 sfull=0
           [ "$H" -lt "$HS" ] || hfull=1
           { [ "$S1" -lt "$C1" ] && [ "$S2" -lt "$C2" ]; } || sfull=1
-          if [ "$hfull" = 1 ] && [ "$sfull" = 1 ]; then
+          # v1.79 two-way overflow: a backlog is a queued job of this
+          # repository older than OW seconds. Public repositories only.
+          [[ "${OW:-}" =~ ^[0-9]{1,6}$ ]] || OW=90
+          hback=0 sback=0
+          [ "$HW" -gt "$OW" ] && hback=1
+          { [ "$W1" -gt "$OW" ] || [ "$W2" -gt "$OW" ]; } && sback=1
+          if [ "${PRIVATE:-}" = false ] && [ "$sback" = 1 ] && [ "$hback" = 0 ]; then
+            why="two-way overflow (v1.79), self-hosted backlogged: the oldest queued self-hosted job waited past ${OW}s (bigdisk ${W1}s, bigdisk-docker ${W2}s) and no hosted job waits past it (oldest ${HW}s; hosted $H, CI_HOSTED_SHARE $HS)"
+          elif [ "${PRIVATE:-}" = false ] && [ "$hback" = 1 ] && [ "$sback" = 0 ] && [ "$sfull" = 0 ]; then
+            pick=self
+            why="two-way overflow (v1.79), hosted backlogged: the oldest queued hosted job waited ${HW}s, past ${OW}s, and no self-hosted job waits past it (bigdisk $S1 of $C1, bigdisk-docker $S2 of $C2)"
+          elif [ "$hfull" = 1 ] && [ "$sfull" = 1 ]; then
             [ "$SQ" -le "$HQ" ] && pick=self
             why="both pools full: hosted $HQ queued, self-hosted $SQ queued"
           elif [ "$hfull" = 1 ]; then
@@ -1158,7 +1197,7 @@ jobs:
           HEAD: ${{ github.event.pull_request.head.sha }}
           EVENT: ${{ github.event_name }}
         run: |
-          docs_only=false
+          docs_only=false gomod=false
           web_changed=false
           # v1.76: integration_paths is false only on a ci:full PR whose
           # changed files all miss INTEGRATION_PATTERN; any doubt (the diff
@@ -1201,6 +1240,15 @@ jobs:
               printf '%s\n' "$files"
             fi
           fi
+          # v1.74: gomod is true on a PR whose diff changes a go.mod or go.sum,
+          # ci:full or not, and on a PR whose diff cannot be read.
+          if [ "$EVENT" = pull_request ]; then
+            if ! names=$(git diff --name-only --no-renames "$BASE...$HEAD"); then
+              gomod=true
+            elif printf '%s\n' "$names" | grep -qE '(^|/)go\.(mod|sum)$'; then
+              gomod=true
+            fi
+          fi
           echo "docs only: $docs_only"
           echo "web changed: $web_changed"
           echo "docs_only=$docs_only" >> "$GITHUB_OUTPUT"
@@ -1209,6 +1257,8 @@ jobs:
           echo "integration_paths=$integration_paths" >> "$GITHUB_OUTPUT"
           echo "integration image inputs: $it_inputs"
           echo "it_inputs=$it_inputs" >> "$GITHUB_OUTPUT"
+          echo "go.mod or go.sum changed: $gomod"
+          echo "gomod=$gomod" >> "$GITHUB_OUTPUT"
 
       - name: No direct go-objstore import outside the storage seam
         if: ${{ steps.guard.outputs.verdict != 'held' }}   # v1.67
@@ -1540,6 +1590,21 @@ jobs:
           IN_IMAGE_MEMORY: 16g
           IN_IMAGE_GOMAXPROCS: 8
         run: scripts/in-toolchain-image.sh "$TOOLCHAIN_IMAGE" make gosec GOSEC_CONCURRENCY=2
+
+      # v1.74 (ruling 1744, item 409): govulncheck runs on a pull request
+      # only when its diff changes a go.mod or go.sum (preflight output
+      # `gomod`); the nightly scans.yml covers main. It reads the
+      # vulnerability database, so the stage gets the network. The tag list
+      # goes with commas (devops.md §8).
+      - name: govulncheck (go.mod or go.sum changed, v1.74)
+        if: ${{ !cancelled() && env.TOOLCHAIN_IMAGE != '' && github.event_name == 'pull_request' && needs.preflight.outputs.gomod == 'true' }}
+        env:
+          IN_IMAGE_MEMORY: 16g
+          IN_IMAGE_GOMAXPROCS: 8
+          IN_IMAGE_NETWORK: bridge
+        run: |
+          tags=$(printf '%s' "${GO_BUILD_TAGS:-}" | tr -s ' ' ',')
+          scripts/in-toolchain-image.sh "$TOOLCHAIN_IMAGE" "govulncheck -tags '$tags' ./..."
 
       - name: Tear down
         if: always()
@@ -3573,6 +3638,77 @@ jobs:
           done
           exit $BAD
 
+  # v1.78 (DS-11247, DS-11255): the template's harness scripts, through the
+  # repository's Go wrappers, on a hosted ubuntu-latest runner, which has
+  # python3. TEMPLATE_HARNESS_TEST is `none` here, so it passes at once.
+  template-harness:
+    name: Template Harness [hosted, python3]
+    needs: [preflight]
+    runs-on: ubuntu-latest   # v1.78: hosted on every event (as preflight, v1.76)
+    if: ${{ needs.preflight.outputs.docs_only != 'true' && !github.event.pull_request.draft && (needs.preflight.outputs.verdict == 'run') }}
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    env:
+      CI_REQUIRE_PYTHON3: '1'
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+
+      - name: Mask the forge credentials
+        run: |
+          for v in GIT_CONFIG_KEY_0 GIT_CONFIG_VALUE_0; do
+            val=${!v:-}
+            [ -n "$val" ] || continue
+            echo "::add-mask::$val"
+            case $val in *://*:*@*) t=${val#*://}; t=${t%%@*}; echo "::add-mask::${t#*:}" ;; esac
+          done
+
+      - name: Mask the LAN addresses
+        env:
+          CI_IMAGE_REGISTRY: ${{ runner.environment != 'github-hosted' && secrets.CI_IMAGE_REGISTRY || '' }}
+        run: scripts/ci-mask-lan.sh
+
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6.5.0
+        with:
+          go-version-file: go.mod
+          cache: ${{ runner.environment != 'self-hosted' }}
+
+      - name: Template harness (python3 required)
+        run: |
+          set -u
+          if [ -z "${TEMPLATE_HARNESS_TEST}" ]; then
+            echo "::error::TEMPLATE_HARNESS_TEST is empty: set it to the template harness wrappers' go test arguments (package and -run pattern), or to none when the repository has no wrapper (ci-template v1.78)"
+            exit 1
+          fi
+          if [ "${TEMPLATE_HARNESS_TEST}" = none ]; then
+            echo "Template harness: none in this repository (TEMPLATE_HARNESS_TEST=none)"
+            exit 0
+          fi
+          if ! command -v python3 >/dev/null 2>&1; then
+            echo "::error::python3 is not on this runner; the template harness scripts need it and CI_REQUIRE_PYTHON3=1 allows no skip"
+            exit 1
+          fi
+          python3 --version
+          log="${RUNNER_TEMP:-/tmp}/template-harness.log"
+          set -o pipefail
+          rc=0
+          eval "go test -count=1 -v ${TEMPLATE_HARNESS_TEST}" 2>&1 | tee "$log" || rc=$?
+          if [ "$rc" -ne 0 ]; then
+            echo "::error::the template harness failed (go test exit $rc)"
+            exit 1
+          fi
+          if grep -qiE 'python3? (not found|missing|is not|absent)|no python3' "$log"; then
+            echo "::error::a template harness wrapper skipped for want of python3 although CI_REQUIRE_PYTHON3=1; make it read the flag (t.Fatalf in place of t.Skipf, ci-template v1.78)"
+            exit 1
+          fi
+          if grep -q 'no tests to run' "$log" || ! grep -q '^--- PASS' "$log"; then
+            echo "::error::TEMPLATE_HARNESS_TEST ran no test; its -run pattern matches no wrapper"
+            exit 1
+          fi
+          echo "Template harness: $(grep -c '^--- PASS' "$log") wrapper test(s) passed with python3"
+
   # ==========================================================================
 
   ci-gate:
@@ -3608,7 +3744,7 @@ jobs:
     # of its own (`ready_for_review`). With no merge queue a draft still
     # fails CI Gate (v1.70): a skipped required check counts as passed.
     if: ${{ ((github.event_name == 'merge_group' || (startsWith(github.event_name, 'pull_request') && vars.CI_MERGE_QUEUE != 'true')) && always() || !cancelled()) && (github.event_name != 'schedule' || needs.preflight.outputs.verdict != 'busy') && !(github.event_name == 'pull_request' && vars.CI_MERGE_QUEUE == 'true' && needs.preflight.result == 'success' && needs.preflight.outputs.verdict == 'held' && startsWith(needs.preflight.outputs.hold, 'draft')) }}
-    needs: [preflight, lint, vet, gosec, image, build-go, lint-gates, sdkjs, race, coverage, web, web-e2e, integration-image, integration, soak, fips, signatures]   # v1.34, v1.30 lint, v1.35 signatures, v1.42 no vuln
+    needs: [preflight, lint, vet, gosec, image, build-go, lint-gates, sdkjs, race, coverage, web, web-e2e, integration-image, integration, soak, fips, signatures, template-harness]   # v1.34, v1.30 lint, v1.35 signatures, v1.42 no vuln, v1.78 template-harness
     steps:
       # v1.70 (a Codex P1 on v1.67): a held pull request run (a draft, a
       # conflict with the base, or a hold label; only a pull_request run is
@@ -3668,6 +3804,7 @@ jobs:
           RESULT_SOAK: ${{ needs.soak.result }}
           RESULT_FIPS: ${{ needs.fips.result }}
           RESULT_SIGNATURES: ${{ needs.signatures.result }}
+          RESULT_TEMPLATE_HARNESS: ${{ needs.template-harness.result }}
         run: |
           # skipped != failed, and a skipped job fails the gate: it means the
           # job did not run (go-qrdb#42). The exceptions: a `full` job skipped
@@ -3750,4 +3887,5 @@ jobs:
           check nightly soak "$RESULT_SOAK"
           check main fips "$RESULT_FIPS"
           check pr signatures "$RESULT_SIGNATURES"
+          check docs template-harness "$RESULT_TEMPLATE_HARNESS"
           exit $status
