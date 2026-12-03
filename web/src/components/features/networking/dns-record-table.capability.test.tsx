@@ -101,7 +101,10 @@ describe("DNSRecordTable capability gate (#2060)", () => {
     fireEvent.click(item("Edit"));
     expect(onEdit).toHaveBeenCalledWith(www);
 
+    // Delete asks for a confirm first; jsdom has none, so accept it here.
+    const confirm = vi.spyOn(window, "confirm").mockReturnValue(true);
     fireEvent.click(item("Delete"));
+    expect(confirm).toHaveBeenCalled();
     await waitFor(() =>
       expect(dns.deleteRecord).toHaveBeenCalledWith(
         expect.objectContaining({ zoneName: "example.com", name: "www" }),
