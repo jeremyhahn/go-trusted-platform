@@ -215,3 +215,95 @@ func TestListTenants_MaxIntLimitReturnsTheRest(t *testing.T) {
 		{math.MaxInt - 1, 50, 1, "t-050"},
 	})
 }
+
+// scriptedPage is one IAM List answer keyed by the request's page token.
+type scriptedPage struct {
+	tenants []iam.Tenant
+	next    string
+	err     error
+}
+
+// scriptedIAMClient answers List from a fixed page script; every other call
+// goes to the embedded mock (Create records into it).
+type scriptedIAMClient struct {
+	*mockIAMClient
+	pages map[string]scriptedPage
+}
+
+func (s *scriptedIAMClient) List(_ context.Context, req *iam.ListTenantsRequest) (*iam.ListTenantsResponse, error) {
+	p, ok := s.pages[req.PageToken]
+	if !ok {
+		return nil, fmt.Errorf("unexpected page token %q", req.PageToken)
+	}
+	if p.err != nil {
+		return nil, p.err
+	}
+	return &iam.ListTenantsResponse{
+		Tenants:    p.tenants,
+		Pagination: iam.PaginationInfo{NextPageToken: p.next, HasMore: p.next != ""},
+	}, nil
+}
+
+// An empty IAM page that carries a fresh continuation token does not end the
+// walk: the rows on later pages stay in the directory and in name lookups.
+func TestListTenants_EmptyPageWithTokenContinues(t *testing.T) {
+	client := &scriptedIAMClient{mockIAMClient: newMockIAMClient(), pages: map[string]scriptedPage{
+		"":   {tenants: []iam.Tenant{{ID: "t-1", Name: "one"}}, next: "p2"},
+		"p2": {next: "p3"},
+		"p3": {tenants: []iam.Tenant{{ID: "t-3", Name: "three"}}},
+	}}
+	manager := newListManager(t, client, client.mockIAMClient)
+	ctx := context.Background()
+
+	all, err := manager.listAllIAMTenants(ctx)
+	if err != nil {
+		t.Fatalf("listAllIAMTenants: %v", err)
+	}
+	if len(all) != 2 || all[1].ID != "t-3" {
+		t.Fatalf("listAllIAMTenants = %+v, want t-1 and t-3", all)
+	}
+	got, err := manager.GetTenantByName(ctx, "three")
+	if err != nil || got.ID != "t-3" {
+		t.Fatalf("GetTenantByName(three) = %+v, %v; want t-3", got, err)
+	}
+}
+
+// A failed IAM page read is a storage error, not "tenant not found", and
+// CreateTenant does not fall through to the IAM create on it.
+func TestGetTenantByName_FailedPageReadIsNotNotFound(t *testing.T) {
+	pageErr := errors.New("iam page 2 unavailable")
+	client := &scriptedIAMClient{mockIAMClient: newMockIAMClient(), pages: map[string]scriptedPage{
+		"":   {tenants: []iam.Tenant{{ID: "t-1", Name: "one"}}, next: "p2"},
+		"p2": {err: pageErr},
+	}}
+	manager := newListManager(t, client, client.mockIAMClient)
+	ctx := context.Background()
+
+	_, err := manager.GetTenantByName(ctx, "two")
+	var nf ErrTenantNotFound
+	if err == nil || errors.As(err, &nf) {
+		t.Fatalf("GetTenantByName error = %v, want the page error, not ErrTenantNotFound", err)
+	}
+	if !errors.Is(err, pageErr) {
+		t.Fatalf("GetTenantByName error = %v, want it to wrap the page error", err)
+	}
+
+	if _, err := manager.CreateTenant(ctx, &CreateTenantRequest{Name: "two"}); err == nil {
+		t.Fatal("CreateTenant after a failed uniqueness lookup: want an error")
+	}
+	if n := len(client.mockIAMClient.tenants); n != 0 {
+		t.Fatalf("IAM create ran after a failed lookup: %d tenants created", n)
+	}
+}
+
+// A completed walk that finds no match still reports ErrTenantNotFound.
+func TestGetTenantByName_CompletedWalkNoMatchIsNotFound(t *testing.T) {
+	client := &scriptedIAMClient{mockIAMClient: newMockIAMClient(), pages: map[string]scriptedPage{
+		"": {tenants: []iam.Tenant{{ID: "t-1", Name: "one"}}},
+	}}
+	manager := newListManager(t, client, client.mockIAMClient)
+	var nf ErrTenantNotFound
+	if _, err := manager.GetTenantByName(context.Background(), "two"); !errors.As(err, &nf) {
+		t.Fatalf("GetTenantByName error = %v, want ErrTenantNotFound", err)
+	}
+}

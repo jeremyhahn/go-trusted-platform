@@ -15,6 +15,7 @@ package tenant
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"sort"
@@ -278,6 +279,12 @@ func (m *Manager) CreateTenant(ctx context.Context, req *CreateTenantRequest) (*
 	if err == nil && existingTenant != nil {
 		return nil, ErrTenantExists{Name: req.Name}
 	}
+	// Create only after a completed lookup established absence: a failed
+	// uniqueness check must not fall through to the IAM create.
+	var notFound ErrTenantNotFound
+	if err != nil && !errors.As(err, &notFound) {
+		return nil, err
+	}
 
 	// Generate tenant ID
 	tenantID := uuid.New().String()
@@ -459,7 +466,13 @@ func (m *Manager) GetTenantByName(ctx context.Context, name string) (*TenantEnti
 	// Fetch from IAM
 	iamTenant, err := m.getFromIAMByName(ctx, name)
 	if err != nil {
-		return nil, ErrTenantNotFound{Name: name}
+		// Only a completed walk that found no match is "not found"; a
+		// failed page read keeps its storage error.
+		var nf ErrTenantNotFound
+		if errors.As(err, &nf) {
+			return nil, ErrTenantNotFound{Name: name}
+		}
+		return nil, err
 	}
 
 	entity := FromIAM(iamTenant)
@@ -1361,7 +1374,9 @@ func (m *Manager) listAllIAMTenants(ctx context.Context) ([]iam.Tenant, error) {
 			}
 		}
 		all = append(all, resp.Tenants...)
-		if next == "" || len(resp.Tenants) == 0 {
+		// An empty page with a fresh token is not the end: IAM may filter
+		// a page down to nothing and still have rows on later pages.
+		if next == "" {
 			break
 		}
 		seen[next] = struct{}{}
