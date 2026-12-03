@@ -109,6 +109,29 @@ describe('DeviceLookupPage', () => {
     expect(screen.queryByTestId('lookup-loading')).toBeNull();
   });
 
+  // Only the HTTP status decides a miss (#2515): a non-404 answer whose
+  // message says "not found" is a failure, never an absent device or profile.
+  // (A 5xx is retried with backoff by the SDK; 403 and 409 answer at once.)
+  it('shows a server failure whose message says not found as a failure', async () => {
+    stubControlPlane({
+      [CAPS_PATH]: caps(),
+      ['GET /api/v1/devices/serial/SN1']: refused(403, 'device store not found'),
+      ['GET /api/v1/device/profiles/serial/SN1']: refused(409, 'profile backend not found'),
+    });
+    renderPage();
+
+    fireEvent.change(inputOf('Serial number'), { target: { value: 'SN1' } });
+    await waitEnabled('Find by serial');
+    await click('Find by serial');
+
+    const deviceResult = await screen.findByTestId('serial-device-result');
+    const profileResult = await screen.findByTestId('serial-profile-result');
+    expect(deviceResult.querySelector('.text-destructive')?.textContent).toBe('device store not found');
+    expect(profileResult.querySelector('.text-destructive')?.textContent).toBe('profile backend not found');
+    expect(deviceResult.querySelector('.text-muted-foreground')).toBeNull();
+    expect(profileResult.querySelector('.text-muted-foreground')).toBeNull();
+  });
+
   it('finds the profile by MAC address', async () => {
     const sent = stubControlPlane({
       [CAPS_PATH]: caps(),
