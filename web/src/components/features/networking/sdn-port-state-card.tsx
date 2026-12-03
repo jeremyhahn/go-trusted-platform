@@ -33,7 +33,7 @@ import type { Port } from 'trusted-platform-sdk';
 
 /** "PORT_STATUS_UP" -> "UP"; "" or undefined -> "UNKNOWN"; any other string is returned without the "PORT_STATUS_" prefix. */
 export function portStatusLabel(status: string | undefined): string {
-  if (!status) return 'UNKNOWN';
+  if (!status || status === 'PORT_STATUS_UNSPECIFIED') return 'UNKNOWN';
   return status.startsWith('PORT_STATUS_') ? status.slice('PORT_STATUS_'.length) : status;
 }
 
@@ -72,7 +72,12 @@ export function SDNPortStateCard({ bridgeId, portId }: SDNPortStateCardProps) {
       const res = await ops.getPort();
       if (res.success && res.data) {
         setPort(res.data.port);
-        setAdminState(String(res.data.port?.status) === 'PORT_STATUS_DOWN' ? 'down' : 'up');
+        // Only a reported up or down seeds the selector; an unspecified or
+        // other status stays unknown until the operator picks one.
+        const status = String(res.data.port?.status);
+        setAdminState(
+          status === 'PORT_STATUS_DOWN' ? 'down' : status === 'PORT_STATUS_UP' || status === 'PORT_STATUS_FORWARDING' ? 'up' : null,
+        );
         setLoadError(null);
       } else {
         setLoadError(res.error?.message ?? 'Get port failed');
@@ -189,9 +194,12 @@ export function SDNPortStateCard({ bridgeId, portId }: SDNPortStateCardProps) {
             aria-label="Admin state"
             className="h-9 rounded-md border border-input bg-background px-2 text-sm"
             value={adminState ?? ''}
-            disabled={adminState === null}
+            disabled={!port}
             onChange={(e) => setAdminState(e.target.value as PortAdminState)}
           >
+            <option value="" disabled>
+              Unknown
+            </option>
             <option value="up">Up</option>
             <option value="down">Down</option>
           </select>

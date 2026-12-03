@@ -1287,6 +1287,11 @@ func (s *SDNService) SetPortState(ctx context.Context, req *platformv1.SetPortSt
 
 	// Set port state via OVS without holding the lock
 	if err := client.SetPortState(ctx, portName, portState); err != nil {
+		if errors.Is(err, ovs.ErrInterfaceNotFound) {
+			// A bond has no interface of its own name: nothing was updated.
+			return nil, status.Error(codes.FailedPrecondition, fmt.Sprintf(
+				"port %s has no interface of its own name (a bond?); admin state was not set", portName))
+		}
 		return nil, status.Error(codes.Internal, fmt.Sprintf("failed to set port state: %v", err))
 	}
 
