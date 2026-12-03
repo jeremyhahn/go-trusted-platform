@@ -169,6 +169,7 @@ func (m *redfishUserManager) ListUsers(ctx context.Context) ([]User, error) {
 // Some BMCs require all four fields (UserName, Password, RoleId,
 // Enabled) on creation; we always send them.
 func (m *redfishUserManager) CreateUser(ctx context.Context, u User, password *memguard.MemoryEnclave) (uint8, error) {
+	requested := u.Slot
 	if err := validateUsername(u.Username); err != nil {
 		return 0, err
 	}
@@ -267,16 +268,6 @@ func (m *redfishUserManager) CreateUser(ctx context.Context, u User, password *m
 
 	if created != "" {
 		assigned := slotFromAccountID(path.Base(created))
-		if anySlot && assigned == 0 {
-			// The BMC chose an ID that is not a slot 1-255: an account
-			// reported as slot 0 could never be managed by slot, so it is
-			// removed before it is ever enabled.
-			failure := ErrRedfishAccountIDUnrepresentable{ID: path.Base(created)}
-			if derr := cleanup(func(c context.Context) error { return m.deleteAccount(c, created) }); derr != nil {
-				return 0, fmt.Errorf("%w; removing %s: %v", failure, created, derr)
-			}
-			return 0, failure
-		}
 		if anySlot {
 			// The BMC chose: take its slot as the one asked for.
 			u.Slot = assigned
@@ -288,7 +279,7 @@ func (m *redfishUserManager) CreateUser(ctx context.Context, u User, password *m
 			if err := enable(created); err != nil {
 				return 0, err
 			}
-			return assigned, nil
+			return requested, nil
 		case gerr == nil && assigned == u.Slot:
 			gerr = fmt.Errorf("bmc: created Redfish account %s holds user %q, want %q", created, acc.Username, u.Username)
 		}
@@ -339,16 +330,11 @@ func (m *redfishUserManager) CreateUser(ctx context.Context, u User, password *m
 		if found.Username != u.Username {
 			continue
 		}
-		if anySlot && found.Slot == 0 {
-			// The listed account ID is not a slot 1-255 and the POST gave
-			// no URI to remove it by; it was created disabled and stays so.
-			return 0, fmt.Errorf("bmc: the Redfish service assigned the created account %q an ID that is not a slot 1-255; a disabled account was left behind", u.Username)
-		}
 		if anySlot || found.Slot == u.Slot {
 			if err := enable(accountPath(found.Slot)); err != nil {
 				return 0, err
 			}
-			return found.Slot, nil
+			return requested, nil
 		}
 		notHonored := ErrRedfishSlotNotHonored{Requested: u.Slot, Assigned: found.Slot}
 		if derr := cleanup(func(c context.Context) error { return m.DeleteUser(c, found.Slot) }); derr != nil {

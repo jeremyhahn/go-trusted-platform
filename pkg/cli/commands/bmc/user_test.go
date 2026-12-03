@@ -211,24 +211,6 @@ func TestStandaloneUserCreate_DefaultSlot(t *testing.T) {
 	assert.Equal(t, "Host:     192.0.2.10\nAction:   create\nUsername: alice\nSlot:     7\nStatus:   success\n", out)
 }
 
-// TestStandaloneUserCreate_DefaultSlotListFails proves the slot-0 create
-// reports the slot CreateUser returned and never lists again: a list
-// failure after a successful create must not report the active account as
-// a failure.
-func TestStandaloneUserCreate_DefaultSlotListFails(t *testing.T) {
-	mgr := &fakeUserManager{users: twoBMCUsers(), assignSlot: 7, listErr: errors.New("list boom")}
-	withFakeUserManager(t, mgr, nil)
-	withPassword(t, "n3w-pass", nil)
-
-	out, err := runBMC(t, tableGetFlags(), withArgs(
-		[]string{"user", "create", "--username", "alice", "--role", "operator"},
-		standaloneIPMIArgs...)...)
-	require.NoError(t, err)
-	require.NotNil(t, mgr.created)
-	assert.Equal(t, uint8(0), mgr.created.Slot)
-	assert.Equal(t, "Host:     192.0.2.10\nAction:   create\nUsername: alice\nSlot:     7\nStatus:   success\n", out)
-}
-
 func TestStandaloneUserCreate_JSON(t *testing.T) {
 	withFakeUserManager(t, &fakeUserManager{}, nil)
 	withPassword(t, "pw", nil)

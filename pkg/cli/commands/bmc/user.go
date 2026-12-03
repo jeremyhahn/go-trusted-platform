@@ -603,17 +603,18 @@ func runStandaloneUserCreate(cmd *cobra.Command, standalone *standaloneBMCFlags,
 			Channel:   uint8(flags.channel),
 		}
 
-		assigned, err := mgr.CreateUser(ctx, user, pw)
-		if err != nil {
+		if _, err := mgr.CreateUser(ctx, user, pw); err != nil {
 			return err
 		}
 
-		// Slot 0 (the default) lets the BMC choose: report the slot
-		// CreateUser verified the account landed in, never 0. No second
-		// listing: a read failure after a successful create must not
-		// report the active account as a failure.
+		// Slot 0 (the default) lets the BMC choose: report the slot the
+		// account landed in, never 0.
 		slot := flags.slot
 		if slot == 0 {
+			assigned, err := resolveStandaloneUserSlot(ctx, mgr, flags.username)
+			if err != nil {
+				return err
+			}
 			slot = uint32(assigned)
 		}
 

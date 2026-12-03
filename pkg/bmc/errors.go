@@ -269,17 +269,6 @@ func (e ErrRedfishInvalidSlot) Error() string {
 	return fmt.Sprintf("bmc: invalid Redfish account slot %d", e.Slot)
 }
 
-// ErrRedfishAccountIDUnrepresentable indicates that a slot-0 create was
-// given an account ID that is not a slot 1-255 (nonnumeric or too large),
-// so the account could not be managed by slot; it was removed.
-type ErrRedfishAccountIDUnrepresentable struct {
-	ID string
-}
-
-func (e ErrRedfishAccountIDUnrepresentable) Error() string {
-	return fmt.Sprintf("bmc: the Redfish service assigned account ID %q, which is not a slot 1-255, and the account was removed", e.ID)
-}
-
 // ErrInvalidBootDevice indicates an unrecognized boot device value.
 type ErrInvalidBootDevice struct {
 	Device string

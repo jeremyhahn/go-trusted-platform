@@ -669,11 +669,10 @@ func (s *BMCGRPCService) CreateUser(ctx context.Context, req *platformv1.BMCCrea
 	if domainUser.Enabled && req.GetPassword() == "" {
 		return nil, status.Error(codes.InvalidArgument, bmc.ErrInvalidConfig{Field: "password", Reason: "an enabled user needs a password"}.Error())
 	}
-	slot, err := s.service.CreateUser(ctx, req.GetProfileId(), domainUser, req.GetPassword())
-	if err != nil {
+	if _, err := s.service.CreateUser(ctx, req.GetProfileId(), domainUser, req.GetPassword()); err != nil {
 		return nil, s.toGRPCError("create_user", err)
 	}
-	return &platformv1.BMCCreateUserResponse{Slot: uint32(slot)}, nil
+	return &platformv1.BMCCreateUserResponse{Slot: uint32(domainUser.Slot)}, nil
 }
 
 // DeleteUser removes a BMC user slot.

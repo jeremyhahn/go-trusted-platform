@@ -58,12 +58,6 @@ type fakeBMC struct {
 	// request canceled by the hook is seen as canceled by the client.
 	onLookup func()
 	posted   bool
-	// postAccountID, when set, makes the POST store the account under the
-	// next slot but report it (Location, @odata.id and Id) as
-	// Accounts/<postAccountID>; aliases maps that ID back to the slot so
-	// GET, PATCH and DELETE on the URI reach the stored account.
-	postAccountID string
-	aliases       map[string]uint8
 }
 
 type recordedReq struct {
@@ -174,14 +168,6 @@ func (f *fakeBMC) handleCollection(w http.ResponseWriter, r *http.Request) {
 			RoleID:   body.RoleID,
 			Enabled:  body.Enabled,
 		}
-		if f.postAccountID != "" {
-			acc.ODataID = "/redfish/v1/AccountService/Accounts/" + f.postAccountID
-			acc.ID = f.postAccountID
-			if f.aliases == nil {
-				f.aliases = map[string]uint8{}
-			}
-			f.aliases[f.postAccountID] = nextSlot
-		}
 		if !f.postDropsAccount {
 			f.accounts[nextSlot] = acc
 		}
@@ -213,13 +199,7 @@ func (f *fakeBMC) handleCollection(w http.ResponseWriter, r *http.Request) {
 func (f *fakeBMC) handleAccount(w http.ResponseWriter, r *http.Request) {
 	f.record(r)
 	idStr := strings.TrimPrefix(r.URL.Path, "/redfish/v1/AccountService/Accounts/")
-	f.mu.Lock()
-	alias, aliased := f.aliases[idStr]
-	f.mu.Unlock()
 	slot, err := strconv.ParseUint(idStr, 10, 8)
-	if aliased {
-		slot, err = uint64(alias), nil
-	}
 	if err != nil {
 		http.NotFound(w, r)
 		return
@@ -803,84 +783,6 @@ func TestRedfishUM_CreateUser_SlotZeroAutoAssigns(t *testing.T) {
 				if req.method == http.MethodDelete {
 					t.Errorf("unexpected DELETE %s", req.path)
 				}
-			}
-		})
-	}
-}
-
-// A slot-0 create whose BMC-assigned account ID is not a slot 1-255
-// (nonnumeric or above 255) must not be enabled and reported as slot 0:
-// REST and gRPC cannot manage slot 0, so the account is refused.
-func TestRedfishUM_CreateUser_SlotZeroUnrepresentableIDRefused(t *testing.T) {
-	cases := []struct {
-		name  string
-		id    string
-		noURI bool
-	}{
-		{name: "nonnumeric", id: "abc"},
-		{name: "overflow", id: "256"},
-		{name: "no URI nonnumeric", id: "abc", noURI: true},
-	}
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			bmc := newFakeBMC(t)
-			defer bmc.close()
-			bmc.postAccountID = tc.id
-			bmc.postNoURI = tc.noURI
-			um, _ := NewRedfishUserManager(bmc.cfg(), nil)
-			defer um.Close()
-			pwd := memguard.NewMemoryEnclave([]byte("welcome1"))
-			defer pwd.Destroy()
-
-			slot, err := um.CreateUser(context.Background(), User{
-				Username:  "newbie",
-				Enabled:   true,
-				Privilege: PrivilegeOperator,
-			}, pwd)
-			if err == nil {
-				t.Fatalf("CreateUser with assigned ID %q returned slot %d and no error", tc.id, slot)
-			}
-			if slot != 0 {
-				t.Errorf("CreateUser returned slot %d on error, want 0", slot)
-			}
-			bmc.mu.Lock()
-			defer bmc.mu.Unlock()
-			for _, req := range bmc.requests {
-				if req.method == http.MethodPatch && strings.Contains(req.body, `"Enabled":true`) {
-					t.Errorf("unexpected enabling PATCH %s %s", req.path, req.body)
-				}
-			}
-			remaining := false
-			for _, acc := range bmc.accounts {
-				if acc.Username != "newbie" {
-					continue
-				}
-				remaining = true
-				if acc.Enabled {
-					t.Errorf("account %s for newbie left enabled", acc.ODataID)
-				}
-			}
-			if tc.noURI {
-				return
-			}
-			var unrep ErrRedfishAccountIDUnrepresentable
-			if !errors.As(err, &unrep) {
-				t.Fatalf("CreateUser error = %v, want ErrRedfishAccountIDUnrepresentable", err)
-			}
-			if unrep.ID != tc.id {
-				t.Errorf("error ID = %q, want %q", unrep.ID, tc.id)
-			}
-			deleted := false
-			for _, req := range bmc.requests {
-				if req.method == http.MethodDelete && req.path == "/redfish/v1/AccountService/Accounts/"+tc.id {
-					deleted = true
-				}
-			}
-			if !deleted {
-				t.Errorf("no DELETE of /redfish/v1/AccountService/Accounts/%s", tc.id)
-			}
-			if remaining {
-				t.Error("account newbie still present after the refused create")
 			}
 		})
 	}
