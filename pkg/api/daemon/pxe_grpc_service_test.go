@@ -2530,3 +2530,40 @@ func TestDaemon_ForceStopPXECloseHasADeadline(t *testing.T) {
 		t.Fatal("a forced stop must not wait out a PXE backend Close that never returns")
 	}
 }
+
+// TestDaemon_ForceStopReleasesAStuckGracefulPXEClose pins #2590 review item
+// 6: a graceful Stop holds d.mu while it closes the PXE backend, so a Close
+// that never returns would keep ForceStop waiting on the lock. The force-stop
+// signal ForceStop fires before it takes the lock releases that close.
+func TestDaemon_ForceStopReleasesAStuckGracefulPXEClose(t *testing.T) {
+	logger := logging.DefaultLogger()
+	backend := &closeBlockingPXEService{release: make(chan struct{})}
+	defer close(backend.release)
+	d := &Daemon{logger: logger, pxeGRPCService: NewPXEGRPCService(logger, backend)}
+
+	stopped := make(chan struct{})
+	go func() {
+		d.mu.Lock()
+		defer d.mu.Unlock()
+		d.closePXEBackend("stop", 0)
+		close(stopped)
+	}()
+	d.forceStop.fire()
+	select {
+	case <-stopped:
+	case <-time.After(2 * time.Second):
+		t.Fatal("a graceful PXE close stuck in Close must give way to a forced stop")
+	}
+	// The lock the graceful stop held is free for ForceStop's own teardown.
+	locked := make(chan struct{})
+	go func() {
+		d.mu.Lock()
+		d.mu.Unlock()
+		close(locked)
+	}()
+	select {
+	case <-locked:
+	case <-time.After(2 * time.Second):
+		t.Fatal("the daemon lock is still held after the forced stop")
+	}
+}
