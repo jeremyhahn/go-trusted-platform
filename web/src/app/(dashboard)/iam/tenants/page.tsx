@@ -68,11 +68,21 @@ export default function TenantsPage() {
   // page at a time and Previous/Next move the offset, so a large tenant list
   // is never fetched whole.
   const [offset, setOffset] = React.useState(0);
-  const { data, isLoading, error, refetch } = useApi(
-    () => iam.listTenants({ pageSize: TENANT_PAGE_SIZE, offset }),
+  // Each page is kept with the offset that fetched it: useApi keeps the
+  // previous page while the next one loads, so the range, the pager and the
+  // row actions follow the rows on screen, never the requested offset.
+  const { data, isLoading, isFetching, error, refetch } = useApi(
+    async () => {
+      const requested = offset;
+      const res = await iam.listTenants({ pageSize: TENANT_PAGE_SIZE, offset: requested });
+      return res.success && res.data ? { ...res, data: { ...res.data, requestedOffset: requested } } : res;
+    },
     [offset],
     { enabled: !capsLoading && listCap.enabled }
   );
+  const shownOffset = (data as { requestedOffset?: number } | undefined)?.requestedOffset ?? 0;
+  // A page is in flight: paging and row actions hold until it arrives.
+  const pageBusy = isFetching || shownOffset !== offset;
 
   const [newId, setNewId] = React.useState('');
   const [newName, setNewName] = React.useState('');
@@ -82,9 +92,12 @@ export default function TenantsPage() {
 
   const tenants: TenantList = data?.tenants || [];
   // A server without a total still pages: a full page means there may be more.
-  const total = typeof data?.total === 'number' ? Math.max(data.total, offset + tenants.length) : undefined;
-  const hasPrevious = offset > 0;
-  const hasNext = total !== undefined ? offset + tenants.length < total : tenants.length === TENANT_PAGE_SIZE;
+  // The SDK normalises the server's int64 total (a decimal string on the
+  // wire) to a number.
+  const total = typeof data?.total === 'number' ? Math.max(data.total, shownOffset + tenants.length) : undefined;
+  const hasPrevious = shownOffset > 0;
+  const hasNext =
+    total !== undefined ? shownOffset + tenants.length < total : tenants.length === TENANT_PAGE_SIZE;
 
   const onCreate = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -218,6 +231,7 @@ export default function TenantsPage() {
                             variant="ghost"
                             size="icon"
                             aria-label={`Delete tenant ${t.id}`}
+                            disabled={pageBusy}
                             onClick={() => setToDelete(t.id)}
                           >
                             <Trash2 className="h-4 w-4" />
@@ -239,23 +253,23 @@ export default function TenantsPage() {
             {(hasPrevious || hasNext) && (
               <div className="mt-4 flex items-center justify-between" data-testid="iam-tenants-pager">
                 <span className="text-sm text-muted-foreground">
-                  {tenants.length > 0 ? `${offset + 1}–${offset + tenants.length}` : `${offset}`}
+                  {tenants.length > 0 ? `${shownOffset + 1}–${shownOffset + tenants.length}` : `${shownOffset}`}
                   {total !== undefined ? ` of ${total}` : ''}
                 </span>
                 <div className="flex gap-2">
                   <Button
                     variant="outline"
                     size="sm"
-                    disabled={!hasPrevious || isLoading}
-                    onClick={() => setOffset(Math.max(0, offset - TENANT_PAGE_SIZE))}
+                    disabled={!hasPrevious || isLoading || pageBusy}
+                    onClick={() => setOffset(Math.max(0, shownOffset - TENANT_PAGE_SIZE))}
                   >
                     Previous
                   </Button>
                   <Button
                     variant="outline"
                     size="sm"
-                    disabled={!hasNext || isLoading}
-                    onClick={() => setOffset(offset + TENANT_PAGE_SIZE)}
+                    disabled={!hasNext || isLoading || pageBusy}
+                    onClick={() => setOffset(shownOffset + TENANT_PAGE_SIZE)}
                   >
                     Next
                   </Button>

@@ -55,6 +55,10 @@ const PERMISSION_CHECK_OP = 'POST /api/v1/iam/tenants/{tenant}/permissions/check
 const TENANT_LIST_OP = 'GET /api/v1/iam/tenants';
 const TENANT_CREATE_OP = 'POST /api/v1/iam/tenants';
 const TENANT_DELETE_OP = 'DELETE /api/v1/iam/tenants/{tenant}';
+// The forms the decision point accepts (CheckRequest: "type:operation" and
+// "type://path"), as the daemon's own parity tests ask.
+const CHECK_ACTION = 'device:read';
+const CHECK_RESOURCE = 'device://e2e-check';
 
 async function capabilityList(sdk: PlatformClient): Promise<CapabilityEntry[]> {
   const res = await sdk.capabilities.list();
@@ -191,8 +195,10 @@ test.describe('IAM group members, permission check and tenants against the real 
       expect(subject, 'createUser answers the user ID').toBeDefined();
 
       await card.getByLabel('Subject').fill(subject as string);
-      await card.getByLabel('Resource').fill('/api/v1/iam/tenants');
-      await card.getByLabel('Action').fill('read');
+      // The decision point takes Action as "type:operation" and Resource as
+      // "type://path" (go-quicbaas CheckRequest); a bare "read" answers 400.
+      await card.getByLabel('Resource').fill(CHECK_RESOURCE);
+      await card.getByLabel('Action').fill(CHECK_ACTION);
       await expect(check).toBeEnabled();
       const posted = adminPage.waitForResponse(
         (r) => r.request().method() === 'POST' && /\/api\/v1\/iam\/tenants\/[^/]+\/permissions\/check$/.test(new URL(r.url()).pathname),
@@ -200,7 +206,7 @@ test.describe('IAM group members, permission check and tenants against the real 
       await check.click();
       const response = await posted;
       const sent = response.request().postDataJSON() as Record<string, unknown>;
-      expect(sent).toMatchObject({ subject_id: subject, resource: '/api/v1/iam/tenants', action: 'read' });
+      expect(sent).toMatchObject({ subject_id: subject, resource: CHECK_RESOURCE, action: CHECK_ACTION });
 
       const result = card.getByTestId('iam-permission-check-result');
       const unavailable = card.getByTestId('iam-permission-check-unavailable');
@@ -264,10 +270,31 @@ test.describe('IAM group members, permission check and tenants against the real 
     await systemPage.locator('#tenant-new-id').fill(id);
     await systemPage.locator('#tenant-new-name').fill(`E2E tenant ${id}`);
     await create.click();
+    const table = systemPage.getByTestId('iam-tenants-table');
+    // The server orders tenants by ID and the page shows 50 at a time: the
+    // new tenant can be past the first page, so the spec pages through the
+    // UI with Next until its row is on screen (Codex round 19).
+    const showTenantRow = async (): Promise<void> => {
+      await systemPage.goto('/iam/tenants');
+      await expect(table).toBeVisible();
+      const row = table.getByText(id, { exact: true });
+      const pager = systemPage.getByTestId('iam-tenants-pager');
+      const next = systemPage.getByRole('button', { name: 'Next', exact: true });
+      for (let page = 0; page < 1000; page++) {
+        if (await row.isVisible()) return;
+        if ((await next.count()) === 0 || !(await next.isEnabled())) break;
+        const before = (await pager.textContent()) ?? '';
+        await next.click();
+        // The range follows the rows on screen: it changes when the next
+        // page has arrived.
+        await expect(pager).not.toHaveText(before);
+      }
+      await expect(row).toBeVisible();
+    };
     try {
-      const table = systemPage.getByTestId('iam-tenants-table');
-      await expect(table).toContainText(id);
-      expect(await listed(), `the API lists ${id} after create`).toBe(true);
+      // The create may still be in flight: wait for the API to list it.
+      await expect.poll(listed, { message: `the API lists ${id} after create` }).toBe(true);
+      await showTenantRow();
 
       const remove = systemPage.getByRole('button', { name: `Delete tenant ${id}`, exact: true });
       await expect(remove).toHaveAttribute('data-capability-op', TENANT_DELETE_OP);

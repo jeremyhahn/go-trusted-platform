@@ -446,11 +446,32 @@ export class IAMService extends BaseService {
    * List tenants
    */
   async listTenants(request?: ListIAMTenantsRequest): Promise<ApiResponse<ListIAMTenantsResponse>> {
-    return this.client.get<ListIAMTenantsResponse>(this.buildUrl('/tenants', {
+    const res = await this.client.get<ListIAMTenantsResponse>(this.buildUrl('/tenants', {
       page: request?.page,
       limit: request?.pageSize,
       filters: { offset: request?.offset },
     }));
+    if (!res.success || !res.data) {
+      return res;
+    }
+    // ListIAMTenantsResponse.total is an int64: the server's protojson writer
+    // encodes it as a decimal string. Normalise it to a number; a value that
+    // is not a whole non-negative number is dropped, not guessed.
+    const data = res.data as Omit<ListIAMTenantsResponse, 'total'> & { total?: unknown };
+    const wire: unknown = data.total;
+    let total: number | undefined;
+    if (typeof wire === 'number') {
+      total = wire;
+    } else if (typeof wire === 'string' && /^\d+$/.test(wire.trim())) {
+      total = Number(wire.trim());
+    }
+    const normalised = { ...data } as ListIAMTenantsResponse;
+    if (total !== undefined && Number.isSafeInteger(total) && total >= 0) {
+      normalised.total = total;
+    } else {
+      delete (normalised as { total?: number }).total;
+    }
+    return { ...res, data: normalised };
   }
 
   /**

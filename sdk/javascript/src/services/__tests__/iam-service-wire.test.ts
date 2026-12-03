@@ -62,6 +62,36 @@ describe('IAMService wire shapes', () => {
     expect(query.get('offset')).toBe('100');
   });
 
+  it('listTenants reads the int64 total the server writes as a decimal string', async () => {
+    vi.mocked(mockClient.get).mockResolvedValue({
+      success: true,
+      data: { tenants: [{ id: 'a' }], total: '53' },
+    } as never);
+
+    const res = await service.listTenants({ pageSize: 50, offset: 50 });
+
+    expect(res.success).toBe(true);
+    expect(res.data?.total).toBe(53);
+    expect(res.data?.tenants).toEqual([{ id: 'a' }]);
+  });
+
+  it('listTenants keeps a numeric total and drops one that is not a count', async () => {
+    vi.mocked(mockClient.get).mockResolvedValueOnce({ success: true, data: { tenants: [], total: 7 } } as never);
+    expect((await service.listTenants()).data?.total).toBe(7);
+
+    vi.mocked(mockClient.get).mockResolvedValueOnce({ success: true, data: { tenants: [], total: 'many' } } as never);
+    const res = await service.listTenants();
+    expect(res.data).toBeDefined();
+    expect(res.data && 'total' in res.data).toBe(false);
+  });
+
+  it('listTenants returns a failure as it is', async () => {
+    const failure = { success: false, error: { code: 'FORBIDDEN', message: 'no' } };
+    vi.mocked(mockClient.get).mockResolvedValue(failure as never);
+
+    expect(await service.listTenants()).toEqual(failure);
+  });
+
   it('checkPermission posts the snake_case body to /tenants/<t>/permissions/check', async () => {
     vi.mocked(mockClient.post).mockResolvedValue({
       data: {

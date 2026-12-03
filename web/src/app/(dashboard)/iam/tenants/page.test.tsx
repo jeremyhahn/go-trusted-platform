@@ -219,4 +219,46 @@ describe('TenantsPage', () => {
     expect(await screen.findByText('t00')).toBeTruthy();
     expect(h.iam.listTenants).toHaveBeenLastCalledWith(expect.objectContaining({ offset: 0 }));
   });
+
+  it('holds the pager and row actions on the shown page while the next page loads', async () => {
+    h.live = true;
+    const all = Array.from({ length: 53 }, (_, i) => ({
+      id: `t${String(i).padStart(2, '0')}`,
+      name: `Tenant ${i}`,
+      createdAt: '',
+      updatedAt: '',
+    }));
+    let release: (() => void) | undefined;
+    h.iam.listTenants.mockImplementation((req?: { pageSize?: number; offset?: number }) => {
+      const offset = req?.offset ?? 0;
+      const answer = {
+        success: true,
+        data: { tenants: all.slice(offset, offset + 50), total: all.length, timestamp: '' },
+      };
+      if (offset === 0) return Promise.resolve(answer);
+      return new Promise((resolve) => {
+        release = () => resolve(answer);
+      });
+    });
+    render(<TenantsPage />);
+    expect(await screen.findByText('t00')).toBeTruthy();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Next' }));
+    // The slow page has not arrived: the first page's rows stay with their
+    // own range, and nothing on them can be acted on.
+    await waitFor(() => expect(release).toBeDefined());
+    expect(screen.getByText('t00')).toBeTruthy();
+    expect(screen.getByText(/^1–50/)).toBeTruthy();
+    expect((screen.getByRole('button', { name: 'Next' }) as HTMLButtonElement).disabled).toBe(true);
+    expect((screen.getByRole('button', { name: 'Previous' }) as HTMLButtonElement).disabled).toBe(true);
+    expect((screen.getByRole('button', { name: 'Delete tenant t00' }) as HTMLButtonElement).disabled).toBe(true);
+    fireEvent.click(screen.getByRole('button', { name: 'Next' }));
+    expect(h.iam.listTenants).toHaveBeenCalledTimes(2);
+
+    release?.();
+    expect(await screen.findByText('t52')).toBeTruthy();
+    expect(screen.getByText(/^51–53/)).toBeTruthy();
+    expect((screen.getByRole('button', { name: 'Delete tenant t52' }) as HTMLButtonElement).disabled).toBe(false);
+    expect((screen.getByRole('button', { name: 'Previous' }) as HTMLButtonElement).disabled).toBe(false);
+  });
 });
