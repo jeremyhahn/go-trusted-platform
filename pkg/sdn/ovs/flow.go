@@ -109,6 +109,13 @@ func (c *Client) DeleteFlow(ctx context.Context, bridgeName string, match string
 		return ErrInvalidFlow
 	}
 
+	// Build the FlowMod first: a match the grammar refuses never opens a
+	// switch connection.
+	ofFlow, err := deleteFlowMod(match)
+	if err != nil {
+		return &WrappedError{Msg: "failed to parse match", Err: err}
+	}
+
 	if err := c.ensureConnected(ctx); err != nil {
 		return err
 	}
@@ -118,23 +125,51 @@ func (c *Client) DeleteFlow(ctx context.Context, bridgeName string, match string
 		return &WrappedError{Msg: "failed to get OpenFlow client", Err: err}
 	}
 
-	// Build OpenFlow FlowMod for delete
+	if err := ofClient.DeleteFlow(ctx, ofFlow); err != nil {
+		return &WrappedError{Msg: "failed to delete flow", Err: err}
+	}
+
+	return nil
+}
+
+// deleteFlowMod builds the non-strict OFPFC_DELETE for an ovs-ofctl style
+// match. table=N scopes the delete to one table (without it the delete
+// reaches every table) and cookie=V[/M] to the flows whose cookie matches
+// (a bare cookie matches exactly), as ovs-ofctl del-flows reads them; every
+// other field is a match field.
+func deleteFlowMod(match string) (*openflow.FlowMod, error) {
 	ofFlow := openflow.NewFlowMod(0)
 	ofFlow.Command = openflow.OFPFCDelete
 	ofFlow.TableID = openflow.OFPTTAll
 	ofFlow.OutPort = openflow.OFPPAny
 	ofFlow.OutGroup = 0xffffffff
 
-	// Parse match string and add to flow
-	if err := parseMatchString(ofFlow.Match, match); err != nil {
-		return &WrappedError{Msg: "failed to parse match", Err: err}
+	var fields []string
+	for _, part := range strings.Split(match, ",") {
+		key, value, _ := strings.Cut(strings.TrimSpace(part), "=")
+		switch key {
+		case "table":
+			table, err := strconv.ParseUint(value, 10, 8)
+			if err != nil || table == openflow.OFPTTAll {
+				return nil, &MessageError{Msg: fmt.Sprintf("invalid table: %s", value)}
+			}
+			ofFlow.TableID = uint8(table)
+		case "cookie":
+			cookie, mask, err := parseValueMask(value, 64)
+			if err != nil {
+				return nil, &MessageError{Msg: fmt.Sprintf("invalid cookie: %s", value)}
+			}
+			ofFlow.Cookie = cookie
+			ofFlow.CookieMask = mask
+		default:
+			fields = append(fields, part)
+		}
 	}
 
-	if err := ofClient.DeleteFlow(ctx, ofFlow); err != nil {
-		return &WrappedError{Msg: "failed to delete flow", Err: err}
+	if err := parseMatchString(ofFlow.Match, strings.Join(fields, ",")); err != nil {
+		return nil, err
 	}
-
-	return nil
+	return ofFlow, nil
 }
 
 // DeleteFlowsByCookie deletes all OpenFlow rules on a bridge whose cookie
