@@ -1,4 +1,3 @@
-#!/usr/bin/env python3
 """Tests for ci-template v1.53: no registry address in a job output.
 
 The Tenant Agent's read of the Codex P1 on go-trusted-platform #2311. v1.53's

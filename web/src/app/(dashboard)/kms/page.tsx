@@ -28,6 +28,9 @@ import {
 import { KeyTable } from "@/components/features/kms/key-table";
 import { KeyForm } from "@/components/features/kms/key-form";
 import { useKMS, useApi, useMutation, useToast } from "@/hooks";
+import { useCapabilities } from "@/hooks/use-capabilities";
+import { Gated } from "@/components/features/capabilities/gated";
+import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import type { Key, GenerateKeyInput } from "@/types/security";
 import { Plus, AlertCircle, RefreshCw } from "lucide-react";
 
@@ -50,8 +53,29 @@ export default function KMSKeysPage() {
   const { toast } = useToast();
   const kms = useKMS();
   const [isGenerateDialogOpen, setIsGenerateDialogOpen] = React.useState(false);
+  const { loading: capsLoading, capability } = useCapabilities();
+  const listCap = capability("GET /api/v1/kms/keys");
+  const rotateCap = capability("POST /api/v1/kms/keys/{name}/rotate");
+  // kms.exportKey sends POST /keys/{keyId}/export (sdk kms-service.ts exportKey).
+  const exportCap = capability("POST /api/v1/kms/keys/{name}/export");
+  const deleteCap = capability("DELETE /api/v1/kms/keys/{name}");
+  const listOff = !capsLoading && !listCap.enabled;
 
-  // Fetch keys using SDK
+  // Row action gates, rebuilt only when an answer changes.
+  const gates = React.useMemo(
+    () => ({
+      rotate: { enabled: rotateCap.enabled, reason: rotateCap.reason },
+      export: { enabled: exportCap.enabled, reason: exportCap.reason },
+      delete: { enabled: deleteCap.enabled, reason: deleteCap.reason },
+    }),
+    [
+      rotateCap.enabled, rotateCap.reason,
+      exportCap.enabled, exportCap.reason,
+      deleteCap.enabled, deleteCap.reason,
+    ]
+  );
+
+  // Fetch keys using SDK, once the server says it offers the list
   const {
     data: keysData,
     isLoading: loading,
@@ -59,8 +83,9 @@ export default function KMSKeysPage() {
     refetch: loadKeys,
   } = useApi(
     () => kms.listKeys(),
-    [],
+    [listCap.enabled],
     {
+      enabled: !capsLoading && listCap.enabled,
       onError: (err) => {
         toast({
           title: "Error loading keys",
@@ -285,17 +310,21 @@ export default function KMSKeysPage() {
           </p>
         </div>
         <div className="flex items-center gap-2">
-          <Button variant="outline" onClick={() => loadKeys()} disabled={loading}>
+          <Gated op="GET /api/v1/kms/keys">
+            <Button variant="outline" onClick={() => loadKeys()} disabled={loading}>
             <RefreshCw className={`mr-2 h-4 w-4 ${loading ? "animate-spin" : ""}`} />
             Refresh
           </Button>
+          </Gated>
           <Dialog open={isGenerateDialogOpen} onOpenChange={setIsGenerateDialogOpen}>
-            <DialogTrigger asChild>
-              <Button>
-                <Plus className="mr-2 h-4 w-4" />
-                Generate Key
-              </Button>
-            </DialogTrigger>
+            <Gated op="POST /api/v1/kms/keys">
+              <DialogTrigger asChild>
+                <Button>
+                  <Plus className="mr-2 h-4 w-4" />
+                  Generate Key
+                </Button>
+              </DialogTrigger>
+            </Gated>
             <DialogContent className="max-w-2xl">
               <DialogHeader>
                 <DialogTitle>Generate New Key</DialogTitle>
@@ -320,15 +349,27 @@ export default function KMSKeysPage() {
         </div>
       )}
 
-      {/* Keys Table */}
-      <KeyTable
-        keys={keys}
-        onView={handleView}
-        onRotate={handleRotate}
-        onExport={handleExport}
-        onDelete={handleDelete}
-        loading={loading}
-      />
+      {/* Keys Table, or the server's reason when it offers no key list */}
+      {listOff ? (
+        <Card data-testid="kms-keys-not-enabled">
+          <CardHeader>
+            <CardTitle>Keys are not enabled on this server</CardTitle>
+          </CardHeader>
+          <CardContent>
+            <p className="text-sm text-muted-foreground">{listCap.reason}</p>
+          </CardContent>
+        </Card>
+      ) : (
+        <KeyTable
+          keys={keys}
+          onView={handleView}
+          onRotate={handleRotate}
+          onExport={handleExport}
+          onDelete={handleDelete}
+          loading={loading}
+          gates={gates}
+        />
+      )}
     </div>
   );
 }

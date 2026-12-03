@@ -1,4 +1,3 @@
-#!/usr/bin/env python3
 """code-review-v51212-tests.py -- the regression tests for code-review.yml
 v5.12.12 (Tenant Agent rulings 1083 (5) and 1084 (1); Codex on
 go-trusted-platform #2227: an approved head passed the gate while a
@@ -53,6 +52,17 @@ import tempfile
 
 HERE = pathlib.Path(__file__).resolve().parent
 WORKFLOW = pathlib.Path(sys.argv[1]) if len(sys.argv) > 1 else HERE.parent / "code-review.yml"
+_ENV = WORKFLOW.read_text()
+NON_CODE = re.search(r"\n  NON_CODE_PATHS: '([^']*)'\n", _ENV).group(1)
+# v5.14.7: the paths never read as no-code, which the code step and the gates read with NON_CODE_PATHS.
+REVIEWED_ENV = {k: re.search(r"\n  " + k + r": '([^']*)'\n", _ENV).group(1) for k in ("REVIEWED_PATHS", "CONFIG_ONLY_EXCLUDE")}
+ROW_BRANCH = re.search(r"\n  ROW_BRANCH: '([^']*)'\n", _ENV).group(1)
+TRUSTED_AUTHORS = re.search(r"\n  TRUSTED_AUTHORS: '([^']*)'\n", _ENV).group(1)
+TRUSTED_PR = re.search(r"\n  TRUSTED_PR: '([^']*)'\n", _ENV).group(1)
+# v5.14.2: the review attempt reader (CODEX_ATTEMPT_JQ) that the handoff, the
+# gates and the queue job run; "" in a workflow before v5.14.2.
+_AJ = re.search(r"\n  CODEX_ATTEMPT_JQ: \|\n((?:    [^\n]*\n|\n)+?)(?=  \S|\S)", _ENV)
+ATTEMPT_JQ = "".join(l[4:] + "\n" for l in _AJ.group(1).split("\n")) if _AJ else ""
 FAILS = []
 HEAD = "a" * 40
 OLD = "c" * 40
@@ -181,7 +191,7 @@ def run(script, rts):
         (bin_dir / "curl").chmod(0o755)
         log = tmp / "requests.log"
         log.write_text("")
-        env = {"PATH": f"{bin_dir}:/usr/bin:/bin", "HOME": str(tmp), "FAKE_LOG": str(log),
+        env = {"PATH": f"{bin_dir}:/usr/bin:/bin", "HOME": str(tmp), "FAKE_LOG": str(log), "CODEX_ATTEMPT_JQ": ATTEMPT_JQ,
                "FAKE_ROUTES": json.dumps(rts), "FAKE_BASE": API, "REPO_API": API,
                "PR_NUM": "7", "EVENT_SHA": HEAD, "GITHUB_RUN_ID": "9000", "GH_API_TOKEN": "<REDACTED>"}
         out = subprocess.run(["bash", "-c", script], cwd=tmp, env=env,
@@ -227,10 +237,13 @@ def gate_routes(reviews, twin_status=None, twin_where="in_progress"):
          json.dumps({"workflow_runs": [{"id": i, "display_title": t} for i in listed["queued"]]})],
         ["GET /actions/workflows/5/runs?*status=in_progress*", 200,
          json.dumps({"workflow_runs": [{"id": i, "display_title": t} for i in listed["in_progress"]]})],
+        # v5.14.2: the approved gate's attempt read (every status) finds no other run;
+        # code-review-v5142-tests.py runs that reader.
+        [f"GET /actions/workflows/5/runs?head_sha={HEAD}&per_page=100", 200, json.dumps({"total_count": 0, "workflow_runs": []})],
         ["GET /actions/runs/*/jobs?*", 200, json.dumps({"jobs": [
             {"name": "scope", "status": "completed"},
             {"name": "Codex review", "status": twin_status or "completed"}]})],
-        ["GET /pulls/7", 200, json.dumps({"head": {"sha": HEAD}, "base": {"ref": "main"},
+        ["GET /pulls/7", 200, json.dumps({"user": {"login": "o-agent[bot]"}, "head": {"sha": HEAD, "repo": {"full_name": "o/r"}}, "base": {"repo": {"full_name": "o/r"}, "ref": "main"},
                                           "labels": [{"name": "code-review"}, {"name": "effort:high"}]})],
         ["GET /pulls/7/reviews?*page=1", 200, json.dumps([
             {"id": n, "state": st, "commit_id": HEAD, "user": {"login": REVIEWER},
@@ -250,12 +263,12 @@ def run_gate(script, rts, no_review, docs, review_result="skipped"):
         (bin_dir / "sleep").chmod(0o755)
         log = tmp / "requests.log"
         log.write_text("")
-        env = {"PATH": f"{bin_dir}:/usr/bin:/bin", "HOME": str(tmp), "FAKE_LOG": str(log),
+        env = {"PATH": f"{bin_dir}:/usr/bin:/bin", "HOME": str(tmp), "FAKE_LOG": str(log), "CODEX_ATTEMPT_JQ": ATTEMPT_JQ,
                "FAKE_ROUTES": json.dumps(rts), "FAKE_BASE": API,
                "FORGE": "github", "REVIEWER": REVIEWER, "REPO_API": API, "PR_NUM": "7",
                "EVENT_SHA": HEAD, "BASE_SHA": BASE, "BASE_REF": "main", "GITHUB_RUN_ID": "77",
                "GH_API_TOKEN": "<REDACTED>",
-               "NO_REVIEW_PATHS": no_review, "DOCS_PATHS": docs,
+               "NON_CODE_PATHS": NON_CODE, **REVIEWED_ENV, "ROW_BRANCH": ROW_BRANCH, "HEAD_REF": "row/1-x", "TRUSTED_AUTHORS": TRUSTED_AUTHORS, "TRUSTED_PR": TRUSTED_PR,
                "SCOPE_SKIP": "false", "SCOPE_RESULT": "success", "REVIEW_RESULT": review_result}
         out = subprocess.run(["bash", "-c", script], cwd=tmp, env=env,
                              capture_output=True, text=True, check=False, timeout=60)
@@ -307,7 +320,7 @@ def run_handoff(script, rts, poll="0", wait="30"):
         (bin_dir / "curl").chmod(0o755)
         log = tmp / "requests.log"
         log.write_text("")
-        env = {"PATH": f"{bin_dir}:/usr/bin:/bin", "HOME": str(tmp), "FAKE_LOG": str(log),
+        env = {"PATH": f"{bin_dir}:/usr/bin:/bin", "HOME": str(tmp), "FAKE_LOG": str(log), "CODEX_ATTEMPT_JQ": ATTEMPT_JQ,
                "FAKE_STATE": str(tmp / "state"), "FAKE_ROUTES": json.dumps(rts), "FAKE_BASE": API,
                "FORGE": "github", "REPO_API": API, "PR_NUM": "7", "EVENT_SHA": HEAD, "BASE_REF": "main",
                "GITHUB_RUN_ID": "77", "GH_API_TOKEN": "<REDACTED>",
@@ -322,14 +335,14 @@ def posts(reqs):
 
 
 def round_block(src):
-    """The guard's round count and round limit, from THE TWO-ROUND STOP to the round line."""
-    a = src.index("          [[ $COORDINATOR_TURNS =~ ^[0-9]+$ ]] ||")
+    """The guard's round count and round limit, from THE ROUND LIMIT (v5.14.5) to the round line."""
+    a = src.index("          # THE ROUND LIMIT (v5.9.8")
     b = src.index('echo "Codex round $round of $limit on PR $PR_NUM."', a)
     b = src.index("\n", b)
     return "\n".join(l[10:] if l.startswith("          ") else l for l in src[a:b].split("\n"))
 
 
-def run_rounds(block, hist, labels, sha, turns=3):
+def run_rounds(block, hist, labels, sha):
     with tempfile.TemporaryDirectory() as tmp:
         out_file = os.path.join(tmp, "out")
         open(out_file, "w").close()
@@ -338,7 +351,7 @@ def run_rounds(block, hist, labels, sha, turns=3):
                   "api_all() { echo \"api_all called\"; exit 8; }\n"
                   "api() { echo \"api called\"; exit 8; }\n" + block + "\n")
         env = {"PATH": os.environ.get("PATH", "/usr/bin:/bin"), "GITHUB_OUTPUT": out_file, "WORK": tmp,
-               "COORDINATOR_TURNS": str(turns), "labels": json.dumps(labels), "hist": json.dumps(hist),
+               "labels": json.dumps(labels), "hist": json.dumps(hist),
                "EVENT_ACTION": "synchronize", "EVENT_LABEL": "", "REVIEWER": "codex", "PR_NUM": "5",
                "EVENT_SHA": sha, "FORGE": "gitea"}
         r = subprocess.run(["bash", "-c", script], cwd=tmp, env=env, capture_output=True, text=True, timeout=60)
@@ -354,7 +367,7 @@ def main():
     if not WORKFLOW.is_file():
         fatal(f"no workflow at {WORKFLOW}")
     src = WORKFLOW.read_text()
-    once(r"^# code-review-template: v5\.12\.(1[2-9]|[2-9]\d)\b", src, "a version at or above v5.12.12")
+    once(r"^# code-review-template: (v5\.12\.(1[2-9]|[2-9]\d)|v5\.(1[3-9]|[2-9]\d)\.\d+)\b", src, "a version at or above v5.12.12")
     check("\n# v5.12.12 (2026-11-21, Tenant Agent rulings 1083 (5) and 1084 (1)" in src, "S1 the header has the v5.12.12 entry")
     script = run_script(step(job(src, "supersede"), STEP))
     others = [(1000 + i, OLD, title(70, OLD)) for i in range(100)]
@@ -399,8 +412,8 @@ def main():
     # W: the gate with a twin's re-review in flight.
     gate = job(src, "gate")
     gscript = run_script(step(gate, "Require a Codex approval of the head, or a no-review change"))
-    no_review = once(r"\n      NO_REVIEW_PATHS: '([^']*)'\n", gate, "NO_REVIEW_PATHS")
-    docs = once(r"\n      DOCS_PATHS: '([^']*)'\n", gate, "DOCS_PATHS")
+    no_review = NON_CODE
+    docs = NON_CODE
     for where in ("queued", "in_progress"):
         rc, out = run_gate(gscript, gate_routes(["APPROVED"], twin_status=where, twin_where=where), no_review, docs)
         check(rc == 3 and "runs in run 91" in out and "ruling 1084" in out,
@@ -478,14 +491,17 @@ def main():
     at_limit = [verdict(i, "%040x" % i, i) for i in range(1, 5)] + [verdict(5, A, 5)]
     rc, out, o = run_rounds(block, at_limit, ["code-review", "needs-coordinator"], B)
     check(rc == 0 and "round=6" in o and "new round by right" in out,
-          f"R1 at the last coordinator round, the head moved: reviewed as round 6 (got {rc}: {o.split()})")
+          f"R1 at the round limit (5), the head moved: reviewed as round 6 (got {rc}: {o.split()})")
     rc, out, o = run_rounds(block, at_limit, ["code-review", "needs-coordinator"], A)
     check(rc == 1 and "skip=round-limit" in o, f"R2 at the limit, the same head: the round limit stops it (got {rc})")
     two = [verdict(1, "%040x" % 1, 1), verdict(2, A, 2)]
     rc, out, o = run_rounds(block, two, ["code-review"], B)
-    check(rc == 0 and "round=3" in o, f"R3 round 2 rejected, no needs-coordinator, the head moved: round 3 (got {rc})")
+    check(rc == 0 and "round=3" in o, f"R3 round 2 rejected, the head moved: round 3 (got {rc})")
     rc, out, o = run_rounds(block, two, ["code-review"], A)
-    check(rc == 1 and "skip=round-limit" in o, f"R4 round 2 rejected, the same head: stopped (got {rc})")
+    check(rc == 0 and "round=3" in o and "skip=round-limit" not in o,
+          f"R4 round 2 rejected, the same head: round 3, under the limit of 5 (v5.14.5; got {rc})")
+    rc, out, o = run_rounds(block, at_limit, ["code-review"], A)
+    check(rc == 1 and "skip=round-limit" in o, f"R4b round 5 rejected, the same head, no label: stopped (got {rc})")
     rc, out, o = run_rounds(block, [verdict(1, A, 1)], ["code-review"], B)
     check(rc == 0 and "round=2" in o and "new round by right" not in out, f"R5 under the limit: round 2 as before (got {rc})")
     rc, out, o = run_rounds(block, two[:1] + [verdict(2, A, 2, "APPROVED")], ["code-review"], B)

@@ -17,6 +17,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"log/slog"
 	"net"
 	"net/http"
@@ -24,6 +25,7 @@ import (
 	"net/url"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"sync"
 	"time"
 )
@@ -158,6 +160,18 @@ func (o *Orchestrator) stagedISOName() string {
 	return filepath.Base(o.config.ISOPath)
 }
 
+// installPathElement checks one variable element of an installs/<host>/<file>
+// URL path. url.JoinPath cleans "." and "..", so an element that is empty, a
+// dot segment, or holds a separator would move the upload out of the host's
+// directory; such an element is an error. The caller escapes the element
+// with url.PathEscape inside the url.JoinPath call, where gosec G125 sees it.
+func installPathElement(s string) (string, error) {
+	if s == "" || s == "." || s == ".." || strings.ContainsAny(s, `/\`) {
+		return "", fmt.Errorf("install path element %q leaves the host directory", s)
+	}
+	return s, nil
+}
+
 // uploadForensic PUTs a file into the bootstrap container's install sink
 // under the node's hostname and returns its URL.
 //
@@ -166,7 +180,15 @@ func (o *Orchestrator) stagedISOName() string {
 // a status is not retried: it spoke, so a second identical PUT would get
 // the same answer.
 func (o *Orchestrator) uploadForensic(ctx context.Context, installURL, hostname, filename string, data []byte, contentType string) (string, error) {
-	target, err := url.JoinPath(installURL, "installs", sanitizeHostnameForInstallPath(hostname), filename)
+	hostElem, err := installPathElement(sanitizeHostnameForInstallPath(hostname))
+	if err != nil {
+		return "", err
+	}
+	fileElem, err := installPathElement(filename)
+	if err != nil {
+		return "", err
+	}
+	target, err := url.JoinPath(installURL, "installs", url.PathEscape(hostElem), url.PathEscape(fileElem))
 	if err != nil {
 		return "", err
 	}

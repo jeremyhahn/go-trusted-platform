@@ -1650,30 +1650,18 @@ func TestService_ListBundles_OffsetAtOrPastTheEndIsEmpty(t *testing.T) {
 
 func TestService_CloneTemplate_Success(t *testing.T) {
 	config := createTestConfig(t)
-	service, err := NewService(config, nil, &mockCA{})
+	// No CA: this test covers the copy; the CA path is covered by
+	// TestService_CloneTemplate_ClonesHaveDistinctEKs and _EKInjectionFails.
+	service, err := NewService(config, nil, nil)
 	if err != nil {
 		t.Fatalf("NewService failed: %v", err)
 	}
+	// Every clone manufactures fresh TPM state; the fake needs no swtpm.
+	useSeededSWTPM(t, service)
 
 	// Create a template to clone
 	templateID := "clone-source"
-	templatePath := config.TemplatePath(templateID)
-	os.MkdirAll(filepath.Join(templatePath, "tpm"), 0700)
-	os.MkdirAll(filepath.Join(templatePath, "ovmf"), 0700)
-
-	// Create files
-	os.WriteFile(filepath.Join(templatePath, "tpm", "tpm2-00.permall"), []byte("tpm-state"), 0600)
-	os.WriteFile(filepath.Join(templatePath, "ovmf", "OVMF_VARS.fd"), []byte("ovmf-vars"), 0600)
-
-	manifest := &Manifest{
-		Version:     ManifestVersion,
-		ID:          templateID,
-		Mode:        BundleModeTemplate,
-		CreatedAt:   time.Now(),
-		EKAlgorithm: EKAlgorithmRSA,
-	}
-	manifestData, _ := json.Marshal(manifest)
-	os.WriteFile(filepath.Join(templatePath, "manifest.json"), manifestData, 0600)
+	writeSeededTemplate(t, config, templateID)
 
 	ctx := context.Background()
 	bundle, err := service.CloneTemplate(ctx, &CloneOptions{
@@ -2005,6 +1993,129 @@ func TestService_CreateBundle_RefusesAStagingPrefixHostname(t *testing.T) {
 	}
 	if len(entries) != 0 {
 		t.Fatalf("bundles dir holds %d entries after the refusal, want none", len(entries))
+	}
+}
+
+// pathHostnames are hostnames that are not one DNS name: each would put a
+// path element into the bundle ID the service joins into the bundles dir.
+var pathHostnames = []string{"../../outside/guest", "a/b", "..", ".", `a\b`, "-bad.example.test"}
+
+// assertNothingWrittenOutside checks the bundles dir holds no entries and
+// nothing was created beside the base dir.
+func assertNothingWrittenOutside(t *testing.T, config *Config, hostname string) {
+	t.Helper()
+	entries, err := os.ReadDir(config.BundlesDir())
+	if err != nil && !os.IsNotExist(err) {
+		t.Fatalf("read bundles dir: %v", err)
+	}
+	if len(entries) != 0 {
+		t.Fatalf("hostname %q: bundles dir holds %d entries after the refusal, want none", hostname, len(entries))
+	}
+	if _, err := os.Stat(filepath.Join(config.BaseDir, "..", "outside")); !os.IsNotExist(err) {
+		t.Fatalf("hostname %q: a directory outside the base dir exists (stat err %v)", hostname, err)
+	}
+}
+
+func TestService_CloneTemplate_RefusesAPathHostname(t *testing.T) {
+	config := createTestConfig(t)
+	// No CA: this test covers hostname checks; the CA path is covered by
+	// TestService_CloneTemplate_ClonesHaveDistinctEKs and _EKInjectionFails.
+	service, err := NewService(config, nil, nil)
+	if err != nil {
+		t.Fatalf("NewService failed: %v", err)
+	}
+	// Every clone manufactures fresh TPM state; the fake needs no swtpm.
+	useSeededSWTPM(t, service)
+
+	templateID := "clone-source"
+	writeSeededTemplate(t, config, templateID)
+
+	ctx := context.Background()
+	for _, hostname := range pathHostnames {
+		_, err := service.CloneTemplate(ctx, &CloneOptions{TemplateID: templateID, Hostname: hostname})
+		var cfgErr ErrInvalidConfig
+		if !errors.As(err, &cfgErr) || cfgErr.Field != "Hostname" {
+			t.Fatalf("CloneTemplate(%q) error = %v, want ErrInvalidConfig on Hostname", hostname, err)
+		}
+		assertNothingWrittenOutside(t, config, hostname)
+	}
+
+	if _, err := service.CloneTemplate(ctx, &CloneOptions{TemplateID: templateID, Hostname: "vm-7.example.test"}); err != nil {
+		t.Fatalf("CloneTemplate(vm-7.example.test) failed: %v", err)
+	}
+}
+
+// TestCloneTemplate_PathElementsStayInsideTheirRoots covers the caller inputs
+// CloneTemplate joins into paths (CodeQL go/path-injection alerts 160-165):
+// a template ID or hostname that leaves its root is refused and no bundle
+// directory is created.
+func TestCloneTemplate_PathElementsStayInsideTheirRoots(t *testing.T) {
+	config := createTestConfig(t)
+	service, err := NewService(config, nil, nil)
+	if err != nil {
+		t.Fatalf("NewService failed: %v", err)
+	}
+	useSeededSWTPM(t, service)
+	writeSeededTemplate(t, config, "clone-source")
+
+	assertBundlesDirEmpty := func(t *testing.T) {
+		t.Helper()
+		entries, err := os.ReadDir(config.BundlesDir())
+		if err != nil && !os.IsNotExist(err) {
+			t.Fatalf("read bundles dir: %v", err)
+		}
+		if len(entries) != 0 {
+			t.Fatalf("bundles dir holds %d entries, want none", len(entries))
+		}
+	}
+
+	ctx := context.Background()
+	for _, id := range []string{"../escape", "a/../b"} {
+		_, err := service.CloneTemplate(ctx, &CloneOptions{TemplateID: id, Hostname: "host-1.example"})
+		var idErr ErrInvalidTemplateID
+		if !errors.As(err, &idErr) {
+			t.Fatalf("CloneTemplate(TemplateID %q) error = %v, want ErrInvalidTemplateID", id, err)
+		}
+		assertBundlesDirEmpty(t)
+	}
+
+	_, err = service.CloneTemplate(ctx, &CloneOptions{TemplateID: "clone-source", Hostname: "../evil"})
+	var cfgErr ErrInvalidConfig
+	if !errors.As(err, &cfgErr) {
+		t.Fatalf("CloneTemplate(Hostname ../evil) error = %v, want ErrInvalidConfig", err)
+	}
+	assertBundlesDirEmpty(t)
+}
+
+func TestConfinedPath(t *testing.T) {
+	root := t.TempDir()
+	for _, element := range []string{"", ".", "..", "a/b", "../x", filepath.Join(root, "abs")} {
+		if got, err := confinedPath(root, element); err == nil {
+			t.Errorf("confinedPath(%q) = %q, want an error", element, got)
+		}
+	}
+	got, err := confinedPath(root, "host-1.example")
+	if err != nil {
+		t.Fatalf("confinedPath(host-1.example) error = %v", err)
+	}
+	if want := filepath.Join(root, "host-1.example"); got != want {
+		t.Fatalf("confinedPath(host-1.example) = %q, want %q", got, want)
+	}
+}
+
+func TestService_CreateBundle_RefusesAPathHostname(t *testing.T) {
+	config := createTestConfig(t)
+	service, err := NewService(config, nil, &mockCA{})
+	if err != nil {
+		t.Fatalf("NewService failed: %v", err)
+	}
+	for _, hostname := range pathHostnames {
+		_, err := service.CreateBundle(context.Background(), &CreateBundleOptions{Hostname: hostname})
+		var cfgErr ErrInvalidConfig
+		if !errors.As(err, &cfgErr) || cfgErr.Field != "Hostname" {
+			t.Fatalf("CreateBundle(%q) error = %v, want ErrInvalidConfig on Hostname", hostname, err)
+		}
+		assertNothingWrittenOutside(t, config, hostname)
 	}
 }
 
@@ -2525,6 +2636,57 @@ func TestService_CloneTemplate_CopyOVMFFails(t *testing.T) {
 	})
 	if err == nil {
 		t.Error("CloneTemplate should fail when OVMF directory is missing")
+	}
+}
+
+// With a CA configured every cloned bundle must carry a CA-issued EK
+// certificate (docs/SPEC.md vtpm row): a failed injection fails the clone
+// and leaves no half-made bundle behind.
+func TestService_CloneTemplate_EKInjectionFails(t *testing.T) {
+	// The TPM provisions (seededSWTPM), so the clone reaches the CA; the CA
+	// fails, and the clone must return its error and leave no bundle.
+	config := createTestConfig(t)
+	sentinel := errors.New("ca offline")
+	ca := &recordingCA{err: sentinel}
+	service, err := NewService(config, nil, ca)
+	if err != nil {
+		t.Fatalf("NewService failed: %v", err)
+	}
+	useSeededSWTPM(t, service)
+
+	templateID := "ek-fail-template"
+	writeSeededTemplate(t, config, templateID)
+
+	bundle, err := service.CloneTemplate(context.Background(), &CloneOptions{
+		TemplateID: templateID,
+		Hostname:   "ek-fail.example.com",
+	})
+	if err == nil {
+		t.Fatalf("CloneTemplate should fail when EK certificate injection fails, got bundle %+v", bundle)
+	}
+
+	calls := ca.recorded()
+	if len(calls) != 1 {
+		t.Fatalf("CA called %d times, want 1 (err: %v)", len(calls), err)
+	}
+	if calls[0].hostname != "ek-fail.example.com" {
+		t.Errorf("CA hostname = %q, want ek-fail.example.com", calls[0].hostname)
+	}
+	if !errors.Is(err, sentinel) {
+		t.Errorf("CloneTemplate error %v does not wrap the CA error", err)
+	}
+	var caErr ErrCAUnavailable
+	if !errors.As(err, &caErr) {
+		t.Errorf("CloneTemplate error %v is not ErrCAUnavailable", err)
+	}
+
+	bundlesDir := filepath.Dir(config.BundlePath("probe"))
+	entries, readErr := os.ReadDir(bundlesDir)
+	if readErr != nil && !os.IsNotExist(readErr) {
+		t.Fatalf("read bundles dir: %v", readErr)
+	}
+	if len(entries) != 0 {
+		t.Errorf("failed clone left %d entries in the bundles dir, want none", len(entries))
 	}
 }
 
@@ -4168,10 +4330,14 @@ func TestService_Start_BundleWithEmptyEKAlgorithm(t *testing.T) {
 
 func TestService_CloneTemplate_WithSecureBootKeys(t *testing.T) {
 	config := createTestConfig(t)
-	service, err := NewService(config, nil, &mockCA{})
+	// No CA: this test covers the Secure Boot key copy; the CA path is covered
+	// by TestService_CloneTemplate_ClonesHaveDistinctEKs and _EKInjectionFails.
+	service, err := NewService(config, nil, nil)
 	if err != nil {
 		t.Fatalf("NewService failed: %v", err)
 	}
+	// Every clone manufactures fresh TPM state; the fake needs no swtpm.
+	useSeededSWTPM(t, service)
 
 	templateID := "clone-sb-template"
 	templatePath := config.TemplatePath(templateID)

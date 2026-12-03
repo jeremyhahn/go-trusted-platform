@@ -86,6 +86,16 @@ func (h *bootHandler) HandleBootCertificate(w http.ResponseWriter, r *http.Reque
 // certificate's identity in the context; the nonce is derived from this
 // request's own connection.
 func (h *bootHandler) HandleBootDelivery(w http.ResponseWriter, r *http.Request) {
+	// Owner ruling 369 d: one boot delivery per TLS connection, then the
+	// connection ends. net/http closes an HTTP/1.1 connection after this
+	// response, and its HTTP/2 server answers the header with GOAWAY and ends
+	// the connection, so the node cannot send a second delivery on it.
+	// HTTP/3 forbids the Connection header (RFC 9114 4.2: a message carrying
+	// it is malformed), so it is set only below HTTP/3; there the shared
+	// BootConn claim still refuses a second delivery on one connection.
+	if r.ProtoMajor < 3 {
+		w.Header().Set("Connection", "close")
+	}
 	identity, ok := r.Context().Value(ContextKeyDeviceSerial).(string)
 	if !ok || identity == "" {
 		h.responseWriter.Error400(w, r, ErrBootIdentityRequired{})

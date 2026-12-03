@@ -274,7 +274,8 @@ func (a *GRPCAdapter) Inspect(ctx context.Context, req *grpcapi.RegistryInspectR
 	if ref == "" {
 		return nil, grpcapi.ErrMissingReference{}
 	}
-	img, err := a.registry.Pull(ctx, ref, PullOptions{})
+	// Inspect needs the manifest and the config only: never read the layers.
+	img, err := a.registry.PullMetadata(ctx, ref)
 	if err != nil {
 		return nil, a.mapRegistryError(req.Repository, req.Reference, err)
 	}
