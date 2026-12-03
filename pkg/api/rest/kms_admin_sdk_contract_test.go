@@ -15,6 +15,8 @@ package rest
 
 import (
 	"context"
+	"crypto/x509"
+	"crypto/x509/pkix"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
@@ -35,8 +37,14 @@ func kmsDaemonSDKClient(t *testing.T, svc *mockKMSService) platformv1.KeyManagem
 	t.Helper()
 	router := mux.NewRouter()
 	router.HandleFunc("/health/live", func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusOK) })
-	NewKMSHandlers(svc, slog.Default()).RegisterRoutes(router)
-	server := httptest.NewTLSServer(router)
+	// The daemon listener verifies the client certificate; the guard grants
+	// that verified caller the KMS write scope the status route needs.
+	guard := NewScopeGuard(nil, grantingPeers{scopes: []string{kmsScopeWrite}}, nil)
+	NewKMSHandlers(svc, slog.Default()).WithScopeGuard(guard).RegisterRoutes(router)
+	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		r.TLS.VerifiedChains = [][]*x509.Certificate{{{Subject: pkix.Name{CommonName: "operator"}}}}
+		router.ServeHTTP(w, r)
+	}))
 	t.Cleanup(server.Close)
 	trustServer := platform.WithTLSConfig(server.Client().Transport.(*http.Transport).TLSClientConfig.Clone())
 	adapter, err := sdkrest.Connect(context.Background(), platform.NewOptions(platform.WithRESTAddr(server.URL), trustServer))
@@ -144,12 +152,58 @@ func TestKMSUpdateKeyStatus_SDKRoundTripAgainstDaemon(t *testing.T) {
 // platform.v1 status is a 400, never a default.
 func TestKMSUpdateKeyStatus_DaemonRefusesUnknownStatus(t *testing.T) {
 	router := mux.NewRouter()
-	NewKMSHandlers(newMockKMSService(), slog.Default()).RegisterRoutes(router)
+	NewKMSHandlers(newMockKMSService(), slog.Default()).WithScopeGuard(operatorGuard()).RegisterRoutes(router)
 	for _, body := range []string{`{"status":"BOGUS"}`, `{}`} {
-		req := httptest.NewRequest(http.MethodPut, "/api/v1/kms/keys/kek/status", strings.NewReader(body))
+		req := operatorRequest(http.MethodPut, "/api/v1/kms/keys/kek/status", strings.NewReader(body))
 		rec := httptest.NewRecorder()
 		router.ServeHTTP(rec, req)
 		require.Equal(t, http.StatusBadRequest, rec.Code, body)
+	}
+}
+
+// statusCountingKMS counts the UpdateKeyStatus calls that reach the service.
+type statusCountingKMS struct {
+	*mockKMSService
+	calls int
+}
+
+func (s *statusCountingKMS) UpdateKeyStatus(ctx context.Context, req *KMSUpdateKeyStatusServiceRequest) (*KMSUpdateKeyStatusServiceResponse, error) {
+	s.calls++
+	return s.mockKMSService.UpdateKeyStatus(ctx, req)
+}
+
+// TestKMSUpdateKeyStatus_NeedsKMSWriteScope: the status route runs behind
+// the scope guard. A caller with kms:read only, and a router with no
+// guard, are refused before the KMS service is called; kms:write passes.
+func TestKMSUpdateKeyStatus_NeedsKMSWriteScope(t *testing.T) {
+	const readToken, writeToken = "kms-read", "kms-write"
+	guard := NewScopeGuard(&scopedAuthorizer{scopes: map[string][]string{
+		readToken:  {"kms:read"},
+		writeToken: {kmsScopeWrite},
+	}}, nil, nil)
+
+	for _, tc := range []struct {
+		name  string
+		guard *ScopeGuard
+		token string
+		want  int
+		calls int
+	}{
+		{"kms:read is refused", guard, readToken, http.StatusForbidden, 0},
+		{"no guard is refused", nil, writeToken, http.StatusForbidden, 0},
+		{"kms:write reaches the service", guard, writeToken, http.StatusOK, 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			svc := &statusCountingKMS{mockKMSService: newMockKMSService()}
+			router := mux.NewRouter()
+			NewKMSHandlers(svc, slog.Default()).WithScopeGuard(tc.guard).RegisterRoutes(router)
+			req := httptest.NewRequest(http.MethodPut, "/api/v1/kms/keys/kek/status", strings.NewReader(`{"status":"DISABLED"}`))
+			req.Header.Set("Authorization", "Bearer "+tc.token)
+			rec := httptest.NewRecorder()
+			router.ServeHTTP(rec, req)
+			require.Equal(t, tc.want, rec.Code, rec.Body.String())
+			require.Equal(t, tc.calls, svc.calls)
+		})
 	}
 }
 

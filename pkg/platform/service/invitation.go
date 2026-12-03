@@ -15,6 +15,7 @@ package service
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"time"
 
@@ -466,9 +467,15 @@ func (s *InvitationService) Revoke(ctx context.Context, id uint64, revokerID uin
 	if s.userDAO == nil {
 		return ErrInvalidInvitation{Reason: "revoker cannot be verified"}
 	}
+	// Only a user the store does not hold is an unknown revoker; any other
+	// lookup failure (a timeout, an outage) is returned as it is, so the
+	// caller sees a retryable failure, not an invalid identity.
 	if _, err := s.userDAO.Get(ctx, revokerID); err != nil {
-		s.logger.Debug("unknown revoker", "invitation_id", id, "revoker_id", revokerID)
-		return ErrInvalidInvitation{Reason: "revoker is not a known user"}
+		if errors.Is(err, datastore.ErrRecordNotFound) {
+			s.logger.Debug("unknown revoker", "invitation_id", id, "revoker_id", revokerID)
+			return ErrInvalidInvitation{Reason: "revoker is not a known user"}
+		}
+		return fmt.Errorf("look up revoker %d: %w", revokerID, err)
 	}
 
 	invitation.Revoke(s.clk.Now())

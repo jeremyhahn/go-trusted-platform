@@ -1090,6 +1090,29 @@ func TestInvitationService_Revoke_UnknownRevoker(t *testing.T) {
 	mockUserDAO.AssertExpectations(t)
 }
 
+// TestInvitationService_Revoke_RevokerLookupFailureIsNotUnknown: a user
+// store failure other than not-found is returned as it is, never as an
+// invalid revoker, and nothing is revoked.
+func TestInvitationService_Revoke_RevokerLookupFailureIsNotUnknown(t *testing.T) {
+	ctx := context.Background()
+	logger := logging.NewLogger(slog.LevelWarn, os.Stderr)
+	mockInvDAO := new(MockInvitationDAO)
+	mockUserDAO := new(MockUserDAO)
+
+	pendingInvitation := &entities.Invitation{ID: 1, Token: "t", TenantID: "tenant-123", Status: entities.InvitationStatusPending}
+	outage := errors.New("datastore timeout")
+	mockInvDAO.On("Get", ctx, uint64(1)).Return(pendingInvitation, nil)
+	mockUserDAO.On("Get", ctx, uint64(7)).Return(nil, outage)
+
+	err := NewInvitationService(logger, mockInvDAO, mockUserDAO).Revoke(ctx, 1, 7)
+
+	require.ErrorIs(t, err, outage)
+	var invalid ErrInvalidInvitation
+	assert.False(t, errors.As(err, &invalid), "a lookup failure is not an invalid revoker")
+	assert.Equal(t, entities.InvitationStatusPending, pendingInvitation.Status)
+	mockInvDAO.AssertNotCalled(t, "Save", mock.Anything, mock.Anything)
+}
+
 // TestInvitationService_ListByTenant_Success verifies listing all invitations for a tenant.
 func TestInvitationService_ListByTenant_Success(t *testing.T) {
 	ctx := context.Background()

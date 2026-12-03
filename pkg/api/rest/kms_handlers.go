@@ -483,6 +483,20 @@ type KMSBackendStatusResponse struct {
 type KMSHandlers struct {
 	service KMSService
 	logger  *slog.Logger
+	// guard checks the scope of the routes that change a key's state the
+	// gRPC catalog gates (the status route needs kms:write). A nil guard
+	// refuses those routes.
+	guard *ScopeGuard
+}
+
+// kmsScopeWrite is the scope KMSService.UpdateKeyStatus needs over gRPC.
+const kmsScopeWrite = "kms:write"
+
+// WithScopeGuard sets the guard that checks the scope of the key-status
+// route. Without one, that route answers 403.
+func (h *KMSHandlers) WithScopeGuard(guard *ScopeGuard) *KMSHandlers {
+	h.guard = guard
+	return h
 }
 
 // NewKMSHandlers creates a new KMSHandlers instance.
@@ -507,7 +521,7 @@ func (h *KMSHandlers) RegisterRoutes(router *mux.Router) {
 	router.HandleFunc("/api/v1/kms/keys/{id}/rotate", h.handleRotateKey).Methods(http.MethodPost)
 	router.HandleFunc("/api/v1/kms/keys/{id}/export", h.handleExportKey).Methods(http.MethodGet)
 	router.HandleFunc("/api/v1/kms/keys/{id}/versions", h.handleGetKeyVersions).Methods(http.MethodGet)
-	router.HandleFunc("/api/v1/kms/keys/{id}/status", h.handleUpdateKeyStatus).Methods(http.MethodPut)
+	router.HandleFunc("/api/v1/kms/keys/{id}/status", h.guard.Require(kmsScopeWrite, h.handleUpdateKeyStatus)).Methods(http.MethodPut)
 
 	// Cryptographic operations
 	router.HandleFunc("/api/v1/kms/encrypt", h.handleEncrypt).Methods(http.MethodPost)

@@ -171,7 +171,10 @@ func TestInvitationService_Revoke_StampsServiceClock(t *testing.T) {
 	mockInvDAO.On("Get", ctx, invitation.ID).Return(invitation, nil)
 	mockInvDAO.On("Save", ctx, invitation).Return(nil)
 
-	err := newClockedInvitationService(mockInvDAO, new(MockUserDAO), clockNow).
+	mockUserDAO := new(MockUserDAO)
+	mockUserDAO.On("Get", ctx, uint64(10)).Return(&entities.User{ID: 10}, nil)
+
+	err := newClockedInvitationService(mockInvDAO, mockUserDAO, clockNow).
 		Revoke(ctx, invitation.ID, 10)
 
 	require.NoError(t, err)
