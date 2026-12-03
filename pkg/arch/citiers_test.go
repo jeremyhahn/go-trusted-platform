@@ -53,8 +53,18 @@ const (
 	// gate and the queue never reads a skip as a pass; off those events
 	// !cancelled(), so a main run a newer main push cancels posts no gate at
 	// all. Never on a schedule run the schedule guard found busy (v1.29.3):
-	// that run posts `skipped`, never a green nightly.
-	ciGateIf = "${{ ((startsWith(github.event_name, 'pull_request') || github.event_name == 'merge_group') && always() || !cancelled()) && (github.event_name != 'schedule' || needs.preflight.outputs.verdict != 'busy') }}"
+	// that run posts `skipped`, never a green nightly. ci-template v1.67: when
+	// the repository variable CI_MERGE_QUEUE is `true` a pull request takes
+	// !cancelled() too, since the queue's merge_group run (still always())
+	// is what guards main.
+	// v1.73 (item 408): under the merge queue a draft pull request's held
+	// run skips the gate (the last clause).
+	ciGateIf = "${{ ((github.event_name == 'merge_group' || (startsWith(github.event_name, 'pull_request') && vars.CI_MERGE_QUEUE != 'true')) && always() || !cancelled()) && (github.event_name != 'schedule' || needs.preflight.outputs.verdict != 'busy') && !(github.event_name == 'pull_request' && vars.CI_MERGE_QUEUE == 'true' && needs.preflight.result == 'success' && needs.preflight.outputs.verdict == 'held' && startsWith(needs.preflight.outputs.hold, 'draft')) }}"
+	// ciGateIfV170 is the gate's if: before ci-template v1.73.
+	ciGateIfV170 = "${{ ((github.event_name == 'merge_group' || (startsWith(github.event_name, 'pull_request') && vars.CI_MERGE_QUEUE != 'true')) && always() || !cancelled()) && (github.event_name != 'schedule' || needs.preflight.outputs.verdict != 'busy') }}"
+	// ciGateIfV164 is the gate's if: before ci-template v1.67, kept so the
+	// mutation tests prove it is refused if it comes back.
+	ciGateIfV164 = "${{ ((startsWith(github.event_name, 'pull_request') || github.event_name == 'merge_group') && always() || !cancelled()) && (github.event_name != 'schedule' || needs.preflight.outputs.verdict != 'busy') }}"
 
 	// scheduleGuardJobID is the job that, on a schedule run, reads whether a
 	// main push run is in flight and sets `verdict` (v1.29.3, ruling
@@ -91,7 +101,12 @@ const (
 	// a web PR's own run. It is a full-tier job: the gate lets its skip
 	// through only off the full tier, and a run that fails fails the gate.
 	webFullTierGuardedIf = "${{ (" + fullTierExpr + " || needs.preflight.outputs.web_changed == 'true') && " + draftGuard + " && (" + scheduleGuardExpr + ") }}"
-	nightlyGuardedIf     = "${{ (" + nightlyExpr + ") && " + scheduleGuardExpr + " }}"
+	// integrationFullTierGuardedIf is fullTierGuardedIf that also skips a
+	// ci:full pull request whose diff misses INTEGRATION_PATTERN (ci-template
+	// v1.76, preflight's integration_paths, never false off a pull request):
+	// the integration-image and integration jobs.
+	integrationFullTierGuardedIf = "${{ (" + fullTierExpr + ") && " + draftGuard + " && (" + scheduleGuardExpr + ") && needs.preflight.outputs.integration_paths != 'false' }}"
+	nightlyGuardedIf             = "${{ (" + nightlyExpr + ") && " + scheduleGuardExpr + " }}"
 
 	// scheduleEnv and scheduleGuardEnv are the gate's schedule flag and the
 	// guard's verdict: on a schedule run the gate fails on any verdict but
@@ -140,6 +155,19 @@ const (
 
 	// prTierIf is the `if:` of every PR-tier job: the draft guard alone.
 	prTierIf = "${{ " + draftGuard + " }}"
+
+	// heldGuard skips a job on a run preflight held (ci-template v1.67: a
+	// draft, a PR that conflicts with its base, or a hold label).
+	heldGuard = "needs.preflight.outputs.verdict != 'held'"
+
+	// prTierHeldIf is a PR-tier job that reads the runner selection preflight
+	// skips on a held run (Signatures): the draft guard and heldGuard.
+	prTierHeldIf = "${{ " + draftGuard + " && " + heldGuard + " }}"
+
+	// preflightIf is preflight's own `if:` since ci-template v1.67: none, so
+	// a draft's run reaches the hold step and CI Gate reports it HELD. It is
+	// the PR tier, and only preflight may carry it.
+	preflightIf = ""
 
 	// docsOnlyIf is the condition every docs-tier job carries as its own
 	// `if:`, character for character: it runs unless docs_only is `true`.
@@ -229,30 +257,33 @@ var labelTypes = []string{"labeled", "unlabeled"}
 // tierByIf maps a job's `if:` to its tier. Any other condition, no `if:`
 // included, belongs to no tier and is a finding.
 var tierByIf = map[string]string{
-	prTierIf:   tierPR,
-	docsOnlyIf: tierDocs,
-	fullTierIf: tierFull,
-	nightlyIf:  tierNightly,
-	mainOnlyIf: tierMain,
+	prTierIf:     tierPR,
+	prTierHeldIf: tierPR,
+	docsOnlyIf:   tierDocs,
+	fullTierIf:   tierFull,
+	nightlyIf:    tierNightly,
+	mainOnlyIf:   tierMain,
 
-	prTierGuardedIf:           tierPR,
-	docsOnlyGuardedIf:         tierDocs,
-	docsOnlyGuardedSameRepoIf: tierDocs,
-	fullTierGuardedIf:         tierFull,
-	webFullTierGuardedIf:      tierFull,
-	mainOnlyGuardedIf:         tierMain,
-	nightlyGuardedIf:          tierNightly,
+	prTierGuardedIf:              tierPR,
+	docsOnlyGuardedIf:            tierDocs,
+	docsOnlyGuardedSameRepoIf:    tierDocs,
+	fullTierGuardedIf:            tierFull,
+	webFullTierGuardedIf:         tierFull,
+	integrationFullTierGuardedIf: tierFull,
+	mainOnlyGuardedIf:            tierMain,
+	nightlyGuardedIf:             tierNightly,
 }
 
 // scheduleGuardedIf holds the `if:`s that read the schedule guard's verdict.
 var scheduleGuardedIf = map[string]bool{
-	prTierGuardedIf:           true,
-	docsOnlyGuardedIf:         true,
-	docsOnlyGuardedSameRepoIf: true,
-	fullTierGuardedIf:         true,
-	webFullTierGuardedIf:      true,
-	mainOnlyGuardedIf:         true,
-	nightlyGuardedIf:          true,
+	prTierGuardedIf:              true,
+	docsOnlyGuardedIf:            true,
+	docsOnlyGuardedSameRepoIf:    true,
+	fullTierGuardedIf:            true,
+	webFullTierGuardedIf:         true,
+	integrationFullTierGuardedIf: true,
+	mainOnlyGuardedIf:            true,
+	nightlyGuardedIf:             true,
 }
 
 // gatedTiers are the tiers a gate `check` line may carry.
@@ -599,6 +630,9 @@ func ciTierFindings(wf ciWorkflow) []error {
 			continue
 		}
 		tier, known := tierByIf[j.If]
+		if !known && j.ID == scheduleGuardJobID && j.If == preflightIf {
+			tier, known = tierPR, true
+		}
 		if !known {
 			findings = append(findings, CITierError{
 				File: wf.File, Line: j.Line, Job: j.ID,
@@ -1026,6 +1060,104 @@ func runGateScript(t *testing.T, bash string, step ciStep, checks []ciGateCheck,
 	require.ErrorAs(t, runErr, &exitErr, "the gate passed:\n%s", out)
 }
 
+// Since ci-template v1.70 (a Codex P1 on v1.67) a held run is CI Gate's
+// first step, `Report a held run (v1.70)`: it runs only on a pull_request
+// run whose preflight succeeded with verdict `held`, and passes only when the
+// repository variable CI_MERGE_QUEUE is `true`. The check step runs only
+// when it skipped.
+const (
+	gateHeldStep   = "Report a held run (v1.70)"
+	gateHeldStepIf = "${{ github.event_name == 'pull_request' && needs.preflight.result == 'success' && needs.preflight.outputs.verdict == 'held' }}"
+	gateCheckIf    = "${{ steps.held.outcome == 'skipped' }}"
+)
+
+// gateStepNodes returns CI Gate's steps from the real ci.yml.
+func gateStepNodes(t *testing.T) []*yaml.Node {
+	t.Helper()
+	wf := loadCIWorkflow(t, repoRoot(t), ciWorkflowFile)
+	steps := mappingValue(mappingValue(mappingValue(wf.Doc, "jobs"), ciGateJobID), "steps")
+	require.NotNil(t, steps, "ci-gate has no steps")
+	return steps.Content
+}
+
+// TestCIGateReportsAHeldRunFirst pins the v1.70 layout: the held step first,
+// with its if: and its id, and the check step after it, skipped unless the
+// held step skipped.
+func TestCIGateReportsAHeldRunFirst(t *testing.T) {
+	steps := gateStepNodes(t)
+	require.GreaterOrEqual(t, len(steps), 2, "ci-gate has fewer than two steps")
+	held := steps[0]
+	require.Equal(t, gateHeldStep, mappingValue(held, "name").Value, "ci-gate's first step")
+	require.Equal(t, "held", mappingValue(held, "id").Value, "the held step's id")
+	require.Equal(t, gateHeldStepIf, mappingValue(held, "if").Value, "the held step's if:")
+	env := mappingValue(held, "env")
+	require.Equal(t, "${{ vars.CI_MERGE_QUEUE }}", mappingValue(env, "MERGE_QUEUE").Value)
+	require.Equal(t, "${{ needs.preflight.outputs.hold }}", mappingValue(env, "HOLD_REASON").Value)
+	check := steps[1]
+	require.Equal(t, gateCheckIf, mappingValue(check, "if").Value, "the check step's if:")
+	require.Contains(t, mappingValue(check, "run").Value, "check pr preflight", "the second step is not the check step")
+}
+
+// TestCIGateHeldStepPassesOnlyUnderTheMergeQueue runs the held step's script:
+// HELD and a pass with CI_MERGE_QUEUE `true`, HELD and a failure otherwise.
+func TestCIGateHeldStepPassesOnlyUnderTheMergeQueue(t *testing.T) {
+	steps := gateStepNodes(t)
+	require.NotEmpty(t, steps)
+	script := mappingValue(steps[0], "run").Value
+	bash, err := exec.LookPath("bash")
+	require.NoError(t, err)
+	for _, tc := range []struct {
+		queue    string
+		wantPass bool
+	}{
+		{"true", true},
+		{"", false},
+		{"false", false},
+		{"True", false},
+	} {
+		t.Run("CI_MERGE_QUEUE="+tc.queue, func(t *testing.T) {
+			cmd := exec.CommandContext(t.Context(), bash, "-eo", "pipefail", "-c", script)
+			cmd.Env = []string{"PATH=" + os.Getenv("PATH"), "MERGE_QUEUE=" + tc.queue, "HOLD_REASON=label needs-owner"}
+			out, runErr := cmd.CombinedOutput()
+			require.Contains(t, string(out), "HELD label needs-owner")
+			if tc.wantPass {
+				require.NoError(t, runErr, string(out))
+				return
+			}
+			var exitErr *exec.ExitError
+			require.ErrorAs(t, runErr, &exitErr, "the held step passed:\n%s", out)
+		})
+	}
+}
+
+// TestCIGateCheckStepFailsAHeldVerdict runs the check step on a held
+// verdict, as when preflight failed (the held step skipped): it reads no
+// held verdict since v1.70 and fails on the skipped jobs, a pull request
+// and a draft included.
+func TestCIGateCheckStepFailsAHeldVerdict(t *testing.T) {
+	step, checks := loadGateStep(t)
+	bash, err := exec.LookPath("bash")
+	require.NoError(t, err)
+	results := map[string]string{}
+	for _, c := range checks {
+		results[c.EnvVar] = "skipped"
+	}
+	for _, draft := range []string{"false", "true"} {
+		t.Run("draft="+draft, func(t *testing.T) {
+			env := []string{
+				fullTierEnv + "=false",
+				docsOnlyEnv + "=false",
+				draftEnv + "=" + draft,
+				nightlyEnv + "=false",
+				pullRequestEnv + "=true",
+				scheduleEnv + "=false",
+				scheduleGuardEnv + "=held",
+			}
+			runGateScript(t, bash, step, checks, env, results, false)
+		})
+	}
+}
+
 // TestCIGateScriptPassesAMainTierSkipOnlyOnAPullRequest runs the gate's
 // script over a main-tier job (#1411): it skips on every pull request, so
 // its skip passes there and nowhere else, and its failure never passes.
@@ -1166,6 +1298,26 @@ func TestCITierFindingsAcceptTheBigdiskRoute(t *testing.T) {
 	}
 }
 
+// ci-template v1.67: preflight takes no `if:` (a draft reaches its hold
+// step), and a PR-tier job may carry heldGuard beside the draft guard.
+func TestCITierFindingsAcceptTheHeldRun(t *testing.T) {
+	cases := []struct {
+		name string
+		old  string
+		new  string
+	}{
+		{"preflight with no if:", fixturePreflightJob, "  preflight:\n    runs-on: x\n"},
+		{"a pr-tier job that skips on a held run", "  lint:\n    if: " + prTierIf + "\n", "  lint:\n    if: " + prTierHeldIf + "\n"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			mutated := strings.Replace(fixtureTieredCI, tc.old, tc.new, 1)
+			require.NotEqual(t, fixtureTieredCI, mutated, "the mutation did not apply")
+			require.Empty(t, ciTierFindings(parseFixture(t, mutated)))
+		})
+	}
+}
+
 func TestCITierFindingsRejectEachInconsistency(t *testing.T) {
 	cases := []struct {
 		name string
@@ -1205,6 +1357,9 @@ func TestCITierFindingsRejectEachInconsistency(t *testing.T) {
 		{"a gate that does not always run", "if: " + ciGateIf, `if: success()`, `if: is "success()"`},
 		{"a gate that runs on a busy schedule", "if: " + ciGateIf, `if: always()`, `if: is "always()"`},
 		{"a merge queue gate that skips on cancel (v1.53, before v1.64)", "if: " + ciGateIf, "if: ${{ (startsWith(github.event_name, 'pull_request') && always() || !cancelled()) && (github.event_name != 'schedule' || needs.preflight.outputs.verdict != 'busy') }}", `if: is "${{ (startsWith(github.event_name, 'pull_request') && always() || !cancelled())`},
+		{"a queue repository's pull request gate on always() (v1.64, before v1.67)", "if: " + ciGateIf, "if: " + ciGateIfV164, `if: is "` + ciGateIfV164 + `"`},
+		{"a queue repository's draft run that runs the gate (v1.70, before v1.73)", "if: " + ciGateIf, "if: " + ciGateIfV170, `if: is "` + ciGateIfV170 + `"`},
+		{"a held guard on a job other than preflight with no if:", "  lint:\n    if: " + prTierIf + "\n", "  lint:\n    if: ${{ " + heldGuard + " }}\n", "lint: if: "},
 		{"a pull request gate that skips on cancel", "if: " + ciGateIf, "if: ${{ !cancelled() && (github.event_name != 'schedule' || needs.preflight.outputs.verdict != 'busy') }}", `if: is "${{ !cancelled() && (github.event_name != 'schedule' || needs.preflight.outputs.verdict != 'busy') }}"`},
 		{"a bigdisk job without the schedule guard", "    if: " + prTierGuardedIf + "\n    needs: [preflight]", "    if: " + prTierIf + "\n    needs: [preflight]", "image: a bigdisk job's if: carries the schedule guard"},
 		{"a bigdisk job whose guard drifted", "needs.preflight.outputs.verdict == 'run') }}\n    needs: [preflight]", "needs.preflight.outputs.verdict != 'busy') }}\n    needs: [preflight]", "image: if: "},

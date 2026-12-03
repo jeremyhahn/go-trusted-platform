@@ -14,15 +14,18 @@
 package daemon
 
 import (
+	"bytes"
 	"crypto/x509"
 	"encoding/base64"
 	"encoding/json"
 	"encoding/pem"
 	"fmt"
+	"io"
 	"net/http"
 	"time"
 
 	xkmssdk "github.com/jeremyhahn/go-quicbaas/sdk/go/xkms"
+	"github.com/jeremyhahn/go-trusted-platform/pkg/api/tpmlock"
 	platformv1 "github.com/jeremyhahn/go-trusted-platform/sdk/go/gen"
 )
 
@@ -203,32 +206,115 @@ type DeviceAttributesRESTResponse struct {
 // =============================================================================
 
 // registerIDevIDRoutes registers IDevID/IAK REST endpoints.
+// maxTPMLockedBodyBytes caps the request body a locked REST identity route
+// reads before it takes the TPM lock.
+const maxTPMLockedBodyBytes = 1 << 20
+
+// withTPMLock runs h under the device's shared TPM command lock, the one
+// gRPC, MCP and QUIC take, so a REST identity call never interleaves its
+// TPM commands with another transport's (#2563). The request body (capped
+// at 1 MiB) is read before the lock is taken and h's answer is buffered and
+// written after the lock is released, so a client that stalls sending its
+// body or reading the response never holds the device's TPM. A caller that
+// gives up while waiting gets 503. Without a TPM service h runs as is and
+// answers its own 503.
+func (s *RESTServer) withTPMLock(h http.HandlerFunc) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		if s.tpm2Service == nil {
+			h(w, r)
+			return
+		}
+		if r.Body != nil {
+			buf, err := io.ReadAll(http.MaxBytesReader(w, r.Body, maxTPMLockedBodyBytes))
+			if err != nil {
+				s.writeError(w, http.StatusBadRequest, ErrInvalidRequestBody{Reason: err.Error()})
+				return
+			}
+			r.Body = io.NopCloser(bytes.NewReader(buf))
+		}
+		release, err := tpmlock.For(s.tpm2Service).Acquire(r.Context())
+		if err != nil {
+			s.writeError(w, http.StatusServiceUnavailable, err)
+			return
+		}
+		bw := &bufferedResponseWriter{header: http.Header{}}
+		func() {
+			defer release()
+			h(bw, r)
+		}()
+		bw.flushTo(w)
+	}
+}
+
+// bufferedResponseWriter holds a handler's answer so it can be written to
+// the client after the TPM lock is released.
+type bufferedResponseWriter struct {
+	header http.Header
+	status int
+	body   bytes.Buffer
+}
+
+func (b *bufferedResponseWriter) Header() http.Header { return b.header }
+
+func (b *bufferedResponseWriter) WriteHeader(status int) {
+	if b.status == 0 {
+		b.status = status
+	}
+}
+
+func (b *bufferedResponseWriter) Write(p []byte) (int, error) {
+	if b.status == 0 {
+		b.status = http.StatusOK
+	}
+	return b.body.Write(p)
+}
+
+// flushTo copies the buffered headers, status and body to w.
+func (b *bufferedResponseWriter) flushTo(w http.ResponseWriter) {
+	dst := w.Header()
+	for k, v := range b.header {
+		dst[k] = v
+	}
+	status := b.status
+	if status == 0 {
+		status = http.StatusOK
+	}
+	w.WriteHeader(status)
+	if b.body.Len() > 0 {
+		_, _ = w.Write(b.body.Bytes())
+	}
+}
+
 func (s *RESTServer) registerIDevIDRoutes() {
 	api := s.router.PathPrefix(restBasePath).Subrouter()
+	locked := s.withTPMLock
 
-	// IDevID operations - paths match test adapter expectations
-	api.HandleFunc("/tpm/idevid", s.handleIDevIDInfo).Methods(http.MethodGet)
-	api.HandleFunc("/tpm/idevid/exists", s.handleHasIDevID).Methods(http.MethodGet)
-	api.HandleFunc("/tpm/idevid/generate", s.handleIDevIDGenerate).Methods(http.MethodPost)
-	api.HandleFunc("/tpm/idevid", s.handleIDevIDDelete).Methods(http.MethodDelete)
-	api.HandleFunc("/tpm/idevid/csr", s.handleIDevIDCSR).Methods(http.MethodPost)
-	api.HandleFunc("/tpm/idevid/cert", s.handleIDevIDGetCert).Methods(http.MethodGet)
-	api.HandleFunc("/tpm/idevid/install", s.handleIDevIDInstallCert).Methods(http.MethodPost)
+	// IDevID operations - paths match test adapter expectations. Every
+	// handler that reaches the TPM runs under the device's shared command
+	// lock (#2563); the certificate deletes go through the IDevID service,
+	// which takes that lock itself, so they are not wrapped again.
+	api.HandleFunc("/tpm/idevid", locked(s.handleIDevIDInfo)).Methods(http.MethodGet)
+	api.HandleFunc("/tpm/idevid/exists", locked(s.handleHasIDevID)).Methods(http.MethodGet)
+	api.HandleFunc("/tpm/idevid/generate", locked(s.handleIDevIDGenerate)).Methods(http.MethodPost)
+	api.HandleFunc("/tpm/idevid", locked(s.handleIDevIDDelete)).Methods(http.MethodDelete)
+	api.HandleFunc("/tpm/idevid/csr", locked(s.handleIDevIDCSR)).Methods(http.MethodPost)
+	api.HandleFunc("/tpm/idevid/cert", locked(s.handleIDevIDGetCert)).Methods(http.MethodGet)
+	api.HandleFunc("/tpm/idevid/install", locked(s.handleIDevIDInstallCert)).Methods(http.MethodPost)
 	api.HandleFunc("/tpm/idevid/cert", s.handleIDevIDDeleteCert).Methods(http.MethodDelete)
 
 	// IAK operations - paths match test adapter expectations
-	api.HandleFunc("/tpm/iak", s.handleIAKInfo).Methods(http.MethodGet)
-	api.HandleFunc("/tpm/iak/exists", s.handleHasIAK).Methods(http.MethodGet)
-	api.HandleFunc("/tpm/iak/generate", s.handleIAKGenerate).Methods(http.MethodPost)
-	api.HandleFunc("/tpm/iak", s.handleIAKDelete).Methods(http.MethodDelete)
-	api.HandleFunc("/tpm/iak/csr", s.handleIAKCSR).Methods(http.MethodPost)
-	api.HandleFunc("/tpm/iak/cert", s.handleIAKGetCert).Methods(http.MethodGet)
-	api.HandleFunc("/tpm/iak/install", s.handleIAKInstallCert).Methods(http.MethodPost)
+	api.HandleFunc("/tpm/iak", locked(s.handleIAKInfo)).Methods(http.MethodGet)
+	api.HandleFunc("/tpm/iak/exists", locked(s.handleHasIAK)).Methods(http.MethodGet)
+	api.HandleFunc("/tpm/iak/generate", locked(s.handleIAKGenerate)).Methods(http.MethodPost)
+	api.HandleFunc("/tpm/iak", locked(s.handleIAKDelete)).Methods(http.MethodDelete)
+	api.HandleFunc("/tpm/iak/csr", locked(s.handleIAKCSR)).Methods(http.MethodPost)
+	api.HandleFunc("/tpm/iak/cert", locked(s.handleIAKGetCert)).Methods(http.MethodGet)
+	api.HandleFunc("/tpm/iak/install", locked(s.handleIAKInstallCert)).Methods(http.MethodPost)
 	api.HandleFunc("/tpm/iak/cert", s.handleIAKDeleteCert).Methods(http.MethodDelete)
 
 	// Device attributes. POST /tpm/activate-credential is the TPMService
 	// route in pkg/api/rest/tpm_handlers.go.
-	api.HandleFunc("/tpm/device/attributes", s.handleDeviceAttributes).Methods(http.MethodGet)
+	api.HandleFunc("/tpm/device/attributes", locked(s.handleDeviceAttributes)).Methods(http.MethodGet)
 
 	s.logger.Info("IDevID/IAK REST routes registered")
 
