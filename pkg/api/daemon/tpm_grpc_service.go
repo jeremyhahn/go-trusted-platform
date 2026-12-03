@@ -47,6 +47,7 @@ import (
 	"github.com/jeremyhahn/go-trusted-platform/pkg/api/tpmcertify"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/api/tpmclear"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/api/tpmek"
+	"github.com/jeremyhahn/go-trusted-platform/pkg/api/tpmlock"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/api/tpmnv"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/api/tpmpcr"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/api/tpmsrk"
@@ -59,35 +60,33 @@ type TPMGRPCService struct {
 	tpm    quicbaassdk.TrustedPlatformModule
 	logger *logging.Logger
 	mu     sync.RWMutex
-	// cmdSem serializes TPM commands: the TPM has one command transport,
-	// and interleaved commands from concurrent RPCs corrupt it (the
-	// /tpm/admin page reads capabilities, platform and AK at once). It is
-	// a one-slot semaphore so a caller can stop waiting when its request ends.
-	cmdSem chan struct{}
 }
 
 // lockTPM takes the TPM command lock and returns the current TPM with the
-// function that releases the lock. Every method that talks to the TPM holds
-// it for the whole of its TPM calls, so reads and writes cannot interleave.
-// The wait ends with the request: a caller whose ctx is done before or while
-// it is queued gets Canceled or DeadlineExceeded and never reaches the TPM.
+// function that releases the lock. The lock serializes TPM commands: the
+// TPM has one command transport, and interleaved commands from concurrent
+// callers corrupt it (the /tpm/admin page reads capabilities, platform and
+// AK at once). It is the device's process-wide tpmlock.Lock, so every gRPC
+// service, the MCP tools and the QUIC handler holding the same TPM share
+// it. Every method that talks to the TPM holds it for the whole of its TPM
+// calls, so reads and writes cannot interleave. The wait ends with the
+// request: a caller whose ctx is done before or while it is queued gets
+// Canceled or DeadlineExceeded and never reaches the TPM. With no TPM set
+// it returns a nil TPM and a no-op release.
 func (s *TPMGRPCService) lockTPM(ctx context.Context) (quicbaassdk.TrustedPlatformModule, func(), error) {
 	if err := ctx.Err(); err != nil {
-		return nil, nil, status.FromContextError(err).Err()
-	}
-	select {
-	case s.cmdSem <- struct{}{}:
-	case <-ctx.Done():
-		return nil, nil, status.FromContextError(ctx.Err()).Err()
-	}
-	unlock := func() { <-s.cmdSem }
-	if err := ctx.Err(); err != nil {
-		unlock()
 		return nil, nil, status.FromContextError(err).Err()
 	}
 	s.mu.RLock()
 	tpm := s.tpm
 	s.mu.RUnlock()
+	if tpm == nil {
+		return nil, func() {}, nil
+	}
+	unlock, err := tpmlock.For(tpm).Acquire(ctx)
+	if err != nil {
+		return nil, nil, status.FromContextError(err).Err()
+	}
 	return tpm, unlock, nil
 }
 
@@ -95,7 +94,6 @@ func (s *TPMGRPCService) lockTPM(ctx context.Context) (quicbaassdk.TrustedPlatfo
 func NewTPMGRPCService(logger *logging.Logger) *TPMGRPCService {
 	return &TPMGRPCService{
 		logger: logger,
-		cmdSem: make(chan struct{}, 1),
 	}
 }
 

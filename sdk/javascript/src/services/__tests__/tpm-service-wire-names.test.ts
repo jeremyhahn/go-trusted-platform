@@ -4,7 +4,9 @@
  * `pkg/webservice/v1/rest/tpm/handlers.go` decodes request bodies with
  * protojson, which discards a short enum name such as 'SHA256' and reads the
  * field as UNSPECIFIED. These tests pin the proto name on the wire for the
- * key algorithm and the PCR bank.
+ * key algorithm and the PCR bank. provision and createAK also pin the
+ * no-retry option on the wire call, since a resent request would repeat a
+ * non-idempotent TPM command.
  */
 
 import { describe, it, expect, vi, beforeEach } from 'vitest';

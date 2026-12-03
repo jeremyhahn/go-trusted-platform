@@ -129,6 +129,128 @@ func TestRecordDeviceVerdict_EveryVerdictReachesVerdictObservers(t *testing.T) {
 	}
 }
 
+// deadlineStore is a store.Store without PutEventContext whose PutEvent
+// blocks past the caller's deadline: it cancels the caller's context while
+// "holding the lock", then writes.
+type deadlineStore struct {
+	store.Store
+	cancel context.CancelFunc
+}
+
+func (d *deadlineStore) PutEvent(e *store.Event) error {
+	if d.cancel != nil {
+		d.cancel()
+	}
+	return d.Store.PutEvent(e)
+}
+
+// TestRecordDeviceVerdict_DeadlinePassedBlocksPersistAndDispatch pins Codex
+// round 3 P1: a verdict whose context is done before the write persists
+// nothing, and one whose deadline passes during the write reaches no
+// observer, so a refused boot delivery leaves no verdict acted on.
+func TestRecordDeviceVerdict_DeadlinePassedBlocksPersistAndDispatch(t *testing.T) {
+	v := verdict.DeviceVerdict{DeviceID: 7, HostID: "node-7", Serial: "SN7", Cryptographic: true, Reason: "signature invalid"}
+
+	t.Run("expired before the write", func(t *testing.T) {
+		svc, obs := newVerdictService(t)
+		verdicts := &recordedVerdicts{}
+		svc.RegisterDeviceVerdictObserver(verdicts)
+		ctx, cancel := context.WithDeadline(context.Background(), time.Now().Add(-time.Second))
+		defer cancel()
+
+		err := svc.RecordDeviceVerdict(ctx, v)
+		if !errors.Is(err, context.DeadlineExceeded) {
+			t.Fatalf("got %v, want context.DeadlineExceeded", err)
+		}
+		if kinds := eventKinds(t, svc, "node-7"); len(kinds) != 0 {
+			t.Fatalf("an expired verdict must persist nothing, got %v", kinds)
+		}
+		if len(verdicts.got) != 0 || len(obs.failed) != 0 || len(obs.passed) != 0 {
+			t.Fatalf("an expired verdict must reach no observer, got verdicts=%d failed=%v passed=%v", len(verdicts.got), obs.failed, obs.passed)
+		}
+	})
+
+	t.Run("expired during the write", func(t *testing.T) {
+		st, err := store.NewFileStore(t.TempDir())
+		if err != nil {
+			t.Fatalf("store: %v", err)
+		}
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		svc := NewService(&deadlineStore{Store: st, cancel: cancel})
+		obs := &verdictTestObserver{}
+		svc.RegisterObserver(obs)
+		verdicts := &recordedVerdicts{}
+		svc.RegisterDeviceVerdictObserver(verdicts)
+
+		pass := verdict.DeviceVerdict{DeviceID: 7, HostID: "node-7", Serial: "SN7", Passed: true}
+		err = svc.RecordDeviceVerdict(ctx, pass)
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("got %v, want context.Canceled", err)
+		}
+		if len(verdicts.got) != 0 || len(obs.failed) != 0 || len(obs.passed) != 0 {
+			t.Fatalf("a pass whose deadline passed during the write must reach no observer, got verdicts=%d failed=%v passed=%v", len(verdicts.got), obs.failed, obs.passed)
+		}
+	})
+}
+
+// TestRecordDeviceVerdict_BaselineAuditOutlivesTheDeadline: the audit of a
+// committed TOFU baseline is written even when the caller's deadline has
+// passed, while the passing verdict itself is neither written nor
+// dispatched (Codex round 6 P1).
+func TestRecordDeviceVerdict_BaselineAuditOutlivesTheDeadline(t *testing.T) {
+	svc, obs := newVerdictService(t)
+	verdicts := &recordedVerdicts{}
+	svc.RegisterDeviceVerdictObserver(verdicts)
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+
+	pass := verdict.DeviceVerdict{DeviceID: 7, HostID: "node-7", Serial: "SN7", Passed: true, BaselineCaptured: true, BaselineSource: "tofu"}
+	err := svc.RecordDeviceVerdict(ctx, pass)
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("got %v, want context.Canceled", err)
+	}
+	kinds := eventKinds(t, svc, "node-7")
+	if len(kinds) != 1 || kinds[0] != store.EventKindPCRBaselineCaptured {
+		t.Fatalf("only the baseline capture audit must be stored, got %v", kinds)
+	}
+	if len(verdicts.got) != 0 || len(obs.failed) != 0 || len(obs.passed) != 0 {
+		t.Fatalf("a pass past its deadline must reach no observer, got verdicts=%d failed=%v passed=%v", len(verdicts.got), obs.failed, obs.passed)
+	}
+}
+
+// A failure whose event was written before the caller's context ended still
+// reaches every observer: withholding it would leave a rejected device
+// unquarantined.
+func TestRecordDeviceVerdict_FailureRecordedAfterCancelStillDispatches(t *testing.T) {
+	st, err := store.NewFileStore(t.TempDir())
+	if err != nil {
+		t.Fatalf("store: %v", err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	svc := NewService(&deadlineStore{Store: st, cancel: cancel})
+	obs := &verdictTestObserver{}
+	svc.RegisterObserver(obs)
+	verdicts := &recordedVerdicts{}
+	svc.RegisterDeviceVerdictObserver(verdicts)
+
+	v := verdict.DeviceVerdict{DeviceID: 7, HostID: "node-7", Serial: "SN7", Cryptographic: true, Reason: "signature invalid"}
+	if err := svc.RecordDeviceVerdict(ctx, v); err != nil {
+		t.Fatalf("a recorded failure must not report the cancelled context, got %v", err)
+	}
+	kinds := eventKinds(t, svc, "node-7")
+	if len(kinds) != 1 || kinds[0] != store.EventKindDeviceQuoteRejected {
+		t.Fatalf("got events %v, want one rejected event", kinds)
+	}
+	if len(verdicts.got) != 1 {
+		t.Fatalf("the verdict observer must see the recorded failure, got %d", len(verdicts.got))
+	}
+	if len(obs.failed) != 1 || obs.failed[0] != 7 || len(obs.passed) != 0 {
+		t.Fatalf("the attestation observer must see the failure, got failed=%v passed=%v", obs.failed, obs.passed)
+	}
+}
+
 func TestRecordDeviceVerdict_UnloggedVerdictReachesNoVerdictObserver(t *testing.T) {
 	svc, _ := newVerdictService(t)
 	verdicts := &recordedVerdicts{}

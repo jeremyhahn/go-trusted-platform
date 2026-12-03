@@ -163,10 +163,15 @@ func TestTPMResidency_DeviceErrorIsNotNotFound(t *testing.T) {
 			_, rpcErr := newTPMGRPCServiceWith(&residencyErrTPM{TrustedPlatformModule: base, err: err}).GetEK(ctx, &platformv1.GetEKRequest{})
 			return rpcErr
 		},
+		"MCP TPMGetEK": func(base xkmssdk.TrustedPlatformModule, err error) error {
+			_, mcpErr := newMCPProviderWithTPM(&residencyErrTPM{TrustedPlatformModule: base, err: err}).TPMGetEK(ctx)
+			return mcpErr
+		},
 	}
 	bases := map[string]func() xkmssdk.TrustedPlatformModule{
-		"GetAK": func() xkmssdk.TrustedPlatformModule { return newIAKTPM(t, true) },
-		"GetEK": func() xkmssdk.TrustedPlatformModule { return &attrsTPM{} },
+		"GetAK":        func() xkmssdk.TrustedPlatformModule { return newIAKTPM(t, true) },
+		"GetEK":        func() xkmssdk.TrustedPlatformModule { return &attrsTPM{} },
+		"MCP TPMGetEK": func() xkmssdk.TrustedPlatformModule { return &attrsTPM{} },
 	}
 	for name, read := range reads {
 		t.Run(name+"/device error", func(t *testing.T) {

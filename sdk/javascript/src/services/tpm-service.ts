@@ -185,8 +185,8 @@ export class TPMService extends BaseService {
   /**
    * Provision the TPM
    *
-   * Never retried, because a replayed provision after a lost response would
-   * create keys again when the first request already succeeded.
+   * The request is never retried: a replay after a lost response can fail on
+   * a handle the first attempt already filled.
    *
    * @param request - Provisioning request
    * @returns Provisioning result
@@ -208,8 +208,8 @@ export class TPMService extends BaseService {
   /**
    * Clear the TPM (WARNING: destroys all keys)
    *
-   * Never retried, because a replayed clear after a lost response would wipe
-   * the TPM again after the first request already succeeded.
+   * The request is never retried: a replay after a lost response would run
+   * Clear again and erase keys created during the retry delay.
    *
    * @param request - Clear request with confirmation
    * @returns Clear result
@@ -319,8 +319,8 @@ export class TPMService extends BaseService {
   /**
    * Create Attestation Key
    *
-   * Never retried, because a replayed create after a lost response would
-   * create a second AK when the first request already succeeded.
+   * The request is never retried: a replay after a lost response can fail on
+   * a handle the first attempt already filled.
    *
    * @param request - AK creation request
    * @returns Created AK
