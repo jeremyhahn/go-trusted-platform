@@ -126,24 +126,20 @@ func NewIPMIUserManager(sender ipmiSender, channel uint8, logger *slog.Logger) U
 	return &ipmiUserManager{sender: sender, channel: channel, logger: logger}
 }
 
-// NewUserManager returns a ManagedUserManager for cfg. Redfish profiles
-// (cfg.Protocol == ProtocolRedfish) get the Redfish AccountService manager;
-// every other profile gets a fresh IPMI 2.0 RMCP+ session that the returned
-// manager owns. Callers must Close the returned manager when finished to
-// release its resources.
+// NewUserManager opens a fresh IPMI 2.0 RMCP+ session against cfg and
+// returns a ManagedUserManager that owns it. Callers must Close the
+// returned manager when finished to release the session.
+//
+// Currently only IPMI is supported; Redfish AccountService is added in
+// a future slice and will be selected here based on cfg.Protocol.
+// (Service.SetUserEnabled alone selects the Redfish manager for Redfish
+// profiles, #2489.)
 func NewUserManager(ctx context.Context, cfg *Config, logger *slog.Logger) (ManagedUserManager, error) {
 	if cfg == nil {
 		return nil, ErrNilConfig{}
 	}
 	if err := cfg.Validate(); err != nil {
 		return nil, err
-	}
-	if cfg.Protocol == ProtocolRedfish {
-		mgr, err := NewRedfishUserManager(cfg, logger)
-		if err != nil {
-			return nil, err
-		}
-		return mgr, nil
 	}
 	session := newRMCPSession(cfg, logger)
 	if err := session.Open(ctx); err != nil {

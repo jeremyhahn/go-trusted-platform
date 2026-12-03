@@ -15,6 +15,7 @@ package bmc
 
 import (
 	"context"
+	"errors"
 
 	"github.com/jeremyhahn/go-trusted-platform/pkg/memguard"
 )
@@ -255,8 +256,23 @@ func (s *Service) SetUserPrivilege(ctx context.Context, profileID uint64, slot, 
 // touching its password, privilege or channel access (#2489). Disabling the
 // profile's own connection account is refused, as SetUserPrivilege refuses a
 // non-admin privilege on it: the daemon would lock itself out.
+//
+// A Redfish profile is served by the Redfish AccountService manager; every
+// other user operation keeps its IPMI manager (NewUserManager). On Redfish
+// the manager itself also reads the account before a disable and refuses
+// one it cannot positively identify as another user (ErrConnectionAccount),
+// then writes it conditionally on the ETag of that read.
 func (s *Service) SetUserEnabled(ctx context.Context, profileID uint64, slot uint8, enabled bool) error {
-	mgr, cfg, err := s.userManagerFor(ctx, profileID)
+	cfg, err := s.profileConfig(ctx, profileID)
+	if err != nil {
+		return err
+	}
+	var mgr ManagedUserManager
+	if cfg.Protocol == ProtocolRedfish {
+		mgr, err = NewRedfishUserManager(cfg, s.logger)
+	} else {
+		mgr, err = NewUserManager(ctx, cfg, s.logger)
+	}
 	if err != nil {
 		return err
 	}
@@ -273,5 +289,10 @@ func (s *Service) SetUserEnabled(ctx context.Context, profileID uint64, slot uin
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	return mgr.SetUserEnabled(ctx, slot, enabled)
+	err = mgr.SetUserEnabled(ctx, slot, enabled)
+	var conn ErrConnectionAccount
+	if errors.As(err, &conn) {
+		return ErrConnectionAccount{ProfileID: profileID, Slot: slot}
+	}
+	return err
 }

@@ -247,18 +247,6 @@ func (e ErrSlotOccupied) Error() string {
 	return fmt.Sprintf("bmc: user slot %d of profile %d is already in use", e.Slot, e.ProfileID)
 }
 
-// ErrRedfishSlotNotHonored is returned when a Redfish service creates a
-// requested account in a different slot than the one asked for. The stray
-// account is removed before the error is returned.
-type ErrRedfishSlotNotHonored struct {
-	Requested uint8
-	Assigned  uint8
-}
-
-func (e ErrRedfishSlotNotHonored) Error() string {
-	return fmt.Sprintf("bmc: the Redfish service created the account as %d, not the requested slot %d; it was removed", e.Assigned, e.Requested)
-}
-
 // ErrRedfishInvalidSlot is returned when a Redfish account operation names
 // slot 0, which no Redfish account uses.
 type ErrRedfishInvalidSlot struct {
@@ -285,22 +273,20 @@ func (e ErrRedfishPending) Error() string {
 	return fmt.Sprintf("bmc: Redfish %s %s was accepted as a task (monitor %s) and has not completed", e.Method, e.Path, e.TaskMonitor)
 }
 
-// ErrRedfishAccountRef is returned when a Redfish service reports an
-// account or page reference that does not resolve, on the BMC's own origin,
-// to a direct member of the Accounts collection (or the collection itself
-// for a page link). No request is sent to such a reference.
-type ErrRedfishAccountRef struct {
-	Ref    string
-	Reason string
+// ErrRedfishUnconditional is returned when a Redfish account read gives no
+// ETag before a disable: the PATCH could not be made conditional on the
+// account that was checked, so it is not sent.
+type ErrRedfishUnconditional struct {
+	Path string
 }
 
-func (e ErrRedfishAccountRef) Error() string {
-	return fmt.Sprintf("bmc: refusing Redfish account reference %q: %s", e.Ref, e.Reason)
+func (e ErrRedfishUnconditional) Error() string {
+	return fmt.Sprintf("bmc: Redfish account %s has no ETag; a disable is written only on the version that was checked", e.Path)
 }
 
 // ErrRedfishAccountChanged is returned when a Redfish account no longer is
 // what an earlier read showed (a conditional write failed with 412, or the
-// account holds another user), so the write or cleanup was not made.
+// service answered for another account), so the write was not made.
 type ErrRedfishAccountChanged struct {
 	Path   string
 	Reason string

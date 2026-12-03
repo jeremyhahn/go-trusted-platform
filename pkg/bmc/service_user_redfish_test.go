@@ -144,17 +144,23 @@ func TestServiceRedfishUser_SetUserEnabledReleasesConnections(t *testing.T) {
 	}
 }
 
-func TestServiceRedfishUser_ListUsers(t *testing.T) {
+// TestServiceRedfishUser_UnlistedAccountRefused: an account the listing
+// cannot show (no UserName, so ListUsers skips it) passes the listing guard
+// but is not positively identified by the manager's own read: the disable
+// is refused as the profile's connection account, with no write.
+func TestServiceRedfishUser_UnlistedAccountRefused(t *testing.T) {
 	bmc := newFakeBMC(t)
 	defer bmc.close()
+	bmc.accounts[2].Username = ""
 	svc := newRedfishUserService(t, bmc.cfg())
 
-	users, err := svc.ListUsers(userTestCtx(t), redfishUserProfileID)
-	if err != nil {
-		t.Fatalf("ListUsers: %v", err)
+	err := svc.SetUserEnabled(userTestCtx(t), redfishUserProfileID, 2, false)
+	var ca ErrConnectionAccount
+	if !errors.As(err, &ca) || ca.ProfileID != redfishUserProfileID || ca.Slot != 2 {
+		t.Fatalf("SetUserEnabled(slot 2, false) = %v, want ErrConnectionAccount for profile %d slot 2", err, redfishUserProfileID)
 	}
-	if len(users) != 2 {
-		t.Fatalf("ListUsers = %d users, want 2", len(users))
+	if n := patchCount(bmc); n != 0 {
+		t.Errorf("PATCH requests = %d, want 0", n)
 	}
 }
 
