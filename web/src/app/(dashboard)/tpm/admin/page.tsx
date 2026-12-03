@@ -30,6 +30,7 @@ import { Label } from "@/components/ui/label";
 import { Loader2 } from "lucide-react";
 import { Gated } from "@/components/features/capabilities/gated";
 import { useCapabilities, useTPMOps, useToast } from "@/hooks";
+import { useLatestRead } from "@/hooks/use-latest-read";
 
 const TPM_CAPS_OP = "GET /api/v1/tpm/capabilities";
 const PLATFORM_OP = "GET /api/v1/tpm/platform";
@@ -84,7 +85,7 @@ export default function TPMAdminPage() {
   const { toast } = useToast();
   const { capability } = useCapabilities();
   const ops = useTPMOps();
-  const { getCapabilities, getPlatformAttributes, provision, clear, getAK, createAK } = ops;
+  const { provision, clear, createAK } = ops;
 
   const [ownerPassword, setOwnerPassword] = React.useState("");
   const [lockoutPassword, setLockoutPassword] = React.useState("");
@@ -93,23 +94,25 @@ export default function TPMAdminPage() {
   const platformOn = capability(PLATFORM_OP).enabled;
   const akOn = capability(GET_AK_OP).enabled;
 
-  // opsRef keeps the latest mutations so the load effect runs only when an
-  // op's capability changes, not on every render. It is updated in an effect
-  // declared before the read effects, so they see the current mutations.
-  const opsRef = React.useRef(ops);
-  React.useEffect(() => {
-    opsRef.current = ops;
-  });
+  // Each read shows the answer of its latest request only: a read still in
+  // flight when Clear (or a newer read) starts is dropped when it answers, so
+  // a pre-Clear answer never restores the erased EK, SRK or AK.
+  const getCapabilities = useLatestRead(() => ops.getCapabilities.mutateAsync(undefined));
+  const getPlatformAttributes = useLatestRead(() => ops.getPlatformAttributes.mutateAsync(undefined));
+  const getAK = useLatestRead(() => ops.getAK.mutateAsync(undefined));
+  const { run: runCapabilities } = getCapabilities;
+  const { run: runPlatform } = getPlatformAttributes;
+  const { run: runAK } = getAK;
 
   const readCapabilities = React.useCallback(() => {
-    if (capsOn) opsRef.current.getCapabilities.mutate(undefined);
-  }, [capsOn]);
+    if (capsOn) runCapabilities();
+  }, [capsOn, runCapabilities]);
   const readPlatform = React.useCallback(() => {
-    if (platformOn) opsRef.current.getPlatformAttributes.mutate(undefined);
-  }, [platformOn]);
+    if (platformOn) runPlatform();
+  }, [platformOn, runPlatform]);
   const readAK = React.useCallback(() => {
-    if (akOn) opsRef.current.getAK.mutate(undefined);
-  }, [akOn]);
+    if (akOn) runAK();
+  }, [akOn, runAK]);
 
   React.useEffect(readCapabilities, [readCapabilities]);
   React.useEffect(readPlatform, [readPlatform]);
@@ -144,10 +147,11 @@ export default function TPMAdminPage() {
       // passes it to tpmclear.Clear as lockoutAuth for TPM2_Clear.
       await clear.mutateAsync({ ownerPassword: lockoutPassword, confirm: true });
       toast({ title: "TPM cleared", variant: "success" });
-      // Clear erased the EK, SRK and AK: drop the old snapshots so a failed
-      // re-read never leaves the erased handles on screen.
-      getPlatformAttributes.reset();
-      getAK.reset();
+      // Clear erased the EK, SRK and AK: drop the old snapshots and every
+      // read still in flight, so neither a failed re-read nor a late pre-Clear
+      // answer leaves the erased handles on screen.
+      getPlatformAttributes.invalidate();
+      getAK.invalidate();
       refresh();
     } catch (err) {
       fail("Clear failed", err);
@@ -164,11 +168,11 @@ export default function TPMAdminPage() {
     }
   };
 
-  // useMutation keeps its last data on a failed read: a failed AK read (the
-  // key erased by a Clear) must not keep showing the previous key.
-  const currentAK = getAK.error ? undefined : getAK.data;
+  // A failed AK read (the key erased by a Clear) must not keep showing the
+  // previous key.
+  const currentAK = getAK.error !== undefined ? undefined : getAK.data;
   const tpmCaps = getCapabilities.data;
-  const platform = getPlatformAttributes.error ? undefined : getPlatformAttributes.data;
+  const platform = getPlatformAttributes.error !== undefined ? undefined : getPlatformAttributes.data;
 
   return (
     <div className="space-y-6">
@@ -192,7 +196,7 @@ export default function TPMAdminPage() {
           <CardDescription>Algorithms, commands and ECC curves (TPM2_GetCapability)</CardDescription>
         </CardHeader>
         <CardContent className="space-y-4">
-          {getCapabilities.error && (
+          {getCapabilities.error !== undefined && (
             <p data-testid="capabilities-error" className="text-sm text-destructive">
               {failureMessage(getCapabilities.error)}
             </p>
@@ -214,7 +218,7 @@ export default function TPMAdminPage() {
           <CardDescription>The TPM device and the platform&apos;s key handles</CardDescription>
         </CardHeader>
         <CardContent>
-          {getPlatformAttributes.error && (
+          {getPlatformAttributes.error !== undefined && (
             <p data-testid="platform-error" className="text-sm text-destructive">
               {failureMessage(getPlatformAttributes.error)}
             </p>
@@ -291,7 +295,7 @@ export default function TPMAdminPage() {
           <CardDescription>The platform AK: Create AK makes a new one, persisted at its configured handle. It is the device IAK and cannot be deleted</CardDescription>
         </CardHeader>
         <CardContent className="space-y-4">
-          {getAK.error && (
+          {getAK.error !== undefined && (
             <p data-testid="ak-error" className="text-sm text-destructive">
               {failureMessage(getAK.error)}
             </p>
