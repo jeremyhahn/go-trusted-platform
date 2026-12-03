@@ -1,10 +1,13 @@
 package tenant
 
 import (
+	"bytes"
 	"context"
-	"encoding/base64"
+	"io"
 	"net"
+	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"testing"
 
@@ -97,52 +100,76 @@ func TestRunQuotasSet_InvalidOutputFormat(t *testing.T) {
 	assert.Equal(t, "xml", want.Format)
 }
 
-// TestRunBarrierUnseal_KeyArguments covers the key decoding that runs before
-// any connection is made.
-func TestRunBarrierUnseal_KeyArguments(t *testing.T) {
-	tests := []struct {
-		name   string
-		keyHex string
-		keyB64 string
-	}{
-		{name: "both keys", keyHex: "00", keyB64: "AA=="},
-		{name: "bad hex", keyHex: "zz"},
-		{name: "bad base64", keyB64: "!!not-base64"},
-	}
-	for _, tc := range tests {
-		t.Run(tc.name, func(t *testing.T) {
-			srv, flags := startUnsealRecordingServer(t)
-			f := flags(cli.OutputFormatJSON)
-			require.NoError(t, runTenantCreate(f, &createTenantOptions{Name: "acme"}))
-
-			err := runBarrierUnseal(f, "acme", tc.keyHex, tc.keyB64)
-			var want ErrInvalidArguments
-			require.ErrorAs(t, err, &want)
-			assert.Contains(t, err.Error(), "invalid arguments: ")
-			assert.Empty(t, srv.unsealRequests(), "a rejected key must not reach the unseal RPC")
-		})
-	}
-}
-
-// TestRunBarrierUnseal_Base64Key asserts a base64 key unseals the barrier
-// and that the "0x" hex prefix is accepted.
-func TestRunBarrierUnseal_Base64Key(t *testing.T) {
+// TestRunBarrierUnseal_EmptyKeyRefused asserts an empty passphrase is refused
+// before any connection is made.
+func TestRunBarrierUnseal_EmptyKeyRefused(t *testing.T) {
 	srv, flags := startUnsealRecordingServer(t)
 	f := flags(cli.OutputFormatJSON)
-	require.NoError(t, runTenantCreate(f, &createTenantOptions{Name: "b64"}))
-	tenantID := srv.tenantIDByName(t, "b64")
+	require.NoError(t, runTenantCreate(f, &createTenantOptions{Name: "acme"}))
 
-	want := []byte{0x00, 0x11, 0x22, 0x33}
-	key := base64.StdEncoding.EncodeToString(want)
-	require.NoError(t, runBarrierUnseal(f, "b64", "", key))
-	require.NoError(t, runBarrierUnseal(f, "b64", "0x00112233", ""))
-	assert.ErrorAs(t, runBarrierUnseal(f, "ghost", "", key), new(ErrTenantNotFound))
+	err := runBarrierUnseal(f, "acme", nil)
+	var want ErrInvalidArguments
+	require.ErrorAs(t, err, &want)
+	assert.Empty(t, srv.unsealRequests(), "an empty passphrase must not reach the unseal RPC")
+}
+
+// execUnseal runs `tenant barrier unseal` as a command, with stdin.
+func execUnseal(t *testing.T, f *cli.CommonFlags, stdin io.Reader, args ...string) (string, error) {
+	t.Helper()
+	cmd := newBarrierUnsealCommand(func() *cli.CommonFlags { return f })
+	cmd.SetArgs(args)
+	if stdin != nil {
+		cmd.SetIn(stdin)
+	}
+	var errBuf bytes.Buffer
+	cmd.SetErr(&errBuf)
+	cmd.SetOut(io.Discard)
+	cmd.SilenceUsage, cmd.SilenceErrors = true, true
+	err := cmd.Execute()
+	return errBuf.String(), err
+}
+
+// TestBarrierUnsealPassphrase_ProtectedInput asserts unseal reads the
+// passphrase only through the protected paths init uses (no-echo prompt,
+// --passphrase-file, stdin) and accepts no key material on the command line.
+func TestBarrierUnsealPassphrase_ProtectedInput(t *testing.T) {
+	srv, flags := startUnsealRecordingServer(t)
+	f := flags(cli.OutputFormatJSON)
+	require.NoError(t, runTenantCreate(f, &createTenantOptions{Name: "acme"}))
+	tenantID := srv.tenantIDByName(t, "acme")
+
+	cmd := newBarrierUnsealCommand(func() *cli.CommonFlags { return f })
+	for _, argv := range []string{"key-hex", "key-base64", "passphrase", "key"} {
+		assert.Nil(t, cmd.Flags().Lookup(argv), "--%s would put the credential in process arguments", argv)
+	}
+	_, err := execUnseal(t, f, nil, "acme", "--key-hex", "00112233")
+	require.Error(t, err)
+	assert.NotContains(t, cmd.Long, "deterministic", "no empty-key fallback is promised")
+
+	file := filepath.Join(t.TempDir(), "pp")
+	require.NoError(t, os.WriteFile(file, []byte("file-pass\n"), 0o600))
+	_, err = execUnseal(t, f, nil, "acme", "--passphrase-file", file)
+	require.NoError(t, err)
+
+	_, err = execUnseal(t, f, strings.NewReader("stdin-pass\n"), "acme", "--passphrase-file", "-")
+	require.NoError(t, err)
+
+	stubPrompt(t, "typed-pass", nil)
+	stderr, err := execUnseal(t, f, nil, "acme")
+	require.NoError(t, err)
+	assert.Contains(t, stderr, "Barrier passphrase: ")
+	assert.NotContains(t, stderr, "typed-pass")
+
+	_, err = execUnseal(t, f, strings.NewReader("\n"), "acme", "--passphrase-file", "-")
+	require.ErrorAs(t, err, new(ErrInvalidArguments))
+	_, err = execUnseal(t, f, strings.NewReader("pass\n"), "ghost", "--passphrase-file", "-")
+	require.ErrorAs(t, err, new(ErrTenantNotFound))
 
 	reqs := srv.unsealRequests()
-	require.Len(t, reqs, 2, "one unseal RPC per accepted key, none for an unknown tenant")
-	for i, input := range []string{"base64", "prefixed hex"} {
-		assert.Equal(t, tenantID, reqs[i].GetTenantId(), "%s: tenant ID", input)
-		assert.Equal(t, want, reqs[i].GetKey(), "%s: decoded key bytes", input)
+	require.Len(t, reqs, 3, "one unseal RPC per accepted passphrase, none for an empty one or an unknown tenant")
+	for i, want := range []string{"file-pass", "stdin-pass", "typed-pass"} {
+		assert.Equal(t, tenantID, reqs[i].GetTenantId())
+		assert.Equal(t, []byte(want), reqs[i].GetKey())
 	}
 }
 

@@ -201,9 +201,9 @@ through every transport in `TestTenantMultiProtocol`.
 state; `GetTenantBarrierStatus` reports barrier state. All three are read-only
 and safe to poll.
 
-Unseal keys pass through `--key-hex` / `--key-base64` on the CLI. **They must not
-be logged**, and a shell that records history will record them — prefer piping
-or an environment mechanism over typing an unseal key as an argument.
+The barrier passphrase reaches the CLI only through a no-echo prompt or
+`--passphrase-file` (init and unseal share `barrierPassphrase`); it is never a
+command-line argument. **It must not be logged.**
 
 ## 9. Related
 

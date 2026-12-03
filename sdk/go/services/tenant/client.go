@@ -212,10 +212,22 @@ func (c *Client) GetDEKStatus(ctx context.Context, tenantID string) (*platformv1
 // cryptographic barrier auto-initialized on Create and auto-sealed on Delete;
 // these methods give explicit lifecycle control.
 
-// InitTenantBarrier explicitly initializes a per-tenant barrier with optional
-// Shamir threshold/shares configuration. Both zero means deterministic
-// non-Shamir init.
-func (c *Client) InitTenantBarrier(ctx context.Context, tenantID, passphrase string, threshold, shares int32) error {
+// InitTenantBarrier is the v1 call, kept so existing callers compile. It sends
+// no passphrase, so a server that requires the operator passphrase (field 4)
+// refuses it with InvalidArgument, wrapped in ErrInitTenantBarrierFailed.
+//
+// Deprecated: migrate to InitTenantBarrierWithPassphrase; see
+// "Barrier passphrase contract, v1 to v2" in docs/tenant/api.md.
+func (c *Client) InitTenantBarrier(ctx context.Context, tenantID string, threshold, shares int32) error {
+	return c.InitTenantBarrierWithPassphrase(ctx, tenantID, "", threshold, shares)
+}
+
+// InitTenantBarrierWithPassphrase initializes a per-tenant barrier with the
+// operator-supplied passphrase (InitTenantBarrierRequest.passphrase, field 4)
+// and optional Shamir threshold/shares (both zero means non-Shamir init). The
+// passphrase is sent as given, never stored or defaulted; an empty one is
+// refused by the server with InvalidArgument.
+func (c *Client) InitTenantBarrierWithPassphrase(ctx context.Context, tenantID, passphrase string, threshold, shares int32) error {
 	if _, err := c.grpc.InitTenantBarrier(ctx, &platformv1.InitTenantBarrierRequest{
 		TenantId:   tenantID,
 		Threshold:  threshold,

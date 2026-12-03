@@ -19,7 +19,6 @@ package tenant
 
 import (
 	"context"
-	"encoding/base64"
 	"fmt"
 	"os/exec"
 	"strconv"
@@ -368,16 +367,13 @@ func (a *CLIAdapter) UnsealTenantBarrier(ctx context.Context, opts UnsealTenantB
 		return nil, err
 	}
 
-	args := []string{"tenant", "barrier", "unseal", name}
-	if len(opts.Key) > 0 {
-		args = append(args, "--key-base64", base64.StdEncoding.EncodeToString(opts.Key))
-	}
+	args := []string{"tenant", "barrier", "unseal", name, "--passphrase-file", "-"}
 
 	var resp struct {
 		TenantName string `json:"tenant_name"`
 		Success    bool   `json:"success"`
 	}
-	if err := a.runJSON(ctx, "UnsealTenantBarrier", &resp, args...); err != nil {
+	if err := a.runJSONInput(ctx, "UnsealTenantBarrier", string(opts.Key), &resp, args...); err != nil {
 		return nil, err
 	}
 	return &UnsealTenantBarrierResult{

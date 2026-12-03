@@ -361,8 +361,8 @@ type InitTenantBarrierResult struct {
 	Message string `json:"message,omitempty"`
 }
 
-// UnsealTenantBarrierOptions configures barrier unseal. An empty Key falls
-// back to the deterministic init credential.
+// UnsealTenantBarrierOptions configures barrier unseal. Key is the operator
+// passphrase the barrier was initialized with; an empty one is refused.
 type UnsealTenantBarrierOptions struct {
 	TenantID string `json:"tenant_id"`
 	Key      []byte `json:"key,omitempty"`

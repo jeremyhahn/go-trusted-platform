@@ -286,7 +286,7 @@ func TestRunCommands_InProcess(t *testing.T) {
 		require.NoError(t, runTenantSuspend(f, name))
 		require.NoError(t, runTenantResume(f, name))
 		require.NoError(t, runBarrierInit(f, name, "operator-pass", 2, 3))
-		require.NoError(t, runBarrierUnseal(f, name, "00112233", ""))
+		require.NoError(t, runBarrierUnseal(f, name, []byte("operator-pass")))
 		require.NoError(t, runBarrierSeal(f, name))
 		require.NoError(t, runBarrierStatus(f, name))
 		require.NoError(t, runTenantDelete(f, name, true))
@@ -337,7 +337,7 @@ func TestRunCommands_UnknownTenant(t *testing.T) {
 		"resume":  func() error { return runTenantResume(f, "ghost") },
 		"delete":  func() error { return runTenantDelete(f, "ghost", true) },
 		"init":    func() error { return runBarrierInit(f, "ghost", "operator-pass", 2, 3) },
-		"unseal":  func() error { return runBarrierUnseal(f, "ghost", "00", "") },
+		"unseal":  func() error { return runBarrierUnseal(f, "ghost", []byte("operator-pass")) },
 		"seal":    func() error { return runBarrierSeal(f, "ghost") },
 		"status":  func() error { return runBarrierStatus(f, "ghost") },
 	} {
