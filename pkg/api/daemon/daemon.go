@@ -478,6 +478,7 @@ func New(config *Config, opts ...DaemonOption) (*Daemon, error) {
 			a.SDNConfig.OVS != nil && a.SDNConfig.OVS.Bridge != "" {
 			sdnOpts = append(sdnOpts, WithPolicyEngineBridge(a.SDNConfig.OVS.Bridge))
 		}
+		sdnOpts = append(sdnOpts, WithSDNSystemTenant(config.PlatformTenantID))
 		sdnService, sdnErr = NewSDNService(config.OVSSocketPath, sdnOpts...)
 		if sdnErr != nil {
 			logger.Warn("SDN service creation failed; falling back to zone-only stub", "error", sdnErr)

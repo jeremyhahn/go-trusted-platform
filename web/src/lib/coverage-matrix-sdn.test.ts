@@ -37,7 +37,19 @@ describe('coverage matrix: SDNService bridge and port rows (#2064)', () => {
   }
 
   it('counts the SDNService rows in the summary', () => {
-    expect(lines.filter((l) => l === '| SDNService | 30 | 24 | 4 | 1 | 1 | 0 |')).toHaveLength(1);
+    const counts = { covered: 0, partial: 0, missing: 0, 'not-UI': 0, 'blocked: integration': 0 };
+    const opRows = lines.filter((l) => l.startsWith('| `SDNService.'));
+    for (const l of opRows) {
+      const cells = l.split('|').map((c) => c.trim());
+      const status = cells[cells.length - 2] ?? '';
+      const key = (Object.keys(counts) as (keyof typeof counts)[]).find(
+        (k) => status === k || status.startsWith(`${k}:`),
+      );
+      expect(key, l).toBeDefined();
+      if (key) counts[key] += 1;
+    }
+    const want = `| SDNService | ${opRows.length} | ${counts.covered} | ${counts.partial} | ${counts.missing} | ${counts['not-UI']} | ${counts['blocked: integration']} |`;
+    expect(lines.filter((l) => l === want), want).toHaveLength(1);
   });
 
   it('credits the policies page with CreatePolicy, not ApplyPolicy', () => {
