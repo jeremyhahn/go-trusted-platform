@@ -191,12 +191,21 @@ export function useApi<T>(
   // Track if this is the first fetch
   const isFirstFetchRef = useRef(true);
 
+  // Generation of the newest request: an answer to an older request that
+  // a newer one superseded (deps changed, a refetch, a poll) is dropped.
+  const requestIdRef = useRef(0);
+  // Generation of the newest request that has answered: while it trails
+  // requestIdRef a request is pending, and no poll starts (a poll slower
+  // than the interval would otherwise supersede itself for ever).
+  const settledIdRef = useRef(0);
+
   // Core fetch function
   const fetchData = useCallback(async () => {
     if (!enabled) {
       return;
     }
 
+    const requestId = ++requestIdRef.current;
     setIsFetching(true);
     if (isFirstFetchRef.current) {
       setIsLoading(true);
@@ -206,10 +215,12 @@ export function useApi<T>(
     try {
       const response = await fetcherRef.current();
 
-      // Only update state if component is still mounted
-      if (!isMountedRef.current) {
+      // Only update state if the component is still mounted and no newer
+      // request has started since this one.
+      if (!isMountedRef.current || requestId !== requestIdRef.current) {
         return;
       }
+      settledIdRef.current = requestId;
 
       if (response.error !== undefined) {
         const apiError = response.error as unknown as ApiError;
@@ -232,9 +243,10 @@ export function useApi<T>(
         setIsFetching(false);
       }
     } catch (err) {
-      if (!isMountedRef.current) {
+      if (!isMountedRef.current || requestId !== requestIdRef.current) {
         return;
       }
+      settledIdRef.current = requestId;
 
       const apiError = err as ApiError;
       setError(apiError);
@@ -258,6 +270,11 @@ export function useApi<T>(
     }
 
     const intervalId = setInterval(() => {
+      // Skip this tick while a request is still pending; deps changes and
+      // refetch() still start a request that supersedes it.
+      if (requestIdRef.current !== settledIdRef.current) {
+        return;
+      }
       void fetchData();
     }, refetchInterval);
 

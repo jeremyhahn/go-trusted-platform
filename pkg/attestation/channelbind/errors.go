@@ -14,8 +14,24 @@
 package channelbind
 
 import (
+	"errors"
+
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
+)
+
+var (
+	// ErrBootDeliverRepeated refuses a second boot delivery on one TLS
+	// connection.
+	ErrBootDeliverRepeated = errors.New("attestation: this connection already carried a boot delivery")
+
+	// ErrBootDeliverStale refuses a boot delivery verified later than the
+	// window allowed from the TLS handshake.
+	ErrBootDeliverStale = errors.New("attestation: the boot delivery window of this connection has passed")
+
+	// ErrBootConnUntracked refuses a boot delivery on a connection that
+	// carries no boot connection record.
+	ErrBootConnUntracked = errors.New("attestation: boot delivery is not served on this connection")
 )
 
 // ErrChannelBindingRequired refuses a quote request that arrived on a

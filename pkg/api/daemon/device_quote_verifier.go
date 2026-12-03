@@ -253,6 +253,12 @@ func (v *DeviceQuoteVerifier) Verify(ctx context.Context, deviceID string, evide
 		failures = append(failures, peer.Reason)
 	}
 
+	// The caller's deadline may have passed while the peer verifier ran:
+	// refuse before a TOFU baseline is persisted.
+	if err := v.pastDeadline(ctx); err != nil {
+		return nil, ErrAttestationFailed{Reason: "verification did not finish before its deadline", Err: err}
+	}
+
 	switch {
 	case profile == nil:
 		failures = append(failures, "no device profile is bound to or matches this device; nothing holds its PCR baseline")
@@ -288,9 +294,45 @@ func (v *DeviceQuoteVerifier) Verify(ctx context.Context, deviceID string, evide
 	if !result.Verified {
 		dv.Reason = result.Message
 	}
+	// Nor is a verdict published once the deadline has passed, unless a TOFU
+	// baseline was committed: a permanent baseline always carries its
+	// capture audit, so that verdict is recorded on a context the expired
+	// deadline cannot cancel, and the delivery is still refused after it.
+	// That late verdict is recorded as a failure (not cryptographic): a
+	// passing verdict would reach the attestation observers for a delivery
+	// this call refuses. An on-time verdict, a TOFU pass included, is
+	// recorded on the caller's context: the recorder writes the baseline
+	// audit on a context the deadline cannot cancel, and writes and
+	// dispatches a pass only while the deadline holds.
+	const lateReason = "verification did not finish before its deadline"
+	late := v.pastDeadline(ctx)
+	if late != nil && !dv.BaselineCaptured {
+		return nil, ErrAttestationFailed{Reason: lateReason, Err: late}
+	}
+	if late != nil {
+		dv.Passed = false
+		dv.Cryptographic = false
+		dv.Reason = lateReason
+		v.record(context.WithoutCancel(ctx), dv)
+		return nil, ErrAttestationFailed{Reason: lateReason, Err: late}
+	}
 	v.record(ctx, dv)
 
 	return result, nil
+}
+
+// pastDeadline reports why verification under ctx must stop before a side
+// effect: the context's own error once it is done, else
+// context.DeadlineExceeded once the verifier's clock has reached the
+// context's deadline, else nil.
+func (v *DeviceQuoteVerifier) pastDeadline(ctx context.Context) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if deadline, ok := ctx.Deadline(); ok && !v.now().Before(deadline) {
+		return context.DeadlineExceeded
+	}
+	return nil
 }
 
 // policy assembles what a device is judged against: the platform CA as the
