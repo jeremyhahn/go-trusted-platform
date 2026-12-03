@@ -21,8 +21,10 @@ import (
 	"encoding/binary"
 	"encoding/json"
 	"encoding/pem"
+	"errors"
 	"fmt"
 	"io"
+	"strings"
 
 	quicbaas "github.com/jeremyhahn/go-quicbaas/sdk/go"
 	ddbcrypto "github.com/jeremyhahn/go-quicbaas/sdk/go/client/crypto"
@@ -230,7 +232,7 @@ func (s *QuicBaaSKMSKeyStore) GetSigner(ctx context.Context, tenantID, zoneName 
 	}
 
 	// Get the stored metadata to retrieve the public key
-	metadata, err := s.getKeyMetadata(ctx, keyID)
+	metadata, err := s.getKeyMetadata(ctx, tenantID, zoneName, keyType)
 	if err != nil {
 		return nil, &DNSSECError{
 			Op:   "GetSigner",
@@ -262,10 +264,8 @@ func (s *QuicBaaSKMSKeyStore) GetSigner(ctx context.Context, tenantID, zoneName 
 
 // GetDNSKEY retrieves the DNSKEY record for the specified tenant, zone, and key type.
 func (s *QuicBaaSKMSKeyStore) GetDNSKEY(ctx context.Context, tenantID, zoneName string, keyType KeyType) (*dns.DNSKEY, error) {
-	keyID := makeKeyID(tenantID, zoneName, keyType)
-
 	// Get key metadata
-	metadata, err := s.getKeyMetadata(ctx, keyID)
+	metadata, err := s.getKeyMetadata(ctx, tenantID, zoneName, keyType)
 	if err != nil {
 		return nil, &DNSSECError{
 			Op:   "GetDNSKEY",
@@ -313,6 +313,24 @@ func (s *QuicBaaSKMSKeyStore) KeyExists(ctx context.Context, tenantID, zoneName 
 func (s *QuicBaaSKMSKeyStore) DeleteKey(ctx context.Context, tenantID, zoneName string, keyType KeyType) error {
 	keyID := makeKeyID(tenantID, zoneName, keyType)
 
+	// Read the metadata before the irreversible KMS deletion. The metadata
+	// is deleted only once it is confirmed to be this key's own: a record
+	// that belongs to another key stays in place, since its entity ID
+	// collides with this key's and deleting it would break that key. The
+	// read runs first, so a failed read deletes nothing, KMS key included.
+	deleteMetadata := true
+	switch _, err := s.getKeyMetadata(ctx, tenantID, zoneName, keyType); {
+	case err == nil:
+	case errors.Is(err, ErrKeyMetadataMismatch), errors.Is(err, ErrKeyMetadataNotFound):
+		deleteMetadata = false
+	default:
+		return &DNSSECError{
+			Op:   "DeleteKey",
+			Zone: zoneName,
+			Err:  &WrappedError{Msg: "failed to read metadata; KMS key kept", Err: err},
+		}
+	}
+
 	// Delete the KMS key
 	err := s.client.Security().KMS().DeleteKey(ctx, keyID)
 	if err != nil {
@@ -323,6 +341,10 @@ func (s *QuicBaaSKMSKeyStore) DeleteKey(ctx context.Context, tenantID, zoneName 
 		}
 	}
 
+	if !deleteMetadata {
+		return nil
+	}
+
 	// Delete the metadata from KV store
 	entityID := keyIDToEntityID(keyID)
 	_, err = s.client.KV().Delete(ctx, &service.DeleteRequest{
@@ -330,8 +352,8 @@ func (s *QuicBaaSKMSKeyStore) DeleteKey(ctx context.Context, tenantID, zoneName 
 		ID:         entityID,
 	})
 	if err != nil {
-		// Log but don't fail - the KMS key is already deleted
-		// Orphaned metadata can be cleaned up later
+		// The KMS key is already deleted; orphaned metadata can be
+		// cleaned up later.
 		return &DNSSECError{
 			Op:   "DeleteKey",
 			Zone: zoneName,
@@ -353,8 +375,8 @@ func keyIDToEntityID(keyID string) uint64 {
 }
 
 // getKeyMetadata retrieves the key metadata from KV store.
-func (s *QuicBaaSKMSKeyStore) getKeyMetadata(ctx context.Context, keyID string) (*dnssecKeyMetadata, error) {
-	entityID := keyIDToEntityID(keyID)
+func (s *QuicBaaSKMSKeyStore) getKeyMetadata(ctx context.Context, tenantID, zoneName string, keyType KeyType) (*dnssecKeyMetadata, error) {
+	entityID := keyIDToEntityID(makeKeyID(tenantID, zoneName, keyType))
 
 	resp, err := s.client.KV().Get(ctx, &service.GetRequest{
 		EntityType: dnssecKeyMetadataEntityType,
@@ -365,12 +387,23 @@ func (s *QuicBaaSKMSKeyStore) getKeyMetadata(ctx context.Context, keyID string) 
 	}
 
 	if resp == nil || !resp.Found || len(resp.Data) == 0 {
-		return nil, &MessageError{Msg: "key metadata not found"}
+		return nil, ErrKeyMetadataNotFound
 	}
 
 	var metadata dnssecKeyMetadata
 	if err := json.Unmarshal(resp.Data, &metadata); err != nil {
 		return nil, &WrappedError{Msg: "failed to unmarshal metadata", Err: err}
+	}
+
+	// The entity ID is a truncated hash of a key ID that joins tenant and
+	// zone with "_", so the record found may be another key's.
+	if metadata.TenantID != tenantID || metadata.KeyType != keyType ||
+		strings.TrimSuffix(metadata.ZoneName, ".") != strings.TrimSuffix(zoneName, ".") {
+		return nil, &DetailError{
+			Err: ErrKeyMetadataMismatch,
+			Detail: fmt.Sprintf(" (stored tenant %q, zone %q, key type %q)",
+				metadata.TenantID, metadata.ZoneName, metadata.KeyType),
+		}
 	}
 
 	return &metadata, nil

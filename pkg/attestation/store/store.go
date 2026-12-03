@@ -23,6 +23,7 @@
 package store
 
 import (
+	"context"
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
@@ -325,6 +326,13 @@ func (s *FileStore) DeleteManifest(id string) error {
 
 // PutEvent persists an event. If e.ID is empty a new ID is assigned.
 func (s *FileStore) PutEvent(e *Event) error {
+	return s.PutEventContext(context.Background(), e)
+}
+
+// PutEventContext writes e like PutEvent, but writes nothing when ctx is done
+// by the time the store lock is held: a caller whose deadline passed while it
+// waited for the lock (a boot delivery past its window) leaves no event.
+func (s *FileStore) PutEventContext(ctx context.Context, e *Event) error {
 	if e == nil {
 		return errInvalidStoreConfig{Field: "event", Reason: "nil"}
 	}
@@ -346,6 +354,9 @@ func (s *FileStore) PutEvent(e *Event) error {
 	tmp := path + ".tmp"
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	if err := os.WriteFile(tmp, body, 0o600); err != nil {
 		return err
 	}

@@ -1,8 +1,9 @@
 """code-review-v51216-tests.py -- the regression tests for code-review.yml
 v5.12.16 (Tenant Agent order 14:05Z 11-27, trusted-firmware #1113): the
 step `Re-arm auto-merge on the approved head` never arms, and never
-squash-merges on a clean status, a PR carrying `do-not-finish`,
-`needs-owner` or `needs-coordinator`.
+squash-merges on a clean status, a PR carrying a hold label. v5.14.4
+(owner decision 12-01): `needs-owner` is the only one; `do-not-finish` and
+`needs-coordinator` are armed like any other label.
 
 The step's run block is read out of the workflow and run under bash and jq
 with lib.sh's load_token and curl stubbed; nothing reaches the network.
@@ -97,13 +98,18 @@ def run(labels, arm=None):
         return p.returncode, p.stdout + p.stderr, (d / "log").read_text().splitlines()
 
 
-for hold in ("do-not-finish", "needs-owner", "needs-coordinator"):
+# v5.14.4 (owner decision 12-01): needs-owner is the only hold.
+for hold in ("needs-owner",):
     rc, out, log = run(["code-review", "task:ready", hold])
     check(rc == 0 and log == ["GET https://api.github.com/repos/o/r/pulls/7"] and f"carries {hold}" in out
           and "not armed" in out, f"H1 {hold}: no arm and no merge call, the label named, exit 0")
+for lab in ("do-not-finish", "needs-coordinator"):
+    rc, out, log = run(["code-review", "task:ready", lab])
+    check(rc == 0 and any(l.endswith("/graphql") for l in log) and "armed to auto-merge" in out,
+          f"H1 {lab}: no hold since v5.14.4, armed")
 rc, out, log = run(["needs-owner", "needs-coordinator"])
-check(rc == 0 and len(log) == 1 and "carries needs-owner, needs-coordinator" in out, "H2 two holds: both named, one call")
-rc, out, log = run(["do-not-finish"], arm={"errors": [{"message": "Pull request is in clean status"}]})
+check(rc == 0 and len(log) == 1 and "carries needs-owner;" in out, "H2 needs-owner beside needs-coordinator: only needs-owner named, one call")
+rc, out, log = run(["needs-owner"], arm={"errors": [{"message": "Pull request is in clean status"}]})
 check(rc == 0 and not any(l.startswith("PUT") for l in log), "H3 a hold on a PR GitHub reads clean: no squash merge")
 
 rc, out, log = run(["code-review", "task:ready"])
