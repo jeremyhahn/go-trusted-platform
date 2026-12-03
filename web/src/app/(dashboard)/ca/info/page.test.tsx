@@ -140,6 +140,40 @@ describe("CAInfoPage", () => {
     expect((await screen.findByTestId("ca-verify-verdict")).textContent).toContain("Valid");
   });
 
+  it("drops the verdict when the PEM is edited after a successful verify", async () => {
+    render(<CAInfoPage />);
+
+    const pem = screen.getByLabelText("Certificate (PEM)");
+    fireEvent.change(pem, { target: { value: CERT_PEM } });
+    fireEvent.click(button("Verify"));
+    expect((await screen.findByTestId("ca-verify-verdict")).textContent).toContain("Valid");
+
+    fireEvent.change(pem, { target: { value: `${CERT_PEM}x` } });
+
+    expect(screen.queryByTestId("ca-verify-verdict")).toBeNull();
+    expect(screen.queryByTestId("ca-verify-error")).toBeNull();
+  });
+
+  it("discards a verdict that arrives after the PEM was edited mid-request", async () => {
+    let answer: (value: unknown) => void = () => {};
+    ca.verifyCertificate.mockReturnValue(new Promise((resolve) => (answer = resolve)));
+    render(<CAInfoPage />);
+
+    const pem = screen.getByLabelText("Certificate (PEM)");
+    fireEvent.change(pem, { target: { value: CERT_PEM } });
+    fireEvent.click(button("Verify"));
+    await waitFor(() => expect(ca.verifyCertificate).toHaveBeenCalledTimes(1));
+
+    fireEvent.change(pem, { target: { value: `${CERT_PEM}x` } });
+    await React.act(async () => {
+      answer({ success: true, data: { valid: true, chain: ["01"], errors: [], warnings: [], timestamp: "" } });
+    });
+
+    expect(screen.queryByTestId("ca-verify-verdict")).toBeNull();
+    expect(screen.queryByTestId("ca-verify-error")).toBeNull();
+    expect((button("Verify") as HTMLButtonElement).disabled).toBe(false);
+  });
+
   it("shows an invalid verdict with the server's errors", async () => {
     ca.verifyCertificate.mockResolvedValue({
       success: true,
