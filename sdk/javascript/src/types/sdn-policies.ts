@@ -29,12 +29,43 @@ export interface PolicyRuleMatch {
   application?: string;
 }
 
+/** Every sdn.proto PolicyRuleAction name, in enum order. */
+export const POLICY_RULE_ACTIONS = [
+  'POLICY_RULE_ACTION_UNSPECIFIED',
+  'POLICY_RULE_ACTION_ALLOW',
+  'POLICY_RULE_ACTION_DENY',
+  'POLICY_RULE_ACTION_RATE_LIMIT',
+  'POLICY_RULE_ACTION_REDIRECT',
+  'POLICY_RULE_ACTION_MIRROR',
+  'POLICY_RULE_ACTION_LOG',
+] as const;
+
+/** A sdn.proto PolicyRuleAction name, as protojson sends it. */
+export type PolicyRuleAction = (typeof POLICY_RULE_ACTIONS)[number];
+
+/**
+ * The actions the server installs on an enabled policy. Any other action on
+ * an enabled policy is refused with InvalidArgument; a disabled policy may
+ * still carry one.
+ */
+export const SUPPORTED_POLICY_RULE_ACTIONS = [
+  'POLICY_RULE_ACTION_ALLOW',
+  'POLICY_RULE_ACTION_DENY',
+  'POLICY_RULE_ACTION_REDIRECT',
+  'POLICY_RULE_ACTION_LOG',
+] as const satisfies readonly PolicyRuleAction[];
+
+/** True when the server installs `action` on an enabled policy. */
+export function isSupportedPolicyRuleAction(action: string | undefined): boolean {
+  return (SUPPORTED_POLICY_RULE_ACTIONS as readonly string[]).includes(action ?? '');
+}
+
 /** A policy rule (sdn.proto PolicyRule); `action` is a PolicyRuleAction name. */
 export interface PolicyRule {
   ruleId?: string;
   priority?: number;
   match?: PolicyRuleMatch;
-  action?: string;
+  action?: PolicyRuleAction;
   actionValue?: string;
   log?: boolean;
   counter?: boolean;
