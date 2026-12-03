@@ -461,7 +461,7 @@ func (s *service) RegisterDevice(ctx context.Context, macAddress, portID string)
 		}
 	}
 
-	if holder, held := s.stateManager.DeviceIDByPort(portID); held {
+	if holder, held := s.stateManager.deviceIDByPort(portID); held {
 		return nil, ErrPortInUse{PortID: portID, DeviceID: holder}
 	}
 

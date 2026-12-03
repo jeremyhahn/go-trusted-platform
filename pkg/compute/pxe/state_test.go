@@ -1251,6 +1251,48 @@ func TestStateManager_Transition_RecordsEvent(t *testing.T) {
 	assert.Len(t, before.Events, eventsBefore)
 }
 
+// TestStateManager_PortIndexFollowsTheRecord checks that the port-ownership
+// index cannot disagree with the device record: the stored record is a copy
+// the caller's pointer cannot change, an update may not change the port, MAC
+// or ID, and Unregister frees the port the record was registered on.
+func TestStateManager_PortIndexFollowsTheRecord(t *testing.T) {
+	sm := NewStateManager()
+	mac, _ := net.ParseMAC("00:11:22:33:44:55")
+	dev := &DeviceInfo{ID: "dev-a", MACAddress: mac, PortID: "port-1", State: StateDiscovered}
+	require.NoError(t, sm.Register(dev))
+
+	// The caller's pointer no longer reaches the stored record.
+	dev.PortID = "port-2"
+	stored, err := sm.Get("dev-a")
+	require.NoError(t, err)
+	assert.Equal(t, "port-1", stored.PortID)
+
+	for name, mutate := range map[string]func(*DeviceInfo){
+		"port": func(d *DeviceInfo) { d.PortID = "port-2" },
+		"mac":  func(d *DeviceInfo) { d.MACAddress, _ = net.ParseMAC("00:11:22:33:44:66") },
+		"id":   func(d *DeviceInfo) { d.ID = "dev-z" },
+	} {
+		err := sm.UpdateDevice("dev-a", func(d *DeviceInfo) error { mutate(d); return nil })
+		var cfgErr ErrInvalidConfiguration
+		require.ErrorAs(t, err, &cfgErr, name)
+	}
+	id, ok := sm.deviceIDByPort("port-1")
+	require.True(t, ok)
+	assert.Equal(t, "dev-a", id)
+	_, ok = sm.deviceIDByPort("port-2")
+	assert.False(t, ok)
+
+	// Port 2 is free for another device; removing dev-a frees port 1.
+	mac2, _ := net.ParseMAC("00:11:22:33:44:77")
+	require.NoError(t, sm.Register(&DeviceInfo{ID: "dev-b", MACAddress: mac2, PortID: "port-2", State: StateDiscovered}))
+	require.NoError(t, sm.Unregister("dev-a"))
+	_, ok = sm.deviceIDByPort("port-1")
+	assert.False(t, ok)
+	id, ok = sm.deviceIDByPort("port-2")
+	require.True(t, ok)
+	assert.Equal(t, "dev-b", id)
+}
+
 func TestStateManager_Transition_RejectedLeavesStateChangedAt(t *testing.T) {
 	clock := &stepClock{now: time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)}
 	sm := newStateManager(clock.Now)

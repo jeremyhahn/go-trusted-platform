@@ -403,7 +403,7 @@ func assertPortBlockedOnly(t *testing.T, ctrl *zoneTestController) {
 		}
 	}
 	assert.NotEmpty(t, shared, "the bridge's shared rules survive the failure")
-	assert.Equal(t, []string{fmt.Sprintf("p=%d in_port=%s -> drop", FailClosedBlockPriority, testOFPort)}, portFlows,
+	assert.Equal(t, []string{fmt.Sprintf("p=%d in_port=%s -> drop", failClosedBlockPriority, testOFPort)}, portFlows,
 		"the port is explicitly blocked, not merely stripped of its own rules")
 }
 

@@ -259,11 +259,11 @@ func (m *ZoneFlowManager) ApplyZoneFlows(ctx context.Context, portID string, z z
 	return nil
 }
 
-// FailClosedBlockPriority is the priority of the drop rule a failed zone
+// failClosedBlockPriority is the priority of the drop rule a failed zone
 // change leaves on the port: above every zone template, matrix and shared
 // gateway rule, so nothing the port sends is forwarded until a later zone
 // change (which deletes the port's flows first) succeeds.
-const FailClosedBlockPriority = 65000
+const failClosedBlockPriority = 65000
 
 // flowPort returns the value a flow's in_port match names for portID. A
 // numeric portID already is an OpenFlow port number; an OVSDB port name
@@ -286,7 +286,7 @@ func (m *ZoneFlowManager) flowPort(ctx context.Context, portID string) (string, 
 // everything it sends, and the port administratively down when even that
 // rule cannot be installed.
 func (m *ZoneFlowManager) blockPort(ctx context.Context, portID, flowPort string) {
-	err := m.flowController.InstallFlow(m.bridgeName, FailClosedBlockPriority, "in_port="+flowPort, "drop")
+	err := m.flowController.InstallFlow(m.bridgeName, failClosedBlockPriority, "in_port="+flowPort, "drop")
 	if err == nil {
 		return
 	}

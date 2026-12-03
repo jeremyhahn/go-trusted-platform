@@ -130,9 +130,11 @@ func (sm *StateManager) Register(device *DeviceInfo) error {
 		device.StateChangedAt = now
 	}
 
-	// Create entry with initial version
+	// Create entry with initial version. The entry owns a copy: the
+	// caller's pointer (which the service also returns) can never change
+	// the stored record or the fields its indexes are keyed on.
 	entry := &deviceEntry{
-		device:  device,
+		device:  copyDeviceInfo(device),
 		version: 1,
 	}
 
@@ -164,8 +166,8 @@ func (sm *StateManager) Register(device *DeviceInfo) error {
 	return nil
 }
 
-// DeviceIDByPort returns the ID of the device that holds portID.
-func (sm *StateManager) DeviceIDByPort(portID string) (string, bool) {
+// deviceIDByPort returns the ID of the device that holds portID.
+func (sm *StateManager) deviceIDByPort(portID string) (string, bool) {
 	if portID == "" {
 		return "", false
 	}
@@ -398,6 +400,12 @@ func (sm *StateManager) UpdateDevice(deviceID string, fn func(*DeviceInfo) error
 			return err
 		}
 
+		// The ID, MAC and port key the manager's indexes; an update
+		// may not change them (re-register the device instead).
+		if err := indexedFieldsUnchanged(entry.device, updatedDevice); err != nil {
+			return err
+		}
+
 		// Update timestamp
 		updatedDevice.UpdatedAt = sm.now()
 
@@ -586,4 +594,19 @@ func copyDeviceInfo(src *DeviceInfo) *DeviceInfo {
 	}
 
 	return dst
+}
+
+// indexedFieldsUnchanged refuses an update that changes a field the state
+// manager indexes (ID, MAC address, port): changing one would leave the
+// byMAC or byPort index naming the old value.
+func indexedFieldsUnchanged(before, after *DeviceInfo) error {
+	switch {
+	case after.ID != before.ID:
+		return ErrInvalidConfiguration{Field: "ID", Reason: "a device update cannot change the device ID"}
+	case after.MACAddress.String() != before.MACAddress.String():
+		return ErrInvalidConfiguration{Field: "MACAddress", Reason: "a device update cannot change the MAC address"}
+	case after.PortID != before.PortID:
+		return ErrInvalidConfiguration{Field: "PortID", Reason: "a device update cannot change the switch port"}
+	}
+	return nil
 }
