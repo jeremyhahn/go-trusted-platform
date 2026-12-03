@@ -269,6 +269,10 @@ func (unimplementedPolicies) Test(context.Context, string, *iamsdk.TestPolicyReq
 	return nil, embedded.NewUnknownMethodError("quicbaas.IAM.Policy", "Test")
 }
 
+func (unimplementedPolicies) Simulate(context.Context, string, *iamsdk.SimulateRequest) (*iamsdk.SimulateResponse, error) {
+	return nil, embedded.NewUnknownMethodError("quicbaas.IAM.Policy", "Simulate")
+}
+
 // TestPolicyMethodsOverSDKREST_UnimplementedVerbs: the policy verbs the
 // pinned SDK does not serve answer Unimplemented (HTTP 501), never 500, and a
 // tenant-wide test (no policy name) is Unimplemented rather than a bad request.

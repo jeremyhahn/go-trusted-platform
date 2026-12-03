@@ -21,13 +21,12 @@ import (
 	"slices"
 	"sort"
 	"strings"
+	"time"
 
 	quicbaassdk "github.com/jeremyhahn/go-quicbaas/sdk/go"
 	iamsdk "github.com/jeremyhahn/go-quicbaas/sdk/go/client/iam"
 	sdkerrors "github.com/jeremyhahn/go-quicbaas/sdk/go/errors"
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/transport/embedded"
-	"google.golang.org/grpc/codes"
-	"google.golang.org/grpc/status"
 	"gopkg.in/yaml.v3"
 )
 
@@ -123,6 +122,12 @@ func policyRulesStrict(specYAML string) error {
 	// wildcard deny; refuse it rather than install a rule nobody wrote.
 	if len(doc.Spec.Rules) == 0 && len(doc.Rules) == 0 {
 		return errors.New("policy spec_yaml has no rules under spec.rules or rules")
+	}
+	// policyYAMLRules installs one collection only; a document with both
+	// would have the other's rules (a deny among them) validated and then
+	// dropped, so it is refused before the backend sees it.
+	if len(doc.Spec.Rules) > 0 && len(doc.Rules) > 0 {
+		return errors.New("policy spec_yaml has rules under both spec.rules and rules; use one")
 	}
 	for i, n := range slices.Concat(doc.Spec.Rules, doc.Rules) {
 		raw, err := yaml.Marshal(&n)
@@ -654,10 +659,48 @@ func (a *QuicBaaSIAMAdapter) TestPolicy(ctx context.Context, tenantID string, re
 	if req == nil {
 		return nil, errors.New("test policy request is required")
 	}
-	// The pinned QuicBaaS SDK runs test cases against one named policy only
-	// and has no tenant-wide evaluation; the SDK's TestIAMPolicyRequest names
-	// no policy. Refuse every request as Unimplemented (501).
-	return nil, status.Error(codes.Unimplemented, "policy evaluation is not implemented by the pinned IAM service: it evaluates one named policy and the request names none")
+	// The SDK's TestIAMPolicyRequest names no policy: it asks for the
+	// tenant-wide decision, which the IAM service answers through Simulate
+	// over every policy of the tenant.
+	subject := iamsdk.Subject{
+		ID:       req.SubjectID,
+		TenantID: tenantID,
+		Roles:    req.Roles,
+		Groups:   req.Groups,
+	}
+	if len(req.Attributes) > 0 {
+		subject.Attributes = make(map[string]interface{}, len(req.Attributes))
+		for k, v := range req.Attributes {
+			subject.Attributes[k] = v
+		}
+	}
+	sim := &iamsdk.SimulateRequest{
+		Subject:  subject,
+		Action:   req.Action,
+		Resource: req.Resource,
+	}
+	if len(req.Context) > 0 {
+		sim.Context = make(map[string]interface{}, len(req.Context))
+		for k, v := range req.Context {
+			sim.Context[k] = v
+		}
+	}
+	start := time.Now()
+	resp, err := a.client.Policy().Simulate(ctx, tenantID, sim)
+	if err != nil {
+		return nil, upstreamUnimplemented("policy test", err)
+	}
+	out := &TestPolicyResponse{Allowed: resp.Allowed, EvaluationTimeNs: resp.EvaluationTimeNs}
+	if out.EvaluationTimeNs == 0 {
+		out.EvaluationTimeNs = time.Since(start).Nanoseconds()
+	}
+	if len(resp.MatchedPolicies) > 0 {
+		out.MatchedPolicy = resp.MatchedPolicies[0]
+	}
+	if len(resp.MatchedRules) > 0 {
+		out.MatchedRule = resp.MatchedRules[0]
+	}
+	return out, nil
 }
 
 // testPolicyResponseFromSDK maps the inline case's result to the REST shape.

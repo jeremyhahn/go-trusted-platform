@@ -15,6 +15,7 @@ package iam
 
 import (
 	"context"
+	"errors"
 	"testing"
 	"time"
 
@@ -22,8 +23,6 @@ import (
 	qberrors "github.com/jeremyhahn/go-quicbaas/sdk/go/errors"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-	"google.golang.org/grpc/codes"
-	"google.golang.org/grpc/status"
 )
 
 // cov964NotFound is the typed not-found error the fake SDK clients return
@@ -263,6 +262,7 @@ type cov964Policies struct {
 	listed    *iamsdk.ListPoliciesRequest
 	validated *iamsdk.Policy
 	tested    *iamsdk.TestPolicyRequest
+	simulated *iamsdk.SimulateRequest
 	validRes  *iamsdk.ValidationResult
 	testRes   *iamsdk.TestPolicyResponse
 	err       error
@@ -1052,34 +1052,29 @@ func TestCov964Adapter_ValidatePolicy(t *testing.T) {
 	assert.ErrorIs(t, err, cov964Unavailable{})
 }
 
-func TestCov964Adapter_TestPolicyIsUnimplemented(t *testing.T) {
-	client := cov964NewClient()
-	client.policies.testRes = &iamsdk.TestPolicyResponse{Passed: 1}
-
-	resp, err := NewQuicBaaSIAMAdapter(client).TestPolicy(context.Background(), "tenant-a", &TestPolicyRequest{
-		SubjectID: "user-1",
-		Roles:     []string{"viewer"},
-		Groups:    []string{"ops"},
-		Action:    "iam:get",
-		Resource:  "tenant/a",
-		Context:   map[string]string{"ip": "10.0.0.1"},
-	})
-
-	require.Error(t, err)
-	assert.Equal(t, codes.Unimplemented, status.Code(err), "err %v", err)
-	assert.Nil(t, resp)
-	assert.Nil(t, client.policies.tested, "the SDK must not be called")
-}
+// TestPolicy's tenant-wide evaluation through Simulate is covered by
+// TestQuicBaaSIAMAdapter_TestPolicyEvaluatesThroughTheIAMService.
 
 func TestCov964Adapter_TestPolicyErrors(t *testing.T) {
 	client := cov964NewClient()
 	_, err := NewQuicBaaSIAMAdapter(client).TestPolicy(context.Background(), "tenant-a", nil)
 	require.Error(t, err)
-	assert.Nil(t, client.policies.tested, "the SDK must not be called")
+	assert.Nil(t, client.policies.simulated, "the SDK must not be called")
 
-	_, err = NewQuicBaaSIAMAdapter(client).TestPolicy(context.Background(), "", &TestPolicyRequest{SubjectID: "user-1"})
-	assert.Equal(t, codes.Unimplemented, status.Code(err), "err %v", err)
-	assert.Nil(t, client.policies.tested, "the SDK must not be called")
+	client.policies.err = errors.New("upstream down")
+	resp, err := NewQuicBaaSIAMAdapter(client).TestPolicy(context.Background(), "tenant-a", &TestPolicyRequest{SubjectID: "user-1"})
+	require.Error(t, err)
+	assert.Nil(t, resp)
+	assert.Contains(t, err.Error(), "upstream down")
+	assert.Nil(t, client.policies.tested, "the named-policy Test is not used")
+}
+
+func (c *cov964Policies) Simulate(_ context.Context, _ string, req *iamsdk.SimulateRequest) (*iamsdk.SimulateResponse, error) {
+	c.simulated = req
+	if c.err != nil {
+		return nil, c.err
+	}
+	return &iamsdk.SimulateResponse{}, nil
 }
 
 func TestCov964Adapter_ListApps(t *testing.T) {

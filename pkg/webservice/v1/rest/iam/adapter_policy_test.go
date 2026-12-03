@@ -4,14 +4,13 @@ import (
 	"context"
 	"encoding/json"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 
 	iamsdk "github.com/jeremyhahn/go-quicbaas/sdk/go/client/iam"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-	"google.golang.org/grpc/codes"
-	"google.golang.org/grpc/status"
 )
 
 // recordingPolicies is an upstream policy client with the pinned embedded
@@ -24,6 +23,8 @@ type recordingPolicies struct {
 	updates   []*iamsdk.UpdatePolicyRequest
 	listLimit []int
 	tested    []*iamsdk.TestPolicyRequest
+	simulated []*iamsdk.SimulateRequest
+	simTenant string
 	// orders, when set, gives the policy names List returns on each call
 	// (call i answers orders[i]), as a map-backed upstream may reorder them.
 	orders [][]string
@@ -53,6 +54,18 @@ func (p *recordingPolicies) List(_ context.Context, _ string, req *iamsdk.ListPo
 func (p *recordingPolicies) Test(_ context.Context, _ string, req *iamsdk.TestPolicyRequest) (*iamsdk.TestPolicyResponse, error) {
 	p.tested = append(p.tested, req)
 	return &iamsdk.TestPolicyResponse{}, nil
+}
+
+// Simulate answers the tenant-wide decision: allowed when the subject holds
+// the "reader" role and the action is "read".
+func (p *recordingPolicies) Simulate(_ context.Context, tenantID string, req *iamsdk.SimulateRequest) (*iamsdk.SimulateResponse, error) {
+	p.simulated = append(p.simulated, req)
+	p.simTenant = tenantID
+	if req.Action == "read" && slices.Contains(req.Subject.Roles, "reader") {
+		return &iamsdk.SimulateResponse{Allowed: true, Effect: iamsdk.EffectAllow,
+			MatchedPolicies: []string{"readers"}, MatchedRules: []string{"read-all"}, EvaluationTimeNs: 42}, nil
+	}
+	return &iamsdk.SimulateResponse{Allowed: false, Effect: iamsdk.EffectDeny}, nil
 }
 
 type recordingPolicyClient struct {
@@ -196,6 +209,21 @@ func TestQuicBaaSIAMAdapter_CreatePolicyRefusesADocumentWithNoRules(t *testing.T
 	}
 }
 
+// A document with rules under both spec.rules and rules is refused before
+// the upstream: only one collection would be installed, so a deny in the
+// other would be validated and then silently dropped.
+func TestQuicBaaSIAMAdapter_CreatePolicyRefusesBothRuleCollections(t *testing.T) {
+	t.Parallel()
+	spec := "spec:\n  rules:\n    - effect: allow\n      actions: [\"read\"]\n      resources: [\"*\"]\n" +
+		"rules:\n  - effect: deny\n    actions: [\"read\"]\n    resources: [\"secret\"]\n"
+	adapter, up := newRecordingAdapter()
+	_, err := adapter.CreatePolicy(context.Background(), "tenant-a", &CreatePolicyRequest{Name: "p", SpecYAML: spec})
+	require.Error(t, err)
+	assert.ErrorAs(t, err, new(ErrInvalidRequestBody))
+	assert.Contains(t, err.Error(), "both spec.rules and rules")
+	assert.Zero(t, up.creates, "no policy may be created")
+}
+
 // TestQuicBaaSIAMAdapter_CreatePolicyRefusesSubjects: the pinned backend
 // stores only the flat rules and drops the subject selector, and an empty
 // selector matches every subject, so a subject-scoped policy would grant its
@@ -316,16 +344,40 @@ func TestQuicBaaSIAMAdapter_ListPoliciesSortsByNameAcrossPages(t *testing.T) {
 
 // TestPolicy evaluates against the named policy; the pinned SDK refuses a
 // request without one, so a request naming none is refused explicitly.
-func TestQuicBaaSIAMAdapter_TestPolicyUnimplemented(t *testing.T) {
+// TestPolicy asks the IAM service for the tenant-wide decision (Simulate),
+// carrying the subject, its roles, groups and attributes, and the request
+// context; the decision and the first matched policy and rule come back.
+func TestQuicBaaSIAMAdapter_TestPolicyEvaluatesThroughTheIAMService(t *testing.T) {
 	t.Parallel()
-	var req TestPolicyRequest
-	require.NoError(t, json.Unmarshal([]byte(`{"policy_name":"p1","subject_id":"u","action":"read","resource":"r"}`), &req))
-
 	adapter, up := newRecordingAdapter()
-	_, err := adapter.TestPolicy(context.Background(), "tenant-a", &req)
-	require.Error(t, err)
-	assert.Equal(t, codes.Unimplemented, status.Code(err), "err %v", err)
-	assert.Empty(t, up.tested, "no test may reach the upstream")
+
+	allowed, err := adapter.TestPolicy(context.Background(), "tenant-a", &TestPolicyRequest{
+		SubjectID: "u1", Roles: []string{"reader"}, Groups: []string{"g1"},
+		Action: "read", Resource: "doc/1",
+		Context: map[string]string{"ip": "10.0.0.1"}, Attributes: map[string]string{"dept": "eng"},
+	})
+	require.NoError(t, err)
+	assert.True(t, allowed.Allowed)
+	assert.Equal(t, "readers", allowed.MatchedPolicy)
+	assert.Equal(t, "read-all", allowed.MatchedRule)
+	assert.Equal(t, int64(42), allowed.EvaluationTimeNs)
+
+	require.Len(t, up.simulated, 1)
+	got := up.simulated[0]
+	assert.Equal(t, "tenant-a", up.simTenant)
+	assert.Equal(t, "u1", got.Subject.ID)
+	assert.Equal(t, []string{"g1"}, got.Subject.Groups)
+	assert.Equal(t, "eng", got.Subject.Attributes["dept"])
+	assert.Equal(t, "10.0.0.1", got.Context["ip"])
+	assert.Equal(t, "doc/1", got.Resource)
+	assert.Empty(t, up.tested, "the named-policy Test is not used")
+
+	denied, err := adapter.TestPolicy(context.Background(), "tenant-a", &TestPolicyRequest{
+		SubjectID: "u2", Action: "write", Resource: "doc/1",
+	})
+	require.NoError(t, err)
+	assert.False(t, denied.Allowed)
+	assert.Empty(t, denied.MatchedPolicy)
 
 	typ := reflect.TypeOf(TestPolicyRequest{})
 	for i := 0; i < typ.NumField(); i++ {
