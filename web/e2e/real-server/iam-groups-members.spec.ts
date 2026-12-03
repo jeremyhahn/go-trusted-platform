@@ -157,6 +157,7 @@ test.describe('IAM group members, permission check and tenants against the real 
   test('permissions page Check permission sends the check or shows the server reason', async ({
     adminPage,
     sdk,
+    tenant,
   }) => {
     const caps = await capabilityList(sdk);
     await adminPage.goto('/iam/permissions');
@@ -173,17 +174,57 @@ test.describe('IAM group members, permission check and tenants against the real 
       await expect(check).toBeDisabled();
       return;
     }
-    await card.getByLabel('Subject').fill('e2e-subject');
-    await card.getByLabel('Resource').fill('/api/v1/iam/tenants');
-    await card.getByLabel('Action').fill('read');
-    await expect(check).toBeEnabled();
-    await check.click();
-    const result = card.getByTestId('iam-permission-check-result');
-    const unavailable = card.getByTestId('iam-permission-check-unavailable');
-    await expect(result.or(unavailable)).toBeVisible();
-    if (await unavailable.isVisible()) {
-      await expect(check).toHaveAttribute('data-integration-gap', 'true');
-      await expect(check).toBeDisabled();
+    // The page resolves the subject before it asks, so the subject is a real,
+    // disposable IAM user of this tenant (deleted in finally).
+    for (const op of [USER_CREATE_OP, USER_DELETE_OP]) {
+      expect(entry(caps, op).enabled, `${op} must be offered to create the check subject`).toBe(true);
+    }
+    let subject: string | undefined;
+    try {
+      const createdUser = await sdk.iam.createUser({
+        tenantId: tenant.id,
+        email: `e2e-p-${Date.now().toString(36)}@example.com`,
+        name: 'E2E permission subject',
+      });
+      expect(createdUser.success, `createUser: ${JSON.stringify(createdUser.error)}`).toBe(true);
+      subject = createdUserId(createdUser.data);
+      expect(subject, 'createUser answers the user ID').toBeDefined();
+
+      await card.getByLabel('Subject').fill(subject as string);
+      await card.getByLabel('Resource').fill('/api/v1/iam/tenants');
+      await card.getByLabel('Action').fill('read');
+      await expect(check).toBeEnabled();
+      const posted = adminPage.waitForResponse(
+        (r) => r.request().method() === 'POST' && /\/api\/v1\/iam\/tenants\/[^/]+\/permissions\/check$/.test(new URL(r.url()).pathname),
+      );
+      await check.click();
+      const response = await posted;
+      const sent = response.request().postDataJSON() as Record<string, unknown>;
+      expect(sent).toMatchObject({ subject_id: subject, resource: '/api/v1/iam/tenants', action: 'read' });
+
+      const result = card.getByTestId('iam-permission-check-result');
+      const unavailable = card.getByTestId('iam-permission-check-unavailable');
+      if (response.status() === 501 || response.status() === 503) {
+        // The server has no decision point: the page shows its reason.
+        await expect(unavailable).toBeVisible();
+        await expect(check).toHaveAttribute('data-integration-gap', 'true');
+        await expect(check).toBeDisabled();
+        return;
+      }
+      expect(response.ok(), `permission check answered ${response.status()}`).toBe(true);
+      // The verdict, bare or under the data/payload envelope.
+      const body = (await response.json()) as Record<string, { allowed?: unknown } | unknown>;
+      const allowed = [body, body.data, body.payload]
+        .map((v) => (v && typeof v === 'object' ? (v as { allowed?: unknown }).allowed : undefined))
+        .find((v) => typeof v === 'boolean');
+      expect(typeof allowed, 'the check answers a boolean verdict').toBe('boolean');
+      await expect(result).toBeVisible();
+      await expect(result).toContainText(allowed ? 'Allowed' : 'Denied');
+    } finally {
+      if (subject !== undefined) {
+        const deleted = await sdk.iam.deleteUser(tenant.id, subject);
+        expect(deleted.success, `deleteUser ${subject}: ${JSON.stringify(deleted.error)}`).toBe(true);
+      }
     }
   });
 
