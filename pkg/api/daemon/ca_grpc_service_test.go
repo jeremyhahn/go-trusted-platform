@@ -1626,6 +1626,37 @@ func TestCAGRPCService_VerifyCertificate_WithTrustedRoots(t *testing.T) {
 		t.Errorf("expected valid certificate with trusted root, errors: %v", resp.Errors)
 	}
 }
+
+// TestCAGRPCService_VerifyCertificate_TrustedRootEncodings: a PEM trusted root
+// anchors the chain like a DER one, and a malformed root is a request error
+// rather than a silently dropped anchor.
+func TestCAGRPCService_VerifyCertificate_TrustedRootEncodings(t *testing.T) {
+	t.Parallel()
+
+	rootCA := createTestCAWithKey(t, "External Root CA")
+	leafCert := createCertSignedByCA(t, "test.example.com", rootCA)
+	svc := &CAGRPCService{ca: &configurableMockCA{}}
+	rootPEM := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: rootCA.cert.Raw})
+
+	resp, err := svc.VerifyCertificate(context.Background(), &platformv1.VerifyCertificateRequest{
+		CertificateDer: leafCert.Raw,
+		TrustedRoots:   [][]byte{rootPEM},
+	})
+	if err != nil {
+		t.Fatalf("PEM root: unexpected error: %v", err)
+	}
+	if !resp.Valid {
+		t.Errorf("PEM root: expected valid, errors: %v", resp.Errors)
+	}
+
+	_, err = svc.VerifyCertificate(context.Background(), &platformv1.VerifyCertificateRequest{
+		CertificateDer: leafCert.Raw,
+		TrustedRoots:   [][]byte{[]byte("not a certificate")},
+	})
+	if status.Code(err) != codes.InvalidArgument {
+		t.Fatalf("malformed root: err = %v, want InvalidArgument", err)
+	}
+}
 func TestCAGRPCService_GetCRL_NilCA(t *testing.T) {
 	t.Parallel()
 

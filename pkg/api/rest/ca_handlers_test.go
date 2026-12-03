@@ -1166,6 +1166,27 @@ func TestCAHandlers_VerifyCertificate_WithTrustedRoots(t *testing.T) {
 	assert.Equal(t, http.StatusOK, rr.Code)
 }
 
+// TestCAHandlers_VerifyCertificate_TrustedRootEncodings: a PEM trusted root is
+// decoded, not dropped, and a malformed root is a 400.
+func TestCAHandlers_VerifyCertificate_TrustedRootEncodings(t *testing.T) {
+	ca := newMockCAService()
+	_, router := setupCAHandlers(ca)
+	certPEM := string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: ca.rootCert.Raw}))
+
+	post := func(roots [][]byte) *httptest.ResponseRecorder {
+		t.Helper()
+		body, _ := json.Marshal(CertificateVerifyRequest{CertificatePEM: certPEM, TrustedRoots: roots})
+		req, _ := http.NewRequest(http.MethodPost, "/api/v1/ca/certificates/verify", bytes.NewReader(body))
+		req.Header.Set("Content-Type", "application/json")
+		rr := httptest.NewRecorder()
+		router.ServeHTTP(rr, req)
+		return rr
+	}
+
+	assert.Equal(t, http.StatusOK, post([][]byte{[]byte(certPEM)}).Code, "PEM root")
+	assert.Equal(t, http.StatusBadRequest, post([][]byte{[]byte("not a certificate")}).Code, "malformed root")
+}
+
 // TestCAHandlers_VerifyCertificate_AcceptsClientAndCodeSigningLeaves checks
 // that the generic verify control accepts a trusted leaf whose only extended
 // key usage is client auth or code signing.
