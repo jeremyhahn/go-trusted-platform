@@ -343,8 +343,46 @@ func TestSharedZoneFlowManagerProvisioningFollowsPXEConfig(t *testing.T) {
 		}
 	})
 
+	// #2541 Codex P1: the boot permits follow the address the iPXE server
+	// advertises (ipxe.ServerConfig.GetServerIP), not the gateway alone.
+	t.Run("an advertised address other than the gateway is the boot server", func(t *testing.T) {
+		for name, ipxeCfg := range map[string]*ipxe.ServerConfig{
+			"DHCP server IP": {DHCPServerIP: "10.9.0.7"},
+			"external URL":   {ExternalURL: "http://10.9.0.7:8080"},
+		} {
+			got := permits(t, &pxe.ServiceConfig{IPXEConfig: ipxeCfg})
+			for _, svc := range []string{"nw_proto=6,tp_dst=8080", "nw_proto=6,tp_dst=8081", "nw_proto=6,tp_dst=10809", "nw_proto=17,tp_dst=69"} {
+				require.Equal(t, []string{"nw_dst=10.9.0.7"}, got[svc], "%s: %s", name, svc)
+			}
+		}
+	})
+
+	t.Run("the plan's configuration advertises the gateway it opens", func(t *testing.T) {
+		planCfg := platformPXEServiceConfig(plan)
+		require.NotNil(t, planCfg)
+		advertised, err := planCfg.IPXEConfig.GetServerIP()
+		require.NoError(t, err)
+		require.Equal(t, prov.Gateway.String(), advertised)
+		got := permits(t, planCfg)
+		require.Equal(t, []string{"nw_dst=" + advertised}, got["nw_proto=6,tp_dst=8080"])
+		require.Equal(t, []string{"nw_dst=" + advertised}, got["nw_proto=17,tp_dst=69"])
+	})
+
+	t.Run("an auto-detected address is the boot server", func(t *testing.T) {
+		ipxeCfg := &ipxe.ServerConfig{}
+		want := "nw_dst=" + prov.Gateway.String()
+		if s, err := ipxeCfg.GetServerIP(); err == nil {
+			if ip := net.ParseIP(s); ip != nil && ip.To4() != nil && !ip.IsLoopback() && !ip.IsUnspecified() {
+				want = "nw_dst=" + s
+			}
+		}
+		got := permits(t, &pxe.ServiceConfig{IPXEConfig: ipxeCfg})
+		require.Equal(t, []string{want}, got["nw_proto=6,tp_dst=8080"])
+		require.Equal(t, []string{want}, got["nw_proto=17,tp_dst=69"])
+	})
+
 	t.Run("an empty configuration keeps the defaults", func(t *testing.T) {
-		for _, pxeCfg := range []*pxe.ServiceConfig{nil, {}, {IPXEConfig: &ipxe.ServerConfig{}}} {
+		for _, pxeCfg := range []*pxe.ServiceConfig{nil, {}} {
 			got := permits(t, pxeCfg)
 			gateway := "nw_dst=" + prov.Gateway.String()
 			require.Equal(t, []string{gateway}, got["nw_proto=6,tp_dst=8080"])

@@ -338,12 +338,14 @@ func newSharedZoneFlowManagerWithPXE(cfg policy.ZoneFlowManagerConfig, pxeCfg *p
 	// the generator names (#1694): with none, a provisioning port gets DHCP
 	// and neighbor discovery and nothing else. The PXE service
 	// configuration names them (#2541); what it leaves empty the platform
-	// serves: TFTP and the boot ports open to the provisioning zone's
-	// gateway addresses (an empty bind host resolves to them), ACME follows
+	// serves: TFTP and the boot ports open to the address the iPXE server
+	// advertises (the plan's configuration pins it to the provisioning
+	// gateway) and, with an empty bind host, to the provisioning zone's
+	// gateway of a family it does not cover, ACME follows
 	// the boot servers, and DNS goes to the per-VRF host-services
 	// resolver, as for quarantine.
 	allow := provisioningAllowlistFrom(pxeCfg)
-	zfm.AllowProvisioningBootPorts(allow.bindHost, allow.ports...)
+	zfm.AllowProvisioningBootPorts(allow.bindHost, allow.advertised, allow.ports...)
 	zfm.AllowProvisioningServers(allow.acme, allow.dns)
 	return zfm, nil
 }
@@ -352,9 +354,13 @@ func newSharedZoneFlowManagerWithPXE(cfg policy.ZoneFlowManagerConfig, pxeCfg *p
 // server's bind host and ports, and the ACME and DNS servers.
 type provisioningAllowlist struct {
 	bindHost string
-	ports    []uint16
-	acme     []net.IP
-	dns      []net.IP
+	// advertised is the address the iPXE server advertises in its boot
+	// URLs and DHCP TFTP option (ipxe.ServerConfig.GetServerIP); nil when
+	// there is no iPXE configuration or it resolves none.
+	advertised net.IP
+	ports      []uint16
+	acme       []net.IP
+	dns        []net.IP
 }
 
 // provisioningAllowlistFrom derives the provisioning allowlists from the
@@ -374,6 +380,11 @@ func provisioningAllowlistFrom(pxeCfg *pxe.ServiceConfig) provisioningAllowlist 
 	}
 	if ipxeCfg := pxeCfg.IPXEConfig; ipxeCfg != nil {
 		allow.bindHost = ipxeCfg.BindHost
+		// The boot servers are reached at the address the server
+		// advertises, whatever it resolves to (#2541 Codex P1).
+		if s, err := ipxeCfg.GetServerIP(); err == nil {
+			allow.advertised = net.ParseIP(s)
+		}
 		// The bootstrap device-script server listens one above the HTTP
 		// port, as in the defaults.
 		if p := ipxeCfg.HTTPPort; p > 0 && p < 65535 {

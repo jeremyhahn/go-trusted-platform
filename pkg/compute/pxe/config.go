@@ -154,8 +154,16 @@ func NewServiceConfig(plan *netplan.Plan) (*ServiceConfig, error) {
 	if err != nil {
 		return nil, &WrappedError{Msg: "provisioning zone", Err: err}
 	}
+	// The iPXE server advertises the provisioning zone's gateway in its
+	// boot URLs and DHCP TFTP option: the address the provisioning zone's
+	// boot allowlist opens (#2541 Codex P1). Left empty it would advertise
+	// whichever host address it detects, which that allowlist drops.
+	ipxeCfg := ipxe.DefaultServerConfig()
+	if provisioning.Gateway.IsValid() {
+		ipxeCfg.DHCPServerIP = provisioning.Gateway.String()
+	}
 	return &ServiceConfig{
-		IPXEConfig:           ipxe.DefaultServerConfig(),
+		IPXEConfig:           ipxeCfg,
 		BridgeName:           "",
 		QuarantineVLAN:       quarantine.VLAN,
 		ProvisioningVLAN:     provisioning.VLAN,

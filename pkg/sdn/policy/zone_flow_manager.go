@@ -535,28 +535,52 @@ func (m *ZoneFlowManager) BridgeName() string {
 // AllowProvisioningBootPorts adds TCP ports (the PXE server's iPXE HTTP,
 // device-script HTTP and NBD ports) to the provisioning zone's allow rules,
 // open only to the boot server; it applies to every provisioning flow set
-// installed afterwards. The boot server is bindHost when it parses as an
-// address that is neither unspecified nor loopback; otherwise the boot
-// servers answer on the provisioning zone's own addresses (its gateway and,
-// when the zone has an IPv6 subnet, that subnet's gateway), which no
-// inter-zone deny covers. With no usable bind host and no provisioning zone
-// in the plan the boot ports stay closed.
-func (m *ZoneFlowManager) AllowProvisioningBootPorts(bindHost string, ports ...uint16) {
+// installed afterwards. The boot servers are advertised, the address the
+// iPXE server puts in its boot URLs and DHCP TFTP option
+// (ipxe.ServerConfig.GetServerIP), and bindHost when it parses as an address
+// that is neither unspecified nor loopback. With no usable bind host the
+// servers listen on every interface, and an address family advertised does
+// not cover answers on the provisioning zone's own addresses (its gateway
+// and, when the zone has an IPv6 subnet, that subnet's gateway), which no
+// inter-zone deny covers (#2541 Codex P1: an allowlist of the gateway alone
+// dropped a server advertising another address). With neither and no
+// provisioning zone in the plan the boot ports stay closed.
+func (m *ZoneFlowManager) AllowProvisioningBootPorts(bindHost string, advertised net.IP, ports ...uint16) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	m.generators.AddProvisioningBootHTTPPorts(ports...)
 
+	usable := func(ip net.IP) bool { return ip != nil && !ip.IsUnspecified() && !ip.IsLoopback() }
 	var servers []net.IP
-	if ip := net.ParseIP(bindHost); ip != nil && !ip.IsUnspecified() && !ip.IsLoopback() {
-		servers = append(servers, ip)
-	} else if m.plan != nil {
-		if z, ok := m.plan.Zone(zone.ZoneProvisioning); ok {
-			if z.Gateway.IsValid() {
-				servers = append(servers, net.IP(z.Gateway.AsSlice()))
+	have4, have6 := false, false
+	add := func(ip net.IP) {
+		for _, s := range servers {
+			if s.Equal(ip) {
+				return
 			}
-			if z.Subnet6.IsValid() {
+		}
+		servers = append(servers, ip)
+		if ip.To4() != nil {
+			have4 = true
+		} else {
+			have6 = true
+		}
+	}
+	if usable(advertised) {
+		add(advertised)
+	}
+	if ip := net.ParseIP(bindHost); usable(ip) {
+		add(ip)
+	} else if m.plan != nil {
+		// The servers listen on every interface: a family the advertised
+		// address does not cover answers on the zone's gateway.
+		if z, ok := m.plan.Zone(zone.ZoneProvisioning); ok {
+			if !have4 && z.Gateway.IsValid() {
+				add(net.IP(z.Gateway.AsSlice()))
+			}
+			if !have6 && z.Subnet6.IsValid() {
 				if gw6, err := netplan.Gateway(z.Subnet6); err == nil {
-					servers = append(servers, net.IP(gw6.AsSlice()))
+					add(net.IP(gw6.AsSlice()))
 				} else {
 					m.logger.Warn("zone flow manager: provisioning IPv6 gateway", slog.String("error", err.Error()))
 				}
