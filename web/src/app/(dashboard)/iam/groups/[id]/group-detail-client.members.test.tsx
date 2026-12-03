@@ -46,7 +46,9 @@ const h = vi.hoisted(() => ({
     removeGroupMember: vi.fn(),
   },
 }));
-vi.mock('@/hooks', () => ({
+// The real useMutation: it rejects with a MutationError and keeps the SDK
+// error (with its SERVICE_NOT_CONFIGURED details) in cause.
+vi.mock('@/hooks', async () => ({
   useIAM: () => h.iam,
   useToast: () => ({ toast: h.toast }),
   useApi: (fetcher: () => unknown, _deps: unknown[], opts?: { enabled?: boolean }) => {
@@ -61,13 +63,8 @@ vi.mock('@/hooks', () => ({
       refetch: h.refetch,
     };
   },
-  useMutation: (
-    fn: (v: unknown) => unknown,
-    opts?: { onSuccess?: (r: unknown) => void; onError?: (e: unknown) => void },
-  ) => ({
-    mutate: (v: unknown) => Promise.resolve(fn(v)).then(opts?.onSuccess, opts?.onError),
-    isLoading: false,
-  }),
+  useMutation: (await vi.importActual<typeof import('trusted-platform-sdk')>('trusted-platform-sdk'))
+    .useMutation,
 }));
 
 const addOp = 'POST /api/v1/iam/tenants/{tenant}/groups/{id}/members/{user}';

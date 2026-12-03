@@ -14,12 +14,26 @@ function field(err: unknown, key: 'status' | 'message'): unknown {
 
 /** The message carried by an Error or an SDK `{ status, message }` error. */
 export function errorMessage(err: unknown, fallback = 'Unknown error'): string {
-  const message = field(err, 'message');
+  const message = field(unwrap(err), 'message');
   return typeof message === 'string' && message !== '' ? message : fallback;
 }
 
+// useMutation rejects with a MutationError { code, message, status?, cause }
+// and keeps the SDK error, with its SERVICE_NOT_CONFIGURED details, in cause.
+// A thrown Error or an error without a code loses its status and message in
+// the MutationError, so the cause answers when it carries the status or the
+// structured details.
+function unwrap(err: unknown): unknown {
+  if (typeof err !== 'object' || err === null) return err;
+  const cause = (err as Record<string, unknown>).cause;
+  if (typeof cause !== 'object' || cause === null || cause === err) return err;
+  if (isServiceNotConfigured(cause)) return cause;
+  return field(err, 'status') === undefined && field(cause, 'status') !== undefined ? cause : err;
+}
+
 /** "message (HTTP status)" for a 501 or not-configured 503, otherwise undefined. */
-export function backendUnavailableReason(err: unknown): string | undefined {
+export function backendUnavailableReason(thrown: unknown): string | undefined {
+  const err = unwrap(thrown);
   const status = field(err, 'status');
   if (status !== 501 && !isServiceNotConfigured(err)) return undefined;
   return `${errorMessage(err, 'The server backend is unavailable')} (HTTP ${status})`;

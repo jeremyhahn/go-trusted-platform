@@ -17,6 +17,15 @@ describe('backendUnavailableReason', () => {
     );
   });
 
+  it('reads a SERVICE_NOT_CONFIGURED 503 from the cause of a useMutation MutationError', () => {
+    const sdkErr = { status: 503, message: 'IAM.Group', details: notConfigured };
+    const mutationErr = { code: 'SERVICE_UNAVAILABLE', message: 'IAM.Group', status: 503, cause: sdkErr };
+    expect(backendUnavailableReason(mutationErr)).toBe('IAM.Group (HTTP 503)');
+    expect(
+      backendUnavailableReason({ code: 'SERVICE_UNAVAILABLE', message: 'x', status: 503, cause: { status: 503, message: 'x' } }),
+    ).toBeUndefined();
+  });
+
   it('treats a bare 503 as an ordinary error', () => {
     expect(backendUnavailableReason({ status: 503, message: 'try again' })).toBeUndefined();
   });
