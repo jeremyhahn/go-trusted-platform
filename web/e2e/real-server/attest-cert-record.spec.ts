@@ -1,4 +1,5 @@
 import type { Page, Response } from '@playwright/test';
+import type { PlatformClient } from 'trusted-platform-sdk';
 import { test, expect } from './fixtures';
 
 /**
@@ -20,6 +21,19 @@ const UNCERTIFIABLE_ATTEST_PUB = 'e2e-not-a-key';
 /** The device the server answered: res.data is the device itself, not {device}. */
 function deviceOf(data: unknown): { id?: string | number; attest_cert?: string } {
   return (data ?? {}) as { id?: string | number; attest_cert?: string };
+}
+
+/**
+ * Reads the seeded device back. A refused read resolves with success=false
+ * and no data, which deviceOf would turn into an empty device: require the
+ * read to succeed and to name the device asked for before trusting a field.
+ */
+async function readDevice(sdk: PlatformClient, id: string): Promise<{ id?: string | number; attest_cert?: string }> {
+  const res = await sdk.device.getDevice(id);
+  expect(res.success, `getDevice(${id}) succeeded`).toBe(true);
+  const device = deviceOf(res.data);
+  expect(String(device.id)).toBe(id);
+  return device;
 }
 
 /** The message of a platform error envelope, in either of its two shapes. */
@@ -63,8 +77,8 @@ test.describe('Record attestation certificate (#491), real server', () => {
   });
 
   test('a device with no certificate says so and records without re-issuing by default', async ({ adminPage, sdk }) => {
-    const before = await sdk.device.getDevice(deviceId);
-    expect(deviceOf(before.data).attest_cert ?? '').toBe('');
+    const before = await readDevice(sdk, deviceId);
+    expect(before.attest_cert ?? '').toBe('');
     await openDetail(adminPage, deviceId);
     await expect(adminPage.getByTestId('attest-cert-absent')).toBeVisible();
 
@@ -78,8 +92,8 @@ test.describe('Record attestation certificate (#491), real server', () => {
     const body = await res.json().catch(() => null);
     if (res.ok()) {
       await expect(adminPage.getByText('Certificate recorded')).toBeVisible();
-      const after = await sdk.device.getDevice(deviceId);
-      expect(deviceOf(after.data).attest_cert ?? '').not.toBe('');
+      const after = await readDevice(sdk, deviceId);
+      expect(after.attest_cert ?? '').not.toBe('');
     } else {
       await expect(adminPage.getByTestId('attest-cert-refusal')).toHaveText(serverMessage(body));
     }
@@ -120,7 +134,7 @@ test.describe('Record attestation certificate (#491), real server', () => {
     await adminPage.getByRole('button', { name: /cancel/i }).click();
     await expect(adminPage.getByTestId('attest-cert-absent')).toBeVisible();
 
-    const after = await sdk.device.getDevice(deviceId);
-    expect(deviceOf(after.data).attest_cert ?? '').toBe('');
+    const after = await readDevice(sdk, deviceId);
+    expect(after.attest_cert ?? '').toBe('');
   });
 });
