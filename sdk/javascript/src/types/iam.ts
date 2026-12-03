@@ -575,7 +575,10 @@ export interface IAMPolicy {
   description?: string;
   /** Priority */
   priority: number;
-  /** Policy spec as plain YAML text (not base64); the server parses it as YAML */
+  /**
+   * Policy spec as plain YAML text (not base64); the server parses it as YAML.
+   * listPolicies decodes a base64-encoded spec from the wire into this form.
+   */
   specYaml: string;
   /** Labels */
   labels?: Record<string, string>;

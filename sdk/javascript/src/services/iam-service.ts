@@ -57,6 +57,7 @@ import type {
   ListIAMTenantsResponse,
   DeleteIAMTenantResponse,
   // Policy types
+  IAMPolicy,
   CreateIAMPolicyRequest,
   ListIAMPoliciesRequest,
   UpdateIAMPolicyRequest,
@@ -76,6 +77,38 @@ import type {
   ListIAMAppsResponse,
   DeleteIAMAppResponse,
 } from '../types/iam.js';
+
+const BASE64_RE = /^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/;
+
+/**
+ * Returns the text a base64 policy spec encodes, or the value unchanged when
+ * it is not base64 of UTF-8 text. Plain policy YAML always carries a ':' or
+ * whitespace, which base64 cannot, so a plain spec is never mistaken for one.
+ */
+function decodePolicySpec(value: string): string {
+  if (value === '' || !BASE64_RE.test(value)) {
+    return value;
+  }
+  try {
+    const binary = atob(value);
+    const bytes = Uint8Array.from(binary, (c) => c.charCodeAt(0));
+    const text = new TextDecoder('utf-8', { fatal: true }).decode(bytes);
+    // eslint-disable-next-line no-control-regex
+    return /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/.test(text) ? value : text;
+  } catch {
+    return value;
+  }
+}
+
+/** Puts a listed policy's spec, from specYaml or spec_yaml, into specYaml as plain YAML. */
+function normalizePolicySpec(policy: IAMPolicy): IAMPolicy {
+  const raw = policy as IAMPolicy & { spec_yaml?: unknown };
+  const spec = typeof raw.specYaml === 'string' ? raw.specYaml : raw.spec_yaml;
+  if (typeof spec !== 'string') {
+    return policy;
+  }
+  return { ...policy, specYaml: decodePolicySpec(spec) };
+}
 
 /**
  * IAM Service class
@@ -457,12 +490,20 @@ export class IAMService extends BaseService {
    * List policies
    */
   async listPolicies(request: ListIAMPoliciesRequest): Promise<ApiResponse<ListIAMPoliciesResponse>> {
-    return this.client.get<ListIAMPoliciesResponse>(
+    const response = await this.client.get<ListIAMPoliciesResponse>(
       this.buildUrl(`/tenants/${this.encodePathSegment(request.tenantId)}/policies`, {
         page: request.page,
         limit: request.pageSize,
       })
     );
+    // The list can carry each spec's bytes base64-encoded (spec_yaml or
+    // specYaml); IAMPolicy.specYaml is plain YAML, so decode it here and a
+    // listed spec can go straight back to createPolicy/updatePolicy.
+    const data = response.data;
+    if (!response.success || !data || !Array.isArray(data.policies)) {
+      return response;
+    }
+    return { ...response, data: { ...data, policies: data.policies.map(normalizePolicySpec) } };
   }
 
   /**
