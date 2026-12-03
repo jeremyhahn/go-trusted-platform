@@ -135,11 +135,21 @@ func newRESTPXEDevice(t *testing.T, states ...computepxe.ProvisioningState) (com
 	require.NoError(t, err)
 	cfg.BridgeName = "br-test"
 	// An unstarted iPXE server: the test drives the state table, never boots.
-	svc := computepxe.NewService(computepxe.WithIPXEServer(&ipxe.Server{}))
+	// The no-op VLAN integration stands in for the zone flow manager, since
+	// quarantine and authorize are refused with nothing to enforce them.
+	svc := computepxe.NewService(
+		computepxe.WithIPXEServer(&ipxe.Server{}),
+		computepxe.WithVLANIntegration(computepxe.NewNoopVLANIntegration(plan)),
+	)
 	require.NoError(t, svc.Initialize(ctx, cfg))
 	dev, err := svc.RegisterDevice(ctx, "00:11:22:33:44:55", "port-1")
 	require.NoError(t, err)
 	for _, s := range states {
+		if s == computepxe.StateEnrolled {
+			// enrolled belongs to SetDeviceEnrolled (it records the serial).
+			require.NoError(t, svc.SetDeviceEnrolled(ctx, dev.ID, "serial-1"), "to %s", s)
+			continue
+		}
 		require.NoError(t, svc.UpdateDeviceState(ctx, dev.ID, s, string(s)), "to %s", s)
 	}
 	return svc, dev.ID
@@ -150,12 +160,15 @@ func newRESTPXEDevice(t *testing.T, states ...computepxe.ProvisioningState) (com
 // FailedPrecondition (as over gRPC), and UpdateState to authorizing then
 // Authorize authorizes it.
 func TestSDKREST_PXEAuthorizeEnrolledDevice(t *testing.T) {
+	// The device's port moves for real (through the no-op VLAN integration),
+	// so the target must be a zone of the environment-4 plan: control plane.
+	const controlPlaneVLAN = 406
 	svc, id := newRESTAuthorizeService(t)
 	conn := connectPXEREST(t, NewPXEGRPCService(logging.DefaultLogger(), svc), "pxe:write")
 	ctx := context.Background()
 
 	err := conn.Invoke(ctx, platformv1.PXEService_Authorize_FullMethodName,
-		&platformv1.AuthorizePXEDeviceRequest{DeviceId: id, TargetVlan: 20},
+		&platformv1.AuthorizePXEDeviceRequest{DeviceId: id, TargetVlan: controlPlaneVLAN},
 		&platformv1.AuthorizePXEDeviceResponse{})
 	require.Equal(t, codes.FailedPrecondition, status.Code(err), "authorize of an enrolled device: %v", err)
 
@@ -169,9 +182,9 @@ func TestSDKREST_PXEAuthorizeEnrolledDevice(t *testing.T) {
 
 	resp := &platformv1.AuthorizePXEDeviceResponse{}
 	require.NoError(t, conn.Invoke(ctx, platformv1.PXEService_Authorize_FullMethodName,
-		&platformv1.AuthorizePXEDeviceRequest{DeviceId: id, TargetVlan: 20}, resp))
+		&platformv1.AuthorizePXEDeviceRequest{DeviceId: id, TargetVlan: controlPlaneVLAN}, resp))
 	require.Equal(t, platformv1.ProvisioningState_PROVISIONING_STATE_AUTHORIZED, resp.GetDevice().GetState())
-	require.Equal(t, uint32(20), resp.GetDevice().GetTargetVlan())
+	require.Equal(t, uint32(controlPlaneVLAN), resp.GetDevice().GetTargetVlan())
 }
 
 // TestSDKREST_PXEAuthorizeNotEnrolledDevice: over REST, a device that has

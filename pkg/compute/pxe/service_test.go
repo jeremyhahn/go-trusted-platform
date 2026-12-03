@@ -565,12 +565,7 @@ func TestService_UpdateDeviceState_AuthorizedNeedsAuthorizeDevice(t *testing.T) 
 
 	device, err := svc.RegisterDevice(ctx, "00:11:22:33:44:55", "port-1")
 	require.NoError(t, err)
-	for _, s := range []ProvisioningState{
-		StateBooting, StateInstalling, StateInstallComplete,
-		StateEnrolling, StateEnrolled, StateAuthorizing,
-	} {
-		require.NoError(t, svc.UpdateDeviceState(ctx, device.ID, s, "test"), "to %s", s)
-	}
+	advanceToAuthorizing(t, svc, device.ID)
 
 	err = svc.UpdateDeviceState(ctx, device.ID, StateAuthorized, "test")
 	var transitionErr ErrInvalidStateTransition
@@ -585,6 +580,59 @@ func TestService_UpdateDeviceState_AuthorizedNeedsAuthorizeDevice(t *testing.T) 
 	got, err = svc.GetDevice(ctx, device.ID)
 	require.NoError(t, err)
 	assert.Equal(t, StateAuthorized, got.State)
+}
+
+// moveTo takes a device to state through the call that owns it: enrolled is
+// reached only through SetDeviceEnrolled, every other forward state through
+// UpdateDeviceState.
+func moveTo(ctx context.Context, svc Service, deviceID string, state ProvisioningState, reason string) error {
+	if state == StateEnrolled {
+		return svc.SetDeviceEnrolled(ctx, deviceID, "serial-123")
+	}
+	return svc.UpdateDeviceState(ctx, deviceID, state, reason)
+}
+
+// advanceToAuthorizing walks a discovered device to authorizing.
+func advanceToAuthorizing(t *testing.T, svc Service, deviceID string) {
+	t.Helper()
+	ctx := context.Background()
+	for _, s := range []ProvisioningState{
+		StateBooting, StateInstalling, StateInstallComplete,
+		StateEnrolling, StateEnrolled, StateAuthorizing,
+	} {
+		require.NoError(t, moveTo(ctx, svc, deviceID, s, "test"), "to %s", s)
+	}
+}
+
+// Codex r12: enrolled and discovered are reserved for SetDeviceEnrolled and
+// RetryDevice; UpdateDeviceState refuses both and leaves the device as it was.
+func TestService_UpdateDeviceState_RefusesReservedStates(t *testing.T) {
+	svc, _ := initializeTestService(t)
+	ctx := context.Background()
+
+	device, err := svc.RegisterDevice(ctx, "00:11:22:33:44:55", "port-1")
+	require.NoError(t, err)
+	for _, s := range []ProvisioningState{StateBooting, StateInstalling, StateInstallComplete, StateEnrolling} {
+		require.NoError(t, svc.UpdateDeviceState(ctx, device.ID, s, "test"))
+	}
+
+	var transitionErr ErrInvalidStateTransition
+	err = svc.UpdateDeviceState(ctx, device.ID, StateEnrolled, "test")
+	require.True(t, errors.As(err, &transitionErr), "enrolled: err = %v", err)
+
+	require.NoError(t, svc.UpdateDeviceState(ctx, device.ID, StateFailed, "test"))
+	err = svc.UpdateDeviceState(ctx, device.ID, StateDiscovered, "test")
+	require.True(t, errors.As(err, &transitionErr), "discovered: err = %v", err)
+
+	got, err := svc.GetDevice(ctx, device.ID)
+	require.NoError(t, err)
+	assert.Equal(t, StateFailed, got.State)
+	assert.Equal(t, 0, got.RetryCount)
+
+	require.NoError(t, svc.RetryDevice(ctx, device.ID))
+	got, err = svc.GetDevice(ctx, device.ID)
+	require.NoError(t, err)
+	assert.Equal(t, StateDiscovered, got.State)
 }
 
 func TestService_UpdateDeviceState_NotFound(t *testing.T) {
@@ -720,7 +768,7 @@ func TestService_AuthorizeDevice_Valid(t *testing.T) {
 	require.NoError(t, err)
 	err = svc.UpdateDeviceState(ctx, device.ID, StateEnrolling, "enrolling")
 	require.NoError(t, err)
-	err = svc.UpdateDeviceState(ctx, device.ID, StateEnrolled, "enrolled")
+	err = svc.SetDeviceEnrolled(ctx, device.ID, "serial-123")
 	require.NoError(t, err)
 	err = svc.UpdateDeviceState(ctx, device.ID, StateAuthorizing, "authorizing")
 	require.NoError(t, err)
@@ -1243,14 +1291,21 @@ func TestService_AuthorizeDevice_NoVLANManager(t *testing.T) {
 	require.NoError(t, err)
 	err = svc.UpdateDeviceState(ctx, device.ID, StateEnrolling, "enrolling")
 	require.NoError(t, err)
-	err = svc.UpdateDeviceState(ctx, device.ID, StateEnrolled, "enrolled")
+	err = svc.SetDeviceEnrolled(ctx, device.ID, "serial-123")
 	require.NoError(t, err)
 	err = svc.UpdateDeviceState(ctx, device.ID, StateAuthorizing, "authorizing")
 	require.NoError(t, err)
 
-	// Should succeed even without VLAN manager
+	// Authorized moves the port; with no VLAN integration to enforce it the
+	// call is refused and the device stays authorizing.
 	err = svc.AuthorizeDevice(ctx, device.ID, testControlPlaneVLAN)
-	assert.NoError(t, err)
+	var enforceErr ErrNetworkEnforcementRequired
+	require.True(t, errors.As(err, &enforceErr), "err = %v, want ErrNetworkEnforcementRequired", err)
+
+	got, err := svc.GetDevice(ctx, device.ID)
+	require.NoError(t, err)
+	assert.Equal(t, StateAuthorizing, got.State)
+	assert.Equal(t, uint16(0), got.TargetVLAN)
 }
 
 func TestService_QuarantineDevice_NoVLANManager(t *testing.T) {
@@ -1271,9 +1326,14 @@ func TestService_QuarantineDevice_NoVLANManager(t *testing.T) {
 	device, err := svc.RegisterDevice(ctx, "00:11:22:33:44:55", "port-1")
 	require.NoError(t, err)
 
-	// Should succeed even without VLAN manager
+	// Codex r12: a quarantine nothing enforces must not report success.
 	err = svc.QuarantineDevice(ctx, device.ID, "test quarantine")
-	assert.NoError(t, err)
+	var enforceErr ErrNetworkEnforcementRequired
+	require.True(t, errors.As(err, &enforceErr), "err = %v, want ErrNetworkEnforcementRequired", err)
+
+	got, err := svc.GetDevice(ctx, device.ID)
+	require.NoError(t, err)
+	assert.Equal(t, StateDiscovered, got.State)
 }
 
 func TestService_ApplyVLANForState_AllStates(t *testing.T) {
@@ -1299,13 +1359,11 @@ func TestService_ApplyVLANForState_AllStates(t *testing.T) {
 
 			// Progress through prerequisite states
 			for _, state := range tt.prevStates {
-				err = svc.UpdateDeviceState(ctx, device.ID, state, "transition")
-				require.NoError(t, err)
+				require.NoError(t, moveTo(ctx, svc, device.ID, state, "transition"))
 			}
 
 			// Apply the target state
-			err = svc.UpdateDeviceState(ctx, device.ID, tt.state, "test")
-			assert.NoError(t, err)
+			assert.NoError(t, moveTo(ctx, svc, device.ID, tt.state, "test"))
 
 			retrieved, err := svc.GetDevice(ctx, device.ID)
 			assert.NoError(t, err)
@@ -1330,7 +1388,7 @@ func TestService_QuarantineDevice_FromAuthorized(t *testing.T) {
 	require.NoError(t, err)
 	err = svc.UpdateDeviceState(ctx, device.ID, StateEnrolling, "enrolling")
 	require.NoError(t, err)
-	err = svc.UpdateDeviceState(ctx, device.ID, StateEnrolled, "enrolled")
+	err = svc.SetDeviceEnrolled(ctx, device.ID, "serial-123")
 	require.NoError(t, err)
 	err = svc.UpdateDeviceState(ctx, device.ID, StateAuthorizing, "authorizing")
 	require.NoError(t, err)
