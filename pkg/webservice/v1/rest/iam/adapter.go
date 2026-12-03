@@ -20,6 +20,7 @@ import (
 	"slices"
 	"sort"
 	"strings"
+	"sync"
 
 	quicbaassdk "github.com/jeremyhahn/go-quicbaas/sdk/go"
 	iamsdk "github.com/jeremyhahn/go-quicbaas/sdk/go/client/iam"
@@ -108,6 +109,8 @@ func parsePolicyRulesFromYAML(specYAML string) ([]iamsdk.Rule, error) {
 // delegation.
 type QuicBaaSIAMAdapter struct {
 	client iamsdk.Client
+	// support caches SupportsOperation's per-operation answers.
+	support sync.Map
 }
 
 // NewQuicBaaSIAMAdapter wraps the supplied SDK client. Callers should
@@ -499,6 +502,11 @@ func (a *QuicBaaSIAMAdapter) ValidatePolicy(ctx context.Context, tenantID, specY
 	}
 	resp, err := a.client.Policy().Validate(ctx, tenantID, policy)
 	if err != nil {
+		// The pinned embedded transport does not dispatch validation:
+		// refuse it as 501, never 500 (typed errors only, as in update).
+		if isUnknownMethod(err) || status.Code(err) == codes.Unimplemented {
+			return nil, status.Errorf(codes.Unimplemented, "policy validation is not implemented by the pinned IAM service: %v", err)
+		}
 		return nil, err
 	}
 	out := &ValidatePolicyResponse{Valid: resp.Valid}

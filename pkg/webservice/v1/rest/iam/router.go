@@ -327,7 +327,7 @@ func (r *IAMRouter) registerRoleRoutes(router *mux.Router) {
 // POST   /api/v1/iam/tenants/{tenant}/permissions/check     - Live PEP decision
 func (r *IAMRouter) registerPolicyRoutes(router *mux.Router) {
 	// Policy special action routes (must be before {id} routes to avoid conflicts)
-	router.Handle("/tenants/{tenant}/policies/validate", r.tenantScoped(r.handlers.ValidatePolicy)).Methods("POST")
+	router.Handle("/tenants/{tenant}/policies/validate", r.backendOp(OpValidatePolicy, r.tenantScoped(r.handlers.ValidatePolicy))).Methods("POST")
 	router.Handle("/tenants/{tenant}/policies/test", r.tenantScoped(r.handlers.TestPolicy)).Methods("POST")
 
 	// Policy collection routes
@@ -336,7 +336,7 @@ func (r *IAMRouter) registerPolicyRoutes(router *mux.Router) {
 
 	// Policy instance routes
 	router.Handle("/tenants/{tenant}/policies/{id}", r.tenantScoped(r.handlers.GetPolicy)).Methods("GET")
-	router.Handle("/tenants/{tenant}/policies/{id}", r.tenantScoped(r.handlers.UpdatePolicy)).Methods("PUT")
+	router.Handle("/tenants/{tenant}/policies/{id}", r.backendOp(OpUpdatePolicy, r.tenantScoped(r.handlers.UpdatePolicy))).Methods("PUT")
 	router.Handle("/tenants/{tenant}/policies/{id}", r.tenantScoped(r.handlers.DeletePolicy)).Methods("DELETE")
 
 	// Live permission decision from the policy enforcement point
@@ -357,9 +357,9 @@ func (r *IAMRouter) registerAppRoutes(router *mux.Router) {
 
 	// App instance routes
 	router.Handle("/tenants/{tenant}/apps/{id}", r.tenantScoped(r.handlers.GetApp)).Methods("GET")
-	router.Handle("/tenants/{tenant}/apps/{id}", r.tenantScoped(r.handlers.UpdateApp)).Methods("PUT")
+	router.Handle("/tenants/{tenant}/apps/{id}", r.backendOp(OpUpdateApp, r.tenantScoped(r.handlers.UpdateApp))).Methods("PUT")
 	router.Handle("/tenants/{tenant}/apps/{id}", r.tenantScoped(r.handlers.DeleteApp)).Methods("DELETE")
 
 	// App secret rotation route
-	router.Handle("/tenants/{tenant}/apps/{id}/rotate", r.tenantScoped(r.handlers.RotateAppSecret)).Methods("POST")
+	router.Handle("/tenants/{tenant}/apps/{id}/rotate", r.backendOp(OpRotateAppSecret, r.tenantScoped(r.handlers.RotateAppSecret))).Methods("POST")
 }
