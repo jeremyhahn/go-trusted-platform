@@ -71,13 +71,10 @@ export default function NewPolicyPage() {
         `      actions: [${ruleActions.map(q).join(', ')}]`,
         `      resources: [${ruleResources.map(q).join(', ')}]`,
       ].join('\n');
-      // The platform IAM REST handler reads the YAML from the
-      // snake_case `spec_yaml` field; send all three known names so
-      // the call works regardless of how the SDK serializes the
-      // request shape.
-      // The SDK request plus the spec keys the REST API also reads.
-      const request: CreateIAMPolicyRequest & { spec: string; spec_yaml: string } = {
-        tenantId, name, description, specYaml: yaml, spec: yaml, spec_yaml: yaml,
+      // The SDK maps specYaml to the REST `spec_yaml` field; no other
+      // spec keys go on the wire.
+      const request: CreateIAMPolicyRequest = {
+        tenantId, name, description, specYaml: yaml,
       };
       return iam.createPolicy(request);
     },

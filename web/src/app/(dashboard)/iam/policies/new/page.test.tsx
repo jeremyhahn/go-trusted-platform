@@ -61,6 +61,9 @@ describe("NewPolicyPage", () => {
 
     await waitFor(() => expect(iam.createPolicy).toHaveBeenCalledTimes(1));
     const calls = iam.createPolicy.mock.calls as unknown as Array<[{ specYaml: string }]>;
+    // Only specYaml carries the spec: no duplicate spec or spec_yaml keys.
+    expect(calls[0][0]).not.toHaveProperty("spec");
+    expect(calls[0][0]).not.toHaveProperty("spec_yaml");
     const lines = calls[0][0].specYaml.split("\n");
     expect(lines).toContain('  name: "allow-read"');
     expect(lines).toContain('  tenant: "t1"');
