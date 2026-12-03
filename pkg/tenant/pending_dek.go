@@ -5,12 +5,14 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"hash/fnv"
+	"sort"
+
 	sdkerrors "github.com/jeremyhahn/go-quicbaas/sdk/go/errors"
+	"github.com/jeremyhahn/go-quicbaas/sdk/go/service"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
-	"os"
-	"path/filepath"
-	"sort"
+
 	"sync"
 )
 
@@ -71,112 +73,165 @@ func (s *memoryPendingDEKCleanup) List(_ context.Context) ([]string, error) {
 	return sortedIDs(s.ids), nil
 }
 
-// filePendingDEKCleanup persists the pending set as a JSON array, replaced
-// atomically (write to a temp file, fsync, rename) on every change.
-type filePendingDEKCleanup struct {
-	mu   sync.Mutex
-	path string
+// SystemTenantKV is the part of the QuicBaaS SDK KV client
+// (quicbaassdk.KVClient) the system-tenant cleanup store uses. The platform's
+// SDK client operates as the system tenant, so its KV writes land in the
+// system tenant's datastore (docs/SPEC.md: system-level records live in the
+// system tenant), which outlives every deleted tenant and is shared by every
+// daemon of the deployment.
+type SystemTenantKV interface {
+	Put(ctx context.Context, req *service.PutRequest) (*service.PutResponse, error)
+	Get(ctx context.Context, req *service.GetRequest) (*service.GetResponse, error)
+	Delete(ctx context.Context, req *service.DeleteRequest) (*service.DeleteResponse, error)
+	List(ctx context.Context, req *service.ListRequest) (*service.ListResponse, error)
 }
 
-// NewFilePendingDEKCleanupStore returns a store persisted at path, so a
-// pending DEK cleanup survives a process exit.
-func NewFilePendingDEKCleanupStore(path string) (PendingDEKCleanupStore, error) {
-	if path == "" {
-		return nil, ErrInvalidRequest{Reason: "pending DEK cleanup path is required"}
-	}
-	s := &filePendingDEKCleanup{path: path}
-	if _, err := s.load(); err != nil {
-		return nil, err
-	}
-	return s, nil
+// PendingDEKCleanupEntityType is the system-tenant KV entity type of a DEK
+// cleanup record.
+const PendingDEKCleanupEntityType = "tenant.pending-dek-cleanup"
+
+// pendingDEKListPageSize bounds one List page of cleanup records.
+const pendingDEKListPageSize = 256
+
+// pendingDEKRecord is one cleanup record's KV payload. The KV ID is derived
+// from the tenant ID; the record carries the tenant ID itself so a read never
+// trusts the derived ID alone.
+type pendingDEKRecord struct {
+	TenantID string `json:"tenant_id"`
 }
 
-func (s *filePendingDEKCleanup) load() (map[string]struct{}, error) {
-	ids := map[string]struct{}{}
-	b, err := os.ReadFile(s.path)
-	if errors.Is(err, os.ErrNotExist) {
-		return ids, nil
+// kvPendingDEKCleanup keeps the pending set in the system tenant's datastore
+// through the SDK, one KV entity per tenant.
+type kvPendingDEKCleanup struct {
+	kv SystemTenantKV
+}
+
+// NewSystemTenantPendingDEKCleanupStore returns the cleanup store a
+// DEK-enabled manager uses: records persist in the system tenant's datastore
+// through kv, so a restart, or another daemon, resumes the cleanup.
+func NewSystemTenantPendingDEKCleanupStore(kv SystemTenantKV) (PendingDEKCleanupStore, error) {
+	if kv == nil {
+		return nil, ErrInvalidRequest{Reason: "system tenant KV client is required for the DEK cleanup store"}
 	}
+	return &kvPendingDEKCleanup{kv: kv}, nil
+}
+
+// pendingDEKKey derives the KV ID of a tenant's cleanup record (FNV-1a 64).
+// Zero is reserved by the KV for "assign an ID", so it maps to one.
+func pendingDEKKey(tenantID string) uint64 {
+	h := fnv.New64a()
+	_, _ = h.Write([]byte(tenantID))
+	if k := h.Sum64(); k != 0 {
+		return k
+	}
+	return 1
+}
+
+// read returns the tenant ID stored under tenantID's key, "" when absent.
+func (s *kvPendingDEKCleanup) read(ctx context.Context, tenantID string) (string, error) {
+	resp, err := s.kv.Get(ctx, &service.GetRequest{
+		EntityType:  PendingDEKCleanupEntityType,
+		ID:          pendingDEKKey(tenantID),
+		Consistency: service.ConsistencyLevelLinearizable,
+	})
 	if err != nil {
-		return nil, fmt.Errorf("read pending DEK cleanup: %w", err)
+		if isIAMNotFound(err) {
+			return "", nil
+		}
+		return "", fmt.Errorf("read DEK cleanup record: %w", err)
 	}
-	var list []string
-	if err := json.Unmarshal(b, &list); err != nil {
-		return nil, fmt.Errorf("decode pending DEK cleanup: %w", err)
+	if resp == nil || !resp.Found || len(resp.Data) == 0 {
+		return "", nil
 	}
-	for _, id := range list {
-		ids[id] = struct{}{}
+	var rec pendingDEKRecord
+	if err := json.Unmarshal(resp.Data, &rec); err != nil {
+		return "", fmt.Errorf("decode DEK cleanup record: %w", err)
 	}
-	return ids, nil
+	return rec.TenantID, nil
 }
 
-func (s *filePendingDEKCleanup) save(ids map[string]struct{}) error {
-	b, err := json.Marshal(sortedIDs(ids))
+func (s *kvPendingDEKCleanup) Add(ctx context.Context, id string) error {
+	stored, err := s.read(ctx, id)
 	if err != nil {
 		return err
 	}
-	dir := filepath.Dir(s.path)
-	if err := os.MkdirAll(dir, 0o700); err != nil {
-		return fmt.Errorf("create pending DEK cleanup dir: %w", err)
+	if stored != "" && stored != id {
+		return fmt.Errorf("DEK cleanup record key of tenant %q holds tenant %q", id, stored)
 	}
-	tmp, err := os.CreateTemp(dir, ".pending-dek-*")
+	data, err := json.Marshal(pendingDEKRecord{TenantID: id})
 	if err != nil {
-		return fmt.Errorf("write pending DEK cleanup: %w", err)
+		return err
 	}
-	defer os.Remove(tmp.Name())
-	if _, err := tmp.Write(b); err != nil {
-		tmp.Close()
-		return fmt.Errorf("write pending DEK cleanup: %w", err)
-	}
-	if err := tmp.Sync(); err != nil {
-		tmp.Close()
-		return fmt.Errorf("sync pending DEK cleanup: %w", err)
-	}
-	if err := tmp.Close(); err != nil {
-		return fmt.Errorf("close pending DEK cleanup: %w", err)
-	}
-	if err := os.Rename(tmp.Name(), s.path); err != nil {
-		return fmt.Errorf("replace pending DEK cleanup: %w", err)
+	if _, err := s.kv.Put(ctx, &service.PutRequest{
+		EntityType:  PendingDEKCleanupEntityType,
+		ID:          pendingDEKKey(id),
+		Data:        data,
+		Consistency: service.ConsistencyLevelLinearizable,
+	}); err != nil {
+		return fmt.Errorf("write DEK cleanup record: %w", err)
 	}
 	return nil
 }
 
-func (s *filePendingDEKCleanup) update(fn func(map[string]struct{})) error {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	ids, err := s.load()
+func (s *kvPendingDEKCleanup) Remove(ctx context.Context, id string) error {
+	stored, err := s.read(ctx, id)
 	if err != nil {
 		return err
 	}
-	fn(ids)
-	return s.save(ids)
+	if stored != id {
+		// Absent, or another tenant's record: nothing of id's to remove.
+		return nil
+	}
+	if _, err := s.kv.Delete(ctx, &service.DeleteRequest{
+		EntityType:  PendingDEKCleanupEntityType,
+		ID:          pendingDEKKey(id),
+		Consistency: service.ConsistencyLevelLinearizable,
+	}); err != nil && !isIAMNotFound(err) {
+		return fmt.Errorf("clear DEK cleanup record: %w", err)
+	}
+	return nil
 }
 
-func (s *filePendingDEKCleanup) Add(_ context.Context, id string) error {
-	return s.update(func(ids map[string]struct{}) { ids[id] = struct{}{} })
-}
-
-func (s *filePendingDEKCleanup) Remove(_ context.Context, id string) error {
-	return s.update(func(ids map[string]struct{}) { delete(ids, id) })
-}
-
-func (s *filePendingDEKCleanup) Has(_ context.Context, id string) (bool, error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	ids, err := s.load()
+func (s *kvPendingDEKCleanup) Has(ctx context.Context, id string) (bool, error) {
+	stored, err := s.read(ctx, id)
 	if err != nil {
 		return false, err
 	}
-	_, ok := ids[id]
-	return ok, nil
+	return stored == id, nil
 }
 
-func (s *filePendingDEKCleanup) List(_ context.Context) ([]string, error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	ids, err := s.load()
-	if err != nil {
-		return nil, err
+func (s *kvPendingDEKCleanup) List(ctx context.Context) ([]string, error) {
+	ids := map[string]struct{}{}
+	token := ""
+	for {
+		resp, err := s.kv.List(ctx, &service.ListRequest{
+			EntityType:  PendingDEKCleanupEntityType,
+			PageSize:    pendingDEKListPageSize,
+			PageToken:   token,
+			Consistency: service.ConsistencyLevelLinearizable,
+		})
+		if err != nil {
+			return nil, fmt.Errorf("list DEK cleanup records: %w", err)
+		}
+		if resp == nil {
+			break
+		}
+		for _, e := range resp.Entities {
+			if e == nil || len(e.Data) == 0 {
+				continue
+			}
+			var rec pendingDEKRecord
+			if err := json.Unmarshal(e.Data, &rec); err != nil {
+				return nil, fmt.Errorf("decode DEK cleanup record %d: %w", e.ID, err)
+			}
+			if rec.TenantID != "" && e.ID == pendingDEKKey(rec.TenantID) {
+				ids[rec.TenantID] = struct{}{}
+			}
+		}
+		if resp.NextPageToken == "" || resp.NextPageToken == token {
+			break
+		}
+		token = resp.NextPageToken
 	}
 	return sortedIDs(ids), nil
 }
