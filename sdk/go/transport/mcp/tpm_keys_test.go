@@ -383,6 +383,9 @@ func TestTPMSecretsRefusedOverPlaintext(t *testing.T) {
 		{"write NV", "platform_tpm_nv_write", platformv1.TPMService_WriteNVRAM_FullMethodName,
 			&platformv1.WriteNVRAMRequest{Index: 0x01500000, Data: []byte("x"), Password: "pw"}, &platformv1.WriteNVRAMResponse{},
 			map[string]interface{}{"success": true}},
+		{"certify", "platform_tpm_certify", platformv1.TPMService_Certify_FullMethodName,
+			&platformv1.CertifyRequest{KeyHandle: 0x81000003, KeyPassword: "pw"}, &platformv1.CertifyResponse{},
+			map[string]interface{}{}},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

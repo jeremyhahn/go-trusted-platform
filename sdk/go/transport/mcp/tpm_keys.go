@@ -167,7 +167,7 @@ func tpmKeysRefusePlaintextSecret(address, method string, arguments map[string]i
 
 // tpmPlaintextSecretKeys are the TPM tool arguments, besides
 // owner_password, that carry an authorisation value.
-var tpmPlaintextSecretKeys = []string{"password", "parent_password", "auth_password", "nv_password"}
+var tpmPlaintextSecretKeys = []string{"password", "parent_password", "auth_password", "nv_password", "key_password"}
 
 // tpmPlaintextRefusedMethods are the TPM methods whose data is the secret
 // itself (Seal sends it, Unseal returns it), so they never go over
