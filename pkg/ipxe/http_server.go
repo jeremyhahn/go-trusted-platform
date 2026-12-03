@@ -574,7 +574,10 @@ func (s *HTTPServer) handleDataFiles(w http.ResponseWriter, r *http.Request) {
 // handleProxy proxies HTTPS requests for iPXE (which doesn't support HTTPS).
 func (s *HTTPServer) handleProxy(w http.ResponseWriter, r *http.Request) {
 	// Extract the URL from the path: /proxy/https/host/path
-	path := strings.TrimPrefix(r.URL.Path, "/proxy/")
+	// The escaped path and the raw query rebuild the upstream URL exactly as
+	// configured (a signed or versioned kernel URL keeps its query); the same
+	// string is authorized and fetched.
+	path := strings.TrimPrefix(r.URL.EscapedPath(), "/proxy/")
 	if path == "" {
 		http.Error(w, "Missing URL", http.StatusBadRequest)
 		return
@@ -590,6 +593,9 @@ func (s *HTTPServer) handleProxy(w http.ResponseWriter, r *http.Request) {
 	scheme := parts[0]
 	rest := parts[1]
 	targetURL := fmt.Sprintf("%s://%s", scheme, rest)
+	if r.URL.RawQuery != "" {
+		targetURL += "?" + r.URL.RawQuery
+	}
 
 	// Validate URL
 	parsedURL, err := url.Parse(targetURL)

@@ -1102,6 +1102,46 @@ func TestHTTPServer_handleProxy_ConfiguredInternalBootAsset(t *testing.T) {
 	assert.Equal(t, before, hits.Load())
 }
 
+// A configured private boot asset whose URL carries a query (a version or
+// a signature) is authorized and fetched with that same query; a different
+// query is not the configured URL and is refused before any fetch.
+func TestHTTPServer_handleProxy_ConfiguredInternalBootAssetWithQuery(t *testing.T) {
+	var hits atomic.Int64
+	var gotQuery atomic.Value
+	upstream := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hits.Add(1)
+		gotQuery.Store(r.URL.RawQuery)
+		w.Write([]byte("kernel-bytes"))
+	}))
+	defer upstream.Close()
+
+	pool := x509.NewCertPool()
+	pool.AddCert(upstream.Certificate())
+	cfg := DefaultServerConfig()
+	cfg.ProxyCACertPool = pool
+	entry := BootEntry{Name: "internal", Kernel: upstream.URL + "/vmlinuz?v=2&sig=a%2Fb", Initrd: upstream.URL + "/initrd"}
+	cfg.BootEntries = []BootEntry{entry}
+	server := newTestHTTPServer(t, cfg)
+
+	host := strings.TrimPrefix(upstream.URL, "https://")
+	w := httptest.NewRecorder()
+	server.handleProxy(w, httptest.NewRequest("GET", "/proxy/https/"+host+"/vmlinuz?v=2&sig=a%2Fb", nil))
+	resp := w.Result()
+	body, _ := io.ReadAll(resp.Body)
+	resp.Body.Close()
+	assert.Equal(t, http.StatusOK, resp.StatusCode)
+	assert.Equal(t, "kernel-bytes", string(body))
+	assert.Equal(t, "v=2&sig=a%2Fb", gotQuery.Load())
+
+	before := hits.Load()
+	w = httptest.NewRecorder()
+	server.handleProxy(w, httptest.NewRequest("GET", "/proxy/https/"+host+"/vmlinuz?v=3", nil))
+	resp = w.Result()
+	resp.Body.Close()
+	assert.Equal(t, http.StatusBadGateway, resp.StatusCode)
+	assert.Equal(t, before, hits.Load())
+}
+
 // proxyPathFor turns an https URL into the proxy path handleProxy serves.
 func proxyPathFor(t *testing.T, server *HTTPServer, target string) string {
 	t.Helper()

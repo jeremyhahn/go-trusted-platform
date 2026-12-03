@@ -201,6 +201,9 @@ func (d *DeviceProfileDAO) FindMatchingProfile(ctx context.Context, macAddr, ser
 	macAddr = strings.ToLower(macAddr)
 	serial = strings.ToUpper(serial)
 
+	// A record that fails to decode may be the device's own profile: a scan
+	// that matched nothing returns the decode failure, not a miss.
+	var decodeErr error
 	pageToken := ""
 
 	for {
@@ -213,6 +216,9 @@ func (d *DeviceProfileDAO) FindMatchingProfile(ctx context.Context, macAddr, ser
 			var profile entities.DeviceProfile
 			if err := datastore.DecodeEntity(entity.Data, &profile); err != nil {
 				d.logger.Warn("Failed to deserialize device profile", "id", entity.ID, "error", err)
+				if decodeErr == nil {
+					decodeErr = ErrDeserializationFailed{EntityType: entityTypeDeviceProfile, Cause: err}
+				}
 				continue
 			}
 
@@ -227,6 +233,9 @@ func (d *DeviceProfileDAO) FindMatchingProfile(ctx context.Context, macAddr, ser
 		pageToken = nextToken
 	}
 
+	if decodeErr != nil {
+		return nil, decodeErr
+	}
 	return nil, ErrNotFoundByIndex{EntityType: entityTypeDeviceProfile, IndexField: "MatchRules", Value: "no match"}
 }
 
@@ -252,6 +261,9 @@ func (d *DeviceProfileDAO) FindByEKSerial(ctx context.Context, ekSerial string) 
 		return nil, ErrNotFoundByIndex{EntityType: entityTypeDeviceProfile, IndexField: "EKSerial", Value: ekSerial}
 	}
 
+	// A record that fails to decode may be the device's own profile: a scan
+	// that matched nothing returns the decode failure, not a miss.
+	var decodeErr error
 	pageToken := ""
 
 	for {
@@ -264,6 +276,9 @@ func (d *DeviceProfileDAO) FindByEKSerial(ctx context.Context, ekSerial string) 
 			var profile entities.DeviceProfile
 			if err := datastore.DecodeEntity(entity.Data, &profile); err != nil {
 				d.logger.Warn("Failed to deserialize device profile", "id", entity.ID, "error", err)
+				if decodeErr == nil {
+					decodeErr = ErrDeserializationFailed{EntityType: entityTypeDeviceProfile, Cause: err}
+				}
 				continue
 			}
 
@@ -278,6 +293,9 @@ func (d *DeviceProfileDAO) FindByEKSerial(ctx context.Context, ekSerial string) 
 		pageToken = nextToken
 	}
 
+	if decodeErr != nil {
+		return nil, decodeErr
+	}
 	return nil, ErrNotFoundByIndex{EntityType: entityTypeDeviceProfile, IndexField: "EKSerial", Value: ekSerial}
 }
 
@@ -330,6 +348,9 @@ func (d *DeviceProfileDAO) FindByExactMAC(ctx context.Context, mac string) (*ent
 		return nil, ErrNotFoundByIndex{EntityType: entityTypeDeviceProfile, IndexField: "MACAddress", Value: mac}
 	}
 
+	// A record that fails to decode may be the device's own profile: a scan
+	// that matched nothing returns the decode failure, not a miss.
+	var decodeErr error
 	pageToken := ""
 
 	for {
@@ -342,6 +363,9 @@ func (d *DeviceProfileDAO) FindByExactMAC(ctx context.Context, mac string) (*ent
 			var profile entities.DeviceProfile
 			if err := datastore.DecodeEntity(entity.Data, &profile); err != nil {
 				d.logger.Warn("Failed to deserialize device profile", "id", entity.ID, "error", err)
+				if decodeErr == nil {
+					decodeErr = ErrDeserializationFailed{EntityType: entityTypeDeviceProfile, Cause: err}
+				}
 				continue
 			}
 
@@ -356,6 +380,9 @@ func (d *DeviceProfileDAO) FindByExactMAC(ctx context.Context, mac string) (*ent
 		pageToken = nextToken
 	}
 
+	if decodeErr != nil {
+		return nil, decodeErr
+	}
 	return nil, ErrNotFoundByIndex{EntityType: entityTypeDeviceProfile, IndexField: "MACAddress", Value: mac}
 }
 
