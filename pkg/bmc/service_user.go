@@ -16,6 +16,7 @@ package bmc
 import (
 	"context"
 	"errors"
+	"strings"
 
 	"github.com/jeremyhahn/go-trusted-platform/pkg/memguard"
 )
@@ -118,7 +119,9 @@ func loginAccountSlot(ctx context.Context, mgr ManagedUserManager, cfg *Config, 
 			continue
 		}
 		listed = true
-		if u.Username == cfg.Username {
+		// Compared case-insensitively: firmware that accepts a login in
+		// any letter case would otherwise let the login account pass.
+		if strings.EqualFold(u.Username, cfg.Username) {
 			return true, nil
 		}
 	}
@@ -259,16 +262,20 @@ func (s *Service) SetUserPrivilege(ctx context.Context, profileID uint64, slot, 
 //
 // A Redfish profile is served by the Redfish AccountService manager; every
 // other user operation keeps its IPMI manager (NewUserManager). On Redfish
-// the manager itself also reads the account before a disable and refuses
-// one it cannot positively identify as another user (ErrConnectionAccount),
-// then writes it conditionally on the ETag of that read.
+// the connection-account guard is the manager's own: it reads only the
+// target account URI it builds itself, refuses a disable of an account it
+// cannot positively identify as another user (ErrConnectionAccount, login
+// names compared case-insensitively), and writes conditionally on the ETag
+// of that read. The account collection is not walked: its member links are
+// service-supplied and are never fetched with the profile's credential.
 func (s *Service) SetUserEnabled(ctx context.Context, profileID uint64, slot uint8, enabled bool) error {
 	cfg, err := s.profileConfig(ctx, profileID)
 	if err != nil {
 		return err
 	}
+	redfish := cfg.Protocol == ProtocolRedfish
 	var mgr ManagedUserManager
-	if cfg.Protocol == ProtocolRedfish {
+	if redfish {
 		mgr, err = NewRedfishUserManager(cfg, s.logger)
 	} else {
 		mgr, err = NewUserManager(ctx, cfg, s.logger)
@@ -277,9 +284,9 @@ func (s *Service) SetUserEnabled(ctx context.Context, profileID uint64, slot uin
 		return err
 	}
 	defer mgr.Close()
-	if !enabled {
-		// The guard reads every account (all Redfish pages); it fails
-		// closed when the login account's slot cannot be established.
+	if !enabled && !redfish {
+		// The guard reads every IPMI slot; it fails closed when the
+		// login account's slot cannot be established.
 		if err := refuseConnectionAccount(ctx, mgr, cfg, profileID, slot); err != nil {
 			return err
 		}

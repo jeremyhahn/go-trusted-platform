@@ -273,6 +273,20 @@ func (e ErrRedfishPending) Error() string {
 	return fmt.Sprintf("bmc: Redfish %s %s was accepted as a task (monitor %s) and has not completed", e.Method, e.Path, e.TaskMonitor)
 }
 
+// ErrRedfishTaskFailed is returned when the task a Redfish service ran for
+// an accepted account write ended without completing (Exception, Killed,
+// Cancelled, or Completed with a Critical status).
+type ErrRedfishTaskFailed struct {
+	Path        string
+	TaskMonitor string
+	State       string
+	Status      string
+}
+
+func (e ErrRedfishTaskFailed) Error() string {
+	return fmt.Sprintf("bmc: Redfish task %s for %s ended %s (status %q); the change did not complete", e.TaskMonitor, e.Path, e.State, e.Status)
+}
+
 // ErrRedfishUnconditional is returned when a Redfish account read gives no
 // ETag before a disable: the PATCH could not be made conditional on the
 // account that was checked, so it is not sent.

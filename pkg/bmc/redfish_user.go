@@ -16,12 +16,15 @@ package bmc
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
 	"net/http"
+	"net/url"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/jeremyhahn/go-trusted-platform/pkg/memguard"
 )
@@ -195,7 +198,8 @@ func (m *redfishUserManager) SetUserPassword(ctx context.Context, slot uint8, pa
 	return password.Open(func(pw []byte) error {
 		s := string(pw)
 		body := redfishAccountPatch{Password: &s}
-		return m.patchAccount(ctx, path, body, "")
+		_, err := m.transport.doJSON(ctx, "PATCH", path, body, nil)
+		return err
 	})
 }
 
@@ -208,7 +212,8 @@ func (m *redfishUserManager) SetUserPrivilege(ctx context.Context, slot, _ uint8
 	role := privilegeToRole[priv]
 	enabled := priv != PrivilegeNoAccess
 	body := redfishAccountPatch{RoleID: &role, Enabled: &enabled}
-	return m.patchAccount(ctx, accountPath(slot), body, "")
+	_, err := m.transport.doJSON(ctx, "PATCH", accountPath(slot), body, nil)
+	return err
 }
 
 // SetUserEnabled PATCHes only the account's Enabled field (#2489). It reads
@@ -231,7 +236,9 @@ func (m *redfishUserManager) SetUserEnabled(ctx context.Context, slot uint8, ena
 		return ErrRedfishAccountChanged{Path: path, Reason: fmt.Sprintf("the service answered with account %q", acc.ODataID)}
 	}
 	if !enabled {
-		if acc.Username == "" || acc.Username == m.transport.username {
+		// Firmware may accept a login in any letter case, so an account
+		// whose name differs from the login only in case is the login.
+		if strings.TrimSpace(acc.Username) == "" || strings.EqualFold(strings.TrimSpace(acc.Username), strings.TrimSpace(m.transport.username)) {
 			return ErrConnectionAccount{Slot: slot}
 		}
 		if etag == "" {
@@ -243,7 +250,136 @@ func (m *redfishUserManager) SetUserEnabled(ctx context.Context, slot uint8, ena
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	return m.patchAccount(ctx, path, redfishAccountPatch{Enabled: &enabled}, etag)
+	err = m.patchAccount(ctx, path, redfishAccountPatch{Enabled: &enabled}, etag)
+	var pending ErrRedfishPending
+	if errors.As(err, &pending) && pending.TaskMonitor != "" {
+		// The service ran the toggle as a task: follow its monitor, on
+		// the same origin and under the caller's deadline, and report
+		// how the task ended.
+		return m.awaitTask(ctx, pending)
+	}
+	return err
+}
+
+// redfishTaskPollInterval is the wait between task monitor reads when the
+// service gives no Retry-After; redfishTaskMaxPoll caps a Retry-After.
+var (
+	redfishTaskPollInterval = time.Second
+	redfishTaskMaxPoll      = 5 * time.Second
+)
+
+// redfishTask is the part of a Redfish Task resource a monitor read needs.
+type redfishTask struct {
+	TaskState  string `json:"TaskState"`
+	TaskStatus string `json:"TaskStatus"`
+}
+
+// awaitTask follows the task monitor of an accepted account write until the
+// task ends or ctx does. A monitor on another origin is not read: the
+// profile's credential is sent only to the configured HTTPS origin. When ctx
+// ends first the outcome is unknown and pending is returned.
+func (m *redfishUserManager) awaitTask(ctx context.Context, pending ErrRedfishPending) error {
+	monitor, err := sameOriginPath(m.transport.baseURL, pending.TaskMonitor)
+	if err != nil {
+		return ErrRedfishRequest{Method: "GET", Path: pending.TaskMonitor, Cause: err}
+	}
+	for {
+		wait, done, err := m.readTask(ctx, monitor, pending.Path)
+		if done || err != nil {
+			return err
+		}
+		timer := time.NewTimer(wait)
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			return pending
+		case <-timer.C:
+		}
+	}
+}
+
+// readTask reads a task monitor once. It returns done with the task's
+// outcome when the task has ended, or the wait before the next read.
+func (m *redfishUserManager) readTask(ctx context.Context, monitor, target string) (time.Duration, bool, error) {
+	resp, err := m.transport.doRequest(ctx, "GET", monitor, nil)
+	if err != nil {
+		if ctx.Err() != nil {
+			return 0, false, ErrRedfishPending{Method: "PATCH", Path: target, TaskMonitor: monitor}
+		}
+		return 0, true, err
+	}
+	defer resp.Body.Close()
+	wait := retryAfter(resp.Header.Get("Retry-After"))
+	if resp.StatusCode == http.StatusAccepted {
+		return wait, false, nil
+	}
+	if resp.StatusCode/100 != 2 {
+		return 0, true, parseRedfishError(resp, "GET", monitor)
+	}
+	var task redfishTask
+	if err := json.NewDecoder(io.LimitReader(resp.Body, redfishMaxAccountBody)).Decode(&task); err != nil && !errors.Is(err, io.EOF) {
+		return 0, true, ErrRedfishRequest{Method: "GET", Path: monitor, Cause: err}
+	}
+	switch task.TaskState {
+	case "":
+		// A monitor that answers 2xx without a Task is the completed
+		// operation's own response.
+		return 0, true, nil
+	case "Completed":
+		if task.TaskStatus == "Critical" {
+			return 0, true, ErrRedfishTaskFailed{Path: target, TaskMonitor: monitor, State: task.TaskState, Status: task.TaskStatus}
+		}
+		return 0, true, nil
+	case "Exception", "Killed", "Cancelled":
+		return 0, true, ErrRedfishTaskFailed{Path: target, TaskMonitor: monitor, State: task.TaskState, Status: task.TaskStatus}
+	}
+	return wait, false, nil
+}
+
+// retryAfter is a Retry-After in seconds, bounded to redfishTaskMaxPoll;
+// redfishTaskPollInterval when absent or not a number of seconds.
+func retryAfter(v string) time.Duration {
+	secs, err := strconv.Atoi(strings.TrimSpace(v))
+	if err != nil || secs <= 0 {
+		return redfishTaskPollInterval
+	}
+	if d := time.Duration(secs) * time.Second; d < redfishTaskMaxPoll {
+		return d
+	}
+	return redfishTaskMaxPoll
+}
+
+// sameOriginPath resolves a service-supplied reference (a task monitor
+// Location) against base and returns it as a path on base's origin. A
+// reference to another scheme, host or port, or one carrying user info, is
+// refused, so the transport never attaches the credential elsewhere.
+func sameOriginPath(base, ref string) (string, error) {
+	b, err := url.Parse(base)
+	if err != nil {
+		return "", err
+	}
+	r, err := url.Parse(strings.TrimSpace(ref))
+	if err != nil {
+		return "", err
+	}
+	u := b.ResolveReference(r)
+	if u.Scheme != b.Scheme || u.Host != b.Host || u.User != nil || !strings.HasPrefix(u.Path, "/") {
+		return "", fmt.Errorf("task monitor %q is not on %s", ref, base)
+	}
+	p := u.EscapedPath()
+	if strings.HasPrefix(p, "//") {
+		return "", fmt.Errorf("task monitor %q is not on %s", ref, base)
+	}
+	if u.RawQuery != "" {
+		p += "?" + u.RawQuery
+	}
+	// The transport joins base and path as text: the joined URL must
+	// still name base's origin.
+	j, err := url.Parse(base + p)
+	if err != nil || j.Scheme != b.Scheme || j.Host != b.Host || j.User != nil {
+		return "", fmt.Errorf("task monitor %q is not on %s", ref, base)
+	}
+	return p, nil
 }
 
 // readAccount GETs one ManagerAccount and returns it with its ETag ("" when

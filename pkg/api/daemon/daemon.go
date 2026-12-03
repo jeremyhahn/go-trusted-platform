@@ -1913,6 +1913,7 @@ func New(config *Config, opts ...DaemonOption) (*Daemon, error) {
 		// ProvisionStatus answer Unavailable (gRPC) and 503 (REST) until an
 		// authenticated install-completion event calls CompleteInstall.
 		bmcGRPCService := NewBMCGRPCService(bmcSvc, nil, logger.Slog())
+		bmcGRPCService.SetSystemTenant(config.PlatformTenantID)
 
 		// Wire the BMCEnroller into the gRPC service so EnrollBMC RPCs
 		// execute the real ceremony rather than returning Unimplemented.

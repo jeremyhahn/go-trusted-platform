@@ -16,6 +16,9 @@ package daemon
 import (
 	"context"
 
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
+
 	platformv1 "github.com/jeremyhahn/go-trusted-platform/sdk/go/gen"
 	"github.com/jeremyhahn/go-trusted-platform/sdk/go/wire/quicwire"
 )
@@ -53,9 +56,32 @@ var bmcQUICHandlers = map[byte]appQUICHandler{
 	quicwire.BMCSubCreateUser:            appQUICCall("BMCCreateUser", quicBMCServer, platformv1.BMCServiceServer.CreateUser),
 	quicwire.BMCSubDeleteUser:            appQUICCall("BMCDeleteUser", quicBMCServer, platformv1.BMCServiceServer.DeleteUser),
 	quicwire.BMCSubSetUserPassword:       appQUICCall("BMCSetUserPassword", quicBMCServer, platformv1.BMCServiceServer.SetUserPassword),
-	quicwire.BMCSubEnableUser:            appQUICCall("BMCEnableUser", quicBMCServer, platformv1.BMCServiceServer.EnableUser),
-	quicwire.BMCSubDisableUser:           appQUICCall("BMCDisableUser", quicBMCServer, platformv1.BMCServiceServer.DisableUser),
+	quicwire.BMCSubEnableUser:            bmcQUICPreconditionCall("BMCEnableUser", platformv1.BMCServiceServer.EnableUser),
+	quicwire.BMCSubDisableUser:           bmcQUICPreconditionCall("BMCDisableUser", platformv1.BMCServiceServer.DisableUser),
 	quicwire.BMCSubSetUserPrivilege:      appQUICCall("BMCSetUserPrivilege", quicBMCServer, platformv1.BMCServiceServer.SetUserPrivilege),
+}
+
+// bmcQUICPreconditionCall wraps a BMC account handler so a gRPC
+// FailedPrecondition (a refused connection-account disable) answers with
+// StatusFailedPrecondition, which the SDK decodes as FailedPrecondition, as
+// gRPC and REST report it. The shared delegate table maps that code to
+// StatusInvalidRequest for older operations; the new account toggles keep
+// transport parity instead.
+func bmcQUICPreconditionCall[Req any, Resp any](op string, method func(platformv1.BMCServiceServer, context.Context, *Req) (Resp, error)) appQUICHandler {
+	return func(h *QUICServiceHandler, ctx context.Context, body []byte) *quicwire.Response {
+		var request Req
+		if err := quicwire.DecodePayload(body, &request); err != nil {
+			return h.errorResponse(quicwire.StatusInvalidRequest, ErrQUICDecodingFailed{Cause: err})
+		}
+		resp, err := method(quicBMCServer(h), ctx, &request)
+		if err != nil {
+			if status.Code(err) == codes.FailedPrecondition {
+				return h.errorResponse(quicwire.StatusFailedPrecondition, ErrQUICOperationFailed{Op: op, Cause: err})
+			}
+			return h.grpcDelegateErrorToQUIC(op, err)
+		}
+		return h.encodeGRPCDelegateResponse(resp)
+	}
 }
 
 func quicBMCServer(h *QUICServiceHandler) platformv1.BMCServiceServer {

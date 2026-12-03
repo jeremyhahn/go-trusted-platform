@@ -838,6 +838,14 @@ func (h *handler) writeBMCError(w http.ResponseWriter, r *http.Request, profileI
 		h.responseWriter.Write(w, r, http.StatusConflict, restwire.WebServiceResponse{Code: http.StatusConflict, Error: connAccount.Error(), Success: false})
 		return
 	}
+	// A Redfish toggle accepted as a task that had not ended by the
+	// request's deadline: the outcome is unknown, as gRPC's
+	// DeadlineExceeded says.
+	var pending bmcpkg.ErrRedfishPending
+	if errors.As(err, &pending) {
+		h.responseWriter.Write(w, r, http.StatusGatewayTimeout, restwire.WebServiceResponse{Code: http.StatusGatewayTimeout, Error: pending.Error(), Success: false})
+		return
+	}
 	// A config refusal (oversized password, bad slot, an Enabled user with
 	// no password) is the caller's input, not a server fault.
 	var invalidConfig bmcpkg.ErrInvalidConfig

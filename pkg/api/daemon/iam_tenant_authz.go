@@ -52,6 +52,30 @@ func callerTenant(ctx context.Context) (string, bool) {
 	return "", false
 }
 
+// tokenCallerTenant returns the tenant of a platform-token caller (gRPC,
+// QUIC, MCP or web session). Unlike callerTenant it ignores an mTLS
+// identity: callers authenticated by the transport alone (an operator
+// client certificate, the Unix-socket operator, the embedded host) carry
+// no token and report false.
+func tokenCallerTenant(ctx context.Context) (string, bool) {
+	if authCtx, ok := grpcapi.AuthorizedContextFromContext(ctx); ok && authCtx != nil {
+		return authCtx.TenantID, true
+	}
+	if authCtx, ok := quic.AuthorizedContextFromContext(ctx); ok && authCtx != nil {
+		return authCtx.TenantID, true
+	}
+	if authCtx, ok := mcp.AuthorizedContextFromContext(ctx); ok && authCtx != nil {
+		return authCtx.TenantID, true
+	}
+	if authCtx, ok := webiam.AuthorizedContextFromContext(ctx); ok && authCtx != nil {
+		return authCtx.TenantID, true
+	}
+	if session, ok := webiam.GetSessionFromContext(ctx); ok && session != nil {
+		return session.TenantID(), true
+	}
+	return "", false
+}
+
 // admitUnboundCaller decides a caller with no tenant-bound identity. It is
 // admitted only with kernel-verified Unix peer credentials whose UID is the
 // daemon's service account (its own effective UID, as the embedded host

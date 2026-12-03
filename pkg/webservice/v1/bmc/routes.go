@@ -75,8 +75,10 @@ func RegisterRoutes(api *mux.Router, h RestHandler, guard RouteGuard) (provision
 	route(profile+"/users", http.MethodPost, ScopeAdmin, h.CreateUser)
 	route(profile+"/users/{slot:[0-9]+}", http.MethodDelete, ScopeAdmin, h.DeleteUser)
 	route(profile+"/users/{slot:[0-9]+}/password", http.MethodPut, ScopeAdmin, h.SetUserPassword)
-	route(profile+"/users/{slot:[0-9]+}/enable", http.MethodPost, ScopeAdmin, h.EnableUser)
-	route(profile+"/users/{slot:[0-9]+}/disable", http.MethodPost, ScopeAdmin, h.DisableUser)
+	// The toggles match any slot text, so a malformed slot reaches the
+	// handler behind the scope guard and is answered 400, not 404.
+	route(profile+"/users/{slot}/enable", http.MethodPost, ScopeAdmin, h.EnableUser)
+	route(profile+"/users/{slot}/disable", http.MethodPost, ScopeAdmin, h.DisableUser)
 	route(profile+"/users/{slot:[0-9]+}/privilege", http.MethodPut, ScopeAdmin, h.SetUserPrivilege)
 	return provisionRoutes
 }

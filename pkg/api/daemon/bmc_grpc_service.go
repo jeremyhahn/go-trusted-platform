@@ -266,6 +266,31 @@ type BMCGRPCService struct {
 	profileSvc device.DeviceProfileService
 	// restorer is wired via SetRestorer for the RestoreFactoryCert RPC.
 	restorer BMCRestorer
+	// systemTenantID is the platform's operating tenant: BMC profiles are
+	// system resources, so a platform-token caller of any other tenant may
+	// not change BMC accounts (EnableUser, DisableUser).
+	systemTenantID string
+}
+
+// SetSystemTenant sets the platform's operating (system) tenant, the only
+// tenant whose platform-token callers may enable or disable BMC users. An
+// empty ID admits no token caller.
+func (s *BMCGRPCService) SetSystemTenant(tenantID string) {
+	s.systemTenantID = tenantID
+}
+
+// authorizeSystemTenant refuses a platform-token caller whose tenant is not
+// the system tenant, before any profile is loaded: the BMC profile store
+// resolves a profile by ID alone, whatever tenant asks.
+func (s *BMCGRPCService) authorizeSystemTenant(ctx context.Context, method string) error {
+	caller, ok := tokenCallerTenant(ctx)
+	if !ok {
+		return nil
+	}
+	if err := systemCallerDecision(s.systemTenantID, caller, method); err != nil {
+		return status.Error(codes.PermissionDenied, err.Error())
+	}
+	return nil
 }
 
 // Compile-time interface check.
@@ -713,6 +738,9 @@ func (s *BMCGRPCService) SetUserPassword(ctx context.Context, req *platformv1.BM
 
 // setUserEnabled validates a slot request and turns the BMC user in it on or off.
 func (s *BMCGRPCService) setUserEnabled(ctx context.Context, op string, profileID uint64, rawSlot uint32, enabled bool) error {
+	if err := s.authorizeSystemTenant(ctx, op); err != nil {
+		return err
+	}
 	if s.service == nil {
 		return bmcNotConfigured(ErrBMCServiceNotConfigured{})
 	}
@@ -914,6 +942,12 @@ func (s *BMCGRPCService) toGRPCError(operation string, err error) error {
 	var connAccount bmc.ErrConnectionAccount
 	if errors.As(err, &connAccount) {
 		return status.Error(codes.FailedPrecondition, connAccount.Error())
+	}
+	// A Redfish toggle the service accepted as a task that had not ended
+	// when the request's deadline did: the change may still complete.
+	var pending bmc.ErrRedfishPending
+	if errors.As(err, &pending) {
+		return status.Error(codes.DeadlineExceeded, pending.Error())
 	}
 	var nilConfig bmc.ErrNilConfig
 	if errors.As(err, &nilConfig) {
