@@ -57,6 +57,7 @@ func TestMCPServiceProvider_SDNGetPortState_Success(t *testing.T) {
 	})
 
 	sdnService := createMCPTestSDNService(mockOVS)
+	sdnService.bridges["br0"] = &bridgeResource{id: "br0-uuid", name: "br0"}
 	// Pre-populate ports map for GetPort lookup
 	sdnService.ports["port1"] = &portResource{
 		id:       "port-uuid-123",
@@ -89,6 +90,7 @@ func TestMCPServiceProvider_SDNGetPortState_ServiceError(t *testing.T) {
 	})
 
 	sdnService := createMCPTestSDNService(mockOVS)
+	sdnService.bridges["br0"] = &bridgeResource{id: "br0-uuid", name: "br0"}
 	// Pre-populate ports map so we get past the lookup check
 	sdnService.ports["port1"] = &portResource{
 		id:       "port-uuid-123",
@@ -128,6 +130,7 @@ func TestMCPServiceProvider_SDNGetPortState_VariousInputs(t *testing.T) {
 			})
 
 			sdnService := createMCPTestSDNService(mockOVS)
+			sdnService.bridges[tc.bridgeName] = &bridgeResource{id: "uuid-" + tc.bridgeName, name: tc.bridgeName}
 			// Pre-populate port for lookup
 			sdnService.ports[tc.portName] = &portResource{
 				id:       "uuid-" + tc.portName,
@@ -452,6 +455,7 @@ func TestMCPServiceProvider_SDNSetPortState_ReturnsTheUpdatedPort(t *testing.T) 
 		return &ovs.Port{UUID: "port-uuid-123", Name: name}, nil
 	})
 	sdnService := createMCPTestSDNService(mockOVS)
+	sdnService.bridges["br0"] = &bridgeResource{id: "br0-uuid", name: "br0"}
 	sdnService.ports["port1"] = &portResource{id: "port-uuid-123", name: "port1", bridgeID: "br0"}
 	provider := NewMCPServiceProvider(&MCPServiceProviderConfig{SDNService: sdnService, Logger: slog.Default()})
 
@@ -1359,6 +1363,7 @@ func TestMCPServiceProvider_SDNGetPortState_ResponseContent(t *testing.T) {
 	})
 
 	sdnService := createMCPTestSDNService(mockOVS)
+	sdnService.bridges["br0"] = &bridgeResource{id: "br0-uuid", name: "br0"}
 	// Pre-populate port for lookup
 	sdnService.ports["eth0"] = &portResource{
 		id:       expectedPort.Id,
