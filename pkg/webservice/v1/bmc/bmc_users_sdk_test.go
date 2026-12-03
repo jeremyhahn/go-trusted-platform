@@ -266,3 +266,16 @@ func TestBMCUsersSDKRoundTrip_EnableUserBackendRefusal(t *testing.T) {
 	assert.Equal(t, codes.InvalidArgument, status.Code(err), "err = %v", err)
 	assert.Equal(t, 1, rec.calls)
 }
+
+// TestBMCUsersSDKRoundTrip_DisableConnectionAccountIsFailedPrecondition: the
+// REST 409 for the connection account reaches the SDK caller as
+// FailedPrecondition, as on gRPC, not AlreadyExists.
+func TestBMCUsersSDKRoundTrip_DisableConnectionAccountIsFailedPrecondition(t *testing.T) {
+	rec := &bmcUsersSDKEnabledRecorder{}
+	client := newBMCUsersSDKClient(t, rec.service(bmcpkg.ErrConnectionAccount{ProfileID: 42, Slot: 2}))
+
+	_, err := client.DisableUser(context.Background(), &platformv1.BMCDisableUserRequest{ProfileId: 42, Slot: 2})
+	require.Error(t, err)
+	assert.Equal(t, codes.FailedPrecondition, status.Code(err), "err = %v", err)
+	assert.Equal(t, 1, rec.calls)
+}
