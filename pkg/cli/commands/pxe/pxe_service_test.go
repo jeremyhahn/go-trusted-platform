@@ -353,6 +353,39 @@ func TestList_VLANFilterRange(t *testing.T) {
 	}
 }
 
+// The server matches --mac against the canonical lowercase colon form, so the
+// CLI sends that form for a full address or a prefix, and refuses anything
+// else before any RPC.
+func TestList_MACFilterCanonicalAndValidated(t *testing.T) {
+	for _, v := range []struct{ arg, want string }{
+		{"AA:BB:CC:DD:EE:FF", "aa:bb:cc:dd:ee:ff"},
+		{"aa-bb-cc-dd-ee-ff", "aa:bb:cc:dd:ee:ff"},
+		{"aabb.ccdd.eeff", "aa:bb:cc:dd:ee:ff"},
+		{"AA:BB", "aa:bb"},
+		{"aa-bb-c", "aa:bb:c"},
+		{"02:", "02:"},
+	} {
+		fake := &fakePXEClient{}
+		if _, err := run(t, fake, "list", "--mac", v.arg); err != nil {
+			t.Fatalf("--mac %s: %v", v.arg, err)
+		}
+		if got := fake.listReq.GetFilter().GetMacAddress(); got != v.want {
+			t.Errorf("--mac %s: filter mac = %q, want %q", v.arg, got, v.want)
+		}
+	}
+	for _, v := range []string{"zz:00", "aa:bbb", "aa::bb", ":aa", "aa:bb:cc:dd:ee:ff:00:11:22", "not-a-mac", " "} {
+		fake := &fakePXEClient{}
+		_, err := run(t, fake, "list", "--mac", v)
+		var mErr *ErrInvalidMAC
+		if !errors.As(err, &mErr) {
+			t.Errorf("--mac %q: err = %v, want *ErrInvalidMAC", v, err)
+		}
+		if fake.calls != 0 {
+			t.Errorf("--mac %q: %d RPCs, want none", v, fake.calls)
+		}
+	}
+}
+
 // TestList_NegativePageBoundsRefusedBeforeOpen: a negative --limit or --offset
 // is refused before the client opens. gRPC and Unix would otherwise ignore the
 // bound (an unlimited list or the first page) while REST refuses it, so the

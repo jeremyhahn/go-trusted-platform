@@ -191,6 +191,13 @@ func (r *runner) listCommand() *cobra.Command {
 			if offset < 0 {
 				return &ErrInvalidPageBound{Flag: "--offset", Value: offset}
 			}
+			if cmd.Flags().Changed("mac") {
+				canonical, err := macFilterArg(mac)
+				if err != nil {
+					return err
+				}
+				mac = canonical
+			}
 			filter := &platformv1.PXEDeviceFilter{MacAddress: mac, Vlan: vlan, Limit: limit, Offset: offset}
 			if state != "" {
 				parsed, err := parseState(state)
@@ -209,7 +216,7 @@ func (r *runner) listCommand() *cobra.Command {
 		},
 	}
 	cmd.Flags().StringVar(&state, "state", "", "filter by state ("+strings.Join(stateLabels(), ", ")+")")
-	cmd.Flags().StringVar(&mac, "mac", "", "filter by MAC address (exact or prefix)")
+	cmd.Flags().StringVar(&mac, "mac", "", "filter by MAC address: a full address or an address prefix, colon- or dash-separated")
 	cmd.Flags().Uint32Var(&vlan, "vlan", 0, "filter by current VLAN")
 	cmd.Flags().Int32Var(&limit, "limit", 0, "maximum number of devices (0 for the server default)")
 	cmd.Flags().Int32Var(&offset, "offset", 0, "number of devices to skip")
@@ -377,6 +384,39 @@ func macArg(value string) (string, error) {
 		return "", &ErrInvalidMAC{Value: value}
 	}
 	return value, nil
+}
+
+// macFilterArg returns the --mac list filter in the form the server matches:
+// the lowercase colon-separated form of net.HardwareAddr.String(). A full
+// address in any form net.ParseMAC reads is canonicalized; anything else must
+// be a prefix of up to six colon- or dash-separated octets, of which only the
+// last may be a single hex digit or empty (a trailing separator).
+func macFilterArg(value string) (string, error) {
+	trimmed := strings.TrimSpace(value)
+	if trimmed == "" {
+		return "", &ErrInvalidMAC{Value: value}
+	}
+	if hw, err := net.ParseMAC(trimmed); err == nil {
+		return hw.String(), nil
+	}
+	prefix := strings.ReplaceAll(strings.ToLower(trimmed), "-", ":")
+	groups := strings.Split(prefix, ":")
+	if len(groups) > 6 && !(len(groups) == 7 && groups[6] == "") {
+		return "", &ErrInvalidMAC{Value: value}
+	}
+	for i, g := range groups {
+		last := i == len(groups)-1
+		switch {
+		case last && g == "" && i > 0:
+		case len(g) == 2 || (last && len(g) == 1):
+			if strings.Trim(g, "0123456789abcdef") != "" {
+				return "", &ErrInvalidMAC{Value: value}
+			}
+		default:
+			return "", &ErrInvalidMAC{Value: value}
+		}
+	}
+	return prefix, nil
 }
 
 func (r *runner) registerCommand() *cobra.Command {
