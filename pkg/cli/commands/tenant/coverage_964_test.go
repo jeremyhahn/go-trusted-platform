@@ -187,6 +187,48 @@ func TestBarrierUnsealPassphrase_ProtectedInput(t *testing.T) {
 	}
 }
 
+// TestBarrierUnsealKeyFile_PreservesBytes: --key-file is the migration path
+// for keys sent with --key-hex/--key-base64, so it sends the exact bytes,
+// including a trailing LF or CR that --passphrase-file would strip.
+func TestBarrierUnsealKeyFile_PreservesBytes(t *testing.T) {
+	srv, flags := startUnsealRecordingServer(t)
+	f := flags(cli.OutputFormatJSON)
+	require.NoError(t, runTenantCreate(f, &createTenantOptions{Name: "acme"}))
+
+	lf := []byte{0xde, 0xad, '\n'}
+	cr := []byte{0xbe, 0xef, '\r'}
+	crlf := []byte{0x01, '\r', '\n'}
+	dir := t.TempDir()
+	lfFile := filepath.Join(dir, "lf")
+	crFile := filepath.Join(dir, "cr")
+	require.NoError(t, os.WriteFile(lfFile, lf, 0o600))
+	require.NoError(t, os.WriteFile(crFile, cr, 0o600))
+
+	_, err := execUnseal(t, f, nil, "acme", "--key-file", lfFile)
+	require.NoError(t, err)
+	_, err = execUnseal(t, f, nil, "acme", "--key-file", crFile)
+	require.NoError(t, err)
+	_, err = execUnseal(t, f, bytes.NewReader(crlf), "acme", "--key-file", "-")
+	require.NoError(t, err)
+
+	empty := filepath.Join(dir, "empty")
+	require.NoError(t, os.WriteFile(empty, nil, 0o600))
+	_, err = execUnseal(t, f, nil, "acme", "--key-file", empty)
+	require.ErrorAs(t, err, new(ErrInvalidArguments))
+	_, err = execUnseal(t, f, nil, "acme", "--key-file", lfFile, "--key-hex", "00")
+	require.ErrorAs(t, err, new(ErrInvalidArguments))
+	_, err = execUnseal(t, f, nil, "acme", "--key-file", lfFile, "--passphrase-file", lfFile)
+	require.ErrorAs(t, err, new(ErrInvalidArguments))
+	_, err = execUnseal(t, f, nil, "acme", "--key-file", filepath.Join(dir, "missing"))
+	require.ErrorAs(t, err, new(ErrInvalidArguments))
+
+	reqs := srv.unsealRequests()
+	require.Len(t, reqs, 3)
+	for i, want := range [][]byte{lf, cr, crlf} {
+		assert.Equal(t, want, reqs[i].GetKey(), "key-file bytes reach the server unchanged")
+	}
+}
+
 // unsealRecordingServer is the in-process tenant server with every
 // UnsealTenantBarrier request recorded, so a test can assert what the CLI
 // actually sent.

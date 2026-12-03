@@ -186,8 +186,11 @@ automation is not broken: each sends its decoded bytes as the unseal key, as
 in v1, and is refused with `--passphrase-file` or with the other. They are
 deprecated (hidden from help, with a warning on use) because they put the
 secret in the process arguments. Retirement plan: move scripts to
-`--passphrase-file` (write the same key bytes to a 0600 file, or pipe them to
-`--passphrase-file -`); the flags are removed no earlier than the release
+`--key-file` (write the same decoded key bytes to a 0600 file, or pipe them to
+`--key-file -`). `--key-file` sends the file's exact bytes, with no newline
+stripped, so a key that ends in LF or CR unseals unchanged; do not use
+`--passphrase-file` for such a key, because it strips one trailing newline
+from a typed passphrase. The flags are removed no earlier than the release
 after the one that deprecates them, announced in the release notes. See
 "Barrier passphrase contract, v1 to v2" in [api.md](api.md).
 
