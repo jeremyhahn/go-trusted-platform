@@ -46,4 +46,16 @@ describe('IAMService.rotateAppSecret', () => {
     expect(mockClient.post).toHaveBeenCalledTimes(1);
     expect(mockClient.post).toHaveBeenCalledWith('/v1/iam/tenants/t%2F1/apps/c1/rotate', {});
   });
+
+  it('returns the snake_case server reply as the camelCase SDK type', async () => {
+    vi.mocked(mockClient.post).mockResolvedValue({
+      success: true,
+      data: { client_id: 'c1', name: 'billing', client_secret: 'new-secret' },
+    });
+    const res = await service.rotateAppSecret('t1', 'c1');
+    expect(res.data?.clientId).toBe('c1');
+    expect(res.data?.name).toBe('billing');
+    expect(res.data?.clientSecret).toBe('new-secret');
+    expect(res.data).not.toHaveProperty('client_secret');
+  });
 });
