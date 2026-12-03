@@ -477,7 +477,11 @@ func (s *service) RegisterDevice(ctx context.Context, macAddress, portID string)
 	// A device the switch never quarantined must not be reported as
 	// registered in quarantine: the flows are applied before the device
 	// is published, so a failure publishes nothing and rolls back nothing.
-	if s.vlanManager != nil {
+	// With no operational VLAN integration no flow is applied and the
+	// device is published with no VLAN assignment (CurrentVLAN 0).
+	if s.enforcementError() != nil {
+		device.CurrentVLAN = 0
+	} else {
 		if vlanErr := s.vlanManager.ApplyQuarantineFlows(ctx, portID, mac); vlanErr != nil {
 			return nil, ErrVLANTransitionFailed{
 				DeviceID: deviceID,
@@ -644,7 +648,7 @@ func (s *service) UpdateDeviceState(ctx context.Context, deviceID string, state 
 	// does, so get and list --vlan report where the device really is; it
 	// is committed with the state, never without it.
 	var setVLAN *uint16
-	if s.vlanManager != nil {
+	if s.enforcementError() == nil {
 		if vlan, ok := s.vlanForState(state); ok {
 			setVLAN = &vlan
 		}
@@ -1007,12 +1011,29 @@ var isolationStates = map[ProvisioningState]bool{
 }
 
 // requireEnforcement refuses a move to an isolation state when the service
-// has no VLAN integration to enforce it.
+// has no operational VLAN integration to enforce it.
 func (s *service) requireEnforcement(deviceID string, state ProvisioningState) error {
-	if s.vlanManager != nil || !isolationStates[state] {
+	if !isolationStates[state] {
 		return nil
 	}
-	return ErrNetworkEnforcementRequired{DeviceID: deviceID, State: string(state)}
+	if err := s.enforcementError(); err != nil {
+		return ErrNetworkEnforcementRequired{DeviceID: deviceID, State: string(state), Cause: err}
+	}
+	return nil
+}
+
+// enforcementError returns nil when the service's VLAN integration really
+// changes the switch: there is one, and if it can tell, it is ready. A
+// wrapper with no flow manager succeeds without touching the switch, so it
+// is not.
+func (s *service) enforcementError() error {
+	if s.vlanManager == nil {
+		return ErrNoVLANIntegration{}
+	}
+	if c, ok := s.vlanManager.(EnforcementChecker); ok {
+		return c.EnforcementReady()
+	}
+	return nil
 }
 
 // vlanForState returns the VLAN applyVLANForState puts a device's port on

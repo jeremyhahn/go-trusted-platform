@@ -1336,6 +1336,54 @@ func TestService_QuarantineDevice_NoVLANManager(t *testing.T) {
 	assert.Equal(t, StateDiscovered, got.State)
 }
 
+// Codex r14 P1: neither configuration without a working enforcement
+// backend (no VLAN integration, or a wrapper with no flow manager) may
+// publish a VLAN assignment or report an isolation the switch never made.
+func TestService_NoEnforcementBackend_PublishesNoVLANOrIsolation(t *testing.T) {
+	backends := map[string]VLANIntegration{
+		"no integration":                 nil,
+		"wrapper without a flow manager": NewVLANIntegrationWrapper(),
+	}
+	for name, vi := range backends {
+		t.Run(name, func(t *testing.T) {
+			svc := &service{
+				logger:       logging.DefaultLogger(),
+				stateManager: NewStateManager(),
+				config:       createTestConfig(),
+				vlanManager:  vi,
+			}
+			svc.initialized.Store(true)
+			ctx := context.Background()
+
+			device, err := svc.RegisterDevice(ctx, "00:11:22:33:44:55", "port-1")
+			require.NoError(t, err)
+			assert.Zero(t, device.CurrentVLAN, "registration publishes no VLAN assignment")
+
+			var enforceErr ErrNetworkEnforcementRequired
+			err = svc.QuarantineDevice(ctx, device.ID, "test quarantine")
+			require.True(t, errors.As(err, &enforceErr), "quarantine: err = %v", err)
+			err = svc.requireEnforcement(device.ID, StateAuthorized)
+			require.True(t, errors.As(err, &enforceErr), "authorize: err = %v", err)
+
+			require.NoError(t, svc.UpdateDeviceState(ctx, device.ID, StateBooting, "pxe boot"))
+			got, err := svc.GetDevice(ctx, device.ID)
+			require.NoError(t, err)
+			assert.Equal(t, StateBooting, got.State)
+			assert.Zero(t, got.CurrentVLAN, "a provisioning state publishes no VLAN either")
+
+			err = svc.UpdateDeviceState(ctx, device.ID, StateFailed, "boot failed")
+			require.True(t, errors.As(err, &enforceErr), "failed: err = %v", err)
+		})
+	}
+}
+
+// A wrapper reports enforcement ready only with a flow manager.
+func TestVLANIntegrationWrapper_EnforcementReady(t *testing.T) {
+	vi := NewVLANIntegrationWrapper()
+	var noFM ErrNoFlowManager
+	require.True(t, errors.As(vi.EnforcementReady(), &noFM))
+}
+
 func TestService_ApplyVLANForState_AllStates(t *testing.T) {
 	// Test all VLAN state transitions
 	tests := []struct {
