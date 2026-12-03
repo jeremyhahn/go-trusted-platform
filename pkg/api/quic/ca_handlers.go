@@ -273,6 +273,9 @@ type CAVerifyRequest struct {
 	CertificatePem string `codec:"certificate_pem"`
 	CertificateDer []byte `codec:"certificate_der"`
 	CheckRevoked   bool   `codec:"check_revoked"`
+	// TrustedRoots are extra trust anchors (DER, or PEM with one or more
+	// CERTIFICATE blocks), parsed as on gRPC and REST.
+	TrustedRoots [][]byte `codec:"trusted_roots,omitempty"`
 }
 
 // CAVerifyResponse represents a certificate verification response
@@ -712,13 +715,28 @@ func (h *CAHandler) handleVerify(ctx context.Context, req *quicwire.Request) *qu
 		return h.errorResponse(quicwire.StatusInvalidArgument, ErrCAParseFailed{Cause: err})
 	}
 
-	chains, err := caverify.Chains(h.ca, nil, cert)
+	extraRoots, err := caverify.ParseTrustedRoots(verifyReq.TrustedRoots)
+	if err != nil {
+		return h.errorResponse(quicwire.StatusInvalidArgument, ErrCAParseFailed{Cause: err})
+	}
+
+	resolve := caverify.PlatformResolver(h.ca, caverify.CAStores(h.objStorage, h.platformDir))
+	chains, err := caverify.Chains(h.ca, extraRoots, cert)
 	if err != nil {
 		resp := &CAVerifyResponse{
 			Valid:     false,
 			Status:    "INVALID",
 			Errors:    []string{err.Error()},
 			Timestamp: time.Now().Unix(),
+		}
+		// The chain is invalid; still report a revocation the leaf's own
+		// platform issuer knows of, as gRPC and REST do.
+		if verifyReq.CheckRevoked {
+			if revoked, rerr := caverify.LeafRevocation(ctx, h.ca, resolve, cert); rerr == nil && revoked {
+				resp.Revoked = true
+				resp.Status = "REVOKED"
+				resp.Errors = append(resp.Errors, "certificate has been revoked")
+			}
 		}
 		payload, encErr := quicwire.EncodePayload(resp)
 		if encErr != nil {
@@ -746,7 +764,7 @@ func (h *CAHandler) handleVerify(ctx context.Context, req *quicwire.Request) *qu
 		// issuer's authoritative source; one chain must pass.
 		var revErr error
 		var passing []*x509.Certificate
-		revoked, passing, revErr = caverify.ChainsRevocation(ctx, chains, caverify.PlatformResolver(h.ca, caverify.CAStores(h.objStorage, h.platformDir)))
+		revoked, passing, revErr = caverify.ChainsRevocation(ctx, chains, resolve)
 		switch {
 		case revoked:
 			certStatus = "REVOKED"

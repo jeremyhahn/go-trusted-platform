@@ -300,8 +300,17 @@ func crlLists(ctx context.Context, c crlPublisher, issuer *x509.Certificate, ser
 	}
 	for _, entry := range crl.RevokedCertificateEntries {
 		if entry.SerialNumber != nil && entry.SerialNumber.Cmp(serial) == 0 {
+			// A revocation stays true whatever the list's age.
 			return true, true, nil
 		}
+	}
+	// Absence is only a current answer inside the list's validity interval.
+	now := time.Now()
+	if now.Before(crl.ThisUpdate) {
+		return false, false, fmt.Errorf("crl is not yet valid (thisUpdate %s)", crl.ThisUpdate.UTC().Format(time.RFC3339))
+	}
+	if !crl.NextUpdate.IsZero() && now.After(crl.NextUpdate) {
+		return false, false, fmt.Errorf("crl expired (nextUpdate %s)", crl.NextUpdate.UTC().Format(time.RFC3339))
 	}
 	return false, true, nil
 }
@@ -382,32 +391,58 @@ func ChainsRevocation(ctx context.Context, chains [][]*x509.Certificate, resolve
 // an error, never silently dropped.
 func ParseTrustedRoots(entries [][]byte) ([]*x509.Certificate, error) {
 	var roots []*x509.Certificate
+	add := func(i int, der []byte) error {
+		cert, err := x509.ParseCertificate(der)
+		if err != nil {
+			return fmt.Errorf("trusted root %d: %w", i, err)
+		}
+		// A trust anchor must be a CA: an end-entity certificate among the
+		// roots would let Go return a one-certificate chain for that very
+		// certificate, and such a chain has no issuer to ask about its
+		// revocation.
+		if !cert.BasicConstraintsValid || !cert.IsCA {
+			return fmt.Errorf("trusted root %d: %q is not a CA certificate", i, cert.Subject.CommonName)
+		}
+		roots = append(roots, cert)
+		return nil
+	}
 	for i, entry := range entries {
 		trimmed := bytes.TrimSpace(entry)
 		if !bytes.HasPrefix(trimmed, []byte("-----BEGIN")) {
-			cert, err := x509.ParseCertificate(entry)
-			if err != nil {
-				return nil, fmt.Errorf("trusted root %d: %w", i, err)
+			if err := add(i, entry); err != nil {
+				return nil, err
 			}
-			roots = append(roots, cert)
 			continue
 		}
 		rest := trimmed
 		found := 0
-		for len(bytes.TrimSpace(rest)) > 0 {
+		for {
+			rest = bytes.TrimLeft(rest, " \t\r\n")
+			if len(rest) == 0 {
+				break
+			}
+			// pem.Decode skips forward to the next block it can decode;
+			// require the block to start here so a malformed block cannot
+			// hide behind a valid one.
+			if !bytes.HasPrefix(rest, []byte("-----BEGIN ")) {
+				return nil, fmt.Errorf("trusted root %d: malformed PEM", i)
+			}
 			var block *pem.Block
-			block, rest = pem.Decode(rest)
+			var next []byte
+			block, next = pem.Decode(rest)
 			if block == nil {
 				return nil, fmt.Errorf("trusted root %d: malformed PEM", i)
 			}
+			if consumed := rest[:len(rest)-len(next)]; bytes.Count(consumed, []byte("-----BEGIN ")) != 1 {
+				return nil, fmt.Errorf("trusted root %d: malformed PEM", i)
+			}
+			rest = next
 			if block.Type != "CERTIFICATE" {
 				return nil, fmt.Errorf("trusted root %d: PEM block %q is not a CERTIFICATE", i, block.Type)
 			}
-			cert, err := x509.ParseCertificate(block.Bytes)
-			if err != nil {
-				return nil, fmt.Errorf("trusted root %d: %w", i, err)
+			if err := add(i, block.Bytes); err != nil {
+				return nil, err
 			}
-			roots = append(roots, cert)
 			found++
 		}
 		if found == 0 {
@@ -482,6 +517,41 @@ func Chains(ca PlatformCA, extraRoots []*x509.Certificate, cert *x509.Certificat
 	return chains, nil
 }
 
+// LeafRevocation asks the platform CA certificate that signed cert whether
+// cert is revoked, without building a chain: it serves a leaf whose chain
+// does not verify. The issuer is authenticated by cert's signature, and only
+// the resolver's sources answer. It returns an error when no platform
+// certificate signed cert or the issuer's lookup fails.
+func LeafRevocation(ctx context.Context, ca PlatformCA, resolve Resolver, cert *x509.Certificate) (bool, error) {
+	if ca == nil || cert == nil || cert.SerialNumber == nil {
+		return false, fmt.Errorf("%w: no platform issuer", ErrRevocationUndetermined)
+	}
+	if resolve == nil {
+		resolve = PlatformResolver(ca, nil)
+	}
+	var candidates []*x509.Certificate
+	if c := issuingCertificate(ca); c != nil {
+		candidates = append(candidates, c)
+	}
+	if c, err := ca.TrustedIntermediate(); err == nil && c != nil {
+		candidates = append(candidates, c)
+	}
+	if c, err := ca.TrustedRoot(); err == nil && c != nil {
+		candidates = append(candidates, c)
+	}
+	for _, issuer := range candidates {
+		if !bytes.Equal(cert.RawIssuer, issuer.RawSubject) || cert.CheckSignatureFrom(issuer) != nil {
+			continue
+		}
+		source := resolve(issuer)
+		if source == nil {
+			continue
+		}
+		return source(ctx, cert)
+	}
+	return false, fmt.Errorf("%w: no platform issuer signed the certificate", ErrRevocationUndetermined)
+}
+
 func Verify(ctx context.Context, ca PlatformCA, resolve Resolver, req Request) Result {
 	var res Result
 	if resolve == nil {
@@ -513,6 +583,15 @@ func Verify(ctx context.Context, ca PlatformCA, resolve Resolver, req Request) R
 			res.Errors = append(res.Errors, ErrRevocationUndetermined.Error())
 		default:
 			reported = [][]*x509.Certificate{passing}
+		}
+	} else if req.VerifyRevocation {
+		// The chain did not verify (expired, unknown usage, ...), so the
+		// verdict is already invalid; still report a revocation the leaf's
+		// own platform issuer knows of, so callers reading the revoked flag
+		// are not told a revoked certificate is unrevoked.
+		if revoked, err := LeafRevocation(ctx, ca, resolve, req.Cert); err == nil && revoked {
+			res.Revoked = true
+			res.Errors = append(res.Errors, "certificate has been revoked")
 		}
 	}
 

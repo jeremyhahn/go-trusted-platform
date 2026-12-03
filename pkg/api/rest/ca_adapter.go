@@ -157,6 +157,30 @@ func (a *CAAuthorityAdapter) IsRevoked(serial *big.Int) (bool, error) {
 	return a.ca.IsRevoked(serial)
 }
 
+// CRL returns the issuing CA's published CRL in DER, so the verify endpoint
+// consults the same durable revocation evidence as the gRPC service.
+func (a *CAAuthorityAdapter) CRL(ctx context.Context) ([]byte, error) {
+	if c, ok := a.ca.(interface {
+		CRL(ctx context.Context) ([]byte, error)
+	}); ok {
+		return c.CRL(ctx)
+	}
+	// No published CRL: an empty answer, which the verifier counts as no
+	// CRL evidence rather than a lookup failure.
+	return nil, nil
+}
+
+// CACertificate returns the wrapped CA's issuing certificate, the issuer the
+// verify endpoint authenticates the published CRL against.
+func (a *CAAuthorityAdapter) CACertificate() (*x509.Certificate, error) {
+	if c, ok := a.ca.(interface {
+		CACertificate() (*x509.Certificate, error)
+	}); ok {
+		return c.CACertificate()
+	}
+	return a.ca.TrustedIntermediate()
+}
+
 // =============================================================================
 // Adapter-specific Errors
 // =============================================================================
