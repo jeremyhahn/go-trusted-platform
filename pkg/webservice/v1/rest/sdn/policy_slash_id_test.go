@@ -94,13 +94,26 @@ func (s *exactDeleteStore) DeletePolicy(_ context.Context, _ *platformv1.DeleteP
 	return &platformv1.DeletePolicyResponse{Status: &platformv1.Status{Success: true}}, nil
 }
 
-func TestDeletePolicyRoute_UsesExactIDDelete(t *testing.T) {
+func TestDeletePolicyRoute_MatchIDUsesExactIDDelete(t *testing.T) {
 	store := &exactDeleteStore{policyStore: policyStore{policies: map[string]*platformv1.Policy{}}}
 
-	rec := serve(store, http.MethodDelete, "/api/v1/sdn/policies/team%2Fweb", "")
+	rec := serve(store, http.MethodDelete, "/api/v1/sdn/policies/team%2Fweb?match=id", "")
 	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
 	assert.Equal(t, []string{"team/web"}, store.byID)
-	assert.Zero(t, store.byName, "the route never falls back to the by-ID-or-name delete")
+	assert.Zero(t, store.byName, "match=id never falls back to the by-ID-or-name delete")
+}
+
+// Without match=id the route keeps the documented delete by ID or name.
+func TestDeletePolicyRoute_ByNameKeepsContract(t *testing.T) {
+	store := &exactDeleteStore{policyStore: policyStore{policies: map[string]*platformv1.Policy{}}}
+
+	rec := serve(store, http.MethodDelete, "/api/v1/sdn/policies/web", "")
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	assert.Equal(t, 1, store.byName)
+	assert.Empty(t, store.byID)
+
+	rec = serve(store, http.MethodDelete, "/api/v1/sdn/policies/web?match=name", "")
+	assert.Equal(t, http.StatusBadRequest, rec.Code, rec.Body.String())
 }
 
 // TestPolicyIDWithSlash_UnencodedIsNotThePolicy: a raw slash splits the path,

@@ -149,5 +149,8 @@ describe('SDNService policies', () => {
 
     expect(mockClient.delete).toHaveBeenCalledWith('/v1/sdn/policies/a%2Fb');
     expect(result.success).toBe(true);
+
+    await service.deletePolicy('a/b', { exactId: true });
+    expect(mockClient.delete).toHaveBeenLastCalledWith('/v1/sdn/policies/a%2Fb?match=id');
   });
 });

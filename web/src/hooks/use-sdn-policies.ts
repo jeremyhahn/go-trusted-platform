@@ -129,7 +129,8 @@ export function useSDNPolicies(filter: SDNPolicyFilter = {}): UseSDNPoliciesResu
 
   const remove = React.useCallback(
     async (id: string) => {
-      const res = await sdn.deletePolicy(id);
+      // A row names its policy by ID: exact-ID matching, never by name.
+      const res = await sdn.deletePolicy(id, { exactId: true });
       if (res.error) throw apiFailure(res.error);
       await refetch();
     },

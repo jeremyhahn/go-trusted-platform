@@ -218,6 +218,38 @@ type PolicyByIDDeleter interface {
 	DeletePolicyByID(ctx context.Context, id string) (*platformv1.DeletePolicyResponse, error)
 }
 
+// PolicyMatchParam is the query parameter of DELETE
+// /api/v1/sdn/policies/{policy_id} that selects the lookup: absent, the
+// segment is a policy ID or name (docs/sdn/api-reference-rest.md); "id",
+// it is an exact ID, as the console's row delete asks.
+const PolicyMatchParam = "match"
+
+// deletePolicy serves DELETE /api/v1/sdn/policies/{policy_id}: by ID or
+// name, or by exact ID when the caller sends match=id.
+func (h *SDNHandlers) deletePolicy(w http.ResponseWriter, r *http.Request) {
+	q := r.URL.Query()
+	exact := false
+	if q.Has(PolicyMatchParam) {
+		switch q.Get(PolicyMatchParam) {
+		case "id":
+			exact = true
+		default:
+			http.Error(w, `match must be "id"`, http.StatusBadRequest)
+			return
+		}
+		// The binding refuses unknown query parameters; match is this
+		// route's own, so it is taken off before the request is decoded.
+		q.Del(PolicyMatchParam)
+		r = r.Clone(r.Context())
+		r.URL.RawQuery = q.Encode()
+	}
+	if exact {
+		sdnRPC(h, deletePolicyExactID)(w, r)
+		return
+	}
+	sdnRPC(h, platformv1.SDNServiceServer.DeletePolicy)(w, r)
+}
+
 // deletePolicyExactID answers the REST policy delete through the service's
 // exact-ID delete when it has one.
 func deletePolicyExactID(s platformv1.SDNServiceServer, ctx context.Context, req *platformv1.DeletePolicyRequest) (*platformv1.DeletePolicyResponse, error) {
@@ -276,7 +308,7 @@ func (h *SDNHandlers) RegisterRoutes(router *mux.Router) {
 	router.HandleFunc("/api/v1/sdn/policies/create", sdnRPCCreated(h, platformv1.SDNServiceServer.CreatePolicy)).Methods(http.MethodPost)
 	router.HandleFunc("/api/v1/sdn/policies", sdnRPC(h, platformv1.SDNServiceServer.ListPolicies)).Methods(http.MethodGet)
 	router.HandleFunc("/api/v1/sdn/policies/{policy_id}", sdnRPC(h, platformv1.SDNServiceServer.GetPolicy)).Methods(http.MethodGet)
-	router.HandleFunc("/api/v1/sdn/policies/{policy_id}", sdnRPC(h, deletePolicyExactID)).Methods(http.MethodDelete)
+	router.HandleFunc("/api/v1/sdn/policies/{policy_id}", h.deletePolicy).Methods(http.MethodDelete)
 
 	// Network Zone operations
 	router.HandleFunc("/api/v1/sdn/zones", h.handleCreateNetworkZone).Methods(http.MethodPost)

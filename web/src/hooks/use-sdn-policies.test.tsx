@@ -146,7 +146,9 @@ describe('useSDNPolicies', () => {
   it('deletes a policy and lists again', async () => {
     const sent = stubControlPlane({
       [`GET ${LIST}`]: ok({ policies: [P1] }),
-      [`DELETE ${ONE}`]: ok({}),
+      // Only the exact-ID delete is served: a row delete never asks the
+      // server's by-ID-or-name lookup.
+      [`DELETE ${ONE}?match=id`]: ok({}),
     });
     const { result } = render();
     await waitFor(() => expect(result.current.isLoading).toBe(false));

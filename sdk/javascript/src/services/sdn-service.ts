@@ -334,9 +334,12 @@ export class SDNService extends BaseService {
    * @returns Deletion result
    */
   async deleteFlow(bridgeId: string, flowId: string): Promise<ApiResponse<DeleteFlowResponse>> {
-    return this.client.delete<DeleteFlowResponse>(
-      this.buildUrl(`/bridges/${this.encodePathSegment(bridgeId)}/flows/${this.encodePathSegment(flowId)}`)
-    );
+    // Both REST listeners serve DELETE /sdn/flows with the bridge and flow
+    // IDs in the body (DeleteFlowRequest); there is no nested flow route.
+    return this.client.delete<DeleteFlowResponse>(this.buildUrl('/flows'), undefined, {
+      bridge_id: bridgeId,
+      flow_id: flowId,
+    });
   }
 
   /**
@@ -498,11 +501,16 @@ export class SDNService extends BaseService {
   }
 
   /**
-   * Delete a policy: DELETE /api/v1/sdn/policies/{id}.
+   * Delete a policy: DELETE /api/v1/sdn/policies/{id}. The server takes the
+   * segment as a policy ID or name; with `exactId` it sends `match=id`, so
+   * only the policy whose ID is exactly `id` is removed (a console row
+   * delete, which must never remove a policy named after a missing ID).
    */
-  async deletePolicy(id: string): Promise<ApiResponse<DeletePolicyResponse>> {
-    return this.client.delete<DeletePolicyResponse>(
-      this.buildUrl(`/policies/${this.encodePathSegment(id)}`)
-    );
+  async deletePolicy(
+    id: string,
+    options?: { exactId?: boolean }
+  ): Promise<ApiResponse<DeletePolicyResponse>> {
+    const url = this.buildUrl(`/policies/${this.encodePathSegment(id)}`);
+    return this.client.delete<DeletePolicyResponse>(options?.exactId ? `${url}?match=id` : url);
   }
 }
