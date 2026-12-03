@@ -146,7 +146,8 @@ describe('PermissionsPage check permission', () => {
     render(<PermissionsPage />);
 
     fill();
-    await submit();
+    fireEvent.submit(button().closest('form') as HTMLFormElement);
+    await waitFor(() => expect(h.iam.getUser).toHaveBeenCalledTimes(1));
     expect(await screen.findByText(/user not found/)).toBeTruthy();
     expect(h.iam.checkPermission).not.toHaveBeenCalled();
     expect(screen.queryByTestId('iam-permission-check-result')).toBeNull();
