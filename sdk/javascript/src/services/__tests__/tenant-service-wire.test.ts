@@ -51,6 +51,14 @@ describe('TenantService wire paths', () => {
     expect(path.endsWith('/dek/status')).toBe(false);
   });
 
+  it('rotateDEK posts once with retry off: a replay after a lost response would rotate twice', async () => {
+    await service.rotateDEK({ tenantId: 't1' });
+
+    const call = vi.mocked(mockClient.post).mock.calls[0];
+    expect(pathOf(call?.[0]).endsWith('/tenants/t1/dek/rotate')).toBe(true);
+    expect(call?.[2]).toEqual({ retry: { enabled: false } });
+  });
+
   it('listTenants sends limit and offset, never page', async () => {
     vi.mocked(mockClient.get).mockResolvedValue({ success: true, data: { tenants: [], total: 0 } } as never);
     const searchOf = (call: number): URLSearchParams =>

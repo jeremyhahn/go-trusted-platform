@@ -276,7 +276,9 @@ export class TenantService extends BaseService {
   async rotateDEK(request: RotateTenantDEKRequest): Promise<ApiResponse<RotateTenantDEKResponse>> {
     return this.client.post<RotateTenantDEKResponse>(
       this.buildUrl(`/${this.encodePathSegment(request.tenantId)}/dek/rotate`),
-      { background: request.background }
+      { background: request.background },
+      // Never retried: a replay after a lost response would rotate twice.
+      { retry: { enabled: false } }
     );
   }
 
