@@ -58,8 +58,11 @@ func init() {
 	}
 	templatedRouteTable[platformv1.KeyManagementService_UpdateKeyStatus_FullMethodName] =
 		itemRoute("/api/v1/kms/keys/{name}/status", http.MethodPut, "{name}", "key_id")
-	templatedRouteTable[platformv1.KeyManagementService_GetKeyVersions_FullMethodName] =
-		itemRoute("/api/v1/kms/keys/{name}/versions", http.MethodGet, "{name}", "key_id")
+	keyVersions := itemRoute("/api/v1/kms/keys/{name}/versions", http.MethodGet, "{name}", "key_id")
+	// The daemon listener pages by limit and cursor; the webservice
+	// returns every version and ignores both.
+	keyVersions.queryParams = []queryParam{{name: "limit", field: "limit"}, {name: "cursor", field: "cursor"}}
+	templatedRouteTable[platformv1.KeyManagementService_GetKeyVersions_FullMethodName] = keyVersions
 	templatedRouteTable[platformv1.KeyManagementService_BackendStatus_FullMethodName] = templatedRoute{
 		path:   "/api/v1/kms/backend/status",
 		method: http.MethodGet,
@@ -109,12 +112,18 @@ func encodeKMSImportKey(req *platformv1.ImportKeyRequest) (map[string]interface{
 	case spec.GetKeySize() != 0:
 		return nil, fmt.Errorf("REST ImportKey request cannot carry key_spec.key_size (%d); the algorithm fixes the size", spec.GetKeySize())
 	}
+	// The webservice reads algorithm and usage at the top level
+	// (pkg/webservice/v1/rest/kms ImportKeyRequest); the daemon listener
+	// reads them from key_spec (pkg/api/rest KMSImportKeyRequest). Each
+	// ignores the other's fields, so both are sent.
+	keySpec := map[string]interface{}{}
 	if alg := spec.GetAlgorithm(); alg != platformv1.KMSKeyAlgorithm_KMS_KEY_ALGORITHM_UNSPECIFIED {
 		name, ok := kmsKeyAlgorithmNames[alg]
 		if !ok {
 			return nil, ErrKeyAlgorithmNotSupported{Algorithm: alg.String()}
 		}
 		body["algorithm"] = name
+		keySpec["algorithm"] = name
 	}
 	usages := make([]string, 0, len(spec.GetUsage()))
 	for _, usage := range spec.GetUsage() {
@@ -126,6 +135,10 @@ func encodeKMSImportKey(req *platformv1.ImportKeyRequest) (map[string]interface{
 	}
 	if len(usages) > 0 {
 		body["usage"] = usages
+		keySpec["usage"] = usages
+	}
+	if len(keySpec) > 0 {
+		body["key_spec"] = keySpec
 	}
 	if len(req.GetKeyMaterial()) > 0 {
 		body["key_material"] = req.GetKeyMaterial()
@@ -157,24 +170,95 @@ func encodeKMSUpdateKeyStatus(req *platformv1.UpdateKeyStatusRequest) (map[strin
 	return body, nil
 }
 
-// encodeKMSGetKeyVersions sends no body: the key is in the path, and the
-// route pages nothing, so a limit or a cursor is refused rather than
-// silently ignored.
+// encodeKMSGetKeyVersions sends no body: the key is in the path and the
+// limit and cursor are in the query.
 func encodeKMSGetKeyVersions(body interface{}) (interface{}, error) {
-	req, ok := body.(*platformv1.GetKeyVersionsRequest)
-	if !ok || req == nil {
+	if req, ok := body.(*platformv1.GetKeyVersionsRequest); !ok || req == nil {
 		return nil, ErrUnexpectedRequestType{Method: platformv1.KeyManagementService_GetKeyVersions_FullMethodName}
-	}
-	if req.GetLimit() != 0 || req.GetCursor() != "" {
-		return nil, fmt.Errorf("GetKeyVersions over REST does not page: limit and cursor must be unset")
 	}
 	return nil, nil
 }
 
+// kmsWireEnum is an algorithm or status as either server sends it: the
+// webservice by name ("AES-256-GCM", "ENABLED"), the daemon listener by
+// its platform.v1 number.
+type kmsWireEnum struct {
+	name   string
+	number int32
+	isNum  bool
+}
+
+func (e *kmsWireEnum) UnmarshalJSON(raw []byte) error {
+	if string(raw) == "null" {
+		return nil
+	}
+	if len(raw) > 0 && raw[0] == '"' {
+		return json.Unmarshal(raw, &e.name)
+	}
+	e.isNum = true
+	return json.Unmarshal(raw, &e.number)
+}
+
+func (e kmsWireEnum) algorithm() platformv1.KMSKeyAlgorithm {
+	if e.isNum {
+		return platformv1.KMSKeyAlgorithm(e.number)
+	}
+	return kmsKeyAlgorithmsByName[e.name]
+}
+
+func (e kmsWireEnum) status() platformv1.KeyStatus {
+	if e.isNum {
+		return platformv1.KeyStatus(e.number)
+	}
+	return kmsKeyStatusesByName[e.name]
+}
+
+// kmsWireTime is a timestamp as either server sends it: the webservice
+// as RFC 3339 text, the daemon listener as unix seconds.
+type kmsWireTime int64
+
+func (t *kmsWireTime) UnmarshalJSON(raw []byte) error {
+	if string(raw) == "null" {
+		return nil
+	}
+	if len(raw) > 0 && raw[0] == '"' {
+		var ts time.Time
+		if err := json.Unmarshal(raw, &ts); err != nil {
+			return err
+		}
+		if !ts.IsZero() {
+			*t = kmsWireTime(ts.Unix())
+		}
+		return nil
+	}
+	var secs int64
+	if err := json.Unmarshal(raw, &secs); err != nil {
+		return err
+	}
+	*t = kmsWireTime(secs)
+	return nil
+}
+
+type kmsWireKeyHandle struct {
+	KeyID     string      `json:"key_id"`
+	Version   uint64      `json:"version"`
+	Algorithm kmsWireEnum `json:"algorithm"`
+	Status    kmsWireEnum `json:"status"`
+	CreatedAt kmsWireTime `json:"created_at"`
+}
+
+// kmsImportKeyReply reads both import replies: the webservice's flat
+// {key_id, version, algorithm} and the daemon's {key, metadata, timestamp}.
 type kmsImportKeyReply struct {
-	KeyID     string `json:"key_id"`
-	Version   uint64 `json:"version"`
-	Algorithm string `json:"algorithm"`
+	kmsWireKeyHandle
+	Key      *kmsWireKeyHandle `json:"key"`
+	Metadata *struct {
+		kmsWireKeyHandle
+		Name        string            `json:"name"`
+		Description string            `json:"description"`
+		Tags        map[string]string `json:"tags"`
+	} `json:"metadata"`
+	Timestamp int64 `json:"timestamp"`
 }
 
 func decodeKMSImportKey(raw []byte) (*platformv1.ImportKeyResponse, error) {
@@ -182,20 +266,48 @@ func decodeKMSImportKey(raw []byte) (*platformv1.ImportKeyResponse, error) {
 	if err := json.Unmarshal(raw, &reply); err != nil {
 		return nil, ErrUnmarshalFailed{Err: err}
 	}
-	alg := kmsKeyAlgorithmsByName[reply.Algorithm]
-	return &platformv1.ImportKeyResponse{
+	handle := reply.kmsWireKeyHandle
+	if reply.Key != nil {
+		handle = *reply.Key
+	}
+	out := &platformv1.ImportKeyResponse{
 		Status: &platformv1.Status{Success: true},
 		Key: &platformv1.KMSKeyHandle{
-			KeyId:     reply.KeyID,
-			Version:   reply.Version,
-			Algorithm: alg,
+			KeyId:     handle.KeyID,
+			Version:   handle.Version,
+			Algorithm: handle.Algorithm.algorithm(),
+			Status:    handle.Status.status(),
+			CreatedAt: int64(handle.CreatedAt),
 		},
 		Metadata: &platformv1.KMSKeyMetadata{
-			KeyId:     reply.KeyID,
-			Version:   reply.Version,
-			Algorithm: alg,
+			KeyId:     handle.KeyID,
+			Version:   handle.Version,
+			Algorithm: handle.Algorithm.algorithm(),
+			Status:    handle.Status.status(),
+			CreatedAt: int64(handle.CreatedAt),
 		},
-	}, nil
+		Timestamp: reply.Timestamp,
+	}
+	if m := reply.Metadata; m != nil {
+		md := out.Metadata
+		if m.KeyID != "" {
+			md.KeyId = m.KeyID
+		}
+		if m.Version != 0 {
+			md.Version = m.Version
+		}
+		if a := m.Algorithm.algorithm(); a != platformv1.KMSKeyAlgorithm_KMS_KEY_ALGORITHM_UNSPECIFIED {
+			md.Algorithm = a
+		}
+		if s := m.Status.status(); s != platformv1.KeyStatus_KEY_STATUS_UNSPECIFIED {
+			md.Status = s
+		}
+		if m.CreatedAt != 0 {
+			md.CreatedAt = int64(m.CreatedAt)
+		}
+		md.Name, md.Description, md.Tags = m.Name, m.Description, m.Tags
+	}
+	return out, nil
 }
 
 type kmsUpdateKeyStatusReply struct {
@@ -217,22 +329,21 @@ func decodeKMSUpdateKeyStatus(raw []byte) (*platformv1.UpdateKeyStatusResponse, 
 	}, nil
 }
 
+// kmsKeyVersionsReply reads both version listings: the webservice's
+// names and RFC 3339 times, and the daemon's numbers, unix seconds and
+// next-page cursor.
 type kmsKeyVersionsReply struct {
+	KeyID    string `json:"key_id"`
 	Versions []struct {
-		Version    uint64    `json:"version"`
-		Status     string    `json:"status"`
-		Algorithm  string    `json:"algorithm"`
-		CreatedAt  time.Time `json:"created_at"`
-		DisabledAt time.Time `json:"disabled_at"`
+		Version    uint64      `json:"version"`
+		Status     kmsWireEnum `json:"status"`
+		Algorithm  kmsWireEnum `json:"algorithm"`
+		CreatedAt  kmsWireTime `json:"created_at"`
+		DisabledAt kmsWireTime `json:"disabled_at"`
 	} `json:"versions"`
-}
-
-// kmsUnixSeconds is t in unix seconds, and 0 for the zero time.
-func kmsUnixSeconds(t time.Time) int64 {
-	if t.IsZero() {
-		return 0
-	}
-	return t.Unix()
+	NextCursor string `json:"next_cursor"`
+	HasMore    bool   `json:"has_more"`
+	Timestamp  int64  `json:"timestamp"`
 }
 
 func decodeKMSGetKeyVersions(raw []byte) (*platformv1.GetKeyVersionsResponse, error) {
@@ -241,15 +352,19 @@ func decodeKMSGetKeyVersions(raw []byte) (*platformv1.GetKeyVersionsResponse, er
 		return nil, ErrUnmarshalFailed{Err: err}
 	}
 	out := &platformv1.GetKeyVersionsResponse{
-		Versions: make([]*platformv1.KMSKeyVersionInfo, 0, len(reply.Versions)),
+		KeyId:      reply.KeyID,
+		Versions:   make([]*platformv1.KMSKeyVersionInfo, 0, len(reply.Versions)),
+		NextCursor: reply.NextCursor,
+		HasMore:    reply.HasMore,
+		Timestamp:  reply.Timestamp,
 	}
 	for _, v := range reply.Versions {
 		out.Versions = append(out.Versions, &platformv1.KMSKeyVersionInfo{
 			Version:    v.Version,
-			Status:     kmsKeyStatusesByName[v.Status],
-			Algorithm:  kmsKeyAlgorithmsByName[v.Algorithm],
-			CreatedAt:  kmsUnixSeconds(v.CreatedAt),
-			DisabledAt: kmsUnixSeconds(v.DisabledAt),
+			Status:     v.Status.status(),
+			Algorithm:  v.Algorithm.algorithm(),
+			CreatedAt:  int64(v.CreatedAt),
+			DisabledAt: int64(v.DisabledAt),
 		})
 	}
 	return out, nil

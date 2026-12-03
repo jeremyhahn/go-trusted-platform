@@ -1,0 +1,124 @@
+// Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
+//
+// This file is part of go-trusted-platform.
+//
+// go-trusted-platform is dual-licensed:
+//
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
+
+package rest
+
+import (
+	"context"
+	"log/slog"
+	"net/http"
+	"net/http/httptest"
+	"testing"
+
+	"github.com/gorilla/mux"
+	"github.com/stretchr/testify/require"
+
+	platform "github.com/jeremyhahn/go-trusted-platform/sdk/go"
+	platformv1 "github.com/jeremyhahn/go-trusted-platform/sdk/go/gen"
+	sdkrest "github.com/jeremyhahn/go-trusted-platform/sdk/go/transport/rest"
+)
+
+// kmsDaemonSDKClient serves the daemon's KMS routes and returns an SDK
+// REST client connected to them.
+func kmsDaemonSDKClient(t *testing.T, svc *mockKMSService) platformv1.KeyManagementServiceClient {
+	t.Helper()
+	router := mux.NewRouter()
+	router.HandleFunc("/health/live", func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusOK) })
+	NewKMSHandlers(svc, slog.Default()).RegisterRoutes(router)
+	server := httptest.NewTLSServer(router)
+	t.Cleanup(server.Close)
+	trustServer := platform.WithTLSConfig(server.Client().Transport.(*http.Transport).TLSClientConfig.Clone())
+	adapter, err := sdkrest.Connect(context.Background(), platform.NewOptions(platform.WithRESTAddr(server.URL), trustServer))
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = adapter.Close() })
+	return platformv1.NewKeyManagementServiceClient(adapter.Connection())
+}
+
+// TestKMSImportKey_SDKRoundTripAgainstDaemon: the SDK import body carries
+// the key spec where the daemon reads it, and the daemon's nested
+// {key, metadata} reply decodes into the proto response.
+func TestKMSImportKey_SDKRoundTripAgainstDaemon(t *testing.T) {
+	svc := newMockKMSService()
+	client := kmsDaemonSDKClient(t, svc)
+
+	resp, err := client.ImportKey(context.Background(), &platformv1.ImportKeyRequest{
+		Name:        "kek",
+		Description: "imported",
+		KeyMaterial: []byte("wrapped"),
+		KeySpec: &platformv1.KMSKeySpec{
+			Algorithm: platformv1.KMSKeyAlgorithm_KMS_KEY_ALGORITHM_AES_256,
+			Usage:     []platformv1.KeyUsage{platformv1.KeyUsage_KEY_USAGE_ENCRYPT, platformv1.KeyUsage_KEY_USAGE_DECRYPT},
+		},
+	})
+	require.NoError(t, err)
+
+	got := svc.lastImportKeyReq
+	require.NotNil(t, got)
+	require.Equal(t, "kek", got.Name)
+	require.Equal(t, "wrapped", string(got.KeyMaterial))
+	require.NotNil(t, got.KeySpec)
+	require.Equal(t, int32(platformv1.KMSKeyAlgorithm_KMS_KEY_ALGORITHM_AES_256), got.KeySpec.Algorithm)
+	require.Equal(t, []int32{int32(platformv1.KeyUsage_KEY_USAGE_ENCRYPT), int32(platformv1.KeyUsage_KEY_USAGE_DECRYPT)},
+		got.KeySpec.Usage)
+
+	require.Equal(t, "imported-key-123", resp.GetKey().GetKeyId())
+	require.Equal(t, uint64(1), resp.GetKey().GetVersion())
+	require.Equal(t, platformv1.KMSKeyAlgorithm(3), resp.GetKey().GetAlgorithm())
+	require.Equal(t, platformv1.KeyStatus(1), resp.GetKey().GetStatus())
+	require.NotZero(t, resp.GetKey().GetCreatedAt())
+	require.Equal(t, "kek", resp.GetMetadata().GetName())
+	require.Equal(t, "imported", resp.GetMetadata().GetDescription())
+	require.NotZero(t, resp.GetTimestamp())
+}
+
+// TestKMSGetKeyVersions_SDKRoundTripAgainstDaemon: the CLI's default
+// limit and a cursor reach the daemon, and a nonempty daemon page with
+// numeric enums, unix times and a next cursor decodes.
+func TestKMSGetKeyVersions_SDKRoundTripAgainstDaemon(t *testing.T) {
+	svc := newMockKMSService()
+	svc.getKeyVersionsResp = &KMSGetKeyVersionsServiceResponse{
+		KeyID: "kek",
+		Versions: []*KMSKeyVersionInfo{
+			{Version: 1, Status: int32(platformv1.KeyStatus_KEY_STATUS_DISABLED),
+				Algorithm: int32(platformv1.KMSKeyAlgorithm_KMS_KEY_ALGORITHM_AES_256), CreatedAt: 1767323045, DisabledAt: 1770001445},
+			{Version: 2, Status: int32(platformv1.KeyStatus_KEY_STATUS_ENABLED),
+				Algorithm: int32(platformv1.KMSKeyAlgorithm_KMS_KEY_ALGORITHM_AES_256), CreatedAt: 1772420645},
+		},
+		NextCursor: "page-2",
+		HasMore:    true,
+		Timestamp:  1772420700,
+	}
+	client := kmsDaemonSDKClient(t, svc)
+
+	resp, err := client.GetKeyVersions(context.Background(), &platformv1.GetKeyVersionsRequest{
+		KeyId: "kek", Limit: 50, Cursor: "page-1",
+	})
+	require.NoError(t, err)
+
+	require.NotNil(t, svc.lastGetKeyVersionsReq)
+	require.Equal(t, "kek", svc.lastGetKeyVersionsReq.KeyID)
+	require.Equal(t, int32(50), svc.lastGetKeyVersionsReq.Limit)
+	require.Equal(t, "page-1", svc.lastGetKeyVersionsReq.Cursor)
+
+	require.Equal(t, "kek", resp.GetKeyId())
+	require.Equal(t, "page-2", resp.GetNextCursor())
+	require.True(t, resp.GetHasMore())
+	require.Len(t, resp.GetVersions(), 2)
+	v1 := resp.GetVersions()[0]
+	require.Equal(t, uint64(1), v1.GetVersion())
+	require.Equal(t, platformv1.KeyStatus_KEY_STATUS_DISABLED, v1.GetStatus())
+	require.Equal(t, platformv1.KMSKeyAlgorithm_KMS_KEY_ALGORITHM_AES_256, v1.GetAlgorithm())
+	require.Equal(t, int64(1767323045), v1.GetCreatedAt())
+	require.Equal(t, int64(1770001445), v1.GetDisabledAt())
+	require.Equal(t, platformv1.KeyStatus_KEY_STATUS_ENABLED, resp.GetVersions()[1].GetStatus())
+}

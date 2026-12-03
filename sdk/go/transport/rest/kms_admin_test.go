@@ -46,6 +46,9 @@ func TestKMSAdmin_RoutesAndBodies(t *testing.T) {
 				"name": "kek", "description": "imported", "tags": map[string]interface{}{"env": "prod"},
 				"key_material": b64("wrapped"), "wrapping_key_id": "wrap",
 				"algorithm": "AES-256-GCM", "usage": []interface{}{"ENCRYPT", "DECRYPT"},
+				"key_spec": map[string]interface{}{
+					"algorithm": "AES-256-GCM", "usage": []interface{}{"ENCRYPT", "DECRYPT"},
+				},
 			},
 		},
 		{
@@ -164,12 +167,6 @@ func TestKMSAdmin_RefusedBeforeTheWire(t *testing.T) {
 			&platformv1.ImportKeyRequest{Name: "k",
 				KeySpec: &platformv1.KMSKeySpec{Usage: []platformv1.KeyUsage{platformv1.KeyUsage_KEY_USAGE_DERIVE}}},
 			&platformv1.ImportKeyResponse{}},
-		{"VersionsLimit", platformv1.KeyManagementService_GetKeyVersions_FullMethodName,
-			&platformv1.GetKeyVersionsRequest{KeyId: "kek", Limit: 10},
-			&platformv1.GetKeyVersionsResponse{}},
-		{"VersionsCursor", platformv1.KeyManagementService_GetKeyVersions_FullMethodName,
-			&platformv1.GetKeyVersionsRequest{KeyId: "kek", Cursor: "next"},
-			&platformv1.GetKeyVersionsResponse{}},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -182,6 +179,45 @@ func TestKMSAdmin_RefusedBeforeTheWire(t *testing.T) {
 				t.Fatalf("request reached the server: %s %s", captured.method, captured.path)
 			}
 		})
+	}
+}
+
+// TestKMSAdmin_KeyVersionsCarriesPaging: limit and cursor travel in the
+// query (platformctl kms key versions sends limit 50 by default).
+func TestKMSAdmin_KeyVersionsCarriesPaging(t *testing.T) {
+	a, captured := kmsAdapter(t, `{"key_id":"kek","versions":[],"next_cursor":"c2","has_more":true}`)
+	resp := &platformv1.GetKeyVersionsResponse{}
+	if err := a.Connection().Invoke(context.Background(), platformv1.KeyManagementService_GetKeyVersions_FullMethodName,
+		&platformv1.GetKeyVersionsRequest{KeyId: "kek", Limit: 50, Cursor: "c1"}, resp); err != nil {
+		t.Fatalf("Invoke: %v", err)
+	}
+	if captured.path != "/api/v1/kms/keys/kek/versions" ||
+		captured.query.Get("limit") != "50" || captured.query.Get("cursor") != "c1" {
+		t.Fatalf("request = %s ?%v", captured.path, captured.query)
+	}
+	if resp.GetNextCursor() != "c2" || !resp.GetHasMore() {
+		t.Fatalf("reply = %v", resp)
+	}
+}
+
+// TestKMSAdmin_DaemonImportReplyDecodes: the daemon listener nests the
+// handle and metadata and numbers its enums.
+func TestKMSAdmin_DaemonImportReplyDecodes(t *testing.T) {
+	resp, err := decodeKMSImportKey([]byte(`{"key":{"key_id":"kek","version":2,"algorithm":3,"status":1,"created_at":1767323045},` +
+		`"metadata":{"key_id":"kek","name":"n","description":"d","algorithm":3,"status":1,"version":2,"created_at":1767323045},"timestamp":99}`))
+	if err != nil {
+		t.Fatalf("decode: %v", err)
+	}
+	k := resp.GetKey()
+	if k.GetKeyId() != "kek" || k.GetVersion() != 2 || k.GetAlgorithm() != platformv1.KMSKeyAlgorithm(3) ||
+		k.GetStatus() != platformv1.KeyStatus(1) || k.GetCreatedAt() != 1767323045 {
+		t.Fatalf("key = %v", k)
+	}
+	if m := resp.GetMetadata(); m.GetName() != "n" || m.GetDescription() != "d" || m.GetVersion() != 2 {
+		t.Fatalf("metadata = %v", m)
+	}
+	if resp.GetTimestamp() != 99 {
+		t.Fatalf("timestamp = %d", resp.GetTimestamp())
 	}
 }
 
