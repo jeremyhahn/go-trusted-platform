@@ -29,7 +29,7 @@ function failure(status: number, error: string): Response {
 
 const status = {
   nodeId: "node-a",
-  vtepIp: "10.0.0.1",
+  vtepIp: "192.0.2.1",
   vtepCount: 2,
   vniCount: 1,
   tunnelCount: 1,
@@ -38,8 +38,8 @@ const status = {
   vxlanPort: 4789,
   underlayMtu: 1500,
 };
-const vtepA = { nodeId: "node-a", ip: "10.0.0.1", healthy: true, lastSeen: "2026-11-21T10:00:00Z" };
-const vtepB = { nodeId: "node-b", ip: "10.0.0.2", healthy: false, lastSeen: "2026-11-21T09:59:00Z" };
+const vtepA = { nodeId: "node-a", ip: "192.0.2.1", healthy: true, lastSeen: "2026-11-21T10:00:00Z" };
+const vtepB = { nodeId: "node-b", ip: "192.0.2.2", healthy: false, lastSeen: "2026-11-21T09:59:00Z" };
 const vni = {
   id: "vni-5001",
   config: { vni: 5001, name: "tenant-blue" },
@@ -177,7 +177,7 @@ describe("OverlayVtepsPage", () => {
     renderPage();
 
     const card = await screen.findByTestId("overlay-status");
-    await waitFor(() => expect(card.textContent).toContain("10.0.0.1"));
+    await waitFor(() => expect(card.textContent).toContain("192.0.2.1"));
     expect(card.textContent).toContain("4789");
     expect(card.textContent).toContain("1500");
     expect(card.textContent).toContain("healthy");
