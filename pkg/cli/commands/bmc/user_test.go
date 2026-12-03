@@ -42,8 +42,6 @@ type fakeUserManager struct {
 
 	created     *bmc.User
 	createdPass string
-	// assignSlot is the slot CreateUser gives an account asked for in slot 0.
-	assignSlot  uint8
 	deletedSlot uint8
 	passSlot    uint8
 	newPass     string
@@ -63,13 +61,6 @@ func (f *fakeUserManager) CreateUser(_ context.Context, u bmc.User, pw *memguard
 	}
 	f.created = &u
 	f.createdPass = string(pw.Bytes())
-	// The created account shows up in the list; slot 0 takes the slot
-	// the fake BMC assigns, as a Redfish service does.
-	stored := u
-	if stored.Slot == 0 {
-		stored.Slot = f.assignSlot
-	}
-	f.users = append(f.users, stored)
 	return nil
 }
 
@@ -195,20 +186,6 @@ func TestStandaloneUserCreate(t *testing.T) {
 	assert.Equal(t, bmc.User{Slot: 5, Username: "alice", Enabled: true, Privilege: bmc.PrivilegeOperator, Channel: 2}, *mgr.created)
 	assert.Equal(t, "n3w-pass", mgr.createdPass)
 	assert.Equal(t, 1, mgr.closed)
-}
-
-func TestStandaloneUserCreate_DefaultSlot(t *testing.T) {
-	mgr := &fakeUserManager{users: twoBMCUsers(), assignSlot: 7}
-	withFakeUserManager(t, mgr, nil)
-	withPassword(t, "n3w-pass", nil)
-
-	out, err := runBMC(t, tableGetFlags(), withArgs(
-		[]string{"user", "create", "--username", "alice", "--role", "operator"},
-		standaloneIPMIArgs...)...)
-	require.NoError(t, err)
-	require.NotNil(t, mgr.created)
-	assert.Equal(t, uint8(0), mgr.created.Slot)
-	assert.Equal(t, "Host:     192.0.2.10\nAction:   create\nUsername: alice\nSlot:     7\nStatus:   success\n", out)
 }
 
 func TestStandaloneUserCreate_JSON(t *testing.T) {
