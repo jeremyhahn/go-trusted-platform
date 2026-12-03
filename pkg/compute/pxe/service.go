@@ -21,7 +21,6 @@ import (
 	"errors"
 	"fmt"
 	"net"
-	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -184,37 +183,58 @@ func (s *service) refuseIfQuarantinePending(ctx context.Context, device *DeviceI
 	}
 }
 
-// quarantineIntentPrefix starts the StateReason QuarantineDevice stores
-// before it quarantines a device whose record is already on the quarantine
-// VLAN. Any later Transition rewrites StateReason, which clears it.
-const quarantineIntentPrefix = "quarantine requested: "
-
-// authorizeIntentPrefix starts the StateReason AuthorizeDevice stores before
-// it opens the production VLAN. The authorized transition rewrites it; a
-// record that still carries it after a restart had its flows widened ahead
-// of a state write that never committed (#2081 Codex round 24).
-const authorizeIntentPrefix = "authorization requested: "
-
-// reconcilePendingAuthorizations restores the flows of every stored device
-// whose authorization was cut short between the production flows and the
-// authorized state write, so no device keeps production access its record
-// does not grant. It runs at Start, before the service takes requests.
-func (s *service) reconcilePendingAuthorizations(ctx context.Context) error {
+// reconcilePendingOperations recovers every stored device whose record still
+// carries a PendingOperation, before the service takes requests: Initialize
+// runs it before the backend is published, so no request and no Start can
+// race it (#2081 Codex round 25). An uncommitted switch change never
+// recovers to wider access than quarantine:
+//
+//   - PendingQuarantine: the quarantine flows are applied again and the
+//     in-memory pending quarantine refuses widening moves until the
+//     restrictive state is stored.
+//   - PendingAuthorize or PendingVLANMove: the change may have widened the
+//     port (production or provisioning flows) before the process stopped.
+//     The port goes to quarantine flows and the record is stored on the
+//     quarantine VLAN with the marker cleared. This also keeps a later
+//     quarantine whose own writes failed: recovery never reinstalls the
+//     older, wider placement.
+func (s *service) reconcilePendingOperations(ctx context.Context) error {
 	if s.vlanManager == nil || s.stateManager == nil {
 		return nil
 	}
 	for _, device := range s.stateManager.List(nil) {
-		if device.State == StateAuthorized || !strings.HasPrefix(device.StateReason, authorizeIntentPrefix) {
+		if device.PendingOperation == PendingNone {
 			continue
 		}
-		s.logger.Warn("Authorization not committed; restoring the stored flows",
+		s.logger.Warn("Switch change not committed; restoring quarantine flows",
 			"device_id", device.ID,
 			"state", string(device.State),
+			"pending", string(device.PendingOperation),
 		)
-		if err := s.restoreEnforcedFlows(ctx, device); err != nil {
+		cctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), rollbackTimeout)
+		err := s.vlanManager.ApplyQuarantineFlows(cctx, device.PortID, device.MACAddress)
+		cancel()
+		if err != nil {
+			if fErr := s.failClosed(ctx, device, "recover pending "+string(device.PendingOperation), err); fErr != nil {
+				return ErrProvisioningFailed{
+					DeviceID: device.ID,
+					Reason:   "failed to restore quarantine flows of an uncommitted switch change",
+					Cause:    fErr,
+				}
+			}
+		}
+		if device.PendingOperation == PendingQuarantine {
+			s.setPendingQuarantine(device.ID, true)
+			continue
+		}
+		if err := s.stateManager.UpdateDevice(device.ID, func(d *DeviceInfo) error {
+			d.CurrentVLAN = s.config.QuarantineVLAN
+			d.PendingOperation = PendingNone
+			return nil
+		}); err != nil {
 			return ErrProvisioningFailed{
 				DeviceID: device.ID,
-				Reason:   "failed to restore the flows of an uncommitted authorization",
+				Reason:   "failed to store the recovered quarantine placement",
 				Cause:    err,
 			}
 		}
@@ -222,15 +242,44 @@ func (s *service) reconcilePendingAuthorizations(ctx context.Context) error {
 	return nil
 }
 
-// storeQuarantineIntent marks the stored record of a device already on the
-// quarantine VLAN with the quarantineIntentPrefix marker before a
-// restrictive move, so a restarted service still sees the requested
-// quarantine if the state write that follows fails. QuarantineDevice and a
-// restrictive UpdateDeviceState (quarantined or failed) both store it; the
-// successful state write rewrites StateReason and clears the marker.
-func (s *service) storeQuarantineIntent(deviceID, reason string) error {
+// storePendingOperation stores op as the record's recovery marker before a
+// switch change, so a restart that finds it recovers the device.
+func (s *service) storePendingOperation(deviceID string, op PendingOperation, update func(*DeviceInfo)) error {
 	if err := s.stateManager.UpdateDevice(deviceID, func(d *DeviceInfo) error {
-		d.StateReason = quarantineIntentPrefix + reason
+		d.PendingOperation = op
+		if update != nil {
+			update(d)
+		}
+		return nil
+	}); err != nil {
+		return ErrProvisioningFailed{
+			DeviceID: deviceID,
+			Reason:   "failed to store the pending " + string(op),
+			Cause:    err,
+		}
+	}
+	return nil
+}
+
+// clearPendingOperation removes op from a record after its switch change was
+// rolled back. Best effort: a marker left behind only makes recovery
+// quarantine the device.
+func (s *service) clearPendingOperation(deviceID string, op PendingOperation) {
+	_ = s.stateManager.UpdateDevice(deviceID, func(d *DeviceInfo) error {
+		if d.PendingOperation == op {
+			d.PendingOperation = PendingNone
+		}
+		return nil
+	})
+}
+
+// storeQuarantineIntent marks the stored record of a device already on the
+// quarantine VLAN with PendingQuarantine before a restrictive transition, so
+// a restarted service tells a requested quarantine whose state write failed
+// from a fresh registration.
+func (s *service) storeQuarantineIntent(deviceID string) error {
+	if err := s.stateManager.UpdateDevice(deviceID, func(d *DeviceInfo) error {
+		d.PendingOperation = PendingQuarantine
 		return nil
 	}); err != nil {
 		return ErrProvisioningFailed{
@@ -264,14 +313,14 @@ func (s *service) enforcedQuarantineUnstored(ctx context.Context, device *Device
 	// write failed: a restarted service has no pending map, so it must
 	// read the intent before the failed-state shortcut below (#2081 Codex
 	// round 24).
-	if strings.HasPrefix(device.StateReason, quarantineIntentPrefix) {
+	if device.PendingOperation == PendingQuarantine {
 		return true, nil
 	}
 	if device.State == StateFailed {
 		return false, nil
 	}
 	if device.CurrentVLAN == s.config.QuarantineVLAN {
-		return strings.HasPrefix(device.StateReason, quarantineIntentPrefix), nil
+		return device.PendingOperation == PendingQuarantine, nil
 	}
 	vlan, err := s.vlanManager.GetCurrentVLAN(ctx, device.PortID)
 	if err != nil {
@@ -409,19 +458,27 @@ func (s *service) Initialize(ctx context.Context, config *ServiceConfig) error {
 	}
 
 	s.mu.Lock()
-	defer s.mu.Unlock()
-
 	s.config = config
 
 	if s.ipxeServer == nil {
 		server, err := ipxe.NewServer(config.IPXEConfig, s.logger)
 		if err != nil {
+			s.mu.Unlock()
 			return ErrProvisioningFailed{
 				Reason: "failed to create iPXE server",
 				Cause:  err,
 			}
 		}
 		s.ipxeServer = server
+	}
+	s.mu.Unlock()
+
+	// Uncommitted switch changes of the loaded records are recovered here,
+	// before initialized is published: device RPCs are refused until then
+	// and the daemon publishes the backend only after Initialize, so no
+	// request and no Start can race the recovery (#2081 Codex round 25).
+	if err := s.reconcilePendingOperations(ctx); err != nil {
+		return err
 	}
 
 	s.initialized.Store(true)
@@ -458,10 +515,6 @@ func (s *service) Start(ctx context.Context) error {
 	// A request that has already ended starts nothing.
 	if err := ctx.Err(); err != nil {
 		return ErrProvisioningFailed{Reason: "start cancelled before the iPXE server was ready", Cause: err}
-	}
-
-	if err := s.reconcilePendingAuthorizations(ctx); err != nil {
-		return err
 	}
 
 	server, err := s.unstartedIPXEServer()
@@ -880,7 +933,22 @@ func (s *service) updateDeviceStateLocked(ctx context.Context, deviceID string, 
 	// quarantine flows (#2081 Codex round 9).
 	if (state == StateQuarantined || state == StateFailed) &&
 		s.vlanManager != nil && device.CurrentVLAN == s.config.QuarantineVLAN {
-		if err := s.storeQuarantineIntent(deviceID, reason); err != nil {
+		if err := s.storeQuarantineIntent(deviceID); err != nil {
+			return err
+		}
+	}
+
+	// A widening move (for example discovered to booting, quarantine to
+	// provisioning VLAN) stores its marker before the wider flows are
+	// installed: a process exit between the install and the state write
+	// leaves a record Initialize recovers to quarantine (#2081 Codex
+	// round 25).
+	vlan, recordVLAN := s.vlanForState(state)
+	recordVLAN = recordVLAN && s.vlanManager != nil
+	widening := recordVLAN && state != StateQuarantined && state != StateFailed &&
+		vlan != device.CurrentVLAN && vlan != s.config.QuarantineVLAN
+	if widening {
+		if err := s.storePendingOperation(deviceID, PendingVLANMove, nil); err != nil {
 			return err
 		}
 	}
@@ -904,8 +972,6 @@ func (s *service) updateDeviceStateLocked(ctx context.Context, deviceID string, 
 	// State and the VLAN the move enforced in one record write, so
 	// GetDevice and a VLAN filter report the device where its port now
 	// is, and a failed write leaves state and VLAN as they were.
-	vlan, recordVLAN := s.vlanForState(state)
-	recordVLAN = recordVLAN && s.vlanManager != nil
 	if err := s.stateManager.TransitionWithUpdate(deviceID, state, reason, func(d *DeviceInfo) {
 		if recordVLAN {
 			d.CurrentVLAN = vlan
@@ -922,6 +988,8 @@ func (s *service) updateDeviceStateLocked(ctx context.Context, deviceID string, 
 		if state != StateQuarantined && state != StateFailed {
 			if rErr := s.restoreEnforcedFlows(ctx, device); rErr != nil {
 				err = errors.Join(err, rErr)
+			} else if widening {
+				s.clearPendingOperation(deviceID, PendingVLANMove)
 			}
 		} else if s.vlanManager != nil {
 			s.setPendingQuarantine(deviceID, true)
@@ -1104,21 +1172,16 @@ func (s *service) AuthorizeDevice(ctx context.Context, deviceID string, targetVL
 	// The target VLAN and the authorization intent are stored before the
 	// production flows open, so a restart that finds the intent without
 	// the authorized state restores the stored flows (#2081 Codex round 24).
-	updateErr := s.stateManager.UpdateDevice(deviceID, func(d *DeviceInfo) error {
+	if err := s.storePendingOperation(deviceID, PendingAuthorize, func(d *DeviceInfo) {
 		d.TargetVLAN = targetVLAN
-		d.StateReason = fmt.Sprintf("%starget VLAN %d", authorizeIntentPrefix, targetVLAN)
-		return nil
-	})
-	if updateErr != nil {
-		return ErrProvisioningFailed{
-			DeviceID: deviceID,
-			Reason:   "failed to update target VLAN",
-			Cause:    updateErr,
-		}
+	}); err != nil {
+		return err
 	}
 
 	if s.vlanManager != nil {
 		if vlanErr := s.vlanManager.ApplyAuthorizedFlows(ctx, device.PortID, device.MACAddress, targetVLAN); vlanErr != nil {
+			// A failed install may have left production rules behind:
+			// the marker stays, so a restart quarantines the port.
 			return ErrVLANTransitionFailed{
 				DeviceID: deviceID,
 				FromVLAN: oldVLAN,
@@ -1140,6 +1203,7 @@ func (s *service) AuthorizeDevice(ctx context.Context, deviceID string, targetVL
 	})
 	if err != nil {
 		s.undoFlows(ctx, device)
+		s.clearPendingOperation(deviceID, PendingAuthorize)
 		return ErrProvisioningFailed{
 			DeviceID: deviceID,
 			Reason:   "failed to transition to authorized state",
@@ -1186,7 +1250,7 @@ func (s *service) QuarantineDevice(ctx context.Context, deviceID string, reason 
 	// changed and the device is already on quarantine flows (#2081 Codex
 	// round 8).
 	if s.vlanManager != nil && device.CurrentVLAN == s.config.QuarantineVLAN {
-		if err := s.storeQuarantineIntent(deviceID, reason); err != nil {
+		if err := s.storeQuarantineIntent(deviceID); err != nil {
 			return err
 		}
 	}

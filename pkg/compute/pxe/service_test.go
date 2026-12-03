@@ -2502,15 +2502,19 @@ func TestService_SetDeviceEnrolled_FailedWriteStoresNoSerial(t *testing.T) {
 // authorizing. A restarted service restores the stored flows at Start.
 func TestService_ReconcilePendingAuthorizations_RestoresFlows(t *testing.T) {
 	svc, vlan, store, id := newStoreBackedService(t, StateAuthorized)
+	// The authorized write fails and so does the marker clean-up after
+	// the rollback: the process "stops" with the marker stored.
 	setStoredDevice(t, svc, store, id, StateAuthorizing, svc.config.ProvisioningVLAN,
-		func(d *DeviceInfo) bool { return d.State == StateAuthorized })
+		func(d *DeviceInfo) bool {
+			return d.State == StateAuthorized || d.PendingOperation == PendingNone
+		})
 
 	require.Error(t, svc.AuthorizeDevice(context.Background(), id, 100))
 	stored, err := reloadFrom(t, store).Get(id)
 	require.NoError(t, err)
 	assert.Equal(t, StateAuthorizing, stored.State)
-	assert.True(t, strings.HasPrefix(stored.StateReason, authorizeIntentPrefix),
-		"the authorization intent is stored before the production flows open")
+	assert.Equal(t, PendingAuthorize, stored.PendingOperation,
+		"the authorization marker is stored before the production flows open")
 
 	// The crash: the rollback never ran, so the switch kept production flows.
 	vlan.set("authorized")
@@ -2518,28 +2522,105 @@ func TestService_ReconcilePendingAuthorizations_RestoresFlows(t *testing.T) {
 	store.failPut = nil
 	store.mu.Unlock()
 
+	// Initialize alone recovers it, before any request and without Start.
+	restarted := restartService(t, store, vlan, svc.config)
+	assert.Equal(t, "quarantine", vlan.flows(), "the uncommitted authorization loses its access")
+	recovered, err := reloadFrom(t, store).Get(id)
+	require.NoError(t, err)
+	assert.Equal(t, svc.config.QuarantineVLAN, recovered.CurrentVLAN, "the recovered placement is stored")
+	assert.Equal(t, PendingNone, recovered.PendingOperation)
+
+	// A committed authorization is left alone by a later recovery.
+	require.NoError(t, restarted.AuthorizeDevice(context.Background(), id, 100))
+	assert.Equal(t, "authorized", vlan.flows())
+	restartService(t, store, vlan, svc.config)
+	assert.Equal(t, "authorized", vlan.flows())
+}
+
+// restartService builds a new service over store, as a daemon restart does,
+// and initializes it without starting iPXE.
+func restartService(t *testing.T, store DeviceStore, vlan VLANIntegration, config *ServiceConfig) *service {
+	t.Helper()
 	restarted := &service{
 		logger:       logging.DefaultLogger(),
 		stateManager: reloadFrom(t, store),
 		vlanManager:  vlan,
-		config:       svc.config,
 	}
-	restarted.initialized.Store(true)
-	require.NoError(t, restarted.reconcilePendingAuthorizations(context.Background()))
-	assert.Equal(t, "provisioning", vlan.flows(), "the uncommitted authorization loses production access")
+	require.NoError(t, restarted.Initialize(context.Background(), config))
+	return restarted
+}
 
-	// A committed authorization is left alone by a later reconcile.
-	require.NoError(t, restarted.AuthorizeDevice(context.Background(), id, 100))
-	assert.Equal(t, "authorized", vlan.flows())
-	again := &service{
-		logger:       logging.DefaultLogger(),
-		stateManager: reloadFrom(t, store),
-		vlanManager:  vlan,
-		config:       svc.config,
-	}
-	again.initialized.Store(true)
-	require.NoError(t, again.reconcilePendingAuthorizations(context.Background()))
-	assert.Equal(t, "authorized", vlan.flows())
+// A process exit between the provisioning flows of discovered -> booting and
+// the booting record leaves the stored marker, and Initialize puts the port
+// back on quarantine flows (#2081 Codex round 25).
+func TestService_PendingVLANMove_RecoveredAtInitialize(t *testing.T) {
+	svc, vlan, store, id := newStoreBackedService(t, StateBooting)
+	setStoredDevice(t, svc, store, id, StateDiscovered, svc.config.QuarantineVLAN,
+		func(d *DeviceInfo) bool {
+			return d.State == StateBooting || (d.State == StateDiscovered && d.PendingOperation == PendingNone)
+		})
+
+	require.Error(t, svc.UpdateDeviceState(context.Background(), id, StateBooting, "pxe boot"))
+	stored, err := reloadFrom(t, store).Get(id)
+	require.NoError(t, err)
+	assert.Equal(t, StateDiscovered, stored.State)
+	assert.Equal(t, PendingVLANMove, stored.PendingOperation, "the widening move is recorded before the flows")
+
+	vlan.set("provisioning") // the crash: no rollback ran
+	store.mu.Lock()
+	store.failPut = nil
+	store.mu.Unlock()
+
+	restartService(t, store, vlan, svc.config)
+	assert.Equal(t, "quarantine", vlan.flows())
+
+	// A committed move clears the marker.
+	restarted := restartService(t, store, vlan, svc.config)
+	require.NoError(t, restarted.UpdateDeviceState(context.Background(), id, StateBooting, "pxe boot"))
+	stored, err = reloadFrom(t, store).Get(id)
+	require.NoError(t, err)
+	assert.Equal(t, PendingNone, stored.PendingOperation)
+	assert.Equal(t, svc.config.ProvisioningVLAN, stored.CurrentVLAN)
+}
+
+// A stale authorization marker never undoes a later quarantine whose own
+// writes all failed: recovery restores quarantine, not the stored
+// provisioning placement (#2081 Codex round 25).
+func TestService_StaleAuthorizeMarkerKeepsLaterQuarantine(t *testing.T) {
+	svc, vlan, store, id := newStoreBackedService(t, StateAuthorized)
+	setStoredDevice(t, svc, store, id, StateAuthorizing, svc.config.ProvisioningVLAN, nil)
+	require.NoError(t, svc.stateManager.UpdateDevice(id, func(d *DeviceInfo) error {
+		d.PendingOperation = PendingAuthorize
+		return nil
+	}))
+
+	store.mu.Lock()
+	store.failPut = func(*DeviceInfo) bool { return true } // datastore down
+	store.mu.Unlock()
+	require.Error(t, svc.QuarantineDevice(context.Background(), id, "posture failed"))
+	assert.Equal(t, "quarantine", vlan.flows())
+
+	store.mu.Lock()
+	store.failPut = nil
+	store.mu.Unlock()
+	restartService(t, store, vlan, svc.config)
+	assert.Equal(t, "quarantine", vlan.flows(), "recovery keeps the newer restrictive placement")
+}
+
+// Operator text that looks like a recovery marker is only text: a failed
+// device whose reason starts "quarantine requested: " still retries, before
+// and after a restart (#2081 Codex round 25).
+func TestService_StateReasonIsNotARecoveryMarker(t *testing.T) {
+	svc, vlan, store, id := newStoreBackedService(t, StateUnknown)
+	setStoredDevice(t, svc, store, id, StateBooting, svc.config.ProvisioningVLAN, nil)
+	require.NoError(t, svc.UpdateDeviceState(context.Background(), id, StateFailed, "quarantine requested: operator note"))
+
+	stored, err := reloadFrom(t, store).Get(id)
+	require.NoError(t, err)
+	assert.Equal(t, PendingNone, stored.PendingOperation)
+
+	restarted := restartService(t, store, vlan, svc.config)
+	require.NoError(t, restarted.RetryDevice(context.Background(), id))
 }
 
 // State and the VLAN it enforces are committed together (#2081 Codex P1).

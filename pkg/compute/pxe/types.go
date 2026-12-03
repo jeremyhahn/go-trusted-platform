@@ -111,6 +111,24 @@ func (s ProvisioningState) CanTransitionTo(target ProvisioningState) bool {
 }
 
 // DeviceInfo tracks a device through the provisioning workflow
+// PendingOperation is the typed recovery marker of a device record: a switch
+// change whose state transition has not committed yet.
+type PendingOperation string
+
+const (
+	// PendingNone marks a record with no uncommitted switch change.
+	PendingNone PendingOperation = ""
+	// PendingQuarantine marks a quarantine (or failed) move whose
+	// restrictive flows may be in place before its state is stored.
+	PendingQuarantine PendingOperation = "quarantine"
+	// PendingAuthorize marks an authorization whose production flows may
+	// be open before StateAuthorized is stored.
+	PendingAuthorize PendingOperation = "authorize"
+	// PendingVLANMove marks a widening VLAN move (for example discovered to
+	// booting) whose flows may be installed before its state is stored.
+	PendingVLANMove PendingOperation = "vlan_move"
+)
+
 type DeviceInfo struct {
 	// ID is the unique identifier for this device (typically MAC-based)
 	ID string `json:"id" yaml:"id"`
@@ -143,6 +161,13 @@ type DeviceInfo struct {
 
 	// TargetVLAN is the VLAN the device should be moved to (from profile)
 	TargetVLAN uint16 `json:"target_vlan" yaml:"target_vlan"`
+
+	// PendingOperation names a switch change started but not yet
+	// committed by a state transition. It is stored before the change and
+	// cleared by the next committed transition; Initialize recovers any
+	// record that still carries it. Operator text (StateReason) never sets
+	// it (#2081 Codex round 25).
+	PendingOperation PendingOperation `json:"pending_operation,omitempty" yaml:"pending_operation,omitempty"`
 
 	// CreatedAt is when the device was first discovered
 	CreatedAt time.Time `json:"created_at" yaml:"created_at"`

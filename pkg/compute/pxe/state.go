@@ -484,6 +484,9 @@ func (sm *StateManager) transition(deviceID string, newState ProvisioningState, 
 		// Create updated device
 		now := sm.now()
 		updatedDevice := copyDeviceInfo(currentEntry.device)
+		// A committed transition completes whatever switch change was
+		// pending; update may set a new marker (#2081 Codex round 25).
+		updatedDevice.PendingOperation = PendingNone
 		if update != nil {
 			update(updatedDevice)
 		}
@@ -722,6 +725,7 @@ func copyDeviceInfo(src *DeviceInfo) *DeviceInfo {
 		IDevIDFingerprint: src.IDevIDFingerprint,
 		CurrentVLAN:       src.CurrentVLAN,
 		TargetVLAN:        src.TargetVLAN,
+		PendingOperation:  src.PendingOperation,
 		CreatedAt:         src.CreatedAt,
 		UpdatedAt:         src.UpdatedAt,
 		StateChangedAt:    src.StateChangedAt,
