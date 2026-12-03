@@ -197,11 +197,12 @@ func (m *ZoneFlowManager) ApplyZoneFlows(ctx context.Context, portID string, z z
 		slog.Uint64("vlan", uint64(vlanID)),
 		complianceAttr(complianceAC4))
 
-	// Remove existing flows for this port before installing new ones.
-	// A failed delete fails the apply: the port's earlier allow rules
-	// could outrank the new zone's default drop (fail closed, #1694).
-	if err := m.flowController.DeleteFlowsByPort(m.bridgeName, ofPort); err != nil {
-		return &WrappedError{Msg: "zone flow manager: delete existing flows", Err: err}
+	// Remove existing flows for this port before installing new ones,
+	// holding a drop-all on the port until the new ones are in. A failed
+	// delete fails the apply: the port's earlier allow rules could outrank
+	// the new zone's default drop (fail closed, #1694).
+	if err := m.replacePortFlows(ofPort); err != nil {
+		return err
 	}
 
 	// Set VLAN tag via OVSDB.
@@ -261,6 +262,9 @@ func (m *ZoneFlowManager) ApplyZoneFlows(ctx context.Context, portID string, z z
 		// catch-all: without them the port is not isolated. Fail the
 		// apply and roll back (fail closed, #1896 Codex).
 		return m.failMove(ctx, portID, ofPort, err, templateFlows, portMatrix)
+	}
+	if err := m.releaseMoveGuard(ofPort); err != nil {
+		return err
 	}
 
 	m.portZoneMap[portID] = z
@@ -468,6 +472,52 @@ func portBlockRule(ofPort string) zoneflows.FlowRule {
 	}
 }
 
+// ZoneMoveCookie tags the drop-all a zone move holds on the port while its
+// old rules are gone and its new ones are not all installed yet, in the
+// 0xF1BE owner family next to QuarantineCookie (0x0009).
+const ZoneMoveCookie = "0xF1BE000A00000000"
+
+// zoneMoveGuardPriority sits just under portBlockPriority: the guard outranks
+// every zone and matrix rule, and a blocked port's drop-all outranks it.
+const zoneMoveGuardPriority = portBlockPriority - 1
+
+// zoneMoveGuardRule drops every frame from the OpenFlow port during a move.
+func zoneMoveGuardRule(ofPort string) zoneflows.FlowRule {
+	return zoneflows.FlowRule{
+		Table:    0,
+		Priority: zoneMoveGuardPriority,
+		Match:    "in_port=" + ofPort,
+		Actions:  "drop",
+		Cookie:   ZoneMoveCookie,
+	}
+}
+
+// replacePortFlows removes the port's table-0 rules and holds a drop-all on
+// it in their place, so no frame from the port reaches NORMAL forwarding
+// between the delete and the new zone's rules (#2590 Codex item 2). The
+// caller installs the new rules and then calls releaseMoveGuard; a move that
+// fails leaves the guard in place (fail closed) until the next apply's
+// delete removes it. Callers hold m.mu.
+func (m *ZoneFlowManager) replacePortFlows(ofPort string) error {
+	if err := m.flowController.DeleteFlowsByPort(m.bridgeName, ofPort); err != nil {
+		return &WrappedError{Msg: "zone flow manager: delete existing flows", Err: err}
+	}
+	if err := m.flowController.InstallFlows(m.bridgeName, []zoneflows.FlowRule{zoneMoveGuardRule(ofPort)}); err != nil {
+		return &WrappedError{Msg: "zone flow manager: install zone move guard", Err: err}
+	}
+	return nil
+}
+
+// releaseMoveGuard removes the drop-all replacePortFlows installed, by its
+// cookie and port only. Callers hold m.mu.
+func (m *ZoneFlowManager) releaseMoveGuard(ofPort string) error {
+	match := fmt.Sprintf("table=0,cookie=%s,in_port=%s", ZoneMoveCookie, ofPort)
+	if err := m.flowController.DeleteFlow(m.bridgeName, match); err != nil {
+		return &WrappedError{Msg: "zone flow manager: remove zone move guard", Err: err}
+	}
+	return nil
+}
+
 // RemoveFlows removes all OpenFlow rules for portID and clears zone/VLAN tracking.
 // BridgeName returns the OVS bridge this manager deletes and installs
 // flows on.
@@ -640,9 +690,10 @@ func (m *ZoneFlowManager) ApplyPortClassFlows(ctx context.Context, portID string
 		complianceAttr(complianceAC4))
 
 	// A failed delete fails the apply: the port's earlier allow rules
-	// could outrank the new zone's default drop (fail closed, #1694).
-	if err := m.flowController.DeleteFlowsByPort(m.bridgeName, ofPort); err != nil {
-		return &WrappedError{Msg: "zone flow manager: delete existing flows", Err: err}
+	// could outrank the new zone's default drop (fail closed, #1694). A
+	// drop-all holds the port until the new rules are in.
+	if err := m.replacePortFlows(ofPort); err != nil {
+		return err
 	}
 
 	// Every failure after the delete restores the port's previous
@@ -672,6 +723,9 @@ func (m *ZoneFlowManager) ApplyPortClassFlows(ctx context.Context, portID string
 			slog.String("port_class", string(c)),
 			slog.String("error", err.Error()))
 		return m.failMove(ctx, portID, ofPort, err, templateFlows, portMatrix)
+	}
+	if err := m.releaseMoveGuard(ofPort); err != nil {
+		return err
 	}
 
 	delete(m.portZoneMap, portID)
