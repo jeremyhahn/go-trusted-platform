@@ -297,6 +297,9 @@ func newTenantParityHarness(t *testing.T) *tenantParityHarness {
 		resp, err := h.server.CreateTenant(operatorContext(), &platformv1.CreateTenantRequest{Name: name})
 		require.NoError(t, err)
 		h.ids[label] = resp.GetTenant().GetId()
+		// Creation leaves the barrier uninitialized; the operator
+		// initializes it, as here, before any seal, unseal or status.
+		require.NoError(t, manager.InitTenantBarrier(context.Background(), h.ids[label], []byte("operator-pass")))
 	}
 	h.server.SetSystemTenant(h.ids[paritySystemTenant])
 

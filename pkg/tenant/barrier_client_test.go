@@ -62,8 +62,9 @@ func (f *fakeQRDBTenants) TenantBarrierInit(ctx context.Context, req *quicbaassd
 	if f.initErr != nil {
 		return nil, f.initErr
 	}
+	// Mirrors go-qrdb: Initialize leaves the new barrier unsealed.
 	f.initialized[req.TenantID] = true
-	f.sealed[req.TenantID] = true
+	f.sealed[req.TenantID] = false
 	f.passphrase[req.TenantID] = append([]byte(nil), req.Passphrase...)
 	return &quicbaassdk.QRDBTenantBarrierInitResponse{}, nil
 }
@@ -226,10 +227,13 @@ func TestManager_BarrierLifecycleThroughSDKAdapter(t *testing.T) {
 	if err != nil {
 		t.Fatalf("TenantBarrierStatus after init: %v", err)
 	}
-	if !st.Initialized || !st.Sealed {
-		t.Fatalf("status after init = %+v, want initialized and sealed", st)
+	if !st.Initialized || st.Sealed {
+		t.Fatalf("status after init = %+v, want initialized and unsealed", st)
 	}
 
+	if err := m.SealTenantBarrier(ctx, id); err != nil {
+		t.Fatalf("SealTenantBarrier after init: %v", err)
+	}
 	if err := m.UnsealTenantBarrier(ctx, id, []byte("operator-pass")); err != nil {
 		t.Fatalf("UnsealTenantBarrier: %v", err)
 	}
@@ -254,8 +258,8 @@ func TestManager_BarrierLifecycleThroughSDKAdapter(t *testing.T) {
 	if !st.Sealed {
 		t.Fatalf("status after seal = %+v, want sealed", st)
 	}
-	if len(fake.seals) != 1 || fake.seals[0] != id {
-		t.Fatalf("seals = %v, want [%s]", fake.seals, id)
+	if len(fake.seals) != 2 || fake.seals[0] != id || fake.seals[1] != id {
+		t.Fatalf("seals = %v, want [%s %s]", fake.seals, id, id)
 	}
 }
 
@@ -270,6 +274,11 @@ func TestSDKTenantBarrierClient_UnsealRefusesWrongKey(t *testing.T) {
 
 	if err := bc.TenantBarrierInit(ctx, &quicbaassdk.QRDBTenantBarrierInitRequest{TenantID: id, Passphrase: []byte("operator-pass")}); err != nil {
 		t.Fatalf("TenantBarrierInit: %v", err)
+	}
+	// Initialize leaves the barrier open; seal it so the wrong key is
+	// tried against a sealed barrier.
+	if err := bc.TenantBarrierSeal(ctx, &quicbaassdk.QRDBTenantBarrierSealRequest{TenantID: id}); err != nil {
+		t.Fatalf("TenantBarrierSeal: %v", err)
 	}
 	if err := bc.TenantBarrierUnseal(ctx, &quicbaassdk.QRDBTenantBarrierUnsealRequest{TenantID: id, Key: []byte("wrong-pass")}); err == nil {
 		t.Fatal("TenantBarrierUnseal with a wrong key = nil, want a refusal")
@@ -317,6 +326,10 @@ func TestManager_UnsealRefusesKeyOtherThanInitPassphrase(t *testing.T) {
 	id := entity.ID
 	if err := m.InitTenantBarrier(ctx, id, []byte("operator-pass")); err != nil {
 		t.Fatalf("InitTenantBarrier: %v", err)
+	}
+	// Initialize leaves the barrier open; seal it before the wrong key.
+	if err := m.SealTenantBarrier(ctx, id); err != nil {
+		t.Fatalf("SealTenantBarrier after init: %v", err)
 	}
 
 	err = m.UnsealTenantBarrier(ctx, id, []byte("wrong-pass"))
@@ -373,6 +386,32 @@ func newSDKAdapterManager(t *testing.T, fake *fakeQRDBTenants) *Manager {
 		t.Fatalf("NewManager: %v", err)
 	}
 	return m
+}
+
+// TestManager_CreateTenantSendsNoBarrierInit: creation has no operator
+// passphrase, so it sends no Initialize and the barrier stays uninitialized
+// until the operator runs InitTenantBarrier.
+func TestManager_CreateTenantSendsNoBarrierInit(t *testing.T) {
+	fake := newFakeQRDBTenants()
+	m := newSDKAdapterManager(t, fake)
+	ctx := context.Background()
+	entity, err := m.CreateTenant(ctx, &CreateTenantRequest{Name: "no-init-at-create"})
+	if err != nil {
+		t.Fatalf("CreateTenant: %v", err)
+	}
+	fake.mu.Lock()
+	inits := len(fake.inits)
+	fake.mu.Unlock()
+	if inits != 0 {
+		t.Fatalf("CreateTenant sent %d barrier Initialize requests, want 0", inits)
+	}
+	st, err := m.TenantBarrierStatus(ctx, entity.ID)
+	if err != nil {
+		t.Fatalf("TenantBarrierStatus: %v", err)
+	}
+	if st.Initialized {
+		t.Fatalf("status after create = %+v, want uninitialized", st)
+	}
 }
 
 // TestManager_BarrierOpsRefusedForNonBarrierIsolation: a tenant whose data

@@ -129,8 +129,9 @@ unusual; compare it with `errors.Is` like any other sentinel.
 1. **A tenant's IAM record and DEK are created together.** `CreateTenant`
    registers a rollback for each step, so a DEK failure
    (`ErrDEKOperationFailed`) removes the IAM record rather than leaving a
-   partially constructed tenant. A per-tenant barrier that fails to initialise
-   is logged and can be initialised later.
+   partially constructed tenant. Creation does not initialise the per-tenant
+   barrier: its passphrase comes only from the operator, through
+   `InitTenantBarrier`, so a new tenant's barrier is uninitialised until then.
 2. **A tenant owns no network resource.** No VLAN, no OVS bridge; suspension
    and resumption are state changes only. Traffic enforcement for a tenant
    arrives with its VRF.

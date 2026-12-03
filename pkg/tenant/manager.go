@@ -256,7 +256,9 @@ func NewManager(cfg *ManagerConfig) (*Manager, error) {
 // 1. Create in QuicBaaS IAM
 // 2. Initialize quotas
 // 3. Create DEK (if enabled)
-// 4. Initialize per-tenant barrier (if barrier client configured)
+//
+// The per-tenant barrier is left uninitialized; the operator initializes it
+// with InitTenantBarrier.
 func (m *Manager) CreateTenant(ctx context.Context, req *CreateTenantRequest) (*TenantEntity, error) {
 	if req == nil {
 		return nil, ErrInvalidRequest{Reason: "create request is required"}
@@ -377,23 +379,9 @@ func (m *Manager) CreateTenant(ctx context.Context, req *CreateTenantRequest) (*
 		})
 	}
 
-	// Step 4: Initialize per-tenant barrier (non-fatal on failure). No
-	// passphrase exists at creation (it comes from the operator in
-	// Initialize and is never defaulted), so the barrier refuses this
-	// attempt and the tenant stays uninitialized until the operator
-	// initializes it.
-	if m.tenantBarrierClient != nil {
-		if barrierErr := m.initTenantBarrierInternal(ctx, tenantID, nil); barrierErr != nil {
-			m.logger.Warn("failed to initialize per-tenant barrier during creation; barrier can be initialized later",
-				slog.String("tenant_id", tenantID),
-				slog.Any("error", barrierErr),
-			)
-		} else {
-			m.logger.Info("per-tenant barrier initialized",
-				slog.String("tenant_id", tenantID),
-			)
-		}
-	}
+	// The per-tenant barrier is not initialized here. Its passphrase comes
+	// only from the operator in InitTenantBarrier and is never defaulted, so
+	// creation leaves the barrier uninitialized and sends no Initialize.
 
 	// Transition to active state
 	if err := entity.SetState(StateActive); err != nil {
