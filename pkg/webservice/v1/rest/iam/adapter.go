@@ -73,9 +73,17 @@ func parsePolicyRulesFromYAML(specYAML string) ([]iamsdk.Rule, error) {
 			return nil, ErrInvalidPolicySpec{Reason: fmt.Sprintf(
 				"rule %q has when, unless or subjects clauses the REST policy API cannot carry to IAM", r.Name)}
 		}
-		effect := iamsdk.EffectAllow
-		if r.Effect == "deny" {
+		// Only the two effects IAM evaluates are accepted: any other value
+		// (a typo, another case) must not become an allow rule.
+		var effect iamsdk.Effect
+		switch r.Effect {
+		case "", "allow":
+			effect = iamsdk.EffectAllow
+		case "deny":
 			effect = iamsdk.EffectDeny
+		default:
+			return nil, ErrInvalidPolicySpec{Reason: fmt.Sprintf(
+				"rule %q has effect %q; the effect must be allow or deny", r.Name, r.Effect)}
 		}
 		actions := make([]iamsdk.ActionMatcher, 0, len(r.Actions))
 		for _, a := range r.Actions {
@@ -478,6 +486,7 @@ func (a *QuicBaaSIAMAdapter) UpdatePolicy(ctx context.Context, tenantID, policyN
 		Labels:      req.Labels,
 	}
 	p, err := a.client.Policy().Update(ctx, tenantID, policyName, sdkReq)
+	a.observeSupport(OpUpdatePolicy, err)
 	if err != nil {
 		// The pinned embedded transport does not dispatch policy update:
 		// refuse it as 501, never 500. Only a typed unknown-method or
@@ -501,6 +510,7 @@ func (a *QuicBaaSIAMAdapter) ValidatePolicy(ctx context.Context, tenantID, specY
 		SpecYAML: []byte(specYAML),
 	}
 	resp, err := a.client.Policy().Validate(ctx, tenantID, policy)
+	a.observeSupport(OpValidatePolicy, err)
 	if err != nil {
 		// The pinned embedded transport does not dispatch validation:
 		// refuse it as 501, never 500 (typed errors only, as in update).
@@ -547,7 +557,13 @@ func (a *QuicBaaSIAMAdapter) TestPolicy(ctx context.Context, tenantID string, re
 		}},
 	}
 	resp, err := a.client.Policy().Test(ctx, tenantID, sdkReq)
+	a.observeSupport(OpTestPolicy, err)
 	if err != nil {
+		// The pinned embedded transport does not dispatch policy testing:
+		// refuse it as 501, never 500 (typed errors only, as in update).
+		if isUnknownMethod(err) || status.Code(err) == codes.Unimplemented {
+			return nil, status.Errorf(codes.Unimplemented, "policy testing is not implemented by the pinned IAM service: %v", err)
+		}
 		return nil, err
 	}
 	return testPolicyResponseFromSDK(resp)
@@ -644,6 +660,7 @@ func (a *QuicBaaSIAMAdapter) UpdateApp(ctx context.Context, tenantID, clientID s
 		return nil, err
 	}
 	app, err := a.client.App().Update(ctx, tenantID, clientID, req)
+	a.observeSupport(OpUpdateApp, err)
 	if err != nil {
 		return nil, appOperationUnsupported("app update", err)
 	}
@@ -665,6 +682,7 @@ func (a *QuicBaaSIAMAdapter) RotateAppSecret(ctx context.Context, tenantID, clie
 		return nil, err
 	}
 	resp, err := a.client.App().RotateSecret(ctx, tenantID, clientID)
+	a.observeSupport(OpRotateAppSecret, err)
 	if err != nil {
 		return nil, appOperationUnsupported("app secret rotation", err)
 	}

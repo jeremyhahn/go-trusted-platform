@@ -1833,6 +1833,7 @@ func TestTestPolicy_MissingPolicyName(t *testing.T) {
 	handlers.TestPolicy(rec, req)
 
 	assert.Equal(t, http.StatusBadRequest, writer.lastStatus)
+	assert.ErrorContains(t, writer.lastError, "policy_name is required")
 }
 
 // A test that returns no decision answers 500, not a "denied" 200.
@@ -1857,39 +1858,42 @@ func TestTestPolicy_MissingSubjectID(t *testing.T) {
 	t.Parallel()
 	handlers, writer := newTestHandlers(&mockIAMClient{}, &mockPEPClient{})
 
-	body := TestPolicyRequest{Action: "read", Resource: "files/*"} // Missing SubjectID
+	body := TestPolicyRequest{PolicyName: "read-only", Action: "read", Resource: "files/*"} // Missing SubjectID
 	req := createRequestWithVars(http.MethodPost, "/api/v1/iam/tenants/tenant-1/policies/test", body, map[string]string{"tenant": "tenant-1"})
 	rec := httptest.NewRecorder()
 
 	handlers.TestPolicy(rec, req)
 
 	assert.Equal(t, http.StatusBadRequest, writer.lastStatus)
+	assert.ErrorContains(t, writer.lastError, "subject_id is required")
 }
 
 func TestTestPolicy_MissingAction(t *testing.T) {
 	t.Parallel()
 	handlers, writer := newTestHandlers(&mockIAMClient{}, &mockPEPClient{})
 
-	body := TestPolicyRequest{SubjectID: "user-123", Resource: "files/*"} // Missing Action
+	body := TestPolicyRequest{PolicyName: "read-only", SubjectID: "user-123", Resource: "files/*"} // Missing Action
 	req := createRequestWithVars(http.MethodPost, "/api/v1/iam/tenants/tenant-1/policies/test", body, map[string]string{"tenant": "tenant-1"})
 	rec := httptest.NewRecorder()
 
 	handlers.TestPolicy(rec, req)
 
 	assert.Equal(t, http.StatusBadRequest, writer.lastStatus)
+	assert.ErrorContains(t, writer.lastError, "action is required")
 }
 
 func TestTestPolicy_MissingResource(t *testing.T) {
 	t.Parallel()
 	handlers, writer := newTestHandlers(&mockIAMClient{}, &mockPEPClient{})
 
-	body := TestPolicyRequest{SubjectID: "user-123", Action: "read"} // Missing Resource
+	body := TestPolicyRequest{PolicyName: "read-only", SubjectID: "user-123", Action: "read"} // Missing Resource
 	req := createRequestWithVars(http.MethodPost, "/api/v1/iam/tenants/tenant-1/policies/test", body, map[string]string{"tenant": "tenant-1"})
 	rec := httptest.NewRecorder()
 
 	handlers.TestPolicy(rec, req)
 
 	assert.Equal(t, http.StatusBadRequest, writer.lastStatus)
+	assert.ErrorContains(t, writer.lastError, "resource is required")
 }
 
 // Tests for App Handlers

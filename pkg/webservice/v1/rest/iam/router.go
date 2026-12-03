@@ -180,12 +180,12 @@ func (r *IAMRouter) registerFlatRoutes(router *mux.Router) {
 
 	// Policies (special action routes registered before {id} to
 	// avoid conflicts).
-	router.Handle("/policies/validate", r.tenantScoped(r.handlers.ValidatePolicy)).Methods("POST")
-	router.Handle("/policies/test", r.tenantScoped(r.handlers.TestPolicy)).Methods("POST")
+	router.Handle("/policies/validate", r.backendOp(OpValidatePolicy, r.tenantScoped(r.handlers.ValidatePolicy))).Methods("POST")
+	router.Handle("/policies/test", r.backendOp(OpTestPolicy, r.tenantScoped(r.handlers.TestPolicy))).Methods("POST")
 	router.Handle("/policies", r.tenantScoped(r.handlers.CreatePolicy)).Methods("POST")
 	router.Handle("/policies", r.tenantScoped(r.handlers.ListPolicies)).Methods("GET")
 	router.Handle("/policies/{id}", r.tenantScoped(r.handlers.GetPolicy)).Methods("GET")
-	router.Handle("/policies/{id}", r.tenantScoped(r.handlers.UpdatePolicy)).Methods("PUT")
+	router.Handle("/policies/{id}", r.backendOp(OpUpdatePolicy, r.tenantScoped(r.handlers.UpdatePolicy))).Methods("PUT")
 	router.Handle("/policies/{id}", r.tenantScoped(r.handlers.DeletePolicy)).Methods("DELETE")
 
 	// Permissions
@@ -198,9 +198,9 @@ func (r *IAMRouter) registerFlatRoutes(router *mux.Router) {
 	router.Handle("/apps", r.tenantScoped(r.handlers.RegisterApp)).Methods("POST")
 	router.Handle("/apps", r.tenantScoped(r.handlers.ListApps)).Methods("GET")
 	router.Handle("/apps/{id}", r.tenantScoped(r.handlers.GetApp)).Methods("GET")
-	router.Handle("/apps/{id}", r.tenantScoped(r.handlers.UpdateApp)).Methods("PUT")
+	router.Handle("/apps/{id}", r.backendOp(OpUpdateApp, r.tenantScoped(r.handlers.UpdateApp))).Methods("PUT")
 	router.Handle("/apps/{id}", r.tenantScoped(r.handlers.DeleteApp)).Methods("DELETE")
-	router.Handle("/apps/{id}/rotate", r.tenantScoped(r.handlers.RotateAppSecret)).Methods("POST")
+	router.Handle("/apps/{id}/rotate", r.backendOp(OpRotateAppSecret, r.tenantScoped(r.handlers.RotateAppSecret))).Methods("POST")
 }
 
 // tenantScoped wraps a handler on which a request can name a tenant,
@@ -328,7 +328,7 @@ func (r *IAMRouter) registerRoleRoutes(router *mux.Router) {
 func (r *IAMRouter) registerPolicyRoutes(router *mux.Router) {
 	// Policy special action routes (must be before {id} routes to avoid conflicts)
 	router.Handle("/tenants/{tenant}/policies/validate", r.backendOp(OpValidatePolicy, r.tenantScoped(r.handlers.ValidatePolicy))).Methods("POST")
-	router.Handle("/tenants/{tenant}/policies/test", r.tenantScoped(r.handlers.TestPolicy)).Methods("POST")
+	router.Handle("/tenants/{tenant}/policies/test", r.backendOp(OpTestPolicy, r.tenantScoped(r.handlers.TestPolicy))).Methods("POST")
 
 	// Policy collection routes
 	router.Handle("/tenants/{tenant}/policies", r.tenantScoped(r.handlers.CreatePolicy)).Methods("POST")

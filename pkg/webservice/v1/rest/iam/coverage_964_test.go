@@ -899,6 +899,32 @@ func TestCov964Adapter_CreatePolicyRefusesConditionalRule(t *testing.T) {
 	assert.Nil(t, client.policies.created, "a conditional rule must not reach IAM")
 }
 
+// An effect other than allow or deny is refused before IAM is called: a
+// "Deny" (or any typo) must never become an allow rule.
+func TestCov964Adapter_CreatePolicyRefusesUnknownEffect(t *testing.T) {
+	for _, effect := range []string{"Deny", "DENY", "permit", "alow"} {
+		t.Run(effect, func(t *testing.T) {
+			client := cov964NewClient()
+			_, err := NewQuicBaaSIAMAdapter(client).CreatePolicy(context.Background(), "tenant-a", &CreatePolicyRequest{
+				Name:     "office-only",
+				SpecYAML: "rules:\n  - name: r\n    effect: " + effect + "\n    actions: [\"iam:get\"]\n",
+			})
+			var spec ErrInvalidPolicySpec
+			require.ErrorAs(t, err, &spec)
+			assert.Contains(t, spec.Reason, "allow or deny")
+			assert.Nil(t, client.policies.created, "a rule with an unknown effect must not reach IAM")
+		})
+	}
+
+	// The two accepted effects keep their meaning; an absent effect allows.
+	rules, err := parsePolicyRulesFromYAML("rules:\n  - name: d\n    effect: deny\n  - name: a\n    effect: allow\n  - name: n\n")
+	require.NoError(t, err)
+	require.Len(t, rules, 3)
+	assert.Equal(t, iamsdk.EffectDeny, rules[0].Effect)
+	assert.Equal(t, iamsdk.EffectAllow, rules[1].Effect)
+	assert.Equal(t, iamsdk.EffectAllow, rules[2].Effect)
+}
+
 func TestCov964Adapter_CreatePolicy(t *testing.T) {
 	tests := []struct {
 		name      string
