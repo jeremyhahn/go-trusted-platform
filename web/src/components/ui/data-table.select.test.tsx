@@ -31,4 +31,24 @@ describe('DataTable select column', () => {
     fireEvent.click(screen.getByText('two'));
     expect(onRowClick).toHaveBeenCalledWith({ name: 'two' });
   });
+
+  it('keeps selection on the row ID: a refetch that drops the selected row leaves the survivor unselected', () => {
+    const onDelete = vi.fn();
+    const props = {
+      columns,
+      getRowId: (row: Item) => row.name,
+      bulkActions: [{ label: 'Delete selected', onClick: onDelete }],
+    };
+    const { rerender } = render(<DataTable {...props} data={[{ name: 'one' }, { name: 'two' }]} />);
+
+    fireEvent.click(screen.getAllByRole('checkbox', { name: 'Select row' })[0]);
+    expect(screen.getByRole('button', { name: 'Delete selected (1)' })).toBeTruthy();
+
+    // 'one' was deleted: the server's list now holds only 'two', at index 0.
+    rerender(<DataTable {...props} data={[{ name: 'two' }]} />);
+
+    const [survivor] = screen.getAllByRole('checkbox', { name: 'Select row' });
+    expect(survivor.getAttribute('data-state')).toBe('unchecked');
+    expect(screen.queryByRole('button', { name: /Delete selected/ })).toBeNull();
+  });
 });

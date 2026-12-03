@@ -120,4 +120,25 @@ describe('AppsPage refused delete', () => {
     );
     expect(h.refetch).toHaveBeenCalled();
   });
+
+  it('reports a bulk delete the SDK answers with success=false as an error, not "Applications deleted"', async () => {
+    h.iam.deleteApp.mockResolvedValue({ success: false, error: { code: 'forbidden', message: 'denied' } });
+    render(<AppsPage />);
+    fireEvent.click(screen.getByRole('button', { name: 'Delete selected' }));
+    await waitFor(() =>
+      expect(h.toast).toHaveBeenCalledWith(expect.objectContaining({ title: 'Error deleting applications' })),
+    );
+    expect(h.toast).not.toHaveBeenCalledWith(expect.objectContaining({ title: 'Applications deleted' }));
+    expect(h.refetch).toHaveBeenCalledTimes(1);
+  });
+
+  it('reports a bulk delete as done only when every delete succeeded', async () => {
+    h.iam.deleteApp.mockResolvedValue({ success: true });
+    render(<AppsPage />);
+    fireEvent.click(screen.getByRole('button', { name: 'Delete selected' }));
+    await waitFor(() =>
+      expect(h.toast).toHaveBeenCalledWith(expect.objectContaining({ title: 'Applications deleted' })),
+    );
+    expect(h.refetch).toHaveBeenCalledTimes(1);
+  });
 });

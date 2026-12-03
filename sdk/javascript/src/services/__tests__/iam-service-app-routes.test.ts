@@ -27,8 +27,35 @@ describe('IAMService app routes', () => {
     const service = new IAMService(client);
     await service.rotateAppSecret('tenant-1', 'app-1');
     expect(client.post).toHaveBeenCalledTimes(1);
-    const url = vi.mocked(client.post).mock.calls[0][0] as string;
-    expect(url.endsWith('/v1/iam/tenants/tenant-1/apps/app-1/rotate')).toBe(true);
-    expect(url).not.toContain('rotate-secret');
+    expect(client.post).toHaveBeenCalledWith(
+      expect.stringMatching(/\/v1\/iam\/tenants\/tenant-1\/apps\/app-1\/rotate$/),
+      {}
+    );
+    expect(client.post).not.toHaveBeenCalledWith(expect.stringContaining('rotate-secret'), expect.anything());
+  });
+
+  it('rotateAppSecret returns the server snake_case credential under the documented camelCase fields', async () => {
+    const client = createMockApiClient();
+    vi.mocked(client.post).mockResolvedValue({
+      success: true,
+      data: { client_id: 'app-1', name: 'svc', client_secret: 's3cr3t', timestamp: '2026-12-03T00:00:00Z' },
+    });
+    const service = new IAMService(client);
+    const res = await service.rotateAppSecret('tenant-1', 'app-1');
+    expect(res.success).toBe(true);
+    expect(res.data).toEqual({
+      clientId: 'app-1',
+      name: 'svc',
+      clientSecret: 's3cr3t',
+      timestamp: '2026-12-03T00:00:00Z',
+    });
+  });
+
+  it('rotateAppSecret passes a refusal through unchanged', async () => {
+    const client = createMockApiClient();
+    const refusal = { success: false, error: { code: 'forbidden', message: 'no' } };
+    vi.mocked(client.post).mockResolvedValue(refusal);
+    const service = new IAMService(client);
+    expect(await service.rotateAppSecret('tenant-1', 'app-1')).toEqual(refusal);
   });
 });

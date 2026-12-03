@@ -44,6 +44,12 @@ export interface DataTableProps<TData, TValue> {
   pageSize?: number
   pageSizeOptions?: number[]
   onRowClick?: (row: TData) => void
+  /**
+   * A stable row ID (e.g. the record's key). Without it selection is keyed by
+   * array index, so a refetch that removes a row hands its selection to the
+   * row that moves into its place.
+   */
+  getRowId?: (row: TData, index: number) => string
   rowActions?: (row: TData) => React.ReactNode
   bulkActions?: {
     label: string
@@ -156,6 +162,7 @@ export function DataTable<TData, TValue>({
   pageSize = 25,
   pageSizeOptions = [10, 25, 50, 100],
   onRowClick,
+  getRowId,
   bulkActions,
   loading = false,
   emptyState,
@@ -179,6 +186,7 @@ export function DataTable<TData, TValue>({
       columnFilters,
     },
     enableRowSelection: true,
+    getRowId,
     onRowSelectionChange: setRowSelection,
     onSortingChange: setSorting,
     onColumnFiltersChange: setColumnFilters,

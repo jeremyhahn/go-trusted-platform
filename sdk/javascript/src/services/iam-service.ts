@@ -541,9 +541,28 @@ export class IAMService extends BaseService {
    * Rotate application secret
    */
   async rotateAppSecret(tenantId: string, clientId: string): Promise<ApiResponse<RotateIAMAppSecretResponse>> {
-    return this.client.post<RotateIAMAppSecretResponse>(
+    const response = await this.client.post<RotateIAMAppSecretResponse>(
       this.buildUrl(`/tenants/${this.encodePathSegment(tenantId)}/apps/${this.encodePathSegment(clientId)}/rotate`),
       {}
     );
+    if (!response.data) {
+      return response;
+    }
+    // The REST handler answers client_id/client_secret (snake case); the
+    // documented response type carries clientId/clientSecret.
+    const raw = response.data as unknown as Record<string, unknown>;
+    const pick = (camel: string, snake: string): string => {
+      const v = raw[camel] ?? raw[snake];
+      return typeof v === 'string' ? v : '';
+    };
+    return {
+      ...response,
+      data: {
+        clientId: pick('clientId', 'client_id'),
+        name: pick('name', 'name'),
+        clientSecret: pick('clientSecret', 'client_secret'),
+        timestamp: pick('timestamp', 'timestamp'),
+      },
+    };
   }
 }
