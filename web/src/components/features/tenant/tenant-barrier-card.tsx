@@ -21,7 +21,16 @@ interface ActionResult {
   error?: { message?: string };
 }
 
+/**
+ * The card is keyed by the tenant: a new tenant mounts a fresh card, so a
+ * passphrase typed, an error shown or a status read for one tenant never
+ * carries over to the next, and nothing in flight for the old one lands on it.
+ */
 export function TenantBarrierCard({ tenantId }: { tenantId: string }) {
+  return <TenantBarrierCardFor key={tenantId} tenantId={tenantId} />;
+}
+
+function TenantBarrierCardFor({ tenantId }: { tenantId: string }) {
   const barrier = useTenantBarrier();
   const statusCap = useCapabilities().capability('GET /api/v1/tenants/{id}/barrier');
   const [status, setStatus] = useState<TenantBarrierStatus | null>(null);
@@ -141,7 +150,7 @@ export function TenantBarrierCard({ tenantId }: { tenantId: string }) {
 
         <div className="flex flex-wrap items-end gap-4">
           <div className="space-y-1">
-            <Label htmlFor="tenant-barrier-unseal-key">Unseal key</Label>
+            <Label htmlFor="tenant-barrier-unseal-key">Unseal passphrase</Label>
             <Input
               id="tenant-barrier-unseal-key"
               type="password"
@@ -150,7 +159,7 @@ export function TenantBarrierCard({ tenantId }: { tenantId: string }) {
               value={unsealKey}
               onChange={(e) => setUnsealKey(e.target.value)}
             />
-            <p className="text-xs text-muted-foreground">The tenant barrier key, base64-encoded. The server refuses an empty key.</p>
+            <p className="text-xs text-muted-foreground">The barrier passphrase given at initialization; sent as its UTF-8 bytes and never stored. The server refuses an empty one.</p>
           </div>
           <Gated op="POST /api/v1/tenants/{id}/barrier/unseal">
             <Button disabled={noBarrier || busy || unsealKey.trim() === ''} onClick={() => run(() => barrier.unseal(tenantId, unsealKey), () => setUnsealKey(''))}>

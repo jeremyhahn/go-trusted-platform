@@ -43,15 +43,18 @@ describe('useTenantBarrier', () => {
     expect(sent).toContainEqual({ method: 'POST', path: '/api/v1/tenants/t1/barrier/init', body: { passphrase: 'pw' } });
   });
 
-  it('unseals with the key given', async () => {
+  it('unseals with the passphrase UTF-8 bytes, base64-encoded for the bytes key field', async () => {
     const sent = stubControlPlane({
       'POST /api/v1/tenants/t1/barrier/unseal': ok({ status: { code: 0 } }),
     });
 
-    const res = await renderBarrier().unseal('t1', 'a2V5');
+    const ascii = await renderBarrier().unseal('t1', 'key');
+    const utf8 = await renderBarrier().unseal('t1', 'pässwörd ✓');
 
-    expect(res.success).toBe(true);
+    expect(ascii.success).toBe(true);
+    expect(utf8.success).toBe(true);
     expect(sent).toContainEqual({ method: 'POST', path: '/api/v1/tenants/t1/barrier/unseal', body: { key: 'a2V5' } });
+    expect(sent).toContainEqual({ method: 'POST', path: '/api/v1/tenants/t1/barrier/unseal', body: { key: 'cMOkc3N3w7ZyZCDinJM=' } });
   });
 
   it('seals with an empty body', async () => {

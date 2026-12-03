@@ -13,6 +13,7 @@
 
 import { useMemo } from 'react';
 import { usePlatformClient } from 'trusted-platform-sdk';
+import { textToBase64 } from './use-vtpm-runtime';
 
 export interface TenantBarrierStatus {
   tenantId?: string;
@@ -32,7 +33,9 @@ export function useTenantBarrier() {
     return {
       getStatus: (id: string) => api.get<{ barrierStatus?: TenantBarrierStatus }>(base(id)),
       init: (id: string, passphrase: string) => api.post(`${base(id)}/init`, { passphrase }),
-      unseal: (id: string, key: string) => api.post(`${base(id)}/unseal`, { key }),
+      // The unseal key is a proto bytes field: protojson wants base64, so the
+      // operator's passphrase goes as the base64 of its UTF-8 bytes.
+      unseal: (id: string, passphrase: string) => api.post(`${base(id)}/unseal`, { key: textToBase64(passphrase) }),
       seal: (id: string) => api.post(`${base(id)}/seal`, {}),
     };
   }, [client]);

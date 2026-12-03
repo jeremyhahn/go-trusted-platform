@@ -140,7 +140,7 @@ describe('TenantBarrierCard', () => {
     await enabledButton('Initialize');
   });
 
-  it('unseals with the key the operator gives', async () => {
+  it('unseals with the base64 of the passphrase the operator gives', async () => {
     const sent = stubControlPlane({
       'GET /api/v1/capabilities': caps(),
       'GET /api/v1/tenants/t1/barrier': barrier({ sealed: true, initialized: true }),
@@ -148,7 +148,7 @@ describe('TenantBarrierCard', () => {
     });
     renderCard();
 
-    fireEvent.change(screen.getByLabelText('Unseal key'), { target: { value: 'a2V5' } });
+    fireEvent.change(screen.getByLabelText('Unseal passphrase'), { target: { value: 'key' } });
     fireEvent.click(await enabledButton('Unseal'));
 
     await waitFor(() =>
@@ -168,7 +168,7 @@ describe('TenantBarrierCard', () => {
     });
     renderCard();
 
-    const key = screen.getByLabelText('Unseal key') as HTMLInputElement;
+    const key = screen.getByLabelText('Unseal passphrase') as HTMLInputElement;
     expect(key.getAttribute('type')).toBe('password');
     expect(key.getAttribute('autocomplete')).toBe('off');
     fireEvent.change(key, { target: { value: 'a2V5' } });
@@ -194,7 +194,7 @@ describe('TenantBarrierCard', () => {
     fireEvent.click(unseal);
     expect(sent.some((r) => r.path === '/api/v1/tenants/t1/barrier/unseal')).toBe(false);
 
-    const key = screen.getByLabelText('Unseal key');
+    const key = screen.getByLabelText('Unseal passphrase');
     fireEvent.change(key, { target: { value: '   ' } });
     expect(unseal.disabled).toBe(true);
     fireEvent.change(key, { target: { value: 'a2V5' } });
@@ -215,6 +215,30 @@ describe('TenantBarrierCard', () => {
     expect(alert.textContent).toContain('barrier already sealed');
   });
 
+  it('starts over for a new tenant: typed passphrases, the error and the old status are dropped', async () => {
+    const sent = stubControlPlane({
+      'GET /api/v1/capabilities': caps(),
+      'GET /api/v1/tenants/t1/barrier': barrier({ sealed: true, initialized: true }),
+      'GET /api/v1/tenants/t2/barrier': barrier({ sealed: false, initialized: false }),
+      'POST /api/v1/tenants/t1/barrier/seal': refused(409, 'barrier already sealed'),
+    });
+    const view = renderCard();
+
+    fireEvent.click(await enabledButton('Seal'));
+    await screen.findByRole('alert');
+    fireEvent.change(screen.getByLabelText('Barrier passphrase'), { target: { value: 'tenant one secret' } });
+    fireEvent.change(screen.getByLabelText('Unseal passphrase'), { target: { value: 'tenant one key' } });
+
+    view.rerender(withControlPlane(<TenantBarrierCard tenantId="t2" />));
+
+    expect((screen.getByLabelText('Barrier passphrase') as HTMLInputElement).value).toBe('');
+    expect((screen.getByLabelText('Unseal passphrase') as HTMLInputElement).value).toBe('');
+    expect(screen.queryByRole('alert')).toBeNull();
+    expect(screen.queryByTestId('tenant-barrier-status')?.textContent ?? '').not.toMatch(/Sealed/);
+    await waitFor(() => expect(screen.getByTestId('tenant-barrier-status').textContent).toMatch(/^Unsealed/));
+    expect(sent.some((r) => r.path === '/api/v1/tenants/t2/barrier')).toBe(true);
+  });
+
   it('keeps the latest status when an earlier read answers last', async () => {
     stubControlPlane({
       'GET /api/v1/capabilities': caps(),
@@ -224,7 +248,7 @@ describe('TenantBarrierCard', () => {
     renderCard();
 
     await waitFor(() => expect(held).toHaveLength(1));
-    fireEvent.change(screen.getByLabelText('Unseal key'), { target: { value: 'a2V5' } });
+    fireEvent.change(screen.getByLabelText('Unseal passphrase'), { target: { value: 'a2V5' } });
     fireEvent.click(await enabledButton('Unseal'));
     await waitFor(() => expect(held).toHaveLength(2));
 
@@ -246,7 +270,7 @@ describe('TenantBarrierCard', () => {
     await waitFor(() => expect(held).toHaveLength(1));
     held[0](barrier({ sealed: false, initialized: true }));
     fireEvent.change(screen.getByTestId('tenant-barrier-init-passphrase'), { target: { value: 'operator-pass' } });
-    fireEvent.change(screen.getByLabelText('Unseal key'), { target: { value: 'a2V5' } });
+    fireEvent.change(screen.getByLabelText('Unseal passphrase'), { target: { value: 'a2V5' } });
     fireEvent.click(await enabledButton('Seal'));
     await waitFor(() => expect(held).toHaveLength(2));
     await act(async () => {
@@ -302,7 +326,7 @@ describe('TenantBarrierCard', () => {
       expect((screen.getByRole('button', { name }) as HTMLButtonElement).disabled).toBe(true);
     }
     expect((screen.getByTestId('tenant-barrier-init-passphrase') as HTMLInputElement).disabled).toBe(true);
-    expect((screen.getByLabelText('Unseal key') as HTMLInputElement).disabled).toBe(true);
+    expect((screen.getByLabelText('Unseal passphrase') as HTMLInputElement).disabled).toBe(true);
 
     fireEvent.click(screen.getByRole('button', { name: 'Seal' }));
     expect(sent.some((r) => r.method === 'POST')).toBe(false);

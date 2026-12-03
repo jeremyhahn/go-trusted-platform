@@ -218,6 +218,26 @@ func TestHandlers_InvalidBody(t *testing.T) {
 	}
 }
 
+// A barrier body that does not decode never echoes the secret it carried:
+// protojson names the bad value in its error, so init and unseal answer a
+// fixed reason instead.
+func TestHandlers_BarrierDecodeErrorHidesTheSecret(t *testing.T) {
+	const secret = "correct horse battery staple!"
+	cases := []struct{ path, body string }{
+		{"/api/v1/tenants/t1/barrier/unseal", `{"key":"` + secret + `"}`},
+		{"/api/v1/tenants/t1/barrier/init", `{"passphrase":7, "x":"` + secret + `"}`},
+	}
+	for _, tc := range cases {
+		t.Run(tc.path, func(t *testing.T) {
+			srv := &fakeTenantServer{}
+			rec := serve(newRouterWithServer(t, srv), http.MethodPost, tc.path, tc.body)
+			assert.Equal(t, http.StatusBadRequest, rec.Code, rec.Body.String())
+			assert.NotContains(t, rec.Body.String(), "horse", "the 400 body must not echo the barrier secret")
+			assert.Nil(t, srv.last)
+		})
+	}
+}
+
 // TestHandlers_CreateIgnoresRetiredVLANRange posts the retired VLAN range
 // fields: they are no longer part of CreateTenantRequest and are discarded.
 func TestHandlers_CreateIgnoresRetiredVLANRange(t *testing.T) {
