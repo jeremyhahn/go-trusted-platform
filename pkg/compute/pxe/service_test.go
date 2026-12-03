@@ -533,6 +533,34 @@ func TestService_RemoveDevice_QuarantinesThePortFirst(t *testing.T) {
 	})
 }
 
+// TestService_UpdateDeviceState_StateVLANAndEventInOneUpdate pins #2590
+// review item 9: a transition's state, VLAN and event land in one swap of
+// the device record, so no reader, event handler or state-file write sees
+// the new state with the old VLAN.
+func TestService_UpdateDeviceState_StateVLANAndEventInOneUpdate(t *testing.T) {
+	svc, cfg := initializeTestService(t)
+	s := svc.(*service)
+	ctx := context.Background()
+	device, err := svc.RegisterDevice(ctx, "00:11:22:33:44:59", "port-9")
+	require.NoError(t, err)
+
+	version := func() uint64 {
+		v, ok := s.stateManager.devices.Load(device.ID)
+		require.True(t, ok)
+		return uint64(v.(*deviceEntry).version)
+	}
+	before := version()
+	require.NoError(t, svc.UpdateDeviceState(ctx, device.ID, StateBooting, "boot"))
+	assert.Equal(t, before+1, version(), "the transition and its VLAN are one update")
+
+	got, err := svc.GetDevice(ctx, device.ID)
+	require.NoError(t, err)
+	assert.Equal(t, StateBooting, got.State)
+	assert.Equal(t, cfg.ProvisioningVLAN, got.CurrentVLAN)
+	require.NotEmpty(t, got.Events)
+	assert.Equal(t, StateBooting, got.Events[len(got.Events)-1].ToState)
+}
+
 func TestService_UpdateDeviceState_NotInitialized(t *testing.T) {
 	svc := NewService()
 	ctx := context.Background()
