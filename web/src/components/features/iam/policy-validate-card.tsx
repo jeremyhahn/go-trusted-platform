@@ -31,6 +31,14 @@ export interface PolicyValidateCardProps {
 export const VALIDATE_POLICY_OP = 'POST /api/v1/iam/tenants/{tenant}/policies/validate';
 
 export function PolicyValidateCard({ specYaml, validate }: PolicyValidateCardProps) {
+  // The pinned server's GetPolicy omits spec_yaml, so the operator may paste
+  // or edit the YAML to validate; the server's copy only seeds the field.
+  const [draft, setDraft] = useState(specYaml);
+  const [seed, setSeed] = useState(specYaml);
+  if (seed !== specYaml) {
+    setSeed(specYaml);
+    setDraft(specYaml);
+  }
   const [pending, setPending] = useState(false);
   const [result, setResult] = useState<PolicyValidateResult | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -40,7 +48,7 @@ export function PolicyValidateCard({ specYaml, validate }: PolicyValidateCardPro
     setResult(null);
     setError(null);
     try {
-      setResult(await validate(specYaml));
+      setResult(await validate(draft));
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Unknown error');
     } finally {
@@ -57,14 +65,23 @@ export function PolicyValidateCard({ specYaml, validate }: PolicyValidateCardPro
         <CardDescription>Check the policy spec against the server&apos;s policy rules.</CardDescription>
       </CardHeader>
       <CardContent className="space-y-4">
+        <label htmlFor="policy-validate-yaml" className="text-sm font-medium">
+          Policy YAML to validate
+        </label>
+        <textarea
+          id="policy-validate-yaml"
+          className="w-full min-h-[160px] rounded-md border bg-background p-2 font-mono text-xs"
+          value={draft}
+          onChange={(e) => setDraft(e.target.value)}
+        />
         <Gated op={VALIDATE_POLICY_OP}>
-          <Button onClick={onValidate} disabled={!specYaml || pending}>
+          <Button onClick={onValidate} disabled={!draft.trim() || pending}>
             {pending ? 'Validating' : 'Validate'}
           </Button>
         </Gated>
         {!specYaml && (
           <p data-testid="policy-validate-no-spec" className="text-sm text-muted-foreground">
-            The server returned no policy spec to validate
+            The server returned no policy spec; paste the YAML to validate
           </p>
         )}
         {result && (

@@ -74,8 +74,34 @@ describe('PolicyValidateCard', () => {
     render(<PolicyValidateCard specYaml="" validate={vi.fn()} />);
 
     expect(screen.getByTestId('policy-validate-no-spec').textContent).toBe(
-      'The server returned no policy spec to validate',
+      'The server returned no policy spec; paste the YAML to validate',
     );
+  });
+
+  it('validates YAML the operator pastes when the server returned none', async () => {
+    const validate = vi.fn().mockResolvedValue({ valid: true });
+    render(<PolicyValidateCard specYaml="" validate={validate} />);
+
+    fireEvent.change(screen.getByLabelText('Policy YAML to validate'), {
+      target: { value: 'pasted: yaml' },
+    });
+    const button = screen.getByRole('button', { name: 'Validate' }) as HTMLButtonElement;
+    expect(button.disabled).toBe(false);
+    fireEvent.click(button);
+
+    await waitFor(() => expect(validate).toHaveBeenCalledWith('pasted: yaml'));
+  });
+
+  it('validates the edited YAML, not the server copy', async () => {
+    const validate = vi.fn().mockResolvedValue({ valid: true });
+    render(<PolicyValidateCard specYaml={spec} validate={validate} />);
+
+    fireEvent.change(screen.getByLabelText('Policy YAML to validate'), {
+      target: { value: 'edited: yaml' },
+    });
+    fireEvent.click(screen.getByRole('button', { name: 'Validate' }));
+
+    await waitFor(() => expect(validate).toHaveBeenCalledWith('edited: yaml'));
   });
 
   it('gives no missing-spec reason when there is a spec', () => {
