@@ -29,6 +29,7 @@ import (
 	"github.com/jeremyhahn/go-trusted-platform/pkg/logging"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/sdn/netplan"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/sdn/zone"
+	"github.com/jeremyhahn/go-trusted-platform/pkg/util/peercred"
 	platformv1 "github.com/jeremyhahn/go-trusted-platform/sdk/go/gen"
 )
 
@@ -40,15 +41,15 @@ type serverClient struct {
 }
 
 func (c *serverClient) GetDevice(ctx context.Context, in *platformv1.GetPXEDeviceRequest, _ ...grpc.CallOption) (*platformv1.GetPXEDeviceResponse, error) {
-	return c.srv.GetDevice(ctx, in)
+	return c.srv.GetDevice(peercred.ContextWithProcessCredentials(ctx), in)
 }
 
 func (c *serverClient) UpdateState(ctx context.Context, in *platformv1.UpdatePXEStateRequest, _ ...grpc.CallOption) (*platformv1.UpdatePXEStateResponse, error) {
-	return c.srv.UpdateState(ctx, in)
+	return c.srv.UpdateState(peercred.ContextWithProcessCredentials(ctx), in)
 }
 
 func (c *serverClient) Authorize(ctx context.Context, in *platformv1.AuthorizePXEDeviceRequest, _ ...grpc.CallOption) (*platformv1.AuthorizePXEDeviceResponse, error) {
-	return c.srv.Authorize(ctx, in)
+	return c.srv.Authorize(peercred.ContextWithProcessCredentials(ctx), in)
 }
 
 // newRealService returns an initialized PXE service and a device walked
