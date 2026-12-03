@@ -187,6 +187,9 @@ change through a `DeviceStore` (`Put`, `Delete`, `List`):
   (`TestService_UpdateDeviceState_FailedWideningWriteRestoresQuarantineFlows`,
   `TestService_UpdateDeviceState_FailedWriteRestoresProvisioningFlows`,
   `TestService_UpdateDeviceState_FailedRestrictiveWriteKeepsQuarantineFlows`).
+  Until it is repeated, `RetryDevice` is refused before it writes, so it
+  never spends an attempt the pending quarantine would stop from booting
+  (`TestService_RetryDevice_PendingQuarantineKeepsRetry`).
 - An enabled PXE backend needs the quicbaas datastore: with no device store
   the daemon refuses to start it (`pxeGRPCServiceWithStore` returns an error
   for a nil store) rather than keep devices in memory only.
