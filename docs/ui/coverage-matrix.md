@@ -332,19 +332,19 @@ Issue #1666, slice 1 of the UI epic #1665. One row per gRPC operation (`Service.
 | `PlatformIAMService.ListTenants` | `GET /tenants` | - | - | - | missing |
 | `PlatformIAMService.UpdateTenant` | `PUT /tenants/{tenant}` | - | - | - | missing |
 | `PlatformIAMService.DeleteTenant` | `DELETE /tenants/{tenant}` | - | - | - | missing |
-| `PlatformIAMService.CreatePolicy` | `POST /policies` | `(dashboard)/iam/policies/new/page.tsx` | - | `iam-policies-apps.spec.ts` | covered |
-| `PlatformIAMService.GetPolicy` | `GET /policies/{id}` | `(dashboard)/iam/policies/[name]/page.tsx` | - | `iam-policies-apps.spec.ts` | covered |
+| `PlatformIAMService.CreatePolicy` | `POST /policies` | `(dashboard)/iam/policies/new/page.tsx` | - | `real-server/iam-policies-apps.spec.ts` | covered |
+| `PlatformIAMService.GetPolicy` | `GET /policies/{id}` | `(dashboard)/iam/policies/[name]/page.tsx` | - | `real-server/iam-policies-apps.spec.ts` | covered |
 | `PlatformIAMService.ListPolicies` | `GET /policies` | `(dashboard)/iam/permissions/page.tsx`<br>`(dashboard)/iam/policies/page.tsx` | - | `iam.spec.ts` | covered |
-| `PlatformIAMService.UpdatePolicy` | `PUT /policies/{id}` | `(dashboard)/iam/policies/[name]/page.tsx` | - | `iam-policies-apps.spec.ts` | covered |
+| `PlatformIAMService.UpdatePolicy` | `PUT /policies/{id}` | `(dashboard)/iam/policies/[name]/page.tsx` | - | `real-server/iam-policies-apps.spec.ts` | covered |
 | `PlatformIAMService.DeletePolicy` | `DELETE /policies/{id}` | `(dashboard)/iam/policies/[name]/page.tsx`<br>`(dashboard)/iam/policies/page.tsx` | - | `iam.spec.ts` | covered |
-| `PlatformIAMService.ValidatePolicy` | `POST /policies/validate` | `(dashboard)/iam/policies/[name]/page.tsx` | - | `iam-policies-apps.spec.ts` | covered |
-| `PlatformIAMService.TestPolicy` | `POST /policies/test` | - | - | - | missing |
+| `PlatformIAMService.ValidatePolicy` | `POST /policies/validate` | `(dashboard)/iam/policies/[name]/page.tsx` | - | `real-server/iam-policies-apps.spec.ts` | covered |
+| `PlatformIAMService.TestPolicy` | `POST /policies/test` | `(dashboard)/iam/policies/[name]/page.tsx` | - | - | partial |
 | `PlatformIAMService.RegisterApp` | `POST /apps` | `(dashboard)/iam/apps/new/page.tsx`<br>`(dashboard)/iam/tokens/page.tsx` | - | `iam.spec.ts` | covered |
-| `PlatformIAMService.GetApp` | `GET /apps/{id}` | `(dashboard)/iam/apps/[clientId]/page.tsx` | - | `iam-policies-apps.spec.ts` | covered |
+| `PlatformIAMService.GetApp` | `GET /apps/{id}` | `(dashboard)/iam/apps/[clientId]/page.tsx` | - | `real-server/iam-policies-apps.spec.ts` | covered |
 | `PlatformIAMService.ListApps` | `GET /apps` | `(dashboard)/iam/apps/page.tsx`<br>`(dashboard)/iam/tokens/page.tsx` | - | `iam.spec.ts` | covered |
-| `PlatformIAMService.UpdateApp` | `PUT /apps/{id}` | `(dashboard)/iam/apps/[clientId]/page.tsx` | - | `iam-policies-apps.spec.ts` | covered |
+| `PlatformIAMService.UpdateApp` | `PUT /apps/{id}` | `(dashboard)/iam/apps/[clientId]/page.tsx` | - | `real-server/iam-policies-apps.spec.ts` | covered |
 | `PlatformIAMService.DeleteApp` | `DELETE /apps/{id}` | `(dashboard)/iam/apps/[clientId]/page.tsx`<br>`(dashboard)/iam/apps/page.tsx`<br>`(dashboard)/iam/tokens/page.tsx` | - | `iam.spec.ts` | covered |
-| `PlatformIAMService.RotateAppSecret` | `POST /apps/{id}/rotate` | `(dashboard)/iam/tokens/page.tsx` | - | `iam.spec.ts` | covered |
+| `PlatformIAMService.RotateAppSecret` | `POST /apps/{id}/rotate` | `(dashboard)/iam/apps/page.tsx`<br>`(dashboard)/iam/tokens/page.tsx` | - | `iam.spec.ts` | covered |
 
 ## IDevIDService (`idevid.proto`)
 
@@ -744,7 +744,7 @@ Issue #1666, slice 1 of the UI epic #1665. One row per gRPC operation (`Service.
 | EABService | 11 | 0 | 0 | 11 | 0 | 0 |
 | FIDO2Service | 5 | 0 | 0 | 0 | 5 | 0 |
 | GatewayService | 29 | 7 | 6 | 16 | 0 | 0 |
-| PlatformIAMService | 41 | 20 | 8 | 13 | 0 | 0 |
+| PlatformIAMService | 41 | 26 | 4 | 11 | 0 | 0 |
 | IDevIDService | 20 | 19 | 0 | 1 | 0 | 0 |
 | InvitationService | 7 | 4 | 0 | 3 | 0 | 0 |
 | KeyManagementService | 23 | 10 | 1 | 12 | 0 | 0 |
@@ -766,7 +766,7 @@ Issue #1666, slice 1 of the UI epic #1665. One row per gRPC operation (`Service.
 | TPMService | 31 | 23 | 7 | 1 | 0 | 0 |
 | VPNService | 8 | 8 | 0 | 0 | 0 | 0 |
 | VTPMService | 23 | 8 | 9 | 5 | 1 | 0 |
-| **Total** | **529** | **273** | **43** | **129** | **53** | **31** |
+| **Total** | **529** | **279** | **39** | **127** | **53** | **31** |
 
 ## Proposed slices
 
@@ -788,7 +788,7 @@ Each slice builds the missing pages and the missing specs for at most 15 operati
 14. **GatewayService (1/2): GatewayMode, GatewaySnapshot, GatewayAdmittedVTEP, BGPPeer, Prefix, IPAMPool…**: 15 operations (12 missing, 3 partial): SetGatewayMode, GetGatewaySnapshot, ListGatewaySnapshots, GetGatewayAdmittedVTEP, ListGatewayAdmittedVTEPs, ListBGPPeers, AnnouncePrefix, WithdrawPrefix, CreateIPAMPool, GetIPAMPool, UpdateIPAMPool, DeleteIPAMPool, AllocateIP, ReleaseIP, ListAllocations.
 15. **GatewayService (2/2): VIP, VIPBackend, LBStatus, NAT64Status, PerfFlow, PerfDatapath…**: 10 operations (10 missing, 0 partial): AddVIP, RemoveVIP, GetVIP, ListVIPs, SetVIPBackends, GetLBStatus, GetNAT64Status, GetPerfFlows, GetPerfDatapath, GetPerfConntrack.
 16. **PlatformIAMService (1/2): Group, GroupMember, Permission, Token, Tenant**: 14 operations (11 missing, 3 partial): CreateGroup, GetGroup, UpdateGroup, AddGroupMember, RemoveGroupMember, CheckPermission, CreateToken, RevokeToken, VerifyToken, CreateTenant, GetTenant, ListTenants, UpdateTenant, DeleteTenant.
-17. **PlatformIAMService (2/2): Policy, App**: 7 operations (2 missing, 5 partial): CreatePolicy, GetPolicy, UpdatePolicy, ValidatePolicy, TestPolicy, GetApp, UpdateApp.
+17. **PlatformIAMService (2/2): Policy, App**: 1 operation left (0 missing, 1 partial): TestPolicy, which (dashboard)/iam/policies/[name]/page.tsx performs through its capability-gated test card but no spec drives yet. CreatePolicy, GetPolicy, UpdatePolicy, ValidatePolicy, GetApp and UpdateApp of #2054 are covered by the policy and app pages through the SDK IAM service, visited by real-server/iam-policies-apps.spec.ts.
 18. **IDevIDService: IDevID, IAK, IAKCSR, LDevID, IDevIDCertificate, IAKCertificate…**: 1 operation left (1 missing): CreateLDevID (no SDK method yet). Covered by #2055: GenerateIAK, HasIAK, DeleteIAK, CreateIAKCSR, InstallIAKCertificate, DeleteIAKCertificate (`devices/idevid/iak`); HasIDevID, InstallIDevIDCertificate, GetDeviceAttributes, FlushTransientContexts, ActivateCredential (`devices/idevid/identity`).
 19. **InvitationService: Invitation, InvitationByToken, AcceptInvitation**: 3 operations (3 missing, 0 partial): GetInvitation, GetInvitationByToken, AcceptInvitation.
 20. **KeyManagementService: Key, KeyStatus, KeyVersion, Encrypt, Decrypt, Rewrap…**: 13 operations (12 missing, 1 partial): ImportKey, UpdateKeyStatus, GetKeyVersions, BatchEncrypt, BatchDecrypt, Rewrap, Hash, HMAC, VerifyHMAC, GenerateRandom, GenerateDataKey, GenerateWrappedDataKey, BackendStatus.
