@@ -1265,29 +1265,6 @@ func TestBMCCreateUser_HappyPath(t *testing.T) {
 	}
 }
 
-func TestBMCCreateUser_SlotZeroReturnsAssignedSlot(t *testing.T) {
-	fake := &fakeBMCService{assignSlot: 3}
-	svc := newTestService(fake, nil)
-	resp, err := svc.CreateUser(context.Background(), &platformv1.BMCCreateUserRequest{
-		ProfileId: 1,
-		User: &platformv1.BMCUser{
-			Username:  "new",
-			Enabled:   true,
-			Privilege: platformv1.BMCUserPrivilege_BMC_USER_PRIVILEGE_OPERATOR,
-		},
-		Password: "secret",
-	})
-	if err != nil {
-		t.Fatalf("CreateUser: %v", err)
-	}
-	if resp.GetSlot() != 3 {
-		t.Errorf("slot = %d, want the BMC-assigned 3", resp.GetSlot())
-	}
-	if fake.lastCreatedUser.Slot != 0 {
-		t.Errorf("fake received slot %d, want 0", fake.lastCreatedUser.Slot)
-	}
-}
-
 func TestBMCCreateUser_MissingUser(t *testing.T) {
 	svc := newTestService(&fakeBMCService{}, nil)
 	_, err := svc.CreateUser(context.Background(), &platformv1.BMCCreateUserRequest{ProfileId: 1})

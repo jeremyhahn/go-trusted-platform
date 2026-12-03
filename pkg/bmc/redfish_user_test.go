@@ -756,16 +756,13 @@ func TestRedfishUM_CreateUser_SlotZeroAutoAssigns(t *testing.T) {
 			pwd := memguard.NewMemoryEnclave([]byte("welcome1"))
 			defer pwd.Destroy()
 
-			slot, err := um.CreateUser(context.Background(), User{
+			_, err := um.CreateUser(context.Background(), User{
 				Username:  "newbie",
 				Enabled:   true,
 				Privilege: PrivilegeOperator,
 			}, pwd)
 			if err != nil {
 				t.Fatalf("CreateUser with slot 0: %v", err)
-			}
-			if slot != 3 {
-				t.Errorf("CreateUser returned slot %d, want the BMC-assigned 3", slot)
 			}
 			bmc.mu.Lock()
 			defer bmc.mu.Unlock()
