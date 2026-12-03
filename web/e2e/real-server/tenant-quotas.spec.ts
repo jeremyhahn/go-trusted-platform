@@ -8,7 +8,7 @@
  */
 import type { Page, Response } from '@playwright/test';
 import { expect, test } from './fixtures';
-import { unwrapPayload } from './fixtures/wire';
+import { unwrapPayload, wireCount } from './fixtures/wire';
 
 const UPDATE_OP = 'PUT /api/v1/tenants/{id}/quotas';
 const CHECK_OP = 'POST /api/v1/tenants/{id}/quota-check';
@@ -22,8 +22,9 @@ interface Capability {
   reason?: string;
 }
 
+// int64 limits arrive as decimal strings over protojson; read them with wireCount.
 interface QuotaLimits {
-  compute?: { maxVms?: number; maxContainers?: number; maxVcpus?: number; maxMemoryMb?: number };
+  compute?: { maxVms?: number | string; maxContainers?: number; maxVcpus?: number; maxMemoryMb?: number };
   network?: { maxBridges?: number; maxPorts?: number; maxBandwidthMbps?: number };
   storage?: { maxVolumesGb?: number; maxSnapshots?: number };
 }
@@ -95,7 +96,7 @@ test.describe('Tenant quotas (real server)', () => {
       return;
     }
 
-    const wanted = (original.compute?.maxVms ?? 0) + 1;
+    const wanted = wireCount(original.compute?.maxVms ?? 0) + 1;
     try {
       await adminPage.getByRole('button', { name: 'Edit limits', exact: true }).click();
       await adminPage.getByLabel('Max VMs').fill(String(wanted));
@@ -106,7 +107,7 @@ test.describe('Tenant quotas (real server)', () => {
 
       const readBack = await adminPage.request.get(path);
       expect(readBack.ok()).toBeTruthy();
-      expect(limitsOf(await readBack.json()).compute?.maxVms).toBe(wanted);
+      expect(wireCount(limitsOf(await readBack.json()).compute?.maxVms ?? 0)).toBe(wanted);
     } finally {
       const restore = await adminPage.request.put(path, { data: original });
       expect(restore.ok()).toBeTruthy();

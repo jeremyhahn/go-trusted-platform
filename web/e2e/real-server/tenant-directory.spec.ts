@@ -20,6 +20,8 @@ const BY_NAME_OP = 'GET /api/v1/tenants/by-name/{name}';
 const SYNC_OP = 'POST /api/v1/tenants/sync';
 
 const SUSPENDED = 'TENANT_STATE_SUSPENDED';
+// The system tenant's ID (pkg/app SystemTenantID).
+const SYSTEM_TENANT_ID = 'system';
 
 interface Capability {
   op: string;
@@ -83,7 +85,7 @@ test.describe('Tenant directory (real server)', () => {
     await expect(adminPage.getByRole('heading', { name: 'Tenant directory' })).toBeVisible();
   });
 
-  test('lists the tenants GET /api/v1/tenants answered the page', async ({ adminPage, sdk }) => {
+  test('lists the tenants GET /api/v1/tenants answered the page', async ({ adminPage, sdk, tenant }) => {
     const caps = await listCapabilities(sdk);
     const listCap = capabilityOf(caps, LIST_OP);
     const rows = adminPage.locator('[data-testid^="tenant-row-"]');
@@ -106,8 +108,13 @@ test.describe('Tenant directory (real server)', () => {
     const listRes = responseOf(adminPage, 'GET', '/api/v1/tenants');
     await adminPage.goto('/tenant/directory');
     const res = await listRes;
-    if (!res.ok()) {
-      // ListTenants is the system tenant's: a refusal is shown, not a list.
+    if (tenant.id === SYSTEM_TENANT_ID) {
+      // The system tenant lists every tenant: anything but success fails.
+      expect(res.ok(), `ListTenants answered the system tenant ${res.status()}`).toBeTruthy();
+    } else {
+      // ListTenants is the system tenant's: any other tenant gets exactly a
+      // 403 (a 500 or 503 is a failure), and the refusal is shown, not a list.
+      expect(res.status(), 'ListTenants for a non-system tenant').toBe(403);
       await expect(adminPage.getByRole('alert').filter({ hasText: /\S/ })).toBeVisible();
       await expect(rows).toHaveCount(0);
       return;
