@@ -33,6 +33,7 @@ import (
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 
+	"github.com/jeremyhahn/go-trusted-platform/pkg/attestation/channelbind"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/attestation/vm"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/device"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/device/entities"
@@ -176,6 +177,142 @@ func (f *bootFixture) service() *BootService {
 	return NewBootService(f.devices, f.profiles, f.attestor, f.ca)
 }
 
+// conn is the context of a fresh boot connection, as a transport that serves
+// boot delivery records it.
+func (f *bootFixture) conn() context.Context {
+	return channelbind.WithBootConn(context.Background(), channelbind.NewBootConn(time.Now()))
+}
+
+// Owner ruling 369 d: at most one boot delivery per TLS connection.
+func TestBootService_Deliver_SecondOnOneConnectionIsRefused(t *testing.T) {
+	f := newBootFixture(t)
+	ctx := f.conn()
+	svc := f.service()
+
+	_, err := svc.Deliver(ctx, f.input(t))
+	require.NoError(t, err)
+
+	f.attestor.gotEvidence = nil
+	_, err = svc.Deliver(ctx, f.input(t))
+	var refused ErrBootRefused
+	require.ErrorAs(t, err, &refused)
+	assert.ErrorIs(t, err, channelbind.ErrBootDeliverRepeated)
+	assert.Nil(t, f.attestor.gotEvidence, "a second delivery must not reach the verifier")
+}
+
+// Owner ruling 369 d: a time limit from handshake completion to quote
+// verification.
+func TestBootService_Deliver_AfterTheWindowIsRefused(t *testing.T) {
+	f := newBootFixture(t)
+	ctx := channelbind.WithBootConn(context.Background(), channelbind.NewBootConn(time.Now().Add(-2*time.Minute)))
+
+	_, err := f.service().Deliver(ctx, f.input(t))
+	var refused ErrBootRefused
+	require.ErrorAs(t, err, &refused)
+	assert.ErrorIs(t, err, channelbind.ErrBootDeliverStale)
+	assert.Nil(t, f.attestor.gotEvidence, "a stale delivery must not reach the verifier")
+}
+
+// slowBootAttestor runs before on every AttestDevice call, then defers to the
+// wrapped stub: it stands for a verifier whose storage lookups and quote
+// checks take time.
+type slowBootAttestor struct {
+	before  func()
+	wrapped BootAttestor
+}
+
+func (a slowBootAttestor) AttestDevice(ctx context.Context, req *platformv1.AttestDeviceRequest) (*platformv1.AttestDeviceResponse, error) {
+	a.before()
+	return a.wrapped.AttestDevice(ctx, req)
+}
+
+// The window runs from the handshake to the end of quote verification: a
+// delivery inside the window when verification starts but outside it when
+// verification ends is refused, and no credentials are returned.
+func TestBootService_Deliver_VerificationFinishingAfterTheWindowIsRefused(t *testing.T) {
+	f := newBootFixture(t)
+	clock := time.Now()
+	ctx := channelbind.WithBootConn(context.Background(), channelbind.NewBootConn(clock))
+	wrapper := slowBootAttestor{
+		before:  func() { clock = clock.Add(channelbind.DefaultBootDeliverWindow + time.Second) },
+		wrapped: f.attestor,
+	}
+	svc := NewBootService(f.devices, f.profiles, wrapper, f.ca)
+	svc.now = func() time.Time { return clock }
+
+	resp, err := svc.Deliver(ctx, f.input(t))
+	var refused ErrBootRefused
+	require.ErrorAs(t, err, &refused)
+	assert.ErrorIs(t, err, channelbind.ErrBootDeliverStale)
+	assert.Nil(t, resp)
+	assert.NotNil(t, f.attestor.gotEvidence, "the verifier ran before the window closed")
+}
+
+// ctxBootAttestor hands the context AttestDevice runs under to seen, then
+// defers to the wrapped stub.
+type ctxBootAttestor struct {
+	seen    func(context.Context)
+	wrapped BootAttestor
+}
+
+func (a ctxBootAttestor) AttestDevice(ctx context.Context, req *platformv1.AttestDeviceRequest) (*platformv1.AttestDeviceResponse, error) {
+	a.seen(ctx)
+	return a.wrapped.AttestDevice(ctx, req)
+}
+
+// The window ends inside quote verification: the verifier runs under a
+// context deadline at handshake plus the window, so it can refuse before it
+// persists a baseline or records a verdict.
+func TestBootService_Deliver_VerifierRunsUnderTheWindowDeadline(t *testing.T) {
+	f := newBootFixture(t)
+	handshake := time.Now()
+	ctx := channelbind.WithBootConn(context.Background(), channelbind.NewBootConn(handshake))
+	var (
+		got time.Time
+		ok  bool
+	)
+	svc := NewBootService(f.devices, f.profiles, ctxBootAttestor{
+		seen:    func(c context.Context) { got, ok = c.Deadline() },
+		wrapped: f.attestor,
+	}, f.ca)
+	svc.SetDeliverWindow(30 * time.Second)
+
+	_, err := svc.Deliver(ctx, f.input(t))
+	require.NoError(t, err)
+	require.True(t, ok, "verification must run under the window deadline")
+	assert.True(t, got.Equal(handshake.Add(30*time.Second)), "deadline %v, want handshake plus the window", got)
+}
+
+// A verifier that gives up at the deadline is a window refusal, not a
+// verifier failure.
+func TestBootService_Deliver_VerifierPastTheDeadlineIsAWindowRefusal(t *testing.T) {
+	f := newBootFixture(t)
+	clock := time.Now()
+	ctx := channelbind.WithBootConn(context.Background(), channelbind.NewBootConn(clock))
+	svc := NewBootService(f.devices, f.profiles, ctxBootAttestor{
+		seen:    func(context.Context) { clock = clock.Add(channelbind.DefaultBootDeliverWindow + time.Second) },
+		wrapped: &stubAttestDeviceService{err: context.DeadlineExceeded},
+	}, f.ca)
+	svc.now = func() time.Time { return clock }
+
+	resp, err := svc.Deliver(ctx, f.input(t))
+	var refused ErrBootRefused
+	require.ErrorAs(t, err, &refused)
+	assert.ErrorIs(t, err, channelbind.ErrBootDeliverStale)
+	assert.Nil(t, resp)
+}
+
+// A request on a connection with no boot record is refused (fail closed).
+func TestBootService_Deliver_UntrackedConnectionIsRefused(t *testing.T) {
+	f := newBootFixture(t)
+
+	_, err := f.service().Deliver(context.Background(), f.input(t))
+	var refused ErrBootRefused
+	require.ErrorAs(t, err, &refused)
+	assert.ErrorIs(t, err, channelbind.ErrBootConnUntracked)
+	assert.Nil(t, f.attestor.gotEvidence, "an untracked delivery must not reach the verifier")
+}
+
 func (f *bootFixture) input(t *testing.T) BootDeliveryInput {
 	return BootDeliveryInput{
 		Identity:     "node-1.example",
@@ -195,7 +332,7 @@ func bootEvidence(t *testing.T, nonce []byte) []byte {
 func TestBootService_Deliver_ReturnsThatDevicesMaterial(t *testing.T) {
 	f := newBootFixture(t)
 
-	resp, err := f.service().Deliver(context.Background(), f.input(t))
+	resp, err := f.service().Deliver(f.conn(), f.input(t))
 	require.NoError(t, err)
 
 	assert.Equal(t, "SN-42", resp.Serial)
@@ -212,7 +349,7 @@ func TestBootService_Deliver_QuarantinedNodeMayBoot(t *testing.T) {
 	f := newBootFixture(t)
 	f.devices.dev.State = entities.DeviceStateQuarantined
 
-	_, err := f.service().Deliver(context.Background(), f.input(t))
+	_, err := f.service().Deliver(f.conn(), f.input(t))
 	require.NoError(t, err, "remediation needs the node up to re-attest")
 }
 
@@ -265,7 +402,7 @@ func TestBootService_Deliver_RefusesWhatIsNotTheEnrolledDeviceInAVerifiedState(t
 			in := f.input(t)
 			tc.mutate(t, f, &in)
 
-			resp, err := f.service().Deliver(context.Background(), in)
+			resp, err := f.service().Deliver(f.conn(), in)
 			assert.Nil(t, resp)
 			var refused ErrBootRefused
 			require.ErrorAs(t, err, &refused)
@@ -332,7 +469,7 @@ func TestBootService_Deliver_ClassifiesEveryOtherFailure(t *testing.T) {
 			in := f.input(t)
 			tc.mutate(t, f, &in)
 
-			resp, err := f.service().Deliver(context.Background(), in)
+			resp, err := f.service().Deliver(f.conn(), in)
 			assert.Nil(t, resp)
 			require.ErrorAs(t, err, tc.target)
 		})

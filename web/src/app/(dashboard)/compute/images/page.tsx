@@ -22,6 +22,11 @@ import {
 } from "@/components/ui/table";
 import { Badge } from "@/components/ui/badge";
 import { useToast } from "@/hooks/use-toast";
+import { useCapabilities } from "@/hooks/use-capabilities";
+import { Gated } from "@/components/features/capabilities/gated";
+
+const LIST_OP = "GET /api/v1/compute/images";
+const DELETE_OP = "DELETE /api/v1/compute/images/{repository:.+}";
 
 interface ImageSummary {
   repository: string;
@@ -55,6 +60,10 @@ interface ListResponse {
  */
 export default function ImagesPage() {
   const { toast } = useToast();
+  const { loading: capsLoading, capability } = useCapabilities();
+  const listCap = capability(LIST_OP);
+  const deleteCap = capability(DELETE_OP);
+  const listEnabled = listCap.enabled;
   const [images, setImages] = React.useState<ImageSummary[]>([]);
   const [isLoading, setIsLoading] = React.useState(true);
   const [filter, setFilter] = React.useState("");
@@ -68,9 +77,10 @@ export default function ImagesPage() {
     [],
   );
 
-  const fetchImages = React.useCallback(async () => {
-    setIsLoading(true);
-    setError(null);
+  // loadImages sets state only after the request answers, so the mount
+  // effect can call it; fetchImages (Refresh, after a delete) also shows the
+  // spinner and clears the last error first.
+  const loadImages = React.useCallback(async () => {
     try {
       const res = await fetch("/api/v1/compute/images", fetchOpts);
       if (!res.ok) {
@@ -82,6 +92,7 @@ export default function ImagesPage() {
           ? (body.payload as ListResponse)
           : (body as ListResponse);
       setImages(data.images ?? []);
+      setError(null);
     } catch (e: unknown) {
       const msg = e instanceof Error ? e.message : String(e);
       setError(msg);
@@ -90,11 +101,27 @@ export default function ImagesPage() {
     }
   }, [fetchOpts]);
 
+  const fetchImages = React.useCallback(async () => {
+    setIsLoading(true);
+    setError(null);
+    await loadImages();
+  }, [loadImages]);
+
   React.useEffect(() => {
-    void fetchImages();
-  }, [fetchImages]);
+    // Wait for the server's capabilities, then read the list only when the
+    // server offers it (#2033 item 5).
+    if (capsLoading || !listEnabled) return;
+    let cancelled = false;
+    void Promise.resolve().then(() => {
+      if (!cancelled) void loadImages();
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [capsLoading, listEnabled, loadImages]);
 
   const handleDelete = async (img: ImageSummary) => {
+    if (!deleteCap.enabled) return;
     const ref = img.tag ? `${img.repository}:${img.tag}` : img.repository;
     if (!confirm(`Delete ${ref}? This cannot be undone.`)) return;
     try {
@@ -131,7 +158,7 @@ export default function ImagesPage() {
     );
   }, [images, filter]);
 
-  if (isLoading) {
+  if (capsLoading || (listEnabled && isLoading)) {
     return (
       <div className="container mx-auto py-6 space-y-6">
         <PageHeader
@@ -152,19 +179,32 @@ export default function ImagesPage() {
         description="Trusted Platform OCI artifact registry"
       >
         <div className="flex gap-2">
-          <Button
-            variant="outline"
-            size="sm"
-            onClick={fetchImages}
-            disabled={isLoading}
-          >
-            <RefreshCw className="h-4 w-4 mr-2" />
-            Refresh
-          </Button>
+          <Gated op={LIST_OP}>
+            <Button
+              variant="outline"
+              size="sm"
+              onClick={fetchImages}
+              disabled={isLoading}
+            >
+              <RefreshCw className="h-4 w-4 mr-2" />
+              Refresh
+            </Button>
+          </Gated>
         </div>
       </PageHeader>
 
-      {error && (
+      {!listEnabled && (
+        <Card data-testid="images-not-enabled">
+          <CardHeader>
+            <CardTitle>Images are not enabled on this server</CardTitle>
+          </CardHeader>
+          <CardContent>
+            <p className="text-sm text-muted-foreground">{listCap.reason}</p>
+          </CardContent>
+        </Card>
+      )}
+
+      {listEnabled && error && (
         <Card className="border-destructive/50">
           <CardContent className="pt-6">
             <p className="text-sm text-destructive">
@@ -174,6 +214,7 @@ export default function ImagesPage() {
         </Card>
       )}
 
+      {listEnabled && (
       <Card>
         <CardHeader>
           <CardTitle>Images</CardTitle>
@@ -237,7 +278,12 @@ export default function ImagesPage() {
                         variant="ghost"
                         size="icon"
                         onClick={() => handleDelete(img)}
-                        title="Delete image"
+                        aria-label="Delete image"
+                        disabled={!deleteCap.enabled}
+                        title={
+                          deleteCap.enabled ? "Delete image" : deleteCap.reason
+                        }
+                        data-capability-op={DELETE_OP}
                       >
                         <Trash2 className="h-4 w-4" />
                       </Button>
@@ -249,6 +295,7 @@ export default function ImagesPage() {
           )}
         </CardContent>
       </Card>
+      )}
     </div>
   );
 }

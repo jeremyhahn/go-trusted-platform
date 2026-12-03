@@ -42,6 +42,10 @@ var Boards = []Board{BoardRPiArm64, BoardQEMUArm64}
 const (
 	DefaultVersion       = "2026.07"
 	DefaultTarballSHA256 = "78e8bfc382fe388f9b55aa1daf8c563522a037779b5d4c349d1415e381f1243e"
+	// DefaultFallbackTarballSHA256 pins the GitHub tag archive
+	// (u-boot/u-boot v<version>.tar.gz) the builder fetches when the
+	// release tarball cannot be downloaded.
+	DefaultFallbackTarballSHA256 = "21463d6d4498768d01fa192f6027468c04480d0daa99cd546f9a75a4d9ec353c"
 	// DefaultOwnerGUID is the SignatureOwner written into the preseeded
 	// PK/KEK/db lists.
 	DefaultOwnerGUID = "7e5a1c6e-0b3f-4a5e-9c2d-3f1a2b4c5d6e"
@@ -117,6 +121,10 @@ type Options struct {
 	// defaults.
 	Version       string
 	TarballSHA256 string
+	// FallbackTarballSHA256 pins the GitHub tag archive used when the
+	// release tarball cannot be downloaded; empty means
+	// DefaultFallbackTarballSHA256.
+	FallbackTarballSHA256 string
 	// OwnerGUID is the SignatureOwner of the preseeded lists; empty means
 	// DefaultOwnerGUID.
 	OwnerGUID string
@@ -145,6 +153,9 @@ func (o *Options) withDefaults() Options {
 	if out.TarballSHA256 == "" {
 		out.TarballSHA256 = DefaultTarballSHA256
 	}
+	if out.FallbackTarballSHA256 == "" {
+		out.FallbackTarballSHA256 = DefaultFallbackTarballSHA256
+	}
 	if out.OwnerGUID == "" {
 		out.OwnerGUID = DefaultOwnerGUID
 	}
@@ -155,20 +166,29 @@ func (o *Options) withDefaults() Options {
 }
 
 // CacheKey derives the key that identifies a build by its inputs: the
-// release version, the Kconfig fragments, the overlay source and the three
-// certificates. It is byte-for-byte the value `make cache-key` prints in
-// the builder directory: "uboot:<version>" then the hex sha256 of each input
-// in configInputs order followed by certificateFiles order, one per line,
-// hashed with sha256.
-func CacheKey(builderDir, keysDir, version, ownerGUID string) (string, error) {
+// release version, the owner GUID, the two source pins (the release tarball
+// and the GitHub tag-archive fallback, which decide which archive the
+// firmware is built from), the Kconfig fragments, the overlay source and the
+// three certificates. It is byte-for-byte the value `make cache-key` prints
+// in the builder directory: "uboot:<version>", "owner:<GUID>",
+// "source:<release sha256>", "fallback:<fallback sha256>", then the hex
+// sha256 of each input in configInputs order followed by certificateFiles
+// order, one per line, hashed with sha256. Empty arguments mean the defaults.
+func CacheKey(builderDir, keysDir, version, ownerGUID, tarballSHA256, fallbackSHA256 string) (string, error) {
 	if version == "" {
 		version = DefaultVersion
 	}
 	if ownerGUID == "" {
 		ownerGUID = DefaultOwnerGUID
 	}
+	if tarballSHA256 == "" {
+		tarballSHA256 = DefaultTarballSHA256
+	}
+	if fallbackSHA256 == "" {
+		fallbackSHA256 = DefaultFallbackTarballSHA256
+	}
 	h := sha256.New()
-	if _, err := io.WriteString(h, "uboot:"+version+"\nowner:"+ownerGUID+"\n"); err != nil {
+	if _, err := io.WriteString(h, "uboot:"+version+"\nowner:"+ownerGUID+"\nsource:"+tarballSHA256+"\nfallback:"+fallbackSHA256+"\n"); err != nil {
 		return "", err
 	}
 	var inputs []string
@@ -196,7 +216,7 @@ func CacheKey(builderDir, keysDir, version, ownerGUID string) (string, error) {
 // script is never masked by a stale image.
 func Build(ctx context.Context, opts Options) (map[Board]Artifacts, error) {
 	o := opts.withDefaults()
-	key, err := CacheKey(o.BuilderDir, o.KeysDir, o.Version, o.OwnerGUID)
+	key, err := CacheKey(o.BuilderDir, o.KeysDir, o.Version, o.OwnerGUID, o.TarballSHA256, o.FallbackTarballSHA256)
 	if err != nil {
 		return nil, err
 	}
@@ -221,6 +241,7 @@ func Build(ctx context.Context, opts Options) (map[Board]Artifacts, error) {
 			"-v", o.CacheVolume + ":/build/src",
 			"-e", "UBOOT_VERSION=" + o.Version,
 			"-e", "UBOOT_SHA256=" + o.TarballSHA256,
+			"-e", "UBOOT_FALLBACK_SHA256=" + o.FallbackTarballSHA256,
 			"-e", "UBOOT_OWNER_GUID=" + o.OwnerGUID,
 			"-e", "UBOOT_CACHE_KEY=" + key,
 		},

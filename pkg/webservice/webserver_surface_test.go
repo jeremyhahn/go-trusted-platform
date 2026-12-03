@@ -342,3 +342,10 @@ func TestListenerLimits_RetryAfterAndQUIC(t *testing.T) {
 	full := ListenerLimits{}.quicConfig(v1.SurfaceFull)
 	assert.Zero(t, full.MaxIncomingStreams)
 }
+
+// Owner ruling 369 d: no early data on any QUIC listener surface.
+func TestQUICConfig_NeverAllowsEarlyData(t *testing.T) {
+	for _, surface := range []string{v1.SurfaceFull, v1.SurfaceEdge, v1.SurfaceProvisioning} {
+		assert.False(t, ListenerLimits{}.quicConfig(surface).Allow0RTT, "surface %s", surface)
+	}
+}
