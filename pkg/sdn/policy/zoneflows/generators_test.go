@@ -508,8 +508,10 @@ func TestCompileMatrixRules_ServiceScopedRepliesPass(t *testing.T) {
 					{"new query", pkt("201", "+new+trk", fam.server, "53"), commit},
 					{"query to another port", pkt("201", "+new+trk", fam.server, "22"), "drop"},
 					{"reply before conntrack", pkt("200", "", fam.client, "40000"), gate},
-					{"reply", pkt("200", "+est+trk", fam.client, "40000"), "normal"},
-					{"related ICMP error", pkt("200", "+rel+trk", fam.client, "40000"), "normal"},
+					{"reply", pkt("200", "+est+rpl+trk", fam.client, "40000"), "normal"},
+					{"related ICMP error", pkt("200", "+rel+rpl+trk", fam.client, "40000"), "normal"},
+					{"established query", pkt("201", "+est+trk", fam.server, "53"), commit},
+					{"established to an unpermitted port", pkt("201", "+est+trk", fam.server, "22"), "drop"},
 					{"invalid", pkt("200", "+inv+trk", fam.client, "40000"), "drop"},
 					{"new connection to the ephemeral port", pkt("200", "+new+trk", fam.client, "40000"), tc.newReverse},
 				} {
@@ -521,6 +523,71 @@ func TestCompileMatrixRules_ServiceScopedRepliesPass(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// TestCompileMatrixRules_MoveRevalidatesEstablished is the regression for
+// #2541's Codex P1: conntrack entries outlive a flow replacement, so an HTTP
+// connection committed while provisioning → control-plane allowed http keeps
+// its tuple established after the pair narrows to DNS only. Its
+// original-direction packets must meet the pair's current permits (and the
+// destination deny), not an established forward above them; only its replies
+// still pass, which cannot advance the connection.
+func TestCompileMatrixRules_MoveRevalidatesEstablished(t *testing.T) {
+	compile := func(services []string) []zoneflows.FlowRule {
+		zones := []zone.ZoneConfig{
+			{
+				Name:    zone.ZoneProvisioning,
+				Isolate: true,
+				AllowTo: []zone.ZonePath{{Zone: zone.ZoneControlPlane, Services: services}},
+			},
+			{Name: zone.ZoneControlPlane, Isolate: true},
+		}
+		nets := map[zone.Zone]zoneflows.NetworkSummary{
+			zone.ZoneProvisioning: {VLAN: 201, Subnet: "192.0.2.0/24", Subnet6: "2001:db8:1::/64"},
+			zone.ZoneControlPlane: {VLAN: 200, Subnet: "10.4.6.0/24", Subnet6: "2001:db8:6::/64"},
+		}
+		return zoneflows.CompileMatrixRules(zoneflows.MatrixRuleConfig{
+			Matrix:         zone.CompileMatrix(zones),
+			Zones:          zones,
+			NetworksByZone: nets,
+			ReturnCTZone:   7,
+		})
+	}
+	commit := "ct(commit,zone=7),normal"
+	pkt := func(vlan, proto, ct, dst, port string) map[string]string {
+		p := map[string]string{"dl_vlan": vlan, "nw_proto": proto, "tp_dst": port, "ct_state": ct}
+		if strings.Contains(dst, ":") {
+			p["dl_type"], p["ipv6_dst"] = "0x86dd", dst
+		} else {
+			p["dl_type"], p["nw_dst"] = "0x0800", dst
+		}
+		return p
+	}
+	before, after := compile([]string{"http"}), compile([]string{"dns"})
+	for _, fam := range []struct{ server, client string }{
+		{"10.4.6.80", "192.0.2.10"},
+		{"2001:db8:6::80", "2001:db8:1::10"},
+	} {
+		for _, step := range []struct {
+			name  string
+			rules []zoneflows.FlowRule
+			pkt   map[string]string
+			want  string
+		}{
+			{"http established before the move", before, pkt("201", "6", "+est+trk", fam.server, "80"), commit},
+			{"http established after the move", after, pkt("201", "6", "+est+trk", fam.server, "80"), "drop"},
+			{"http related after the move", after, pkt("201", "6", "+rel+trk", fam.server, "80"), "drop"},
+			{"dns established after the move", after, pkt("201", "17", "+est+trk", fam.server, "53"), commit},
+			{"http reply after the move", after, pkt("200", "6", "+est+rpl+trk", fam.client, "40000"), "normal"},
+			{"forged reply-less established toward provisioning", after, pkt("200", "6", "+est+trk", fam.client, "40000"), "drop"},
+		} {
+			w, ok := winner(step.rules, step.pkt)
+			if !ok || w.Actions != step.want {
+				t.Errorf("%s %s: winner %q (%s, priority %d), want %s",
+					fam.server, step.name, w.Match, w.Actions, w.Priority, step.want)
+			}
+		}
 	}
 }
 

@@ -383,6 +383,13 @@ func serviceScoped(f family, v zone.Verdict) bool {
 // invalid, and forwards established and related traffic above the pair's
 // permits and destination deny (#1694).
 func matrixCTRules(ingress, dst string, ctZone uint16) []FlowRule {
+	// The established/related forwards match the reply direction only
+	// (+rpl). Conntrack entries outlive a flow replacement (a port's
+	// zone move, a matrix change), so an original-direction packet of
+	// an established connection is checked against the pair's current
+	// permits below: a connection the current placement no longer
+	// permits meets the destination deny, and only its replies, which
+	// cannot advance it, still pass (#2541, Codex P1).
 	return []FlowRule{
 		{
 			Table:    0,
@@ -399,13 +406,13 @@ func matrixCTRules(ingress, dst string, ctZone uint16) []FlowRule {
 		{
 			Table:    0,
 			Priority: prioMatrixCTEstRel,
-			Match:    fmt.Sprintf("ct_state=+est+trk,%s,%s", ingress, dst),
+			Match:    fmt.Sprintf("ct_state=+est+rpl+trk,%s,%s", ingress, dst),
 			Actions:  "normal",
 		},
 		{
 			Table:    0,
 			Priority: prioMatrixCTEstRel,
-			Match:    fmt.Sprintf("ct_state=+rel+trk,%s,%s", ingress, dst),
+			Match:    fmt.Sprintf("ct_state=+rel+rpl+trk,%s,%s", ingress, dst),
 			Actions:  "normal",
 		},
 	}

@@ -457,7 +457,7 @@ func TestSharedZoneFlowManagerSharesOneConntrackZone(t *testing.T) {
 		case slices.Contains(fields, "ct_state=-trk"):
 			require.Equal(t, "ct(table=0,"+wantZone+")", r.Actions)
 			replyGates++
-		case slices.Contains(fields, "ct_state=+est+trk") && r.Actions == "normal":
+		case slices.Contains(fields, "ct_state=+est+rpl+trk") && r.Actions == "normal":
 			replyEstablished++
 		case r.Actions == "drop" && r.Priority == 200 && !strings.Contains(r.Match, "tp_dst="):
 			replyDeny++
