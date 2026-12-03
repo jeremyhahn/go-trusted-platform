@@ -35,6 +35,29 @@ interface PolicyWire {
   spec?: string;
 }
 
+/**
+ * A starter spec in the shape the create page sends, for the Validate box
+ * when GetPolicy returns no spec_yaml (the pinned IAM service keeps only
+ * flat rules, so a policy made in the console comes back without one).
+ */
+export function starterPolicyYaml(name: string, tenantId: string, description: string): string {
+  const q = (s: string) => JSON.stringify(s);
+  return [
+    'apiVersion: v1',
+    'kind: Policy',
+    'metadata:',
+    `  name: ${q(name)}`,
+    `  tenant: ${q(tenantId)}`,
+    `  description: ${q(description)}`,
+    'spec:',
+    '  rules:',
+    '    - name: rule-1',
+    '      effect: allow',
+    `      actions: [${q('read')}]`,
+    `      resources: [${q('*')}]`,
+  ].join('\n');
+}
+
 export default function PolicyDetailClient() {
   const params = useParams();
   const pathname = usePathname();
@@ -173,6 +196,7 @@ export default function PolicyDetailClient() {
 
       <PolicyValidateCard
         specYaml={yaml}
+        starterYaml={starterPolicyYaml(policyName, tenantId ?? '', p?.description ?? '')}
         validate={async (y) => {
           if (!tenantId) throw new Error('No tenant ID');
           const r = await iam.validatePolicy({ tenantId, specYaml: y });

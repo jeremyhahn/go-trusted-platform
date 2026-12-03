@@ -69,4 +69,29 @@ describe('PolicyValidateCard', () => {
 
     expect((screen.getByRole('button', { name: 'Validate' }) as HTMLButtonElement).disabled).toBe(true);
   });
+
+  // GetPolicy on the pinned IAM service answers without spec_yaml, so a
+  // policy made in the console has no stored spec: Validate takes the starter.
+  it('validates the starter spec when the server returns none', async () => {
+    const validate = vi.fn().mockResolvedValue({ valid: true });
+    render(<PolicyValidateCard specYaml="" starterYaml="spec: starter" validate={validate} />);
+
+    const button = screen.getByRole('button', { name: 'Validate' }) as HTMLButtonElement;
+    expect(button.disabled).toBe(false);
+    expect(screen.getByText(/returned no spec/)).toBeTruthy();
+    fireEvent.click(button);
+
+    await waitFor(() => expect(screen.getByText('Policy is valid')).toBeTruthy());
+    expect(validate).toHaveBeenCalledWith('spec: starter');
+  });
+
+  it('validates the spec as edited in the box', async () => {
+    const validate = vi.fn().mockResolvedValue({ valid: true });
+    render(<PolicyValidateCard specYaml="spec: stored" validate={validate} />);
+
+    fireEvent.change(screen.getByLabelText('Spec to validate (YAML)'), { target: { value: 'spec: edited' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Validate' }));
+
+    await waitFor(() => expect(validate).toHaveBeenCalledWith('spec: edited'));
+  });
 });
