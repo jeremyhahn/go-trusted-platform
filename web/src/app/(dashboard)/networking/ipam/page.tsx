@@ -39,6 +39,7 @@ import {
 import { useToast } from '@/hooks/use-toast';
 import { useSDNIPAMPools, type SDNIPAMAllocation, type SDNIPAMPool } from '@/hooks/use-sdn-ipam-pools';
 import { Gated } from '@/components/features/capabilities/gated';
+import { useCapabilities } from '@/hooks/use-capabilities';
 
 // The pool as SDNService answers it (pkg/webservice/v1/rest/gateway/ipam.go).
 type IPAMPoolResponse = SDNIPAMPool;
@@ -102,6 +103,13 @@ function utilization(pool: IPAMPoolResponse): number {
 
 export default function IPAMPage() {
   const { toast } = useToast();
+  const { loading: capsLoading, capability } = useCapabilities();
+  const listCap = capability('GET /api/v1/sdn/gateway/ipam/pools');
+  const createCap = capability('POST /api/v1/sdn/gateway/ipam/pools');
+  const updateCap = capability('PUT /api/v1/sdn/gateway/ipam/pools/{id}');
+  const deleteCap = capability('DELETE /api/v1/sdn/gateway/ipam/pools/{id}');
+  const allocationsCap = capability('GET /api/v1/sdn/gateway/ipam/allocations');
+  const listOff = !capsLoading && !listCap.enabled;
 
   const [zoneFilter, setZoneFilter] = React.useState('');
   const {
@@ -125,6 +133,8 @@ export default function IPAMPage() {
   const [editTarget, setEditTarget] = React.useState<IPAMPoolResponse | null>(null);
   const [form, setForm] = React.useState<PoolFormState>(emptyPoolForm());
   const [submitting, setSubmitting] = React.useState(false);
+  // The dialog submit follows PUT in edit mode and POST in create mode.
+  const submitCap = editTarget ? updateCap : createCap;
 
   const [deleteTarget, setDeleteTarget] = React.useState<IPAMPoolResponse | null>(null);
   const [deleteConfirmOpen, setDeleteConfirmOpen] = React.useState(false);
@@ -434,7 +444,7 @@ export default function IPAMPage() {
     );
   }
 
-  if (loading && pools.length === 0) {
+  if (loading && !listOff && pools.length === 0) {
     return (
       <div className="container mx-auto py-6">
         <Card>
@@ -477,6 +487,18 @@ export default function IPAMPage() {
           </Gated>
         </div>
       </div>
+
+      {listOff ? (
+        <Card data-testid="ipam-not-enabled">
+          <CardHeader>
+            <CardTitle>IPAM pools are not enabled on this server</CardTitle>
+          </CardHeader>
+          <CardContent>
+            <p className="text-sm text-muted-foreground">{listCap.reason}</p>
+          </CardContent>
+        </Card>
+      ) : (
+      <>
 
       <div className="grid gap-4 md:grid-cols-4">
         <div className="rounded-lg border border-border bg-card p-6">
@@ -539,6 +561,8 @@ export default function IPAMPage() {
           />
         </CardContent>
       </Card>
+      </>
+      )}
 
       {/* Create / Edit dialog */}
       <Dialog open={formOpen} onOpenChange={setFormOpen}>
@@ -574,7 +598,7 @@ export default function IPAMPage() {
                 id="pool-cidr"
                 value={form.cidr}
                 onChange={(e) => setForm((f) => ({ ...f, cidr: e.target.value }))}
-                placeholder="10.0.0.0/24"
+                placeholder="198.51.100.0/24"
                 disabled={!!editTarget}
                 className={editTarget ? 'opacity-60 cursor-not-allowed' : ''}
               />
@@ -586,7 +610,7 @@ export default function IPAMPage() {
                 id="pool-gateway"
                 value={form.gateway}
                 onChange={(e) => setForm((f) => ({ ...f, gateway: e.target.value }))}
-                placeholder="10.4.6.1"
+                placeholder="198.18.6.1"
               />
             </div>
 
@@ -606,7 +630,7 @@ export default function IPAMPage() {
                 id="pool-reserved"
                 value={form.reserved}
                 onChange={(e) => setForm((f) => ({ ...f, reserved: e.target.value }))}
-                placeholder="10.4.6.1/32, 10.4.6.8/30"
+                placeholder="198.18.6.1/32, 198.18.6.8/30"
               />
             </div>
 
@@ -617,7 +641,7 @@ export default function IPAMPage() {
                   id="pool-range-start"
                   value={form.rangeStart}
                   onChange={(e) => setForm((f) => ({ ...f, rangeStart: e.target.value }))}
-                  placeholder="10.4.6.50"
+                  placeholder="198.18.6.50"
                 />
               </div>
               <div className="space-y-2">
@@ -626,7 +650,7 @@ export default function IPAMPage() {
                   id="pool-range-end"
                   value={form.rangeEnd}
                   onChange={(e) => setForm((f) => ({ ...f, rangeEnd: e.target.value }))}
-                  placeholder="10.4.6.254"
+                  placeholder="198.18.6.254"
                 />
               </div>
             </div>
@@ -650,8 +674,11 @@ export default function IPAMPage() {
             <Button
               type="button"
               disabled={
-                (!editTarget && (!form.name.trim() || !form.cidr.trim())) || submitting
+                (!editTarget && (!form.name.trim() || !form.cidr.trim())) ||
+                submitting ||
+                !submitCap.enabled
               }
+              title={submitCap.enabled ? undefined : submitCap.reason}
               onClick={handleSubmit}
             >
               {submitting && <Loader2 className="mr-2 h-4 w-4 animate-spin" />}
@@ -705,7 +732,8 @@ export default function IPAMPage() {
               type="button"
               variant="destructive"
               onClick={handleDelete}
-              disabled={deleting}
+              disabled={deleting || !deleteCap.enabled}
+              title={deleteCap.enabled ? undefined : deleteCap.reason}
             >
               {deleting && <Loader2 className="mr-2 h-4 w-4 animate-spin" />}
               Delete

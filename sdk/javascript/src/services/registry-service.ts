@@ -147,6 +147,53 @@ export interface RegistryImageDetail {
   Tags?: string[] | null;
 }
 
+/** Query of GET /v1/compute/images (main's name for ListImagesRequest). */
+export type ListImagesOptions = ListImagesRequest;
+
+/** The artifact inside an inspect response (the Go struct, no json tags). */
+export interface RegistryArtifact {
+  ID?: string;
+  Repository: string;
+  Tag: string;
+  Digest?: string;
+  Size?: number;
+  Labels?: Record<string, string> | null;
+  Annotations?: Record<string, string> | null;
+  OS?: string;
+  Architecture?: string;
+  Author?: string;
+  [key: string]: unknown;
+}
+
+/** One signature of an inspected artifact. */
+export interface RegistryArtifactSignature {
+  KeyID?: string;
+  Algorithm?: string;
+  /** Base64 signature bytes. */
+  Signature?: string;
+  SignedAt?: string;
+  Signer?: string;
+}
+
+/** The vulnerability scan of an inspected artifact. */
+export interface RegistryScanResult {
+  Scanner?: string;
+  ScannedAt?: string;
+  Vulnerabilities?: Array<Record<string, unknown>> | null;
+  LowCount?: number;
+  MediumCount?: number;
+  HighCount?: number;
+  CriticalCount?: number;
+}
+
+/** Response of GET /v1/compute/images/{repository}:{tag} (the Go struct, no json tags). */
+export interface RegistryArtifactDetail {
+  Artifact?: RegistryArtifact | null;
+  Signatures?: RegistryArtifactSignature[] | null;
+  ScanResult?: RegistryScanResult | null;
+  Tags?: string[] | null;
+}
+
 /** OCI distribution base path. */
 const OCI_BASE = '/v2';
 
@@ -238,5 +285,17 @@ export class RegistryService extends BaseService {
     const query = params.toString();
     const url = this.buildUrl();
     return this.client.get<RegistryImageList>(query ? `${url}?${query}` : url);
+  }
+
+  /**
+   * Inspect one image: its artifact, signatures, scan result and tags.
+   *
+   * @param repository - Repository name
+   * @param tag - Tag
+   */
+  async inspectImage(repository: string, tag: string): Promise<ApiResponse<RegistryArtifactDetail>> {
+    return this.client.get<RegistryArtifactDetail>(
+      this.buildUrl(`/${this.encodeRepository(repository)}:${this.encodePathSegment(tag)}`)
+    );
   }
 }

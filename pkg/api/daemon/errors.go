@@ -1196,6 +1196,43 @@ func (e ErrUnboundCaller) Error() string {
 	return "caller has no tenant binding and no peer credentials"
 }
 
+// ErrUnboundCallerUID is returned when a caller with no tenant-bound identity
+// presents Unix peer credentials whose UID is neither the daemon's service
+// account (its own effective UID) nor root.
+type ErrUnboundCallerUID struct {
+	UID uint32
+}
+
+func (e ErrUnboundCallerUID) Error() string {
+	return fmt.Sprintf("caller has no tenant binding and peer uid %d is not the service account", e.UID)
+}
+
+// ErrUnixSocketMode is returned when a Unix socket the daemon listens on
+// cannot be set to its configured mode; the listener is closed.
+type ErrUnixSocketMode struct {
+	Path  string
+	Cause error
+}
+
+func (e *ErrUnixSocketMode) Error() string {
+	return fmt.Sprintf("set mode of unix socket %s: %v", e.Path, e.Cause)
+}
+
+func (e *ErrUnixSocketMode) Unwrap() error { return e.Cause }
+
+// ErrUnixSocketPathTooLong is returned when a Unix socket path the daemon
+// would publish exceeds the sun_path limit: no client could connect to it,
+// so the daemon refuses it before creating anything.
+type ErrUnixSocketPathTooLong struct {
+	Path string
+	Len  int
+	Max  int
+}
+
+func (e *ErrUnixSocketPathTooLong) Error() string {
+	return fmt.Sprintf("unix socket path %s is %d bytes, over the %d-byte sun_path limit", e.Path, e.Len, e.Max)
+}
+
 // ErrIAMRESTUnavailable is returned when the IAM REST routes cannot be
 // mounted on the daemon REST plane because a dependency is missing.
 type ErrIAMRESTUnavailable struct {

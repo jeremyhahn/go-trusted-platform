@@ -30,6 +30,7 @@ import (
 	"github.com/jeremyhahn/go-trusted-platform/pkg/api/tpmcertify"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/api/tpmclear"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/api/tpmek"
+	"github.com/jeremyhahn/go-trusted-platform/pkg/api/tpmlock"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/api/tpmnv"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/api/tpmpcr"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/api/tpmsrk"
@@ -163,7 +164,22 @@ func (h *TPM2Handler) HandleMessage(ctx context.Context, req *quicwire.Request) 
 			ErrTPM2UnknownSubOpcode{SubOpcode: subOpcode})
 	}
 
+	// One command at a time on the device: the lock is shared with the
+	// gRPC services and MCP tools that hold the same TPM.
+	release, err := tpmlock.For(h.tpm).Acquire(ctx)
+	if err != nil {
+		return h.errorResponse(tpmLockStatus[errors.Is(err, context.DeadlineExceeded)], err)
+	}
+	defer release()
+
 	return handler(ctx, payload)
+}
+
+// tpmLockStatus maps a failed TPM lock wait to its wire status: a deadline
+// is a timeout, a canceled request is unavailable.
+var tpmLockStatus = map[bool]byte{
+	true:  quicwire.StatusTimeout,
+	false: quicwire.StatusUnavailable,
 }
 
 // =============================================================================
@@ -483,6 +499,10 @@ func (h *TPM2Handler) handleGetEK(ctx context.Context, payload []byte) *quicwire
 	if err != nil {
 		return h.tpmErrorResponse(err)
 	}
+	// A TPM2_Clear leaves the SDK's cached EK: check it is still resident.
+	if err := tpmattrs.ResidentKey(h.tpm, "EK", ekAttrs); err != nil {
+		return h.tpmErrorResponse(err)
+	}
 
 	return h.encodeResponse(&TPM2KeyResponse{
 		Handle:    uint32(ekAttrs.TPMAttributes.Handle),
@@ -717,6 +737,10 @@ func (h *TPM2Handler) handleDeleteSRK(ctx context.Context, payload []byte) *quic
 func (h *TPM2Handler) handleGetIAK(ctx context.Context, payload []byte) *quicwire.Response {
 	iakAttrs, err := h.tpm.IAKAttributes()
 	if err != nil {
+		return h.tpmErrorResponse(err)
+	}
+	// A TPM2_Clear leaves the SDK's cached IAK: check it is still resident.
+	if err := tpmattrs.ResidentKey(h.tpm, "IAK", iakAttrs); err != nil {
 		return h.tpmErrorResponse(err)
 	}
 
@@ -1316,7 +1340,10 @@ func (h *TPM2Handler) handleCreateLDevIDCSR(ctx context.Context, payload []byte)
 
 // handlePlatformAttributes returns platform-level TPM attributes.
 func (h *TPM2Handler) handlePlatformAttributes(ctx context.Context, payload []byte) *quicwire.Response {
-	platform := tpmattrs.ReadPlatform(h.tpm)
+	platform, err := tpmattrs.ReadPlatform(h.tpm)
+	if err != nil {
+		return h.tpmErrorResponse(err)
+	}
 	return h.encodeResponse(&TPM2PlatformAttributesResponse{
 		Device:       platform.Device,
 		IsFIPS:       platform.IsFIPS,

@@ -23,6 +23,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"sync"
 	"testing"
 
 	"github.com/google/go-tpm-tools/simulator"
@@ -241,6 +242,43 @@ func TestTPMSimulator_Attrs(t *testing.T) {
 	})
 }
 
+// After a Clear the EK, SRK and IAK are gone from the TPM, so no read
+// reports them, though the SDK still caches their attributes.
+func TestTPMSimulator_ClearDropsErasedKeys(t *testing.T) {
+	tpm := newSimulatedTPM(t)
+	svc := newTPMGRPCServiceWith(tpm)
+	mcp := newMCPProviderWithTPM(tpm)
+	ctx := context.Background()
+
+	before, err := svc.GetPlatformAttributes(ctx, &platformv1.TPMPlatformAttributesRequest{})
+	require.NoError(t, err)
+	require.NotNil(t, before.GetEk(), "the provisioned EK is described")
+	require.NotNil(t, before.GetSrk(), "the provisioned SRK is described")
+	require.NotNil(t, before.GetIak(), "the provisioned IAK is described")
+	_, err = svc.GetAK(ctx, &platformv1.GetAKRequest{})
+	require.NoError(t, err, "the provisioned IAK answers")
+
+	_, err = svc.Clear(ctx, &platformv1.TPMClearRequest{Confirm: true})
+	require.NoError(t, err)
+
+	after, err := svc.GetPlatformAttributes(ctx, &platformv1.TPMPlatformAttributesRequest{})
+	require.NoError(t, err)
+	assert.Nil(t, after.GetEk(), "Clear erased the EK")
+	assert.Nil(t, after.GetSrk(), "Clear erased the SRK")
+	assert.Nil(t, after.GetIak(), "Clear erased the IAK")
+	_, err = svc.GetAK(ctx, &platformv1.GetAKRequest{})
+	assert.Equal(t, codes.NotFound, status.Code(err), "Clear erased the IAK")
+	_, err = svc.GetEK(ctx, &platformv1.GetEKRequest{})
+	assert.Equal(t, codes.NotFound, status.Code(err), "Clear erased the EK")
+
+	mcpGot, err := mcp.TPMPlatform(ctx)
+	require.NoError(t, err)
+	attrs, ok := mcpGot.(map[string]interface{})
+	require.True(t, ok, "the MCP result is a map, got %T", mcpGot)
+	assert.NotContains(t, attrs, "ek_handle", "Clear erased the EK")
+	assert.NotContains(t, attrs, "srk_handle", "Clear erased the SRK")
+}
+
 // skipIfFIPSOnlyXKMSSession skips a simulator test under GODEBUG=fips140=only.
 // go-xkms opens an unsalted, unbound policy session in ActivateCredential, so
 // the session HMAC key is zero bytes and crypto/hmac panics in FIPS-only mode
@@ -257,6 +295,59 @@ func skipIfFIPSOnlyXKMSSession(t *testing.T) {
 // reaches go-tpm, whose policy session HMAC panics under
 // GODEBUG=fips140=only (go-quicbaas#1389), and the FIPS foreign-failure
 // baseline can only list, and rerun around, a top-level test.
+
+// TestTPMSimulator_ConcurrentReads is what the browser's /tpm/admin page does
+// on load: GET /api/v1/tpm/capabilities, /tpm/platform and /tpm/ak at the same
+// moment. The TPM has one command transport, so the service must serialize
+// them; every call must answer without error (and without a data race).
+func TestTPMSimulator_ConcurrentReads(t *testing.T) {
+	svc := newTPMGRPCServiceWith(newSimulatedTPM(t))
+	ctx := context.Background()
+
+	const perRead = 8
+	var (
+		wg    sync.WaitGroup
+		mu    sync.Mutex
+		errs  []error
+		start = make(chan struct{})
+	)
+	record := func(name string, err error) {
+		if err == nil {
+			return
+		}
+		mu.Lock()
+		defer mu.Unlock()
+		errs = append(errs, fmt.Errorf("%s: %w", name, err))
+	}
+	reads := map[string]func() error{
+		"GetCapabilities": func() error {
+			_, err := svc.GetCapabilities(ctx, &platformv1.TPMCapabilitiesRequest{})
+			return err
+		},
+		"GetPlatformAttributes": func() error {
+			_, err := svc.GetPlatformAttributes(ctx, &platformv1.TPMPlatformAttributesRequest{})
+			return err
+		},
+		"GetAK": func() error {
+			_, err := svc.GetAK(ctx, &platformv1.GetAKRequest{})
+			return err
+		},
+	}
+	for name, read := range reads {
+		for i := 0; i < perRead; i++ {
+			wg.Add(1)
+			go func(name string, read func() error) {
+				defer wg.Done()
+				<-start
+				record(name, read())
+			}(name, read)
+		}
+	}
+	close(start)
+	wg.Wait()
+
+	require.Empty(t, errs, "every concurrent TPM read must answer")
+}
 
 func TestTPMSimulator_ActivateCredentialRefusesAForeignCredential(t *testing.T) {
 	skipIfFIPSOnlyXKMSSession(t)

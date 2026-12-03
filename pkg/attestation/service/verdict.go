@@ -50,8 +50,11 @@ func (s *Service) RecordDeviceVerdict(ctx context.Context, v verdict.DeviceVerdi
 		meta["baseline_source"] = v.BaselineSource
 	}
 
+	// The capture audit of a committed baseline is written on a context the
+	// caller's deadline cannot cancel: the baseline is permanent whether or
+	// not the verdict below is still wanted.
 	if v.BaselineCaptured {
-		if err := s.store.PutEvent(&store.Event{
+		if err := s.putEvent(context.WithoutCancel(ctx), &store.Event{
 			Kind:     store.EventKindPCRBaselineCaptured,
 			HostID:   v.HostID,
 			CN:       v.HostID,
@@ -74,8 +77,23 @@ func (s *Service) RecordDeviceVerdict(ctx context.Context, v verdict.DeviceVerdi
 		ev.Outcome = "fail"
 		ev.Reason = v.Reason
 	}
-	if err := s.store.PutEvent(ev); err != nil {
+	if err := s.putEvent(ctx, ev); err != nil {
 		return err
+	}
+	// The verdict event above is written on the caller's context, so a pass
+	// is written and dispatched only while the caller's deadline holds.
+	// The write may have outlived the caller's deadline (a store without
+	// PutEventContext, or a slow rename). Only a passing verdict is withheld
+	// then: a pass whose caller has given up reaches no observer, so a
+	// refused boot delivery is never acted on. A failure that is already
+	// recorded is dispatched on a context the ended request cannot cancel,
+	// so a rejected device is still quarantined.
+	if v.Passed {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+	} else {
+		ctx = context.WithoutCancel(ctx)
 	}
 	s.dispatchRecordedVerdict(ctx, verdict.RecordedDeviceVerdict{
 		Verdict:    v,
@@ -90,6 +108,24 @@ func (s *Service) RecordDeviceVerdict(ctx context.Context, v verdict.DeviceVerdi
 		s.dispatchVerdict(ctx, v.DeviceID, v.HostID, false, v.Reason)
 	}
 	return nil
+}
+
+// eventPutterContext is a store that refuses a write once the caller's
+// context is done (store.FileStore).
+type eventPutterContext interface {
+	PutEventContext(ctx context.Context, e *store.Event) error
+}
+
+// putEvent writes e only while ctx is live: through PutEventContext when the
+// store has it, else after a ctx check.
+func (s *Service) putEvent(ctx context.Context, e *store.Event) error {
+	if p, ok := s.store.(eventPutterContext); ok {
+		return p.PutEventContext(ctx, e)
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	return s.store.PutEvent(e)
 }
 
 // dispatchRecordedVerdict hands a logged verdict to every verdict observer.

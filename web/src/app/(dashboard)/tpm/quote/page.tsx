@@ -54,6 +54,7 @@ import {
   KeyRound,
 } from "lucide-react";
 import { useTPM, useToast } from "@/hooks";
+import { useCapabilities } from "@/hooks/use-capabilities";
 import { Gated } from "@/components/features/capabilities/gated";
 import { checkQuoteBinding } from "trusted-platform-sdk";
 import type { GetAKResponse, QuoteResponse, VerifyQuoteResponse } from "trusted-platform-sdk";
@@ -120,6 +121,10 @@ const looksBase64 = (s: string): boolean => {
 export default function TPMQuotePage() {
   const { toast } = useToast();
   const tpm = useTPM();
+  // #2033 item 5: each button follows the op the server offers.
+  const { capability } = useCapabilities();
+  const quoteCap = capability("POST /api/v1/tpm/quote");
+  const verifyCap = capability("POST /api/v1/tpm/quote/verify");
 
   const [selectedPCRs, setSelectedPCRs] = React.useState<number[]>([...GOLDEN_PCRS]);
   const [nonce, setNonce] = React.useState<string>(() => randomHex(32));
@@ -439,6 +444,11 @@ export default function TPMQuotePage() {
                 {quoting ? "Generating quote…" : "Generate Quote"}
               </Button>
             </Gated>
+            {!quoteCap.enabled && (
+              <p data-testid="quote-not-enabled" className="text-xs text-muted-foreground">
+                {quoteCap.reason}
+              </p>
+            )}
 
             {quoteError && (
               <div className="flex items-center gap-2 p-3 bg-destructive/10 border border-destructive rounded">
@@ -575,6 +585,11 @@ export default function TPMQuotePage() {
                 {verifying ? "Verifying…" : "Verify Quote"}
               </Button>
             </Gated>
+            {!verifyCap.enabled && (
+              <p data-testid="verify-not-enabled" className="text-xs text-muted-foreground">
+                {verifyCap.reason}
+              </p>
+            )}
 
             {verifyError && (
               <div className="flex items-center gap-2 p-3 bg-destructive/10 border border-destructive rounded">

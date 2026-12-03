@@ -1,132 +1,182 @@
-import type { ComponentProps, ReactNode } from 'react';
+// #2033: the device templates list page reads the capability gate. With the
+// GET op off the server reason shows in place of the table; Create Template
+// and Duplicate follow POST, Edit Template follows PUT, Delete follows DELETE.
 import { cleanup, fireEvent, render, screen } from '@testing-library/react';
+import type { ReactNode } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import type { DeviceTemplate } from 'trusted-platform-sdk';
+import DeviceTemplatesPage from './page';
 
-const { off, push, templatesHook, toast } = vi.hoisted(() => ({
-  off: new Set<string>(),
-  push: vi.fn(),
-  toast: vi.fn(),
-  templatesHook: {
-    templates: [] as unknown[],
-    isLoading: false,
-    error: null,
-    refetch: vi.fn(),
-    create: { mutateAsync: vi.fn(), isLoading: false },
-    remove: { mutateAsync: vi.fn(), isLoading: false },
-  },
+const router = vi.hoisted(() => ({ push: vi.fn(), back: vi.fn() }));
+vi.mock('next/navigation', () => ({
+  usePathname: () => '/devices/templates',
+  useRouter: () => router,
 }));
 
-vi.mock('@/hooks', async (importOriginal) => ({
-  ...(await importOriginal<typeof import('@/hooks')>()),
-  useDeviceTemplates: () => templatesHook,
-  useToast: () => ({ toast }),
-}));
-
+const caps = vi.hoisted(() => ({ capability: vi.fn() }));
 vi.mock('@/hooks/use-capabilities', () => ({
   useCapabilities: () => ({
     loading: false,
     error: undefined,
-    capability: (op: string) =>
-      off.has(op) ? { enabled: false, reason: 'not-configured: device' } : { enabled: true },
+    capability: caps.capability,
   }),
 }));
 
-vi.mock('next/navigation', () => ({
-  useRouter: () => ({ push }),
+const h = vi.hoisted(() => ({
+  toast: vi.fn(),
+  refetch: vi.fn(),
+  create: vi.fn(),
+  remove: vi.fn(),
+}));
+vi.mock('@/hooks', () => ({
+  useToast: () => ({ toast: h.toast }),
+  useDeviceTemplates: () => ({
+    templates: [
+      {
+        id: 7,
+        name: 'tmpl-one',
+        description: 'first template',
+        role: 'server',
+        config: {},
+        match_rules: [],
+        created_at: '2026-01-01T00:00:00Z',
+        updated_at: '2026-01-01T00:00:00Z',
+      },
+    ],
+    isLoading: false,
+    error: null,
+    refetch: h.refetch,
+    create: { mutateAsync: h.create, isLoading: false },
+    remove: { mutateAsync: h.remove, isLoading: false },
+  }),
 }));
 
-// Passthrough menu so the items render without opening Radix.
-vi.mock('@/components/ui/dropdown-menu', () => ({
-  DropdownMenu: ({ children }: { children: ReactNode }) => <div>{children}</div>,
-  DropdownMenuTrigger: ({ children }: { children: ReactNode }) => <>{children}</>,
-  DropdownMenuContent: ({ children }: { children: ReactNode }) => <div>{children}</div>,
-  DropdownMenuLabel: ({ children }: { children: ReactNode }) => <div>{children}</div>,
-  DropdownMenuSeparator: () => <hr />,
-  DropdownMenuItem: (props: ComponentProps<'button'>) => (
-    <button type="button" role="menuitem" {...props} />
-  ),
-}));
+vi.mock('@/components/ui/dropdown-menu', async (importOriginal) => {
+  const Pass = ({ children }: { children?: ReactNode }) => <>{children}</>;
+  const Item = ({
+    children,
+    disabled,
+    title,
+    onClick,
+  }: {
+    children?: ReactNode;
+    disabled?: boolean;
+    title?: string;
+    onClick?: () => void;
+  }) => (
+    <button role="menuitem" disabled={disabled} title={title} onClick={onClick}>
+      {children}
+    </button>
+  );
+  return {
+    ...(await importOriginal<typeof import('@/components/ui/dropdown-menu')>()),
+    DropdownMenu: Pass,
+    DropdownMenuTrigger: Pass,
+    DropdownMenuContent: Pass,
+    DropdownMenuLabel: Pass,
+    DropdownMenuSeparator: () => null,
+    DropdownMenuItem: Item,
+  };
+});
 
-import DeviceTemplatesPage from './page';
+const listOp = 'GET /api/v1/device/templates';
+const createOp = 'POST /api/v1/device/templates';
+const updateOp = 'PUT /api/v1/device/templates/{id:[0-9]+}';
+const deleteOp = 'DELETE /api/v1/device/templates/{id:[0-9]+}';
+const reason = 'not-configured: device';
 
-const CREATE_OP = 'POST /api/v1/device/templates';
-const UPDATE_OP = 'PUT /api/v1/device/templates/{id:[0-9]+}';
-const DELETE_OP = 'DELETE /api/v1/device/templates/{id:[0-9]+}';
-
-const workers = {
-  id: '7101',
-  name: 'workers',
-  description: 'd',
-  role: 'worker',
-  created_at: '2026-11-01T00:00:00Z',
-  updated_at: '2026-11-01T00:00:00Z',
-} as unknown as DeviceTemplate;
-
-const item = (name: string) => screen.getByRole('menuitem', { name }) as HTMLButtonElement;
-const createButton = () =>
-  screen.getByRole('button', { name: 'Create Template' }) as HTMLButtonElement;
-
-function expectGatedOff(el: HTMLButtonElement, op: string) {
-  expect(el.getAttribute('data-capability-op')).toBe(op);
-  expect(el.getAttribute('data-capability-enabled')).toBe('false');
-  expect(el.disabled).toBe(true);
-  expect(el.getAttribute('title')).toBe('not-configured: device');
+function offOnly(off: string) {
+  caps.capability.mockImplementation((op: string) =>
+    op === off ? { enabled: false, reason } : { enabled: true },
+  );
 }
 
-beforeEach(() => {
-  templatesHook.templates = [workers];
-  push.mockReset();
-  templatesHook.create.mutateAsync.mockReset();
-  templatesHook.remove.mutateAsync.mockReset();
-});
+function button(name: string) {
+  return screen.getByRole('button', { name }) as HTMLButtonElement;
+}
 
-afterEach(() => {
-  cleanup();
-  off.clear();
-});
+function item(name: string) {
+  return screen.getByRole('menuitem', { name }) as HTMLButtonElement;
+}
 
 describe('DeviceTemplatesPage capability gate', () => {
-  it('withholds Create Template and Duplicate when the create is not offered', () => {
-    off.add(CREATE_OP);
-    render(<DeviceTemplatesPage />);
-
-    expectGatedOff(createButton(), CREATE_OP);
-    const duplicate = item('Duplicate');
-    expectGatedOff(duplicate, CREATE_OP);
-    fireEvent.click(duplicate);
-    expect(templatesHook.create.mutateAsync).not.toHaveBeenCalled();
+  beforeEach(() => {
+    caps.capability.mockReset();
+    caps.capability.mockImplementation(() => ({ enabled: true }));
+    for (const fn of [h.toast, h.refetch, h.create, h.remove, router.push]) fn.mockReset();
+    vi.spyOn(window, 'confirm').mockReturnValue(true);
   });
 
-  it('withholds Edit Template when the update is not offered', () => {
-    off.add(UPDATE_OP);
+  afterEach(() => {
+    cleanup();
+    vi.restoreAllMocks();
+  });
+
+  it('shows the reason in place of the table when the list op is off', () => {
+    offOnly(listOp);
+    render(<DeviceTemplatesPage />);
+
+    expect(screen.getByTestId('templates-not-enabled').textContent).toContain(reason);
+    expect(screen.queryByText('tmpl-one')).toBeNull();
+    const refresh = button('Refresh');
+    expect(refresh.disabled).toBe(true);
+    expect(refresh.getAttribute('title')).toBe(reason);
+  });
+
+  it('withholds Create Template and Duplicate while the create op is off', () => {
+    offOnly(createOp);
+    render(<DeviceTemplatesPage />);
+
+    const add = button('Create Template');
+    expect(add.disabled).toBe(true);
+    expect(add.getAttribute('title')).toBe(reason);
+    const dup = item('Duplicate');
+    expect(dup.disabled).toBe(true);
+    expect(dup.getAttribute('title')).toBe(reason);
+    expect(item('Edit Template').disabled).toBe(false);
+
+    fireEvent.click(dup);
+    expect(h.create).not.toHaveBeenCalled();
+  });
+
+  it('withholds Edit Template while the update op is off', () => {
+    offOnly(updateOp);
     render(<DeviceTemplatesPage />);
 
     const edit = item('Edit Template');
-    expectGatedOff(edit, UPDATE_OP);
+    expect(edit.disabled).toBe(true);
+    expect(edit.getAttribute('title')).toBe(reason);
+
     fireEvent.click(edit);
-    expect(push).not.toHaveBeenCalled();
+    expect(router.push).not.toHaveBeenCalled();
   });
 
-  it('withholds Delete when the delete is not offered', () => {
-    off.add(DELETE_OP);
+  it('withholds Delete while the delete op is off', () => {
+    offOnly(deleteOp);
     render(<DeviceTemplatesPage />);
 
     const del = item('Delete');
-    expectGatedOff(del, DELETE_OP);
+    expect(del.disabled).toBe(true);
+    expect(del.getAttribute('title')).toBe(reason);
+
     fireEvent.click(del);
-    expect(templatesHook.remove.mutateAsync).not.toHaveBeenCalled();
+    expect(window.confirm).not.toHaveBeenCalled();
+    expect(h.remove).not.toHaveBeenCalled();
   });
 
-  it('offers every write when the server offers it, and Edit opens the detail page', () => {
+  it('offers every control when the server does', () => {
     render(<DeviceTemplatesPage />);
 
-    expect(createButton().getAttribute('data-capability-enabled')).toBe('true');
-    expect(item('Duplicate').getAttribute('data-capability-enabled')).toBe('true');
-    expect(item('Delete').getAttribute('data-capability-enabled')).toBe('true');
-    const edit = item('Edit Template');
-    expect(edit.getAttribute('data-capability-enabled')).toBe('true');
-    fireEvent.click(edit);
-    expect(push).toHaveBeenCalledWith('/devices/templates/7101');
+    expect(screen.getByText('tmpl-one')).toBeTruthy();
+    expect(screen.queryByTestId('templates-not-enabled')).toBeNull();
+    for (const name of ['Refresh', 'Create Template']) {
+      const b = button(name);
+      expect(b.disabled).toBe(false);
+      expect(b.hasAttribute('title')).toBe(false);
+    }
+    for (const name of ['Edit Template', 'Duplicate', 'Delete']) {
+      const i = item(name);
+      expect(i.disabled).toBe(false);
+      expect(i.hasAttribute('title')).toBe(false);
+    }
   });
 });

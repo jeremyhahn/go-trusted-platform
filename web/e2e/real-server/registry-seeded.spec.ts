@@ -1,16 +1,17 @@
 /**
- * The registry page against the real platformd: #2063 RegistryService List,
- * Inspect and Delete with a real tag, and the two OCI capability gates
- * (List tags on GET /v2/{name:.+}/tags/list, Delete on
- * DELETE /v2/{name:.+}/manifests/{reference}). The image is pushed through
- * /v2 by fixtures/registry-seed.ts, because the SDK has no push; no page.route
- * mocks, every answer comes from the server.
+ * The registry page against the real platformd: #2063 RegistryService List
+ * and Delete with a real tag. The image is pushed through /v2 by
+ * fixtures/registry-seed.ts, because the SDK has no push; no page.route mocks,
+ * every answer comes from the server. The Images card lists the seeded image
+ * (GET /compute/images), Inspect shows its tags (GET /compute/images/{repo}:{tag}),
+ * the Status card shows GET /compute/images/status (version, mode, components)
+ * and Refresh reads it again, and every op the page gates is in the server's
+ * capabilities listing.
  */
 import type { Page, Response } from '@playwright/test';
 
 import { expect, requestFetch, test } from './fixtures';
 import { pushTestImage } from './fixtures/registry-seed';
-import { unwrapPayload } from './fixtures/wire';
 
 /** Pushes two tags with distinct labels (so distinct manifest digests) to a fresh repository. */
 async function seed(adminPage: Page, baseURL: string | undefined): Promise<string> {
@@ -30,11 +31,40 @@ async function serverTags(adminPage: Page, baseURL: string | undefined, name: st
   return body.tags ?? [];
 }
 
+/** The ops the registry page gates its controls on (page.tsx REGISTRY_OPS). */
+const REGISTRY_OPS = [
+  'GET /api/v1/compute/images',
+  'GET /api/v1/compute/images/{repository:.+}',
+  'GET /api/v1/compute/images/status',
+  'GET /v2/{name:.+}/tags/list',
+  'DELETE /v2/{name:.+}/manifests/{reference}',
+];
+
+/** A tag cell of the Tags card (the Images card holds tag cells too). */
+function tagCell(page: Page, tag: string) {
+  return page.getByTestId('registry-tags').getByRole('cell', { name: tag, exact: true });
+}
+
+/** Opens the registry page and filters the Images card to name, returning the page's own list response. */
+async function filterImages(page: Page, name: string): Promise<Response> {
+  await page.goto('/compute/registry');
+  await expect(page.getByTestId('registry-images')).toBeVisible();
+  await page.getByRole('textbox', { name: 'Repository filter' }).fill(name);
+  const listed = page.waitForResponse(
+    (r) =>
+      r.request().method() === 'GET' &&
+      new URL(r.url()).pathname === '/api/v1/compute/images' &&
+      new URL(r.url()).searchParams.get('repository') === name,
+  );
+  await page.getByRole('button', { name: 'Filter', exact: true }).click();
+  return listed;
+}
+
 /** Opens the registry page and lists the tags of name, returning the page's own tags/list response. */
 async function listTags(page: Page, name: string): Promise<Response> {
   await page.goto('/compute/registry');
   await expect(page.getByTestId('registry-status')).toBeVisible();
-  await page.getByRole('textbox', { name: 'Repository' }).fill(name);
+  await page.getByRole('textbox', { name: 'Repository', exact: true }).fill(name);
   const listed = page.waitForResponse(
     (r) => r.request().method() === 'GET' && new URL(r.url()).pathname === `/v2/${name}/tags/list`,
   );
@@ -43,13 +73,52 @@ async function listTags(page: Page, name: string): Promise<Response> {
 }
 
 test.describe('Registry with a seeded image', () => {
+  test('the seeded image appears in the Images list', async ({ adminPage, baseURL }) => {
+    const name = await seed(adminPage, baseURL);
+    const res = await filterImages(adminPage, name);
+    expect(res.ok()).toBe(true);
+
+    const images = adminPage.getByTestId('registry-images');
+    const rows = images.getByRole('row').filter({ hasText: name });
+    await expect(rows).toHaveCount(2);
+    await expect(images.getByRole('button', { name: `Inspect ${name}:v1` })).toBeVisible();
+    await expect(images.getByRole('button', { name: `Inspect ${name}:v2` })).toBeVisible();
+  });
+
+  test('Inspect shows the tags of the seeded image', async ({ adminPage, baseURL }) => {
+    const name = await seed(adminPage, baseURL);
+    await filterImages(adminPage, name);
+
+    const inspected = adminPage.waitForResponse(
+      (r) => r.request().method() === 'GET' && decodeURIComponent(new URL(r.url()).pathname) === `/api/v1/compute/images/${name}:v1`,
+    );
+    await adminPage.getByRole('button', { name: `Inspect ${name}:v1` }).click();
+    const res = await inspected;
+    expect(res.ok()).toBe(true);
+
+    const detail = adminPage.getByTestId('registry-image-detail');
+    await expect(detail).toBeVisible();
+    await expect(detail).toContainText(`${name}:v1`);
+    await expect(detail.getByText('v1', { exact: true })).toBeVisible();
+    await expect(detail).not.toContainText('Inspect failed');
+  });
+
+  test('every op the page gates is in GET /api/v1/capabilities', async ({ sdk }) => {
+    const res = await sdk.capabilities.list();
+    expect(res.success, `capabilities.list: ${JSON.stringify(res.error)}`).toBeTruthy();
+    const ops = (res.data?.capabilities ?? []).map((c: { op: string }) => c.op);
+    for (const op of REGISTRY_OPS) {
+      expect(ops, `the capabilities list has no entry for ${op}`).toContain(op);
+    }
+  });
+
   test('lists the tags the server holds for a pushed repository', async ({ adminPage, baseURL }) => {
     const name = await seed(adminPage, baseURL);
     const res = await listTags(adminPage, name);
     expect(res.ok()).toBe(true);
 
-    await expect(adminPage.getByRole('cell', { name: 'v1', exact: true })).toBeVisible();
-    await expect(adminPage.getByRole('cell', { name: 'v2', exact: true })).toBeVisible();
+    await expect(tagCell(adminPage, 'v1')).toBeVisible();
+    await expect(tagCell(adminPage, 'v2')).toBeVisible();
     expect((await serverTags(adminPage, baseURL, name)).sort()).toEqual(['v1', 'v2']);
   });
 
@@ -71,12 +140,38 @@ test.describe('Registry with a seeded image', () => {
     expect(res.ok()).toBe(true);
     expect(res.status()).toBe(202);
 
-    await expect(adminPage.getByRole('cell', { name: 'v1', exact: true })).toHaveCount(0);
-    await expect(adminPage.getByRole('cell', { name: 'v2', exact: true })).toBeVisible();
+    await expect(tagCell(adminPage, 'v1')).toHaveCount(0);
+    await expect(tagCell(adminPage, 'v2')).toBeVisible();
     const tags = await serverTags(adminPage, baseURL, name);
     expect(tags).not.toContain('v1');
     expect(tags).toContain('v2');
     await expect(adminPage.getByText('Manifest deleted')).toBeVisible();
+  });
+
+  test('the Status card shows the server registry status and Refresh reads it again', async ({ adminPage }) => {
+    const isStatusGet = (r: Response) =>
+      r.request().method() === 'GET' && new URL(r.url()).pathname === '/api/v1/compute/images/status';
+
+    const first = adminPage.waitForResponse(isStatusGet);
+    await adminPage.goto('/compute/registry');
+    const res = await first;
+    expect(res.ok(), `GET /api/v1/compute/images/status answered ${res.status()}`).toBe(true);
+    type RegistryStatusPayload = { Version?: string; ReadOnly?: boolean; Components?: unknown[] | null };
+    // Success200 wraps the status in the response envelope under "payload".
+    const raw = (await res.json()) as { payload?: RegistryStatusPayload } & RegistryStatusPayload;
+    const status: RegistryStatusPayload = raw.payload ?? raw;
+    expect(status.Version, 'status payload has a Version').toBeTruthy();
+
+    const card = adminPage.getByTestId('registry-status');
+    await expect(card).toContainText(status.Version!);
+    await expect(card).toContainText(status.ReadOnly ? 'Read-only' : 'Read-write');
+    await expect(card).toContainText(String(status.Components?.length ?? 0));
+    await expect(card).not.toContainText('Failed to load status');
+
+    const again = adminPage.waitForResponse(isStatusGet);
+    await adminPage.getByRole('button', { name: 'Refresh', exact: true }).click();
+    expect((await again).ok()).toBe(true);
+    await expect(card).not.toContainText('Failed to load status');
   });
 
   test('cancel keeps the tag', async ({ adminPage, baseURL }) => {
@@ -96,50 +191,6 @@ test.describe('Registry with a seeded image', () => {
 
     expect(deletes).toEqual([]);
     expect((await serverTags(adminPage, baseURL, name)).sort()).toEqual(['v1', 'v2']);
-    await expect(adminPage.getByRole('cell', { name: 'v2', exact: true })).toBeVisible();
-  });
-
-  test('inspects a pushed tag and shows what the server answers', async ({ adminPage, baseURL }) => {
-    const name = await seed(adminPage, baseURL);
-    await listTags(adminPage, name);
-
-    const inspected = adminPage.waitForResponse((r) => {
-      if (r.request().method() !== 'GET') return false;
-      const pathname = new URL(r.url()).pathname;
-      return pathname.startsWith('/api/v1/compute/images/') && pathname.endsWith(':v1');
-    });
-    await adminPage.getByRole('button', { name: 'Inspect v1' }).click();
-    const res = await inspected;
-    expect(res.ok(), `${res.url()} answered ${res.status()}`).toBe(true);
-    const body = unwrapPayload<{
-      Artifact?: { Digest?: string; Manifest?: { Layers?: unknown[] } };
-      Tags?: string[];
-    }>(await res.json());
-    const digest = body.Artifact?.Digest ?? '';
-    expect(digest).toMatch(/^sha256:[0-9a-f]{64}$/);
-    const layers = body.Artifact?.Manifest?.Layers ?? [];
-
-    const panel = adminPage.getByTestId('registry-inspect-panel');
-    await expect(panel).toBeVisible();
-    await expect(panel).toContainText(`${name}:v1`);
-    await expect(adminPage.getByTestId('registry-inspect-digest')).toHaveText(digest);
-    await expect(adminPage.getByTestId('registry-inspect-layers')).toHaveText(String(layers.length));
-  });
-
-  test('List tags and Delete follow GET /api/v1/capabilities', async ({ adminPage, baseURL }) => {
-    const name = await seed(adminPage, baseURL);
-    await listTags(adminPage, name);
-
-    const list = adminPage.getByRole('button', { name: 'List tags' });
-    await expect(list).toHaveAttribute('data-capability-op', 'GET /v2/{name:.+}/tags/list');
-    await expect(list).toHaveAttribute('data-capability-enabled', 'true');
-
-    const del = adminPage.getByRole('button', { name: 'Delete v1' });
-    await expect(del).toHaveAttribute('data-capability-op', 'DELETE /v2/{name:.+}/manifests/{reference}');
-    await expect(del).toHaveAttribute('data-capability-enabled', 'true');
-
-    const inspect = adminPage.getByRole('button', { name: 'Inspect v1' });
-    await expect(inspect).toHaveAttribute('data-capability-op', 'GET /api/v1/compute/images/{repository:.+}');
-    await expect(inspect).toHaveAttribute('data-capability-enabled', 'true');
+    await expect(tagCell(adminPage, 'v2')).toBeVisible();
   });
 });

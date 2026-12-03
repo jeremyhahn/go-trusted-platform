@@ -537,39 +537,39 @@ export interface TPMInfoResponse {
 }
 
 /**
- * A TPM key reference (TPMKeyRef): its persistent handle and key algorithm.
- * protojson omits empty fields, so both are optional.
- */
-export interface TPMKeyRef {
-  /** Persistent handle */
-  handle?: number;
-  /** Key algorithm */
-  algorithm?: string;
-}
-
-/**
- * TPM capabilities response (GET /v1/tpm/capabilities)
+ * TPM capabilities response
  */
 export interface TPMCapabilitiesResponse {
-  /** Supported algorithms */
+  /** Algorithm names (TPM2_GetCapability) */
   algorithms?: string[];
-  /** Supported commands */
+  /** Command names */
   commands?: string[];
-  /** Supported ECC curves */
+  /** ECC curve names */
   eccCurves?: string[];
 }
 
 /**
- * TPM platform attributes response (GET /v1/tpm/platform)
+ * A provisioned key named by its persistent handle and algorithm
+ */
+export interface TPMKeyRef {
+  /** Persistent handle */
+  handle?: number;
+  /** Algorithm name */
+  algorithm?: string;
+}
+
+/**
+ * TPM platform attributes response. An attribute the TPM cannot report is
+ * false or empty; a key that is not provisioned is absent.
  */
 export interface TPMPlatformAttributesResponse {
   /** TPM device path */
   device?: string;
-  /** FIPS mode enabled */
+  /** FIPS mode */
   isFips?: boolean;
-  /** PCRs have been extended */
+  /** PCRs extended */
   pcrExtended?: boolean;
-  /** TPM can seal data */
+  /** Sealing available */
   canSeal?: boolean;
   /** Is simulator */
   isSimulator?: boolean;

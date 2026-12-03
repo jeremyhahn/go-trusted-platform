@@ -45,6 +45,12 @@ beforeEach(() => {
     listTags: vi.fn(),
     deleteManifest: vi.fn(),
     inspect: vi.fn(),
+    images: null,
+    imagesError: null,
+    isImagesLoading: false,
+    listImages: vi.fn(),
+    inspection: null,
+    inspectImage: vi.fn(),
   };
 });
 

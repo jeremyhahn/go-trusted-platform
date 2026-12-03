@@ -20,10 +20,14 @@ vi.mock("@/hooks", async (importOriginal) => ({
   useToast: () => ({ toast: vi.fn() }),
 }));
 
-// The page's controls are gated on the server's capabilities (#2068); this
-// test renders without a control plane, so the gate answers every op enabled.
+// Every op on: the capability gate is covered by page.capability-gate.test.tsx.
 vi.mock("@/hooks/use-capabilities", () => ({
-  useCapabilities: () => ({ loading: false, error: undefined, capability: () => ({ enabled: true }) }),
+  useCapabilities: () => ({
+    loading: false,
+    error: undefined,
+    capability: () => ({ enabled: true }),
+    reload: () => {},
+  }),
 }));
 
 const callerBinding = new Uint8Array(32).fill(0xa1);

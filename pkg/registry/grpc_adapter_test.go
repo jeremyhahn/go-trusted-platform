@@ -20,6 +20,8 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -162,6 +164,95 @@ func TestGRPCAdapter_InspectReportsTheConfigAndEveryLayer(t *testing.T) {
 	}
 	if art.Manifest.ConfigDigest == "" {
 		t.Error("config digest is empty")
+	}
+}
+
+// getRecordingStorageClient wraps a storage client and records every Get key.
+type getRecordingStorageClient struct {
+	QuicBaaSStorageClient
+	mu   sync.Mutex
+	gets []string
+}
+
+func (c *getRecordingStorageClient) Get(ctx context.Context, entityType, key string) ([]byte, bool, error) {
+	c.mu.Lock()
+	c.gets = append(c.gets, key)
+	c.mu.Unlock()
+	return c.QuicBaaSStorageClient.Get(ctx, entityType, key)
+}
+
+func (c *getRecordingStorageClient) reset() {
+	c.mu.Lock()
+	c.gets = nil
+	c.mu.Unlock()
+}
+
+func (c *getRecordingStorageClient) keys() []string {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return append([]string(nil), c.gets...)
+}
+
+// Codex P1 (#2517 round 4): Inspect reads the manifest and the config only,
+// never a layer blob, so inspecting a large image does not load it into memory.
+func TestGRPCAdapter_InspectReadsNoLayerBlobs(t *testing.T) {
+	client := &getRecordingStorageClient{QuicBaaSStorageClient: newMockStorageClient()}
+	storage, err := NewQuicBaaSStorage(client)
+	if err != nil {
+		t.Fatalf("NewQuicBaaSStorage: %v", err)
+	}
+	reg, err := NewRegistry(validTestConfig(), testLogger(), WithStorage(storage))
+	if err != nil {
+		t.Fatalf("NewRegistry: %v", err)
+	}
+	t.Cleanup(func() { _ = reg.Close() })
+	a := NewGRPCAdapter(reg)
+	ctx := context.Background()
+	config := []byte(`{"architecture":"arm64","os":"linux","author":"platform"}`)
+	layers := [][]byte{[]byte("layer-blob-one"), []byte("layer-blob-two")}
+
+	meta := &grpcapi.RegistryPushMetadata{Repository: "apps/api", Tag: "v2"}
+	if _, err := a.PushStream(ctx, meta, bytes.NewReader(configuredEnvelope(t, config, layers...))); err != nil {
+		t.Fatalf("PushStream: %v", err)
+	}
+	client.reset()
+
+	resp, err := a.Inspect(ctx, &grpcapi.RegistryInspectRequest{Repository: "apps/api", Reference: "v2"})
+	if err != nil {
+		t.Fatalf("Inspect: %v", err)
+	}
+	for _, content := range layers {
+		sum := sha256.Sum256(content)
+		layerHex := hex.EncodeToString(sum[:])
+		for _, key := range client.keys() {
+			if strings.Contains(key, layerHex) {
+				t.Errorf("Inspect read layer blob %q", key)
+			}
+		}
+	}
+	configSum := sha256.Sum256(config)
+	configHex := hex.EncodeToString(configSum[:])
+	readConfig := false
+	for _, key := range client.keys() {
+		if strings.Contains(key, configHex) {
+			readConfig = true
+		}
+	}
+	if !readConfig {
+		t.Errorf("Inspect did not read the config blob; gets = %v", client.keys())
+	}
+	art := resp.Detail.Artifact
+	if art.OS != "linux" || art.Architecture != "arm64" || art.Author != "platform" {
+		t.Errorf("config = os %q arch %q author %q, want linux arm64 platform", art.OS, art.Architecture, art.Author)
+	}
+	if got := len(art.Manifest.Layers); got != len(layers) {
+		t.Errorf("inspect reports %d layers, want %d", got, len(layers))
+	}
+
+	_, err = a.Inspect(ctx, &grpcapi.RegistryInspectRequest{Repository: "apps/api", Reference: "missing"})
+	var notFound grpcapi.ErrArtifactNotFound
+	if !errors.As(err, &notFound) {
+		t.Errorf("Inspect of a missing tag error = %v, want ErrArtifactNotFound", err)
 	}
 }
 
