@@ -291,7 +291,7 @@ func TestGetTenantByName_FailedPageReadIsNotNotFound(t *testing.T) {
 	if _, err := manager.CreateTenant(ctx, &CreateTenantRequest{Name: "two"}); err == nil {
 		t.Fatal("CreateTenant after a failed uniqueness lookup: want an error")
 	}
-	if n := len(client.mockIAMClient.tenants); n != 0 {
+	if n := len(client.tenants); n != 0 {
 		t.Fatalf("IAM create ran after a failed lookup: %d tenants created", n)
 	}
 }

@@ -42,25 +42,35 @@ func NewPerTenantBarrierClient(factory TenantClientFactory) TenantBarrierClient 
 
 // clientFor returns the client bound to tenantID, creating it on first use.
 // A factory failure is not cached, so the next call retries.
-func (p *perTenantBarrierClient) clientFor(tenantID string) (*boundTenantBarrierClient, error) {
+func (p *perTenantBarrierClient) clientFor(tenantID string) (*boundTenantBarrierClient, bool, error) {
 	if tenantID == "" {
-		return nil, ErrInvalidRequest{Reason: "tenant ID is required"}
+		return nil, false, ErrInvalidRequest{Reason: "tenant ID is required"}
 	}
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	if c, ok := p.clients[tenantID]; ok {
-		return c, nil
+		return c, false, nil
 	}
 	tc, err := p.factory()
 	if err != nil {
-		return nil, fmt.Errorf("resolve tenant barrier client for %s: %w", tenantID, err)
+		return nil, false, fmt.Errorf("resolve tenant barrier client for %s: %w", tenantID, err)
 	}
 	if tc == nil {
-		return nil, fmt.Errorf("resolve tenant barrier client for %s: no client", tenantID)
+		return nil, false, fmt.Errorf("resolve tenant barrier client for %s: no client", tenantID)
 	}
 	c := &boundTenantBarrierClient{tenantID: tenantID, inner: &sdkTenantBarrierClient{c: tc}}
 	p.clients[tenantID] = c
-	return c, nil
+	return c, true, nil
+}
+
+// settle keeps the client bound to tenantID only while its tenant is known:
+// a not-found answer drops it, and so does any failure of the call that
+// created it, so IDs that never named a tenant do not stay cached.
+func (p *perTenantBarrierClient) settle(tenantID string, created bool, err error) error {
+	if err != nil && (created || isIAMNotFound(err)) {
+		p.forget(tenantID)
+	}
+	return err
 }
 
 // forget drops the client bound to tenantID (after its tenant is deleted).
@@ -70,56 +80,64 @@ func (p *perTenantBarrierClient) forget(tenantID string) {
 	p.mu.Unlock()
 }
 
+// tenantClientForgetter is implemented by barrier clients that cache
+// per-tenant state; the manager calls it once a tenant is deleted.
+type tenantClientForgetter interface {
+	forget(tenantID string)
+}
+
 func (p *perTenantBarrierClient) TenantBarrierInit(ctx context.Context, req *quicbaassdk.QRDBTenantBarrierInitRequest) error {
 	if req == nil {
 		return ErrInvalidRequest{Reason: "request is required"}
 	}
-	c, err := p.clientFor(req.TenantID)
+	c, created, err := p.clientFor(req.TenantID)
 	if err != nil {
 		return err
 	}
-	return c.TenantBarrierInit(ctx, req)
+	return p.settle(req.TenantID, created, c.TenantBarrierInit(ctx, req))
 }
 
 func (p *perTenantBarrierClient) TenantBarrierUnseal(ctx context.Context, req *quicbaassdk.QRDBTenantBarrierUnsealRequest) error {
 	if req == nil {
 		return ErrInvalidRequest{Reason: "request is required"}
 	}
-	c, err := p.clientFor(req.TenantID)
+	c, created, err := p.clientFor(req.TenantID)
 	if err != nil {
 		return err
 	}
-	return c.TenantBarrierUnseal(ctx, req)
+	return p.settle(req.TenantID, created, c.TenantBarrierUnseal(ctx, req))
 }
 
 func (p *perTenantBarrierClient) TenantBarrierSeal(ctx context.Context, req *quicbaassdk.QRDBTenantBarrierSealRequest) error {
 	if req == nil {
 		return ErrInvalidRequest{Reason: "request is required"}
 	}
-	c, err := p.clientFor(req.TenantID)
+	c, created, err := p.clientFor(req.TenantID)
 	if err != nil {
 		return err
 	}
-	return c.TenantBarrierSeal(ctx, req)
+	return p.settle(req.TenantID, created, c.TenantBarrierSeal(ctx, req))
 }
 
 func (p *perTenantBarrierClient) TenantBarrierStatus(ctx context.Context, req *quicbaassdk.QRDBTenantBarrierStatusRequest) (*quicbaassdk.QRDBTenantBarrierStatusResponse, error) {
 	if req == nil {
 		return nil, ErrInvalidRequest{Reason: "request is required"}
 	}
-	c, err := p.clientFor(req.TenantID)
+	c, created, err := p.clientFor(req.TenantID)
 	if err != nil {
 		return nil, err
 	}
-	return c.TenantBarrierStatus(ctx, req)
+	resp, err := c.TenantBarrierStatus(ctx, req)
+	return resp, p.settle(req.TenantID, created, err)
 }
 
 func (p *perTenantBarrierClient) TenantIsolationType(ctx context.Context, tenantID string) (string, error) {
-	c, err := p.clientFor(tenantID)
+	c, created, err := p.clientFor(tenantID)
 	if err != nil {
 		return "", err
 	}
-	return c.TenantIsolationType(ctx, tenantID)
+	iso, err := c.TenantIsolationType(ctx, tenantID)
+	return iso, p.settle(tenantID, created, err)
 }
 
 // boundTenantBarrierClient is a barrier client bound to one tenant.

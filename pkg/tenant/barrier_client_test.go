@@ -12,6 +12,8 @@ import (
 	"testing"
 
 	quicbaassdk "github.com/jeremyhahn/go-quicbaas/sdk/go"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 )
 
 // fakeQRDBTenants is a QRDB tenant client that implements only the four
@@ -253,6 +255,95 @@ func TestPerTenantBarrierClient_FactoryErrorNotCached(t *testing.T) {
 	}
 	if _, err := bc.TenantBarrierStatus(ctx, &quicbaassdk.QRDBTenantBarrierStatusRequest{}); err == nil {
 		t.Fatal("status without a tenant ID: want an error")
+	}
+}
+
+func cachedBarrierClients(t *testing.T, bc TenantBarrierClient) int {
+	t.Helper()
+	p, ok := bc.(*perTenantBarrierClient)
+	if !ok {
+		t.Fatalf("barrier client is %T, want *perTenantBarrierClient", bc)
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return len(p.clients)
+}
+
+// An ID the server does not know must not leave a cached client behind,
+// whether the miss is the client's first call or a later one.
+func TestPerTenantBarrierClient_UnknownTenantNotCached(t *testing.T) {
+	fake := newFakeQRDBTenants()
+	bc := NewPerTenantBarrierClient(func() (quicbaassdk.QRDBTenantClient, error) { return fake, nil })
+	ctx := context.Background()
+
+	fake.getErr = status.Error(codes.NotFound, "tenant not found")
+	for _, id := range []string{"ghost-1", "ghost-2", "ghost-3"} {
+		if _, err := bc.TenantIsolationType(ctx, id); err == nil {
+			t.Fatalf("isolation of unknown %s: want an error", id)
+		}
+	}
+	if n := cachedBarrierClients(t, bc); n != 0 {
+		t.Fatalf("cached clients after unknown IDs = %d, want 0", n)
+	}
+
+	fake.getErr = nil
+	if _, err := bc.TenantIsolationType(ctx, "tenant-a"); err != nil {
+		t.Fatalf("isolation of tenant-a: %v", err)
+	}
+	if n := cachedBarrierClients(t, bc); n != 1 {
+		t.Fatalf("cached clients after a known tenant = %d, want 1", n)
+	}
+	// A known tenant that later answers not-found (deleted elsewhere) is
+	// dropped; a transient error on a cached client keeps it.
+	fake.getErr = errors.New("qrdb busy")
+	if _, err := bc.TenantIsolationType(ctx, "tenant-a"); err == nil {
+		t.Fatal("isolation with a busy backend: want an error")
+	}
+	if n := cachedBarrierClients(t, bc); n != 1 {
+		t.Fatalf("cached clients after a transient error = %d, want 1", n)
+	}
+	fake.getErr = status.Error(codes.NotFound, "tenant not found")
+	if _, err := bc.TenantIsolationType(ctx, "tenant-a"); err == nil {
+		t.Fatal("isolation of a removed tenant: want an error")
+	}
+	if n := cachedBarrierClients(t, bc); n != 0 {
+		t.Fatalf("cached clients after not-found = %d, want 0", n)
+	}
+}
+
+// DeleteTenant drops the barrier client bound to the deleted tenant.
+func TestManager_DeleteTenantEvictsBarrierClient(t *testing.T) {
+	fake := newFakeQRDBTenants()
+	bc := NewPerTenantBarrierClient(func() (quicbaassdk.QRDBTenantClient, error) { return fake, nil })
+	iamClient := newMockIAMClient()
+	cfg := &ManagerConfig{
+		IAMTenantClient:     iamClient,
+		IAMRoleClient:       iamClient,
+		TenantBarrierClient: bc,
+		Config:              DefaultConfig(),
+		Logger:              newTestLogger(),
+	}
+	cfg.Config.EnableDEKIsolation = false
+	m, err := NewManager(cfg)
+	if err != nil {
+		t.Fatalf("NewManager: %v", err)
+	}
+	ctx := context.Background()
+	entity, err := m.CreateTenant(ctx, &CreateTenantRequest{Name: "evict-on-delete"})
+	if err != nil {
+		t.Fatalf("CreateTenant: %v", err)
+	}
+	if _, err := m.TenantBarrierStatus(ctx, entity.ID); err != nil {
+		t.Fatalf("TenantBarrierStatus: %v", err)
+	}
+	if n := cachedBarrierClients(t, bc); n != 1 {
+		t.Fatalf("cached clients before delete = %d, want 1", n)
+	}
+	if err := m.DeleteTenant(ctx, entity.ID); err != nil {
+		t.Fatalf("DeleteTenant: %v", err)
+	}
+	if n := cachedBarrierClients(t, bc); n != 0 {
+		t.Fatalf("cached clients after delete = %d, want 0", n)
 	}
 }
 

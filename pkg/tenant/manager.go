@@ -696,8 +696,11 @@ func (m *Manager) DeleteTenant(ctx context.Context, id string) error {
 	}
 
 	// The IAM record is gone: drop the cached entry whatever the key
-	// cleanup does.
+	// cleanup does, and the barrier client bound to the deleted tenant.
 	m.cache.Delete(id)
+	if f, ok := m.tenantBarrierClient.(tenantClientForgetter); ok {
+		f.forget(id)
+	}
 	if m.usageTracker != nil {
 		m.usageTracker.Invalidate(id)
 	}
