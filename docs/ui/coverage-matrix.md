@@ -277,18 +277,18 @@ Issue #1666, slice 1 of the UI epic #1665. One row per gRPC operation (`Service.
 | `GatewayService.GetGatewayAdmittedVTEP` | - | - | - | - | missing |
 | `GatewayService.ListGatewayAdmittedVTEPs` | - | - | - | - | missing |
 | `GatewayService.GetBGPStatus` | `GET /bgp/status` | `(dashboard)/networking/gateway/page.tsx` | - | `networking.spec.ts` | covered |
-| `GatewayService.ListBGPPeers` | `GET /bgp/peers` | - | - | - | missing |
-| `GatewayService.AnnouncePrefix` | `POST /bgp/prefixes` | - | - | - | missing |
-| `GatewayService.WithdrawPrefix` | `DELETE /bgp/prefixes` | - | - | - | missing |
+| `GatewayService.ListBGPPeers` | `GET /bgp/peers` | `(dashboard)/networking/gateway/page.tsx` | - | `real-server/gateway.spec.ts` | gated-off: BGP speaker not wired into platformd (docs/gateway/api.md §3) |
+| `GatewayService.AnnouncePrefix` | `POST /bgp/prefixes` | `(dashboard)/networking/gateway/page.tsx` | - | `real-server/gateway.spec.ts` | gated-off: BGP speaker not wired into platformd (docs/gateway/api.md §3) |
+| `GatewayService.WithdrawPrefix` | `DELETE /bgp/prefixes` | `(dashboard)/networking/gateway/page.tsx` | - | `real-server/gateway.spec.ts` | gated-off: BGP speaker not wired into platformd (docs/gateway/api.md §3) |
 | `GatewayService.ListAnnouncedPrefixes` | `GET /bgp/prefixes` | `(dashboard)/networking/gateway/page.tsx` | - | `networking.spec.ts` | covered |
 | `GatewayService.CreateIPAMPool` | - | `(dashboard)/networking/gateway/page.tsx` (read-only) | - | - | partial |
 | `GatewayService.GetIPAMPool` | - | - | - | - | missing |
 | `GatewayService.UpdateIPAMPool` | - | `(dashboard)/networking/gateway/page.tsx` (read-only) | - | - | partial |
 | `GatewayService.DeleteIPAMPool` | - | `(dashboard)/networking/gateway/page.tsx` (read-only) | - | - | partial |
 | `GatewayService.ListIPAMPools` | `GET /ipam/pools` | `(dashboard)/networking/gateway/page.tsx` | - | `networking.spec.ts` | covered |
-| `GatewayService.AllocateIP` | `POST /ipam/allocations` | - | - | - | missing |
-| `GatewayService.ReleaseIP` | `DELETE /ipam/allocations` | - | - | - | missing |
-| `GatewayService.ListAllocations` | `GET /allocations` | - | - | - | missing |
+| `GatewayService.AllocateIP` | `POST /ipam/allocations` | `(dashboard)/networking/gateway/page.tsx` | - | `real-server/gateway.spec.ts` | covered |
+| `GatewayService.ReleaseIP` | `DELETE /ipam/allocations` | `(dashboard)/networking/gateway/page.tsx` | - | `real-server/gateway.spec.ts` | covered |
+| `GatewayService.ListAllocations` | `GET /ipam/allocations` | `(dashboard)/networking/gateway/page.tsx` | - | `real-server/gateway.spec.ts` | covered |
 | `GatewayService.AddVIP` | - | - | - | - | missing |
 | `GatewayService.RemoveVIP` | - | - | - | - | missing |
 | `GatewayService.GetVIP` | - | - | - | - | missing |
@@ -743,7 +743,7 @@ Issue #1666, slice 1 of the UI epic #1665. One row per gRPC operation (`Service.
 | DeviceService | 32 | 21 | 5 | 3 | 3 | 0 |
 | EABService | 11 | 0 | 0 | 11 | 0 | 0 |
 | FIDO2Service | 5 | 0 | 0 | 0 | 5 | 0 |
-| GatewayService | 29 | 4 | 3 | 22 | 0 | 0 |
+| GatewayService | 29 | 7 | 6 | 16 | 0 | 0 |
 | PlatformIAMService | 41 | 20 | 8 | 13 | 0 | 0 |
 | IDevIDService | 20 | 19 | 0 | 1 | 0 | 0 |
 | InvitationService | 7 | 4 | 0 | 3 | 0 | 0 |
@@ -766,7 +766,7 @@ Issue #1666, slice 1 of the UI epic #1665. One row per gRPC operation (`Service.
 | TPMService | 31 | 23 | 7 | 1 | 0 | 0 |
 | VPNService | 8 | 8 | 0 | 0 | 0 | 0 |
 | VTPMService | 23 | 8 | 9 | 5 | 1 | 0 |
-| **Total** | **529** | **270** | **40** | **135** | **53** | **31** |
+| **Total** | **529** | **273** | **43** | **129** | **53** | **31** |
 
 ## Proposed slices
 
