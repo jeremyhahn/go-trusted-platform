@@ -1,4 +1,4 @@
-# ci-template: v1.77 toolchain image cache on ghcr.io + v1.76 ci:full Integration by changed paths, preflight on ubuntu-latest + v1.75 + v1.73 draft skip under the merge queue + v1.70 held gate under the merge queue only + v1.69 needs-owner the only hold label + v1.68 queue label replaces the pool label + v1.67 held PR runs, merge-queue gate and queue runner label + v1.66 balanced preflight label fix and merge_group placement + v1.65 balanced preflight + v1.64 merge queue and hosted default + v1.63 main-only runner labels + v1.62 pool overflow + v1.61 main push group per commit + v1.60 runner selection + v1.35.1 + v1.42 hermetic gate + v1.51 reviewed + v1.52 fork check + v1.53 main group, gate and vars mask + v1.53 LAN mask script + v1.60 runner-selection events (customized)
+# ci-template: v1.77 toolchain image cache on ghcr.io + v1.76 ci:full Integration by changed paths, preflight on ubuntu-latest + v1.75 + v1.73 draft skip under the merge queue + v1.72 main proof by merge_group + v1.70 held gate under the merge queue only + v1.69 needs-owner the only hold label + v1.68 queue label replaces the pool label + v1.67 held PR runs, merge-queue gate and queue runner label + v1.66 balanced preflight label fix and merge_group placement + v1.65 balanced preflight + v1.64 merge queue and hosted default + v1.63 main-only runner labels + v1.62 pool overflow + v1.61 main push group per commit + v1.60 runner selection + v1.35.1 + v1.42 hermetic gate + v1.51 reviewed + v1.52 fork check + v1.53 main group, gate and vars mask + v1.53 LAN mask script + v1.60 runner-selection events (customized)
 # v1.75 adopted: the template self-tests run in the handbook's Docs Gate, not in preflight.
 # v1.77 (2026-12-02, owner order 21:45Z via the Tenant Agent at 21:51Z): the
 # toolchain image cache on github.com, with no new credential. The new
@@ -49,6 +49,18 @@
 # needs no change: a draft's run has no `Report a held run (v1.70)` step, so
 # it is not restarted, and the run that marking it ready starts is the
 # head's own. testdata/ci-gate-cancel-tests.py G18-G21 hold the cases.
+# v1.72 (handbook 8b6a799, ruling 1744 item 405; CI Wave 1, DS-11236): a
+# push to main on github.com skips its test jobs when a green merge_group
+# run exists for the same commit. The schedule
+# guard's v1.30 tree proof was forge-only; on github.com it now reads this
+# workflow's successful merge_group runs on the push's SHA (the merge queue
+# moves main to the commit its run tested) and takes the newest whose CI
+# Gate and Integration jobs all succeeded. Verdict `proven` skips the
+# bigdisk jobs, and CI Gate passes on the skips as before. Any read that
+# fails, or no such run, leaves `run`: the full tier runs (fail open). A
+# schedule run (the nightly full run) is never proven, so main's full tier
+# still runs every night. The template's testdata/main-proof-tests.py
+# P1-P11 run the guard in the handbook.
 # v1.70 (handbook PR 180, 02f7a05; a Codex P1 on v1.67's CI Gate): a held
 # run passes CI Gate only when the repository variable CI_MERGE_QUEUE is
 # `true`. CI Gate's held branch is its own first step, `Report a held run
@@ -557,7 +569,9 @@ jobs:
   # and whose Integration job succeeded (a ci:full PR run, a dispatch on main,
   # an earlier main run); the guard records its id as `proof`, every bigdisk
   # job skips and CI Gate reads the skips as passed. A proof it cannot read
-  # leaves `run`: the full tier runs. A schedule run never gets `proven`,
+  # leaves `run`: the full tier runs. v1.72: on github.com the proof is the newest
+  # successful merge_group run on the push's own commit whose CI Gate and
+  # Integration jobs succeeded. A schedule run never gets `proven`,
   # because its security stages read fresh vulnerability databases.
   # Architecture gate (v1.20, Company Agent m270 item 9; go-xkms arch-gates).
   # go-objstore owns every blob backend (docs/00), and a repo reaches it only
@@ -707,6 +721,10 @@ jobs:
           # This workflow's own file: the route counts its runs only.
           RUNS_API: ${{ github.server_url }}/api/v1/repos/${{ github.repository }}/actions/workflows/ci.yml/runs
           REPO_API: ${{ github.server_url }}/api/v1/repos/${{ github.repository }}
+          # v1.72 (ruling 1744 item 405): github.com's REST API, for the
+          # merge_group proof of a push to main.
+          GH_RUNS_API: ${{ github.api_url }}/repos/${{ github.repository }}/actions/workflows/ci.yml/runs
+          GH_REPO_API: ${{ github.api_url }}/repos/${{ github.repository }}
           JOB_TOKEN: ${{ github.token }}
           # v1.30: a push to main reads the tree proof with it as well.
           BOT: ${{ (github.event_name == 'schedule' || (github.event_name == 'push' && github.ref == 'refs/heads/main')) && secrets.AGENT_TOKEN || '' }}
@@ -764,6 +782,30 @@ jobs:
             done < <(jq -r '.workflow_runs[]? | "\(.id) \(.head_sha)"' "$RUNNER_TEMP/ok.json")
             echo "tree $tree: no green full-tier run among the last 20 successful runs"
           }
+          # v1.72 (ruling 1744 item 405): mgproof <token>, on github.com: sets
+          # PROOF to the id of the newest successful merge_group run of this
+          # workflow on this very commit whose CI Gate and Integration jobs
+          # all succeeded (at least one of each). The merge queue moves main
+          # to the commit its merge_group run tested, so a push run's SHA is
+          # that run's head_sha. It returns 1 when a reply is not 200 or has
+          # no run list, and 0 with PROOF empty when no run proves the commit.
+          mgproof() {
+            local id
+            PROOF=
+            get "$1" "$GH_RUNS_API?event=merge_group&head_sha=$SHA&status=success&per_page=20" "$RUNNER_TEMP/mg.json" || return 1
+            jq -e '.workflow_runs | type == "array"' "$RUNNER_TEMP/mg.json" >/dev/null || return 1
+            while read -r id; do
+              get "$1" "$GH_REPO_API/actions/runs/$id/jobs?per_page=100" "$RUNNER_TEMP/j.json" || return 1
+              if jq -e '(.jobs | map(select(.name == "CI Gate")) | length > 0 and all(.conclusion == "success"))
+                        and (.jobs | map(select(.name | startswith("Integration"))) | length > 0 and all(.conclusion == "success"))' \
+                   "$RUNNER_TEMP/j.json" >/dev/null; then
+                PROOF=$id
+                echo "commit $SHA: merge_group run $id has a green CI Gate and full tier"
+                return 0
+              fi
+            done < <(jq -r '[.workflow_runs[] | select(.event == "merge_group" and .head_sha == env.SHA and .conclusion == "success") | .id] | sort | reverse | .[]' "$RUNNER_TEMP/mg.json")
+            echo "commit $SHA: no successful merge_group run with a green CI Gate and full tier"
+          }
           verdict=run N=0 PROOF=
           # v1.30 (fixes 3 and 5): the refusals come first.
           if [ "$EVENT" = workflow_dispatch ] && [ "$REF" != refs/heads/main ]; then
@@ -795,14 +837,25 @@ jobs:
             verdict=busy
             echo "::notice::$N push run(s) of this workflow on main in flight: this schedule run skips its bigdisk jobs, and CI Gate posts skipped"
           fi
-          # v1.30 (fix 2): the tree proof, on a push to main on the forge only.
-          if [ "$verdict" = run ] && [ "$EVENT" = push ] && [ "$REF" = refs/heads/main ] && [ "$SERVER" != https://github.com ]; then
-            if { [ -n "$JOB_TOKEN" ] && proof "$JOB_TOKEN"; } || { [ -n "$BOT" ] && proof "$BOT"; }; then
+          # v1.30 (fix 2): the tree proof, on a push to main on the forge.
+          # v1.72 (ruling 1744 item 405): on github.com too, where the proof
+          # is a green merge_group run on the same commit (mgproof). A proof
+          # that cannot be read leaves `run`: the full tier runs. A schedule
+          # run (the nightly full run) is never proven.
+          if [ "$verdict" = run ] && [ "$EVENT" = push ] && [ "$REF" = refs/heads/main ]; then
+            read_ok=no
+            if [ "$SERVER" = https://github.com ]; then
+              [ -n "$JOB_TOKEN" ] && mgproof "$JOB_TOKEN" && read_ok=yes
+            else
+              { { [ -n "$JOB_TOKEN" ] && proof "$JOB_TOKEN"; } || { [ -n "$BOT" ] && proof "$BOT"; }; } && read_ok=yes
+            fi
+            if [ "$read_ok" = yes ]; then
               if [ -n "$PROOF" ]; then
                 verdict=proven
-                echo "::notice::this tree already has a green full tier in run $PROOF: the bigdisk jobs skip, and CI Gate passes on it"
+                echo "::notice::this commit already has a green full tier in run $PROOF: the bigdisk jobs skip, and CI Gate passes on it"
               fi
             else
+              PROOF=
               echo "::warning::the tree proof could not be read: the full tier runs"
             fi
           fi
