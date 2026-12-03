@@ -349,6 +349,23 @@ func TestSDNHandlers_DeletePolicyEncodedSlashID(t *testing.T) {
 	assert.Equal(t, http.StatusNotFound, rec.Code, "an unescaped slash is a different route")
 }
 
+// GET reads a policy whose ID holds a slash on the daemon listener, as the
+// SDK sends it (%2F), so the policy it just created can be read back.
+func TestSDNHandlers_GetPolicyEncodedSlashID(t *testing.T) {
+	t.Parallel()
+	svc := &recordingSDN{}
+
+	rec := sdnServe(sdnRouter(svc), http.MethodGet, "/api/v1/sdn/policies/team%2Fweb", "")
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	assert.Equal(t, "GetPolicy", svc.rpc)
+	assert.True(t, proto.Equal(&platformv1.GetPolicyRequest{PolicyId: "team/web"}, svc.req), "got %v", svc.req)
+
+	svc = &recordingSDN{}
+	rec = sdnServe(sdnRouter(svc), http.MethodGet, "/api/v1/sdn/policies/team/web", "")
+	assert.Equal(t, http.StatusNotFound, rec.Code, "an unescaped slash is a different route")
+	assert.Empty(t, svc.rpc)
+}
+
 func TestSDNHandlers_RefusesWhatTheBindingCannotDecode(t *testing.T) {
 	t.Parallel()
 	cases := []struct {
