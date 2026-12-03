@@ -28,7 +28,7 @@ import { Label } from "@/components/ui/label";
 import { Loader2 } from "lucide-react";
 import { Gated } from "@/components/features/capabilities/gated";
 import { useCapabilities } from "@/hooks/use-capabilities";
-import { useDevice } from "@/hooks";
+import { useApi, useDevice } from "@/hooks";
 
 const OP_COUNT_DEVICES = "GET /api/v1/devices/count";
 const OP_COUNT_PROFILES = "GET /api/v1/device/profiles/count";
@@ -60,20 +60,29 @@ async function settle<T>(call: Promise<ApiResponse<unknown>>, key: "device" | "p
   try {
     const resp = await call;
     if (!resp.success) {
-      const status = (resp.error as { status?: number; code?: number } | undefined)?.status;
-      const message = resp.error?.message ?? "request failed";
-      if (status === 404 || /not found/i.test(message)) return { state: "not-found" };
-      return { state: "failed", message };
+      if (isNotFound(resp.error)) return { state: "not-found" };
+      return { state: "failed", message: resp.error?.message ?? "request failed" };
     }
     const data = resp.data as Record<string, unknown> | undefined;
     const value = (data && typeof data[key] === "object" ? data[key] : data) as T | undefined;
     if (!value || typeof value !== "object") return { state: "not-found" };
     return { state: "found", value };
   } catch (err) {
-    const message = errorMessage(err);
-    if (/not found|404/i.test(message)) return { state: "not-found" };
-    return { state: "failed", message };
+    if (isNotFound(err)) return { state: "not-found" };
+    return { state: "failed", message: errorMessage(err) };
   }
+}
+
+/**
+ * isNotFound reports whether an SDK error is a miss: the HTTP 404 status, or
+ * the NOT_FOUND code when no status came with it. The message text never
+ * decides, so a 500 or 503 whose message says "not found" stays a failure.
+ */
+function isNotFound(err: unknown): boolean {
+  if (err === null || typeof err !== "object") return false;
+  const { status, code } = err as { status?: unknown; code?: unknown };
+  if (typeof status === "number") return status === 404;
+  return code === "NOT_FOUND";
 }
 
 function LookupResult<T>({
@@ -118,32 +127,13 @@ function ProfileLine({ profile, testId }: { profile: DeviceProfile; testId: stri
   );
 }
 
-function useCount(op: string, read: () => Promise<ApiResponse<{ count: number }>>) {
+function useCount(op: string, client: unknown, read: () => Promise<ApiResponse<{ count: number }>>) {
   const { capability } = useCapabilities();
   const answer = capability(op);
-  const [count, setCount] = React.useState<number | undefined>(undefined);
-  const [error, setError] = React.useState<string | undefined>(undefined);
-
-  React.useEffect(() => {
-    if (!answer.enabled) return;
-    let live = true;
-    read()
-      .then((resp) => {
-        if (!live) return;
-        if (resp.success && resp.data) setCount(resp.data.count);
-        else setError(resp.error?.message ?? "request failed");
-      })
-      .catch((err: unknown) => {
-        if (live) setError(errorMessage(err));
-      });
-    return () => {
-      live = false;
-    };
-    // read is a fresh closure each render; the op's answer drives the read.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [answer.enabled]);
-
-  return { answer, count, error };
+  // useApi clears the previous error when a read starts, so a count that
+  // answers after a failed read shows the count (docs/web/engineering.md).
+  const { data, error } = useApi(read, [client, answer.enabled], { enabled: answer.enabled });
+  return { answer, count: error ? undefined : data?.count, error: error?.message };
 }
 
 function CountCard({
@@ -180,8 +170,8 @@ function CountCard({
 export default function DeviceLookupPage() {
   const device = useDevice();
 
-  const devicesCount = useCount(OP_COUNT_DEVICES, () => device.countDevices());
-  const profilesCount = useCount(OP_COUNT_PROFILES, () => device.countProfiles());
+  const devicesCount = useCount(OP_COUNT_DEVICES, device, () => device.countDevices());
+  const profilesCount = useCount(OP_COUNT_PROFILES, device, () => device.countProfiles());
 
   const [serial, setSerial] = React.useState("");
   const [serialBusy, setSerialBusy] = React.useState(false);
