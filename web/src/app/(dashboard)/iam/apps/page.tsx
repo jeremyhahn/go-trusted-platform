@@ -120,6 +120,9 @@ export default function AppsPage() {
           description: error.message,
           variant: 'destructive',
         });
+        // The list is re-read either way: a refused delete may still have
+        // left the server without the app (gone already), or with it.
+        refetchApps();
       },
     }
   );
@@ -169,6 +172,8 @@ export default function AppsPage() {
           description: 'Some applications could not be deleted',
           variant: 'destructive',
         });
+        // Some deletes may have gone through: show the server's list.
+        refetchApps();
       }
     }
   }, [tenantId, iam, toast, refetchApps]);
