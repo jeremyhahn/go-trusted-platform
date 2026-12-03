@@ -143,8 +143,8 @@ this server has no such route.
 | PUT | `/installs/{hostname}/{filename}` | Install-log upload | always |
 | GET | `/installs/` · `/installs/{hostname}/` | HTML index | always |
 | GET | `/installs/{hostname}/{filename}` | Serve a stored log as `text/plain` | always |
-| PUT | `/config/mac/{mac}/{key}` | Orchestrator stages a per-node value | only with `Authorization: Bearer <ConfigWriteToken>`, or on a listener with `UnauthenticatedConfigWrites` (the bootstrap container); otherwise 403. 503 if `InstallsDir == ""` |
-| GET | `/config/mac/{mac}/{key}` | Node reads the staged value | always (503 if `InstallsDir == ""`) |
+| PUT | `/config/mac/{mac}/{key}` | Orchestrator stages a per-node value | only on a listener with `UnauthenticatedConfigWrites` (the bootstrap container); otherwise 403, and always 403 on a `DeviceFacing` listener (platformd). 503 if `InstallsDir == ""` |
+| GET | `/config/mac/{mac}/{key}` | Node reads the staged value | bootstrap listener only; 403 on a `DeviceFacing` listener, which also refuses the `GET /installs/` index (503 if `InstallsDir == ""`) |
 
 **The two MAC formats are not the same, and this is the single easiest thing to
 get wrong here.**
@@ -224,7 +224,10 @@ a stale record is not evidence, and the probe treats 503 as "ask again".
   log never appears in the index.
 - `/proxy/` accepts `https` only; anything else is a 400. TLS verification is
   mandatory, TLS 1.3 is the floor, and the root pool is `ProxyCACertPool` or the
-  system pool. **There is no host allowlist.**
+  system pool. On the bootstrap listener there is no host allowlist; a
+  `DeviceFacing` listener (platformd) fetches only the boot-entry asset URLs
+  and `ProxyAllowedHosts` (pxe `proxy-allowed-hosts`), on every redirect hop,
+  and answers 403 otherwise. Logged proxy URLs carry no query or user info.
 
 **Keys in use today:** `hostname` and `installer.yaml`. The server stores plain
 bytes and interprets nothing — the consumer decides the format.

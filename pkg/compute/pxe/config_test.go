@@ -432,6 +432,15 @@ func TestDaemonPXEConfigDefaultsOff(t *testing.T) {
 		require.NoError(t, err)
 		require.NotNil(t, cfg)
 		assert.Equal(t, DefaultMaxRetries, cfg.MaxRetries)
+		assert.True(t, cfg.IPXEConfig.DeviceFacing, "platformd's listener is device-facing")
+		assert.False(t, cfg.IPXEConfig.UnauthenticatedConfigWrites)
+		assert.Empty(t, cfg.IPXEConfig.ProxyAllowedHosts)
+	})
+
+	t.Run("proxy-allowed-hosts reach the listener", func(t *testing.T) {
+		cfg, err := (&DaemonConfig{Enabled: true, BridgeName: "br-pxe", ProxyAllowedHosts: []string{"mirror.example.com"}}).ToServiceConfig(plan)
+		require.NoError(t, err)
+		assert.Equal(t, []string{"mirror.example.com"}, cfg.IPXEConfig.ProxyAllowedHosts)
 	})
 
 	t.Run("invalid enabled section", func(t *testing.T) {

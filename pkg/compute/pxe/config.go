@@ -225,6 +225,11 @@ type DaemonConfig struct {
 	// FirmwareOffline serves firmware from FirmwareDir without fetching it.
 	FirmwareOffline bool `yaml:"firmware-offline,omitempty" json:"firmware-offline,omitempty" mapstructure:"firmware-offline"`
 
+	// ProxyAllowedHosts are the repository hosts the listener's /proxy/
+	// may fetch from beyond the boot-entry asset URLs (for example the CDN
+	// a kernel URL redirects to). Empty allows only the boot-entry URLs.
+	ProxyAllowedHosts []string `yaml:"proxy-allowed-hosts,omitempty" json:"proxy-allowed-hosts,omitempty" mapstructure:"proxy-allowed-hosts"`
+
 	// BootEntries are the iPXE boot menu entries.
 	BootEntries []ipxe.BootEntry `yaml:"boot-entries,omitempty" json:"boot-entries,omitempty" mapstructure:"boot-entries"`
 
@@ -285,6 +290,12 @@ func (d *DaemonConfig) ToServiceConfig(plan *netplan.Plan) (*ServiceConfig, erro
 	if cfg.IPXEConfig == nil {
 		cfg.IPXEConfig = ipxe.DefaultServerConfig()
 	}
+	// platformd's listener is reached by booting machines on the
+	// provisioning segment: no bootstrap-only routes, and /proxy/ fetches
+	// only the configured boot assets and the named repository hosts.
+	cfg.IPXEConfig.DeviceFacing = true
+	cfg.IPXEConfig.UnauthenticatedConfigWrites = false
+	cfg.IPXEConfig.ProxyAllowedHosts = append([]string(nil), d.ProxyAllowedHosts...)
 	if d.BindHost != "" {
 		cfg.IPXEConfig.BindHost = d.BindHost
 	}

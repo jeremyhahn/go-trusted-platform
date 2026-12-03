@@ -15,7 +15,6 @@ package ipxe
 
 import (
 	"context"
-	"crypto/subtle"
 	"crypto/tls"
 	"errors"
 	"fmt"
@@ -601,10 +600,13 @@ func (s *HTTPServer) handleProxy(w http.ResponseWriter, r *http.Request) {
 	// Validate URL
 	parsedURL, err := url.Parse(targetURL)
 	if err != nil {
-		s.logger.Errorf("invalid proxy URL %s: %v", targetURL, err)
+		s.logger.Errorf("invalid proxy URL %s://%s", scheme, logSafePath(rest))
 		http.Error(w, "Invalid URL", http.StatusBadRequest)
 		return
 	}
+	// Logs never carry the query or user information: a signed asset
+	// URL's signature stays out of the daemon log.
+	logURL := logSafeURL(parsedURL)
 
 	// Only allow https proxying
 	if parsedURL.Scheme != "https" {
@@ -612,7 +614,13 @@ func (s *HTTPServer) handleProxy(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	s.logger.Info("proxying request", "url", targetURL)
+	if !s.proxyTargetAllowed(parsedURL) {
+		s.logger.Warn("proxy destination refused", "url", logURL)
+		http.Error(w, "Proxy destination not allowed", http.StatusForbidden)
+		return
+	}
+
+	s.logger.Info("proxying request", "url", logURL)
 
 	// Create HTTP client with reasonable timeout for large files.
 	// TLS verification is mandatory — use the configured CA pool or the
@@ -660,7 +668,10 @@ func (s *HTTPServer) handleProxy(w http.ResponseWriter, r *http.Request) {
 				return fmt.Errorf("proxy stopped after %d redirects", len(via))
 			}
 			if req.URL.Scheme != "https" {
-				return fmt.Errorf("proxy refuses redirect to %s", req.URL.Redacted())
+				return fmt.Errorf("proxy refuses redirect to %s", logSafeURL(req.URL))
+			}
+			if !s.proxyTargetAllowed(req.URL) {
+				return fmt.Errorf("proxy refuses redirect to unauthorized destination %s", logSafeURL(req.URL))
 			}
 			allowPrivate.Store(s.config.proxyAllowPrivateDestinations || s.configuredBootAssetURL(req.URL.String()))
 			return nil
@@ -670,7 +681,14 @@ func (s *HTTPServer) handleProxy(w http.ResponseWriter, r *http.Request) {
 	// Fetch the remote resource
 	resp, err := client.Get(targetURL)
 	if err != nil {
-		s.logger.Errorf("proxy fetch failed for %s: %v", targetURL, err)
+		// *url.Error repeats the request URL, query included: log its
+		// cause only.
+		cause := err
+		var urlErr *url.Error
+		if errors.As(err, &urlErr) {
+			cause = urlErr.Err
+		}
+		s.logger.Errorf("proxy fetch failed for %s: %v", logURL, cause)
 		http.Error(w, "Failed to fetch remote resource", http.StatusBadGateway)
 		return
 	}
@@ -706,6 +724,46 @@ func proxyDestinationBlocked(ip net.IP) bool {
 		ip.IsMulticast() ||
 		ip.IsUnspecified() ||
 		sharedAddressSpace.Contains(ip)
+}
+
+// proxyTargetAllowed reports whether /proxy/ may fetch u. A listener that
+// is not DeviceFacing keeps the historical open proxy (address checks
+// still apply); a DeviceFacing one fetches only a configured boot asset
+// URL or a URL on ProxyAllowedHosts (#1694).
+func (s *HTTPServer) proxyTargetAllowed(u *url.URL) bool {
+	if !s.config.DeviceFacing {
+		return true
+	}
+	if u == nil || u.Scheme != "https" || u.User != nil {
+		return false
+	}
+	if s.configuredBootAssetURL(u.String()) {
+		return true
+	}
+	host := strings.ToLower(u.Hostname())
+	for _, allowed := range s.config.ProxyAllowedHosts {
+		if host != "" && strings.ToLower(strings.Trim(allowed, "[]")) == host {
+			return true
+		}
+	}
+	return false
+}
+
+// logSafeURL renders u for a log line: scheme, host and path, with no
+// query, fragment or user information.
+func logSafeURL(u *url.URL) string {
+	if u == nil {
+		return ""
+	}
+	return (&url.URL{Scheme: u.Scheme, Host: u.Host, Path: u.Path, RawPath: u.RawPath}).String()
+}
+
+// logSafePath drops anything after a '?' or '#' from a raw path.
+func logSafePath(p string) string {
+	if i := strings.IndexAny(p, "?#"); i >= 0 {
+		return p[:i]
+	}
+	return p
 }
 
 // generateNetbootScript generates a boot script for network boot scenarios.
@@ -950,6 +1008,12 @@ func (s *HTTPServer) handleInstalls(w http.ResponseWriter, r *http.Request) {
 	case http.MethodPut:
 		s.handleInstallUpload(w, r)
 	case http.MethodGet:
+		if s.config.DeviceFacing {
+			// The index lists every node's uploads and the staged
+			// config directory: bootstrap-only (#1694).
+			http.Error(w, "install index is not served on this listener", http.StatusForbidden)
+			return
+		}
 		s.handleInstallIndex(w, r)
 	default:
 		w.Header().Set("Allow", "GET, PUT")
@@ -1154,6 +1218,12 @@ const maxConfigValueBytes int64 = 256 * 1024
 // plain bytes — no interpretation by the server; the consumer decides
 // the format.
 func (s *HTTPServer) handleConfig(w http.ResponseWriter, r *http.Request) {
+	if s.config.DeviceFacing {
+		// Staged per-MAC values are bootstrap-only: a machine on the
+		// provisioning segment must not read another node's (#1694).
+		http.Error(w, "config is not served on this listener", http.StatusForbidden)
+		return
+	}
 	if s.config.InstallsDir == "" {
 		http.Error(w, "installs directory not configured", http.StatusServiceUnavailable)
 		return
@@ -1227,13 +1297,9 @@ func (s *HTTPServer) handleConfig(w http.ResponseWriter, r *http.Request) {
 }
 
 // configWriteAllowed reports whether r may stage a per-MAC config value.
-// A configured ConfigWriteToken must be presented as a bearer token
+// Writes need the bootstrap opt-in and are never accepted on a DeviceFacing listener
 // (compared in constant time); without one, writes are refused unless the
 // listener opted into UnauthenticatedConfigWrites (the bootstrap container).
-func (s *HTTPServer) configWriteAllowed(r *http.Request) bool {
-	if token := s.config.ConfigWriteToken; token != "" {
-		presented, ok := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
-		return ok && subtle.ConstantTimeCompare([]byte(presented), []byte(token)) == 1
-	}
-	return s.config.UnauthenticatedConfigWrites
+func (s *HTTPServer) configWriteAllowed(_ *http.Request) bool {
+	return s.config.UnauthenticatedConfigWrites && !s.config.DeviceFacing
 }

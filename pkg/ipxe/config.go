@@ -123,17 +123,29 @@ type ServerConfig struct {
 	// .partial + atomic rename so half-uploaded logs never appear.
 	InstallsDir string
 
-	// ConfigWriteToken, when set, lets a caller that presents it as
-	// "Authorization: Bearer <token>" stage a value with PUT /config/mac/...
-	// When it is empty, and UnauthenticatedConfigWrites is false, the
-	// listener refuses every config write with 403: a device-facing
-	// listener (platformd's PXE backend) serves staged values but never
-	// lets a booting machine write one, for its own MAC or any other.
-	ConfigWriteToken string
+	// DeviceFacing marks a listener that booting machines on the
+	// provisioning segment reach (platformd's PXE backend, #1694). Such a
+	// listener serves no bootstrap-only route: /config/ (read or write)
+	// and the GET /installs/ index answer 403, so one machine cannot read
+	// another node's staged installer values. Its /proxy/ fetches only
+	// the boot assets BootEntries name and URLs on ProxyAllowedHosts, on
+	// the first request and on every redirect hop, so the zone's
+	// enrollment-only egress (docs/SPEC.md) is not bypassed through the
+	// daemon.
+	DeviceFacing bool
+
+	// ProxyAllowedHosts are the repository hosts (exact, case-insensitive
+	// host names or IP literals) a DeviceFacing listener's /proxy/ may
+	// fetch from beyond the configured boot asset URLs, for example the
+	// CDN a configured kernel URL redirects to. Ignored when DeviceFacing
+	// is false.
+	ProxyAllowedHosts []string
 
 	// UnauthenticatedConfigWrites keeps the bootstrap container's
 	// historical open PUT /config/mac/... (docs/ipxe/architecture.md
 	// gap 6). Only the bootstrap container sets it; platformd never does.
+	// Without it every config write answers 403, and a DeviceFacing
+	// listener refuses config writes even with it.
 	UnauthenticatedConfigWrites bool
 
 	// EnableDHCP indicates whether the DHCP server should be enabled.
