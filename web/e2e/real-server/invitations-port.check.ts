@@ -86,4 +86,11 @@ assert.equal(
   'both revoke happy paths require a successful DELETE',
 );
 
+// Codex round 13 P1 on #2509: the duplicate invitation has one defined
+// answer, 409 with the already-registered error; no other refusal passes.
+assert.ok(!port.includes('expect(created.res.status()).toBeGreaterThanOrEqual(400)'),
+  'the duplicate invitation accepts no status but 409');
+assert.ok(port.includes('expect(created.res.status()).toBe(409)'), 'the duplicate invitation requires 409');
+assert.ok(port.includes('/email already registered/'), 'the duplicate invitation requires the already-registered error');
+
 console.log('invitations-port.check: ok');

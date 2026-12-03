@@ -292,8 +292,11 @@ test.describe('Invitations management, real server', () => {
       await openOwner(adminPage);
       const created = await createThroughPage(adminPage, email);
       expect(created.res.ok(), 'an invitation for a registered tenant user must be refused').toBe(false);
-      expect(created.res.status()).toBeGreaterThanOrEqual(400);
+      // The handler maps ErrEmailAlreadyRegistered to 409 Conflict; a 403 or
+      // a 500 is a different failure and must not pass as this refusal.
+      expect(created.res.status()).toBe(409);
       expect(created.body).not.toBeNull();
+      expect(createRefusal(created.body)).toMatch(/email already registered/);
       await expect(adminPage.getByText(createRefusal(created.body), { exact: true })).toBeVisible();
       const after = (await serverInvitations(sdk)).filter((i) => i.email === email);
       expect(after).toHaveLength(before.length);
