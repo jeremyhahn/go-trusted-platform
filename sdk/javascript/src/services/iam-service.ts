@@ -360,13 +360,16 @@ export class IAMService extends BaseService {
       this.buildUrl(`/tenants/${this.encodePathSegment(request.tenantId)}/permissions/check`),
       body
     );
-    if (!res.data) {
+    // A transport failure is returned as it is; it carries no verdict.
+    if (!res.success) {
       return res as unknown as ApiResponse<CheckIAMPermissionResponse>;
     }
-    const w = res.data;
-    // A success with no boolean verdict (ApiClient unwraps a null payload to
-    // {}) is not a denial: it is an answer the server never gave.
-    if (typeof w.allowed !== 'boolean') {
+    // A success with no boolean verdict (a bare JSON null, an empty or
+    // non-JSON body, or a null payload unwrapped to {}) is not a denial: it
+    // is an answer the server never gave.
+    const w: CheckPermissionWire | null | undefined =
+      res.data !== null && typeof res.data === 'object' ? res.data : undefined;
+    if (!w || typeof w.allowed !== 'boolean') {
       return {
         success: false,
         error: {

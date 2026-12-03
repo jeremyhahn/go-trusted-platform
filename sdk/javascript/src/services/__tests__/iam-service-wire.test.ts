@@ -52,7 +52,9 @@ describe('IAMService wire shapes', () => {
     await service.listTenants({ pageSize: 50, offset: 100 });
 
     const call = vi.mocked(mockClient.get).mock.calls[0];
-    if (!call) throw new Error('listTenants made no GET');
+    if (!call) {
+      throw new Error('listTenants made no GET');
+    }
     const url = call[0];
     const query = new URLSearchParams(url.split('?')[1]);
     expect(url.startsWith('/v1/iam/tenants?')).toBe(true);
@@ -68,6 +70,7 @@ describe('IAMService wire shapes', () => {
         matched_rule: 'r1',
         evaluation_time_ns: 42,
       },
+      success: true,
       status: 200,
     } as never);
 
@@ -113,5 +116,28 @@ describe('IAMService wire shapes', () => {
     expect(res.success).toBe(false);
     expect(res.data).toBeUndefined();
     expect(res.error?.message).toMatch(/no allowed verdict/);
+  });
+
+  it.each([
+    ['a bare JSON null', null],
+    ['an empty non-JSON body', ''],
+    ['no payload at all', undefined],
+  ])('checkPermission answers a success with %s as an error, not a verdict', async (_label, data) => {
+    vi.mocked(mockClient.post).mockResolvedValue({ success: true, data } as never);
+
+    const res = await service.checkPermission({ tenantId: 't1', subjectId: 'u-1', action: 'read', resource: 'r' });
+
+    expect(res.success).toBe(false);
+    expect(res.data).toBeUndefined();
+    expect(res.error?.message).toMatch(/no allowed verdict/);
+  });
+
+  it('checkPermission returns a transport failure as it is', async () => {
+    const failure = { success: false, error: { code: 'NETWORK_ERROR', message: 'down' } };
+    vi.mocked(mockClient.post).mockResolvedValue(failure as never);
+
+    const res = await service.checkPermission({ tenantId: 't1', subjectId: 'u-1', action: 'read', resource: 'r' });
+
+    expect(res).toEqual(failure);
   });
 });
