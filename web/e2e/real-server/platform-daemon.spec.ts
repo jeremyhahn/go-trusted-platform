@@ -45,22 +45,49 @@ function exactPath(op: string): RegExp {
   return new RegExp(`^${opPath(op).replace(/[.*+?^${}()|[\]\\/-]/g, '\\$&')}$`);
 }
 
-/** Waits for the page's own request whose method and path match. */
-function apiResponse(page: Page, method: string, path: RegExp): Promise<Response> {
-  return page.waitForResponse(
-    (r) => r.request().method() === method && path.test(new URL(r.url()).pathname),
-  );
+/** A response and its body, read the moment the response arrived. */
+interface ReadResponse {
+  response: Response;
+  /** The parsed JSON body of a 2xx answer; undefined otherwise. */
+  body: unknown;
 }
 
-async function json<T>(r: Response): Promise<T> {
-  expect(r.ok(), `${r.url()} answered ${r.status()}`).toBeTruthy();
-  return unwrapPayload<T>(await r.json());
+/**
+ * Waits for the page's own main-frame request whose method and path match,
+ * and reads its body at once: Chromium drops a response body once later
+ * loads evict the resource, so a body read after the navigation settles can
+ * be gone (Network.getResponseBody: No resource with given identifier).
+ */
+function apiRead(page: Page, method: string, path: RegExp): Promise<ReadResponse> {
+  return page
+    .waitForResponse(
+      (r) =>
+        r.request().serviceWorker() === null &&
+        r.frame() === page.mainFrame() &&
+        r.request().method() === method &&
+        path.test(new URL(r.url()).pathname),
+    )
+    .then(async (response) => ({
+      response,
+      body: response.ok() ? ((await response.json()) as unknown) : undefined,
+    }));
+}
+
+/** As apiRead, for an answer that must be 2xx: returns its unwrapped payload. */
+function apiJson<T>(page: Page, method: string, path: RegExp): Promise<T> {
+  return apiRead(page, method, path).then(({ response, body }) => {
+    expect(response.ok(), `${response.url()} answered ${response.status()}`).toBeTruthy();
+    return unwrapPayload<T>(body);
+  });
 }
 
 /** Waits for the page's own GET /api/v1/capabilities: op -> enabled. */
 async function capabilities(page: Page): Promise<Map<string, boolean>> {
-  const r = await apiResponse(page, 'GET', /^\/api\/v1\/capabilities$/);
-  const body = await json<{ capabilities: { op: string; enabled: boolean }[] }>(r);
+  const body = await apiJson<{ capabilities: { op: string; enabled: boolean }[] }>(
+    page,
+    'GET',
+    /^\/api\/v1\/capabilities$/,
+  );
   return new Map(body.capabilities.map((c) => [c.op, c.enabled === true]));
 }
 
@@ -95,9 +122,9 @@ test.describe('Platform health (real server)', () => {
     adminPage,
   }) => {
     const [status, liveness, readiness] = await Promise.all([
-      apiResponse(adminPage, 'GET', exactPath(OP.status)),
-      apiResponse(adminPage, 'GET', exactPath(OP.liveness)),
-      apiResponse(adminPage, 'GET', exactPath(OP.readiness)),
+      apiRead(adminPage, 'GET', exactPath(OP.status)),
+      apiRead(adminPage, 'GET', exactPath(OP.liveness)),
+      apiRead(adminPage, 'GET', exactPath(OP.readiness)),
       adminPage.goto('/platform/health'),
     ]);
 
@@ -105,40 +132,39 @@ test.describe('Platform health (real server)', () => {
       await expect(adminPage.getByTestId(`probe-${key}-error`)).toContainText(`HTTP ${r.status()}`);
     };
 
-    if (status.ok()) {
-      const body = unwrapPayload<PlatformStatus>(await status.json());
+    if (status.response.ok()) {
+      const body = unwrapPayload<PlatformStatus>(status.body);
       const shown = adminPage.getByTestId('probe-status');
       if (body.status) await expect(shown).toContainText(body.status);
       if (body.system?.os) await expect(shown).toContainText(body.system.os);
     } else {
-      await refused('status', status);
+      await refused('status', status.response);
     }
 
-    if (liveness.ok()) {
-      const body = unwrapPayload<{ alive?: boolean }>(await liveness.json());
+    if (liveness.response.ok()) {
+      const body = unwrapPayload<{ alive?: boolean }>(liveness.body);
       await expect(adminPage.getByTestId('probe-liveness')).toHaveText(
         body.alive === true ? 'Alive' : 'Not alive',
       );
     } else {
-      await refused('liveness', liveness);
+      await refused('liveness', liveness.response);
     }
 
-    if (readiness.ok()) {
-      const body = unwrapPayload<{ ready?: boolean }>(await readiness.json());
+    if (readiness.response.ok()) {
+      const body = unwrapPayload<{ ready?: boolean }>(readiness.body);
       await expect(adminPage.getByTestId('probe-readiness')).toHaveText(
         body.ready === true ? /^Ready \(/ : /^Not ready \(/,
       );
     } else {
-      await refused('readiness', readiness);
+      await refused('readiness', readiness.response);
     }
   });
 
   test('the version card shows the build the server answered', async ({ adminPage }) => {
-    const [r] = await Promise.all([
-      apiResponse(adminPage, 'GET', exactPath(OP.version)),
+    const [body] = await Promise.all([
+      apiJson<PlatformVersion>(adminPage, 'GET', exactPath(OP.version)),
       adminPage.goto('/platform/health'),
     ]);
-    const body = await json<PlatformVersion>(r);
     const shown = (v: string | undefined) => (v === undefined || v === '' ? '—' : v);
 
     const card = adminPage.locator('dl', { has: adminPage.locator('dt', { hasText: 'Go version' }) });
@@ -147,14 +173,12 @@ test.describe('Platform health (real server)', () => {
   });
 
   test('the entity types card matches GET /api/v1/platform/entity-types', async ({ adminPage }) => {
-    const [r] = await Promise.all([
-      apiResponse(adminPage, 'GET', exactPath(OP.entityTypes)),
+    const [body] = await Promise.all([
+      apiJson<EntityTypes>(adminPage, 'GET', exactPath(OP.entityTypes)),
       adminPage.goto('/platform/health'),
     ]);
     const card = adminPage.getByTestId('platform-entity-types');
 
-    expect(r.ok(), 'GET /api/v1/platform/entity-types answers 200').toBe(true);
-    const body = unwrapPayload<EntityTypes>(await r.json());
     const types = body.entityTypes ?? [];
     for (const t of types) {
       await expect(card.getByTestId(`entity-type-${t.name}`)).toBeVisible();
@@ -192,12 +216,11 @@ test.describe('Platform health (real server)', () => {
 test.describe('Platform services (real server)', () => {
   /** Opens /platform/services; returns the list and the capabilities the page read. */
   async function openServices(page: Page) {
-    const [r, caps] = await Promise.all([
-      apiResponse(page, 'GET', exactPath(OP.services)),
+    const [body, caps] = await Promise.all([
+      apiJson<{ services?: ServiceInfo[] }>(page, 'GET', exactPath(OP.services)),
       capabilities(page),
       page.goto('/platform/services'),
     ]);
-    const body = await json<{ services?: ServiceInfo[] }>(r);
     return { services: body.services ?? [], caps };
   }
 
@@ -219,14 +242,13 @@ test.describe('Platform services (real server)', () => {
     expect(services.length, 'the test daemon registers its configured services').toBeGreaterThan(0);
 
     const first = services[0];
-    const [r] = await Promise.all([
-      apiResponse(adminPage, 'GET', /^\/api\/v1\/platform\/services\/[^/]+$/),
+    const [detail] = await Promise.all([
+      apiJson<ServiceInfo>(adminPage, 'GET', /^\/api\/v1\/platform\/services\/[^/]+$/),
       adminPage
         .getByTestId(`service-row-${first.name}`)
         .getByRole('button', { name: 'Details', exact: true })
         .click(),
     ]);
-    const detail = await json<ServiceInfo>(r);
 
     const dl = adminPage.getByTestId('service-detail');
     await expect(dl.locator('dt:text-is("Service") + dd')).toHaveText(detail.name);
