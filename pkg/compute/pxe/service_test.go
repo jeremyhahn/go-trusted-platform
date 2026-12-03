@@ -1382,9 +1382,67 @@ func TestService_NoEnforcementBackend_PublishesNoVLANOrIsolation(t *testing.T) {
 // A wrapper reports enforcement ready only with a flow manager.
 func TestVLANIntegrationWrapper_EnforcementReady(t *testing.T) {
 	vi := NewVLANIntegrationWrapper()
+	checker, ok := vi.(enforcementChecker)
+	require.True(t, ok, "the package's wrapper reports its readiness")
 	var noFM ErrNoFlowManager
-	require.True(t, errors.As(vi.EnforcementReady(), &noFM))
+	require.True(t, errors.As(checker.EnforcementReady(), &noFM))
 }
+
+// TestVLANIntegrationWrapper_MethodSetUnchanged: an implementation written
+// against the exported interface, without the private readiness check,
+// still satisfies it, and the service treats it as ready.
+func TestVLANIntegrationWrapper_MethodSetUnchanged(t *testing.T) {
+	var external VLANIntegrationWrapper = externalVLANIntegration{NewNoopVLANIntegration(testNetPlan)}
+	_, hasCheck := external.(enforcementChecker)
+	assert.False(t, hasCheck)
+
+	svc, _ := initializeTestService(t)
+	impl, ok := svc.(*service)
+	require.True(t, ok)
+	impl.vlanManager = external
+	dev, err := svc.RegisterDevice(context.Background(), "aa:bb:cc:00:00:31", "31")
+	require.NoError(t, err)
+	assert.NotZero(t, dev.CurrentVLAN, "registered in quarantine")
+}
+
+// TestService_RegisterDevice_ClosedVLANControllerRefuses: the production
+// wrapper, once closed, reports itself not running; registration is
+// refused and nothing is published, rather than a device published with
+// no quarantine.
+func TestService_RegisterDevice_ClosedVLANControllerRefuses(t *testing.T) {
+	svc, _ := initializeTestService(t)
+	impl, ok := svc.(*service)
+	require.True(t, ok)
+	vi := NewVLANIntegrationWrapper()
+	require.NoError(t, vi.Close())
+	impl.vlanManager = vi
+
+	device, err := svc.RegisterDevice(context.Background(), "00:11:22:33:44:56", "port-2")
+	var enfErr ErrNetworkEnforcementRequired
+	require.True(t, errors.As(err, &enfErr), "err = %v, want ErrNetworkEnforcementRequired", err)
+	var notRunning ErrServiceNotRunning
+	assert.True(t, errors.As(err, &notRunning))
+	assert.Nil(t, device)
+	_, err = svc.GetDeviceByMAC(context.Background(), "00:11:22:33:44:56")
+	assert.Error(t, err, "nothing is published")
+}
+
+// TestService_RegisterDevice_UnconfiguredWrapperRegistersWithoutVLAN: a
+// wrapper built without a flow manager is an intentionally absent
+// integration: the device is registered with no VLAN assignment.
+func TestService_RegisterDevice_UnconfiguredWrapperRegistersWithoutVLAN(t *testing.T) {
+	svc, _ := initializeTestService(t)
+	impl, ok := svc.(*service)
+	require.True(t, ok)
+	impl.vlanManager = NewVLANIntegrationWrapper()
+
+	device, err := svc.RegisterDevice(context.Background(), "00:11:22:33:44:57", "port-3")
+	require.NoError(t, err)
+	assert.Zero(t, device.CurrentVLAN)
+}
+
+// externalVLANIntegration hides every method but the exported interface's.
+type externalVLANIntegration struct{ VLANIntegrationWrapper }
 
 // Codex r14 P1: a switch port is owned by one device record. A second
 // registration on the port is refused without touching the holder, and

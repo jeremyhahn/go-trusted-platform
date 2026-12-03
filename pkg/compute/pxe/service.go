@@ -17,6 +17,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"net"
 	"sync"
@@ -497,9 +498,19 @@ func (s *service) RegisterDevice(ctx context.Context, macAddress, portID string)
 	// A device the switch never quarantined must not be reported as
 	// registered in quarantine: the flows are applied before the device
 	// is published, so a failure publishes nothing and rolls back nothing.
-	// With no operational VLAN integration no flow is applied and the
-	// device is published with no VLAN assignment (CurrentVLAN 0).
-	if s.enforcementError() != nil {
+	// With no VLAN integration configured (none at all, or a wrapper built
+	// without a flow manager) no flow is applied and the device is
+	// published with no VLAN assignment (CurrentVLAN 0). A configured
+	// integration that has failed (closed) refuses the registration: it
+	// would otherwise publish an unquarantined device as registered.
+	if enfErr := s.enforcementError(); enfErr != nil {
+		if !enforcementAbsent(enfErr) {
+			return nil, ErrNetworkEnforcementRequired{
+				DeviceID: deviceID,
+				State:    string(StateDiscovered),
+				Cause:    enfErr,
+			}
+		}
 		device.CurrentVLAN = 0
 	} else {
 		if vlanErr := s.vlanManager.ApplyQuarantineFlows(ctx, portID, mac); vlanErr != nil {
@@ -1057,10 +1068,19 @@ func (s *service) enforcementError() error {
 	if s.vlanManager == nil {
 		return ErrNoVLANIntegration{}
 	}
-	if c, ok := s.vlanManager.(EnforcementChecker); ok {
+	if c, ok := s.vlanManager.(enforcementChecker); ok {
 		return c.EnforcementReady()
 	}
 	return nil
+}
+
+// enforcementAbsent reports whether an enforcementError means no VLAN
+// integration was configured (an intentional absence), rather than a
+// configured integration that has failed.
+func enforcementAbsent(err error) bool {
+	var none ErrNoVLANIntegration
+	var noFM ErrNoFlowManager
+	return errors.As(err, &none) || errors.As(err, &noFM)
 }
 
 // vlanForState returns the VLAN applyVLANForState puts a device's port on

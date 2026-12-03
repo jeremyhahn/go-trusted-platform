@@ -76,16 +76,15 @@ type VLANIntegrationWrapper interface {
 
 	// Close releases resources.
 	Close() error
-
-	EnforcementChecker
 }
 
-// EnforcementChecker is implemented by a VLANIntegration that can be
-// present without being able to change the switch. EnforcementReady
-// returns nil only when the integration's flow calls really enforce the
-// port's VLAN and flows; the PXE service publishes no VLAN assignment and
-// records no isolation state while it returns an error.
-type EnforcementChecker interface {
+// enforcementChecker is implemented by the package's VLAN integrations,
+// which can be present without being able to change the switch. The PXE
+// service checks for it with a type assertion, so the exported
+// VLANIntegrationWrapper method set is unchanged. EnforcementReady returns
+// nil only when the integration's flow calls really enforce the port's
+// VLAN and flows.
+type enforcementChecker interface {
 	EnforcementReady() error
 }
 
