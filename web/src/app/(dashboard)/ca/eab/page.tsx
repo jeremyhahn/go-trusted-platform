@@ -108,7 +108,18 @@ export default function EABCredentialsPage() {
   const [found, setFound] = React.useState<EABCredentialSummary | undefined>(undefined);
   const [validateKey, setValidateKey] = React.useState("");
   const [validateHmac, setValidateHmac] = React.useState("");
-  const [validation, setValidation] = React.useState<ValidateEABCredentialResponse | undefined>(undefined);
+  // A verdict keeps the pair it was asked for and shows only while the inputs
+  // still hold that pair: an edit clears it, and an answer for a pair the
+  // operator has since changed is dropped (Codex round 12, #2513).
+  const [validation, setValidation] = React.useState<
+    { keyId: string; hmacKey: string; resp: ValidateEABCredentialResponse } | undefined
+  >(undefined);
+  const validateInputs = React.useRef({ keyId: "", hmacKey: "" });
+  validateInputs.current = { keyId: validateKey.trim(), hmacKey: validateHmac };
+  const verdict =
+    validation && validation.keyId === validateKey.trim() && validation.hmacKey === validateHmac
+      ? validation.resp
+      : undefined;
   // Each delivery result keeps the credential it was asked for, so a late
   // answer for one credential never shows under another (Codex round 2, #2513).
   const [qrCode, setQRCode] = React.useState<{ id: number; code: GetEABQRCodeResponse } | undefined>(undefined);
@@ -128,11 +139,17 @@ export default function EABCredentialsPage() {
   // while a request is in flight, so an answer is applied only while it still
   // belongs to this credential: a late one never swaps the panel back.
   const selected = React.useRef<number | undefined>(undefined);
-  // Counts detail reads. A lifecycle write (Revoke, Mark used) bumps it when it
-  // starts and again when it succeeds, so a View still in flight that captured
-  // the state before the write, or while it was pending, is dropped
-  // and never puts an ACTIVE status back over REVOKED or USED.
+  // Counts detail reads, so of two Views of one credential only the later
+  // answer is applied.
   const detailRead = React.useRef(0);
+  // Counts lifecycle writes (Revoke, Mark used) per credential. A write bumps
+  // its credential's count when it starts and again when it succeeds, so a View
+  // of that credential still in flight that captured the state before the
+  // write, or while it was pending, is dropped and never puts an ACTIVE status
+  // back over REVOKED or USED. A write to one credential never drops a read of
+  // another (Codex round 12, #2513).
+  const writes = React.useRef(new Map<number, number>());
+  const bumpWrites = (id: number) => writes.current.set(id, (writes.current.get(id) ?? 0) + 1);
   const [cleanupTenant, setCleanupTenant] = React.useState("");
   const [cleaned, setCleaned] = React.useState<number | undefined>(undefined);
 
@@ -180,9 +197,12 @@ export default function EABCredentialsPage() {
     setEnrollmentURL(undefined);
     selected.current = id;
     const seq = ++detailRead.current;
+    const written = writes.current.get(id) ?? 0;
     try {
       const resp = await getCredential.mutateAsync(id);
-      if (selected.current === id && detailRead.current === seq) setDetail(resp.credential);
+      if (selected.current === id && detailRead.current === seq && (writes.current.get(id) ?? 0) === written) {
+        setDetail(resp.credential);
+      }
     } catch (err) {
       fail("GetCredential failed", err);
     }
@@ -200,9 +220,11 @@ export default function EABCredentialsPage() {
 
   const onValidate = async () => {
     setValidation(undefined);
+    const pair = { keyId: validateKey.trim(), hmacKey: validateHmac };
     try {
-      const resp = await validateCredential.mutateAsync({ keyId: validateKey.trim(), hmacKey: validateHmac });
-      setValidation(resp);
+      const resp = await validateCredential.mutateAsync(pair);
+      const now = validateInputs.current;
+      if (now.keyId === pair.keyId && now.hmacKey === pair.hmacKey) setValidation({ ...pair, resp });
     } catch (err) {
       fail("ValidateCredential failed", err);
     }
@@ -227,11 +249,11 @@ export default function EABCredentialsPage() {
 
   const onRevoke = async (c: EABCredentialSummary) => {
     if (!window.confirm(`Revoke EAB credential ${c.keyId}? ACME clients can no longer bind with it.`)) return;
-    detailRead.current++;
+    bumpWrites(c.id);
     try {
       await revoke.mutateAsync(c.id);
       // A View sent while the revocation was pending may still answer ACTIVE.
-      detailRead.current++;
+      bumpWrites(c.id);
       toast({ title: "Credential revoked", variant: "success" });
       // The open panel shows the revocation, so Mark used cannot overwrite
       // it; another credential opened while the request was in flight stays.
@@ -244,11 +266,11 @@ export default function EABCredentialsPage() {
 
   const onMarkUsed = async (c: EABCredentialSummary) => {
     if (!window.confirm(`Mark EAB credential ${c.keyId} used? ACME clients can no longer bind with it.`)) return;
-    detailRead.current++;
+    bumpWrites(c.id);
     try {
       await markUsed.mutateAsync(c.id);
       // A View sent while Mark used was pending may still answer ACTIVE.
-      detailRead.current++;
+      bumpWrites(c.id);
       toast({ title: "Credential marked used", variant: "success" });
       // Only the open credential's panel changes: another one opened while
       // the request was in flight stays.
@@ -444,14 +466,20 @@ export default function EABCredentialsPage() {
           </div>
           <div data-testid="eab-validate" className="space-y-2">
             <Label htmlFor="eab-validate-key-id">Key ID</Label>
-            <Input id="eab-validate-key-id" value={validateKey} onChange={(e) => setValidateKey(e.target.value)} />
+            <Input id="eab-validate-key-id" value={validateKey} onChange={(e) => {
+                setValidateKey(e.target.value);
+                setValidation(undefined);
+              }} />
             <Label htmlFor="eab-validate-hmac">HMAC key</Label>
             <Input
               id="eab-validate-hmac"
               type="password"
               autoComplete="off"
               value={validateHmac}
-              onChange={(e) => setValidateHmac(e.target.value)}
+              onChange={(e) => {
+                setValidateHmac(e.target.value);
+                setValidation(undefined);
+              }}
             />
             <Gated op={VALIDATE_OP}>
               <Button
@@ -461,12 +489,12 @@ export default function EABCredentialsPage() {
                 Validate
               </Button>
             </Gated>
-            {validation && (
+            {verdict && (
               <p
                 data-testid="eab-validate-result"
-                className={validation.valid ? "text-sm" : "text-sm text-destructive"}
+                className={verdict.valid ? "text-sm" : "text-sm text-destructive"}
               >
-                {validation.valid ? "Valid" : validation.errorMessage || "Invalid"}
+                {verdict.valid ? "Valid" : verdict.errorMessage || "Invalid"}
               </p>
             )}
           </div>
