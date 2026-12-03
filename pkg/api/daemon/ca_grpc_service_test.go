@@ -27,18 +27,20 @@ import (
 	"math/big"
 	"net"
 	"net/url"
+	"strings"
 	"testing"
 	"time"
 
-	qberrors "github.com/jeremyhahn/go-quicbaas/pkg/errors"
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/client/objectstorage"
-	sdkerrors "github.com/jeremyhahn/go-quicbaas/sdk/go/errors"
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/platformtoken"
 	xkmssdk "github.com/jeremyhahn/go-quicbaas/sdk/go/xkms"
 	xkmsbackend "github.com/jeremyhahn/go-quicbaas/sdk/go/xkms/backend"
 	xkmsca "github.com/jeremyhahn/go-quicbaas/sdk/go/xkms/ca"
 	grpcapi "github.com/jeremyhahn/go-trusted-platform/pkg/api/grpc"
+	"github.com/jeremyhahn/go-trusted-platform/pkg/app"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/ca/issuance/issuancetest"
+	"github.com/jeremyhahn/go-trusted-platform/pkg/logging"
+	"github.com/jeremyhahn/go-trusted-platform/pkg/store/object"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/util/peercred"
 	platformv1 "github.com/jeremyhahn/go-trusted-platform/sdk/go/gen"
 	"google.golang.org/grpc/codes"
@@ -1271,25 +1273,14 @@ type revocationObjectsDaemon struct {
 	requested []string
 }
 
-func (o *revocationObjectsDaemon) GetObject(_ context.Context, req *objectstorage.GetObjectRequest) (*objectstorage.GetObjectResponse, error) {
+// HeadObject answers whether the key exists, the explicit-absence operation
+// the per-CA object store's Exists uses.
+func (o *revocationObjectsDaemon) HeadObject(_ context.Context, req *objectstorage.HeadObjectRequest) (*objectstorage.HeadObjectResponse, error) {
 	o.requested = append(o.requested, req.Key)
 	if o.fail != nil {
 		return nil, o.fail
 	}
-	if !o.keys[req.Key] {
-		return nil, sdkerrors.NewNotFound("objectstorage.GetObject", "object not found")
-	}
-	return &objectstorage.GetObjectResponse{}, nil
-}
-
-// failingNotFoundObjects answers every lookup with the embedded transport's
-// server not-found error.
-type failingNotFoundObjects struct {
-	objectstorage.Client
-}
-
-func (o *failingNotFoundObjects) GetObject(_ context.Context, _ *objectstorage.GetObjectRequest) (*objectstorage.GetObjectResponse, error) {
-	return nil, &qberrors.QBError{Code: qberrors.ErrNotFound, Op: "objectstorage.GetObject"}
+	return &objectstorage.HeadObjectResponse{Exists: o.keys[req.Key]}, nil
 }
 
 func TestCAGRPCService_VerifyCertificate_RevocationFailsClosed(t *testing.T) {
@@ -1297,7 +1288,11 @@ func TestCAGRPCService_VerifyCertificate_RevocationFailsClosed(t *testing.T) {
 
 	rootCA := createTestCAWithKey(t, "Test Root CA")
 	leafCert := createCertSignedByCA(t, "test.example.com", rootCA)
-	revocationKey := "revocations/" + leafCert.SerialNumber.Text(10) + ".json"
+	// The record lives in the issuing CA's own store: the adapter's
+	// namespace plus <platformDir>/ca/<issuer CN>.
+	const platformDir = "/var/lib/trusted-platform"
+	revocationKey := object.DefaultNamespace + ":" + "var/lib/trusted-platform/ca/" + leafCert.Issuer.CommonName +
+		"/revocations/" + leafCert.SerialNumber.Text(10) + ".json"
 	const unknown = "revocation status could not be determined"
 
 	tests := []struct {
@@ -1319,13 +1314,13 @@ func TestCAGRPCService_VerifyCertificate_RevocationFailsClosed(t *testing.T) {
 			wantErrors: []string{unknown},
 		},
 		{
-			name:      "SDK not-found means not revoked",
+			name:      "no record means not revoked",
 			objects:   &revocationObjectsDaemon{},
 			wantValid: true,
 		},
 		{
-			name:      "server not-found means not revoked",
-			objects:   &failingNotFoundObjects{},
+			name:      "a record at the bare unprefixed key is not the CA's record",
+			objects:   &revocationObjectsDaemon{keys: map[string]bool{"revocations/" + leafCert.SerialNumber.Text(10) + ".json": true}},
 			wantValid: true,
 		},
 		{
@@ -1344,7 +1339,7 @@ func TestCAGRPCService_VerifyCertificate_RevocationFailsClosed(t *testing.T) {
 				trustedRoot: rootCA.cert,
 				revokedErr:  tc.revokedErr,
 			}
-			svc := &CAGRPCService{ca: mockCA, objStorage: tc.objects}
+			svc := &CAGRPCService{ca: mockCA, objStorage: tc.objects, platformDir: platformDir}
 
 			resp, err := svc.VerifyCertificate(context.Background(), &platformv1.VerifyCertificateRequest{
 				CertificateDer:   leafCert.Raw,
@@ -1373,6 +1368,51 @@ func TestCAGRPCService_VerifyCertificate_RevocationFailsClosed(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// TestCAGRPCService_VerifyCertificate_RevocationThroughCAStore issues a
+// certificate, revokes it by writing the record through the per-CA object
+// store CAStoreFactory hands the CA (the adapter Revoke persists through),
+// and verifies it through the daemon over the same platform storage.
+func TestCAGRPCService_VerifyCertificate_RevocationThroughCAStore(t *testing.T) {
+	t.Parallel()
+
+	const platformDir = "trusted-data"
+	rootCA := createTestCAWithKey(t, "Test Root CA")
+	leafCert := createCertSignedByCA(t, "issued.example.com", rootCA)
+	storage := object.NewMemoryClient()
+	svc := (&CAGRPCService{ca: &configurableMockCA{trustedRoot: rootCA.cert}, objStorage: storage}).
+		WithPlatformDir(platformDir)
+	verify := func() *platformv1.VerifyCertificateResponse {
+		t.Helper()
+		resp, err := svc.VerifyCertificate(context.Background(), &platformv1.VerifyCertificateRequest{
+			CertificateDer:   leafCert.Raw,
+			VerifyRevocation: true,
+		})
+		if err != nil {
+			t.Fatalf("VerifyCertificate: %v", err)
+		}
+		return resp
+	}
+
+	if resp := verify(); !resp.Valid || resp.Revoked {
+		t.Fatalf("before revoke: Valid=%v Revoked=%v errors=%v, want valid and not revoked", resp.Valid, resp.Revoked, resp.Errors)
+	}
+
+	factory := app.NewCAStoreFactory(&app.App{Logger: logging.DefaultLogger(), PlatformDir: platformDir}, platformDir, storage, nil, nil)
+	caStore, err := factory.CreateObjectStore(leafCert.Issuer.CommonName)
+	if err != nil {
+		t.Fatalf("CreateObjectStore: %v", err)
+	}
+	record := "revocations/" + leafCert.SerialNumber.Text(10) + ".json"
+	if err := caStore.(*object.ObjStoreAdapter).Put(record, strings.NewReader(`{"serial":"`+leafCert.SerialNumber.Text(10)+`"}`)); err != nil {
+		t.Fatalf("revoke (write record): %v", err)
+	}
+
+	resp := verify()
+	if resp.Valid || !resp.Revoked {
+		t.Fatalf("after revoke: Valid=%v Revoked=%v errors=%v, want revoked", resp.Valid, resp.Revoked, resp.Errors)
 	}
 }
 

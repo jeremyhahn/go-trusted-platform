@@ -23,11 +23,10 @@ import (
 	"time"
 
 	"github.com/gorilla/mux"
-	qberrors "github.com/jeremyhahn/go-quicbaas/pkg/errors"
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/client/objectstorage"
-	sdkerrors "github.com/jeremyhahn/go-quicbaas/sdk/go/errors"
 	xkmssdk "github.com/jeremyhahn/go-quicbaas/sdk/go/xkms"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/ca/issuance"
+	"github.com/jeremyhahn/go-trusted-platform/pkg/store/object"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"google.golang.org/protobuf/types/known/emptypb"
@@ -132,15 +131,21 @@ type revocationObjects struct {
 	requested []string
 }
 
-func (o *revocationObjects) GetObject(_ context.Context, req *objectstorage.GetObjectRequest) (*objectstorage.GetObjectResponse, error) {
+// HeadObject answers whether the key exists, the explicit-absence operation
+// the per-CA object store's Exists uses.
+func (o *revocationObjects) HeadObject(_ context.Context, req *objectstorage.HeadObjectRequest) (*objectstorage.HeadObjectResponse, error) {
 	o.requested = append(o.requested, req.Key)
 	if o.fail != nil {
 		return nil, o.fail
 	}
-	if !o.keys[req.Key] {
-		return nil, sdkerrors.NewNotFound("objectstorage.GetObject", "object not found")
-	}
-	return &objectstorage.GetObjectResponse{}, nil
+	return &objectstorage.HeadObjectResponse{Exists: o.keys[req.Key]}, nil
+}
+
+// caRevocationKey is the full object key of serial's revocation record in
+// the per-CA store of the CA named issuerCN, for a handler with no platform
+// directory set: the adapter namespace plus ca/<issuerCN>/revocations/.
+func caRevocationKey(issuerCN string, serial *big.Int) string {
+	return object.DefaultNamespace + ":ca/" + issuerCN + "/revocations/" + serial.Text(10) + ".json"
 }
 
 // failWriteRecorder records the status but fails every body write.
@@ -348,7 +353,7 @@ func TestCAAPIRest_VerifyCertificate(t *testing.T) {
 	})
 
 	t.Run("revocation record in the object store marks the certificate revoked", func(t *testing.T) {
-		key := "revocations/" + leaf.cert.SerialNumber.Text(10) + ".json"
+		key := caRevocationKey(leaf.cert.Issuer.CommonName, leaf.cert.SerialNumber)
 		objects := &revocationObjects{keys: map[string]bool{key: true}}
 		ca := &revocationCheckingCA{mockCAService: newCA(), revoked: false}
 		resp := verify(t, ca, objects, CertificateVerifyRequest{CertificateDER: leaf.cert.Raw, VerifyRevocation: true})
@@ -364,10 +369,11 @@ func TestCAAPIRest_VerifyCertificate(t *testing.T) {
 		assert.Len(t, objects.requested, 1)
 	})
 
-	t.Run("no object store and no checker is not revoked", func(t *testing.T) {
+	t.Run("no object store and no checker is undetermined, not valid", func(t *testing.T) {
 		resp := verify(t, newCA(), nil, CertificateVerifyRequest{CertificateDER: leaf.cert.Raw, VerifyRevocation: true})
 		assert.False(t, resp.Revoked)
-		assert.True(t, resp.Valid)
+		assert.False(t, resp.Valid)
+		assert.Equal(t, []string{"revocation status could not be determined"}, resp.Errors)
 	})
 
 	t.Run("untrusted chain reports the verifier error", func(t *testing.T) {
@@ -395,8 +401,8 @@ func TestCAAPIRest_VerifyCertificate(t *testing.T) {
 		assert.Equal(t, []string{"revocation status could not be determined"}, resp.Errors)
 	})
 
-	t.Run("embedded not-found answer leaves the certificate valid", func(t *testing.T) {
-		objects := &revocationObjects{keys: map[string]bool{}, fail: &qberrors.QBError{Code: qberrors.ErrNotFound, Op: "objectstorage.GetObject"}}
+	t.Run("a record at the bare unprefixed key is not the CA's record", func(t *testing.T) {
+		objects := &revocationObjects{keys: map[string]bool{"revocations/" + leaf.cert.SerialNumber.Text(10) + ".json": true}}
 		resp := verify(t, newCA(), objects, CertificateVerifyRequest{CertificateDER: leaf.cert.Raw, VerifyRevocation: true})
 		assert.True(t, resp.Valid)
 		assert.False(t, resp.Revoked)
