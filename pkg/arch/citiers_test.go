@@ -57,7 +57,11 @@ const (
 	// the repository variable CI_MERGE_QUEUE is `true` a pull request takes
 	// !cancelled() too, since the queue's merge_group run (still always())
 	// is what guards main.
-	ciGateIf = "${{ ((github.event_name == 'merge_group' || (startsWith(github.event_name, 'pull_request') && vars.CI_MERGE_QUEUE != 'true')) && always() || !cancelled()) && (github.event_name != 'schedule' || needs.preflight.outputs.verdict != 'busy') }}"
+	// v1.73 (item 408): under the merge queue a draft pull request's held
+	// run skips the gate (the last clause).
+	ciGateIf = "${{ ((github.event_name == 'merge_group' || (startsWith(github.event_name, 'pull_request') && vars.CI_MERGE_QUEUE != 'true')) && always() || !cancelled()) && (github.event_name != 'schedule' || needs.preflight.outputs.verdict != 'busy') && !(github.event_name == 'pull_request' && vars.CI_MERGE_QUEUE == 'true' && needs.preflight.result == 'success' && needs.preflight.outputs.verdict == 'held' && startsWith(needs.preflight.outputs.hold, 'draft')) }}"
+	// ciGateIfV170 is the gate's if: before ci-template v1.73.
+	ciGateIfV170 = "${{ ((github.event_name == 'merge_group' || (startsWith(github.event_name, 'pull_request') && vars.CI_MERGE_QUEUE != 'true')) && always() || !cancelled()) && (github.event_name != 'schedule' || needs.preflight.outputs.verdict != 'busy') }}"
 	// ciGateIfV164 is the gate's if: before ci-template v1.67, kept so the
 	// mutation tests prove it is refused if it comes back.
 	ciGateIfV164 = "${{ ((startsWith(github.event_name, 'pull_request') || github.event_name == 'merge_group') && always() || !cancelled()) && (github.event_name != 'schedule' || needs.preflight.outputs.verdict != 'busy') }}"
@@ -97,7 +101,12 @@ const (
 	// a web PR's own run. It is a full-tier job: the gate lets its skip
 	// through only off the full tier, and a run that fails fails the gate.
 	webFullTierGuardedIf = "${{ (" + fullTierExpr + " || needs.preflight.outputs.web_changed == 'true') && " + draftGuard + " && (" + scheduleGuardExpr + ") }}"
-	nightlyGuardedIf     = "${{ (" + nightlyExpr + ") && " + scheduleGuardExpr + " }}"
+	// integrationFullTierGuardedIf is fullTierGuardedIf that also skips a
+	// ci:full pull request whose diff misses INTEGRATION_PATTERN (ci-template
+	// v1.76, preflight's integration_paths, never false off a pull request):
+	// the integration-image and integration jobs.
+	integrationFullTierGuardedIf = "${{ (" + fullTierExpr + ") && " + draftGuard + " && (" + scheduleGuardExpr + ") && needs.preflight.outputs.integration_paths != 'false' }}"
+	nightlyGuardedIf             = "${{ (" + nightlyExpr + ") && " + scheduleGuardExpr + " }}"
 
 	// scheduleEnv and scheduleGuardEnv are the gate's schedule flag and the
 	// guard's verdict: on a schedule run the gate fails on any verdict but
@@ -255,24 +264,26 @@ var tierByIf = map[string]string{
 	nightlyIf:    tierNightly,
 	mainOnlyIf:   tierMain,
 
-	prTierGuardedIf:           tierPR,
-	docsOnlyGuardedIf:         tierDocs,
-	docsOnlyGuardedSameRepoIf: tierDocs,
-	fullTierGuardedIf:         tierFull,
-	webFullTierGuardedIf:      tierFull,
-	mainOnlyGuardedIf:         tierMain,
-	nightlyGuardedIf:          tierNightly,
+	prTierGuardedIf:              tierPR,
+	docsOnlyGuardedIf:            tierDocs,
+	docsOnlyGuardedSameRepoIf:    tierDocs,
+	fullTierGuardedIf:            tierFull,
+	webFullTierGuardedIf:         tierFull,
+	integrationFullTierGuardedIf: tierFull,
+	mainOnlyGuardedIf:            tierMain,
+	nightlyGuardedIf:             tierNightly,
 }
 
 // scheduleGuardedIf holds the `if:`s that read the schedule guard's verdict.
 var scheduleGuardedIf = map[string]bool{
-	prTierGuardedIf:           true,
-	docsOnlyGuardedIf:         true,
-	docsOnlyGuardedSameRepoIf: true,
-	fullTierGuardedIf:         true,
-	webFullTierGuardedIf:      true,
-	mainOnlyGuardedIf:         true,
-	nightlyGuardedIf:          true,
+	prTierGuardedIf:              true,
+	docsOnlyGuardedIf:            true,
+	docsOnlyGuardedSameRepoIf:    true,
+	fullTierGuardedIf:            true,
+	webFullTierGuardedIf:         true,
+	integrationFullTierGuardedIf: true,
+	mainOnlyGuardedIf:            true,
+	nightlyGuardedIf:             true,
 }
 
 // gatedTiers are the tiers a gate `check` line may carry.
@@ -1347,6 +1358,7 @@ func TestCITierFindingsRejectEachInconsistency(t *testing.T) {
 		{"a gate that runs on a busy schedule", "if: " + ciGateIf, `if: always()`, `if: is "always()"`},
 		{"a merge queue gate that skips on cancel (v1.53, before v1.64)", "if: " + ciGateIf, "if: ${{ (startsWith(github.event_name, 'pull_request') && always() || !cancelled()) && (github.event_name != 'schedule' || needs.preflight.outputs.verdict != 'busy') }}", `if: is "${{ (startsWith(github.event_name, 'pull_request') && always() || !cancelled())`},
 		{"a queue repository's pull request gate on always() (v1.64, before v1.67)", "if: " + ciGateIf, "if: " + ciGateIfV164, `if: is "` + ciGateIfV164 + `"`},
+		{"a queue repository's draft run that runs the gate (v1.70, before v1.73)", "if: " + ciGateIf, "if: " + ciGateIfV170, `if: is "` + ciGateIfV170 + `"`},
 		{"a held guard on a job other than preflight with no if:", "  lint:\n    if: " + prTierIf + "\n", "  lint:\n    if: ${{ " + heldGuard + " }}\n", "lint: if: "},
 		{"a pull request gate that skips on cancel", "if: " + ciGateIf, "if: ${{ !cancelled() && (github.event_name != 'schedule' || needs.preflight.outputs.verdict != 'busy') }}", `if: is "${{ !cancelled() && (github.event_name != 'schedule' || needs.preflight.outputs.verdict != 'busy') }}"`},
 		{"a bigdisk job without the schedule guard", "    if: " + prTierGuardedIf + "\n    needs: [preflight]", "    if: " + prTierIf + "\n    needs: [preflight]", "image: a bigdisk job's if: carries the schedule guard"},

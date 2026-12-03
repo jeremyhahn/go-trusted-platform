@@ -267,15 +267,19 @@ func eventArms(run string) []string {
 // the hosted fallback, the others read runner. preflight takes
 // poolPreflightRunsOn (ci-template v1.65: hostedRunner on every event unless
 // CI_RUNNER_POOL is balanced; v1.64 had hostedRunner alone, v1.60 the
-// withdrawnPreflightRunsOn expression); image keeps its ruling 999 oversize
-// waiver.
+// withdrawnPreflightRunsOn expression); image and build-go read
+// runner_docker since CI audit item 2 split the oversize serial image job.
 var selectionRunsOn = map[string]string{
-	"preflight":  poolPreflightRunsOn,
+	"preflight":  hostedRunner, // v1.76: poolPreflightRunsOn withdrawn
 	"lint":       selectionDocker,
-	"image":      "bigdisk-docker",
+	"vet":        selectionDocker,
+	"gosec":      selectionDocker,
+	"image":      selectionDocker,
+	"build-go":   selectionDocker,
 	"lint-gates": selectionRunner,
 	"sdkjs":      selectionRunner,
 	"race":       selectionRunner,
+	"coverage":   selectionRunner,
 	"web":        selectionRunner,
 	// DS-10475: its `playwright install --with-deps` (sudo) and apt steps
 	// run on a GitHub-hosted runner only.
@@ -285,6 +289,7 @@ var selectionRunsOn = map[string]string{
 	"soak":              selectionDocker,
 	"fips":              selectionRunner,
 	"signatures":        selectionRunner,
+	"template-harness":  hostedRunner, // v1.78: hosted on every event, as preflight
 	"ci-gate":           selectionGate,
 }
 
@@ -551,10 +556,10 @@ func TestSelectionProblems_Mutations(t *testing.T) {
 		{"preflight back on the v1.60 placement", func(b string) string {
 			return replaceJobRunner(t, b, "preflight", withdrawnPreflightRunsOn)
 		}, "job preflight runs on"},
-		// ci-template v1.65: the v1.64 literal again would put a balanced
-		// repository's preflight back in the hosted queue.
-		{"preflight back on the v1.64 literal", func(b string) string {
-			return replaceJobRunner(t, b, "preflight", hostedRunner)
+		// ci-template v1.76 (item 412): preflight runs on ubuntu-latest on
+		// every event; the v1.65/v1.66 balanced expression is withdrawn.
+		{"preflight back on the v1.66 balanced expression", func(b string) string {
+			return replaceJobRunner(t, b, "preflight", poolPreflightRunsOn)
 		}, "job preflight runs on"},
 		{"the hosted default dropped", func(b string) string {
 			return inSelectionStep(t, b, selectionPoolGate, "if false; then")
@@ -639,14 +644,16 @@ func TestRunnerProblems_Mutations(t *testing.T) {
 		{"a waiver with neither category nor reason", lint("bigdisk  " + selfHostedWaiver), "names no category"},
 		{"a hardware waiver is allowed", guarded(lint("gpu  " + selfHostedWaiver + "hardware: needs the GPU host")), ""},
 		{"an oversize waiver is allowed", guarded(lint("bigdisk  " + selfHostedWaiver + "oversize: measured 40 GB of disk")), ""},
+		// CI audit item 2: image reads the selection now, so the
+		// self-hosted fork-guard cases pin lint to an oversize label first.
 		{"a self-hosted job without the fork guard", func(b string) string {
-			return replaceJobIf(t, b, "image", docsOnlyGuardedIf)
-		}, "job image: self-hosted runner without the fork guard"},
+			return replaceJobIf(t, lint("bigdisk-docker  "+selfHostedWaiver+"oversize: measured 24.2 GB")(b), "lint", docsOnlyGuardedIf)
+		}, "job lint: self-hosted runner without the fork guard"},
 		{"a self-hosted job on bigdisk-docker without the fork guard", func(b string) string {
 			return replaceJobIf(t, lint("bigdisk-docker  "+selfHostedWaiver+"oversize: measured 40 GB of disk")(b), "lint", "${{ github.event_name != 'schedule' }}")
 		}, "job lint: self-hosted runner without the fork guard"},
 		{"a self-hosted job with only the fork guard is allowed", func(b string) string {
-			return replaceJobIf(t, b, "image", "${{ "+sameRepoExpr+" }}")
+			return replaceJobIf(t, lint("bigdisk-docker  "+selfHostedWaiver+"oversize: measured 24.2 GB")(b), "lint", "${{ "+sameRepoExpr+" }}")
 		}, ""},
 	} {
 		t.Run(c.name, func(t *testing.T) {
