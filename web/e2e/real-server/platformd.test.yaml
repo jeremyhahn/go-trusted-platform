@@ -27,7 +27,7 @@ domain: localhost
 hostmaster: hostmaster@localhost
 # The admin-claim routes (/api/v1/admin/claim/*) are registered only when
 # admin-email is set; the system-tenant fixture (fixtures/system-admin.ts) claims through them.
-admin-email: admin@example.internal
+admin-email: admin@localhost
 
 secrets:
   enabled: true
