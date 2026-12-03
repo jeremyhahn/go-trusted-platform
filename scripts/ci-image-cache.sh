@@ -65,7 +65,7 @@ die() { echo "ci-image-cache: $*" >&2; exit 1; }
 # v5: the github.com path, ghcr.io under the repository. It exits; the forge
 # path below never runs on github.com.
 ghcr() {
-  local local_tag repo path tag ref cfg tok digest
+  local local_tag repo path tag ref tok digest
   local_tag=$(make -s toolchain-image) || die "make -s toolchain-image failed"
   case $local_tag in
     *:*) ;;
@@ -147,7 +147,7 @@ ghcr() {
       scripts/ci-image-history.sh "$local_tag" \
         || die "$local_tag carries a private address in its history or config; refusing the push"
       docker tag "$local_tag" "$ref"
-      DOCKER_CONFIG=$cfg docker push -q "$ref" >/dev/null
+      DOCKER_CONFIG=$cfg docker push -q "$ref" >/dev/null || die "the registry refused the push of $ref; the repository's GITHUB_TOKEN needs write access to this package (package settings, Actions access)"
       digest=$(docker image inspect --format '{{index .RepoDigests 0}}' "$ref" 2>/dev/null || echo unknown)
       docker image rm "$ref" >/dev/null 2>&1 || true
       echo "ci-image-cache: published $local_tag as $digest"
