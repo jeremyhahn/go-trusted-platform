@@ -193,6 +193,30 @@ func TestOVSFlowController_DeleteFlowsByPort(t *testing.T) {
 	}
 }
 
+// TestOVSFlowController_DeleteFlowsByPort_Table0Only pins the delete to the
+// zone manager's own table: the port's flows in the gateway pipeline's other
+// tables (conntrack gate, verdict, reply hand-off) belong to other owners and
+// must survive a zone move (#2590 Codex item 1).
+func TestOVSFlowController_DeleteFlowsByPort_Table0Only(t *testing.T) {
+	client := &deleteMatchRecorder{}
+	controller := &OVSFlowController{client: client, timeout: time.Second}
+
+	assert.NoError(t, controller.DeleteFlowsByPort("br0", "7"))
+	assert.Equal(t, []string{"table=0,in_port=7"}, client.matches)
+}
+
+// deleteMatchRecorder records DeleteFlow matches; the embedded nil
+// interface panics on any other call.
+type deleteMatchRecorder struct {
+	ovsClient
+	matches []string
+}
+
+func (r *deleteMatchRecorder) DeleteFlow(_ context.Context, _ string, match string) error {
+	r.matches = append(r.matches, match)
+	return nil
+}
+
 func TestOVSFlowController_ListFlows(t *testing.T) {
 	tests := []struct {
 		name        string
