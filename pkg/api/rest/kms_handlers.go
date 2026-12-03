@@ -492,6 +492,9 @@ type KMSHandlers struct {
 // kmsScopeWrite is the scope KMSService.UpdateKeyStatus needs over gRPC.
 const kmsScopeWrite = "kms:write"
 
+// kmsScopeRead is the scope KMSService.GetBackendStatus needs over gRPC.
+const kmsScopeRead = "kms:read"
+
 // WithScopeGuard sets the guard that checks the scope of the key-status
 // route. Without one, that route answers 403.
 func (h *KMSHandlers) WithScopeGuard(guard *ScopeGuard) *KMSHandlers {
@@ -536,9 +539,11 @@ func (h *KMSHandlers) RegisterRoutes(router *mux.Router) {
 	router.HandleFunc("/api/v1/kms/random", h.handleRandom).Methods(http.MethodPost)
 
 	// Backend status
-	router.HandleFunc("/api/v1/kms/status", h.handleBackendStatus).Methods(http.MethodGet)
+	// Both aliases need kms:read, as KMSService.GetBackendStatus does over
+	// gRPC: the report names the backend device, key ID, region and PCRs.
+	router.HandleFunc("/api/v1/kms/status", h.guard.Require(kmsScopeRead, h.handleBackendStatus)).Methods(http.MethodGet)
 	// The webservice's path for the same report, which the SDK claims.
-	router.HandleFunc("/api/v1/kms/backend/status", h.handleBackendStatus).Methods(http.MethodGet)
+	router.HandleFunc("/api/v1/kms/backend/status", h.guard.Require(kmsScopeRead, h.handleBackendStatus)).Methods(http.MethodGet)
 
 	h.logger.Info("KMS REST routes registered")
 }
