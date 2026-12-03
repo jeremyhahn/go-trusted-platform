@@ -21,23 +21,15 @@ export type EABCredentialStatus = 'ACTIVE' | 'REVOKED' | 'EXPIRED' | 'USED';
 /**
  * EAB credential
  */
-/**
- * EAB credential id. The server mints a uint64 (UnixNano-based) that protojson
- * writes as a decimal string; a JavaScript number above 2^53 loses digits, so
- * carry the id as that string end to end. A number is still accepted for
- * small ids.
- */
-export type EABCredentialId = string | number;
-
 export interface EABCredential {
   /** Unique identifier */
-  id: EABCredentialId;
+  id: number;
   /** Key identifier for ACME binding */
   keyId: string;
   /** HMAC key for signing */
   hmacKey: string;
-  /** Associated profile ID */
-  profileId: number;
+  /** Associated profile ID: a uint64 as a decimal string (protojson's encoding) */
+  profileId: string;
   /** Tenant identifier */
   tenantId: string;
   /** Expiration timestamp */
@@ -55,11 +47,11 @@ export interface EABCredential {
  */
 export interface EABCredentialSummary {
   /** Unique identifier */
-  id: EABCredentialId;
+  id: number;
   /** Key identifier for ACME binding */
   keyId: string;
-  /** Associated profile ID */
-  profileId: number;
+  /** Associated profile ID: a uint64 as a decimal string (protojson's encoding) */
+  profileId: string;
   /** Tenant identifier */
   tenantId: string;
   /** Expiration timestamp */
@@ -81,10 +73,10 @@ export interface EABCredentialSummary {
  */
 export interface CreateEABCredentialRequest {
   /**
-   * Profile ID to associate with (uint64). A decimal string is preferred; an
-   * ID above 2^53 must be a string, since a JavaScript number loses digits.
+   * Profile ID to associate with: a uint64 as a decimal string, so an ID
+   * above 2^53 - 1 is never rounded (docs/eab/engineering.md)
    */
-  profileId: string | number;
+  profileId: string;
   /** Tenant identifier */
   tenantId: string;
   /** Expiration time in seconds (optional) */
@@ -96,7 +88,7 @@ export interface CreateEABCredentialRequest {
  */
 export interface GetEABCredentialRequest {
   /** Credential ID */
-  id: EABCredentialId;
+  id: number;
 }
 
 /**
@@ -111,8 +103,12 @@ export interface GetEABCredentialByKeyIdRequest {
  * List EAB credentials request
  */
 export interface ListEABCredentialsRequest {
-  /** Filter by profile ID */
-  profileId?: number;
+  /**
+   * Filter by profile ID, as the decimal string of a uint64: a JavaScript
+   * number cannot hold every uint64 exactly. A value outside the uint64
+   * range, or not all digits, is refused before any request is sent.
+   */
+  profileId?: string;
   /** Filter by tenant ID */
   tenantId?: string;
   /** Filter by status */
@@ -128,7 +124,7 @@ export interface ListEABCredentialsRequest {
  */
 export interface RevokeEABCredentialRequest {
   /** Credential ID */
-  id: EABCredentialId;
+  id: number;
 }
 
 /**
@@ -146,7 +142,7 @@ export interface ValidateEABCredentialRequest {
  */
 export interface DeleteEABCredentialRequest {
   /** Credential ID */
-  id: EABCredentialId;
+  id: number;
 }
 
 /**
@@ -154,7 +150,7 @@ export interface DeleteEABCredentialRequest {
  */
 export interface GetEABQRCodeRequest {
   /** Credential ID */
-  id: EABCredentialId;
+  id: number;
   /** QR code size in pixels (optional) */
   size?: number;
 }
@@ -164,7 +160,15 @@ export interface GetEABQRCodeRequest {
  */
 export interface GetEnrollmentURLRequest {
   /** Credential ID */
-  id: EABCredentialId;
+  id: number;
+}
+
+/**
+ * Cleanup expired EAB credentials request
+ */
+export interface CleanupExpiredEABCredentialsRequest {
+  /** Only clean up this tenant's credentials; every tenant when omitted */
+  tenantId?: string;
 }
 
 // =============================================================================
@@ -246,17 +250,16 @@ export interface RevokeEABCredentialResponse {
 }
 
 /**
- * Validate EAB credential response: the platform.v1
- * ValidateEABCredentialResponse message as the server sends it in protojson.
+ * Validate EAB credential response
  */
 export interface ValidateEABCredentialResponse {
-  /** Whether the key identifier and HMAC key match a usable credential */
+  /** Whether the key ID and HMAC key match a usable credential */
   valid: boolean;
-  /** The matched credential, without its HMAC key */
+  /** The matched credential (without HMAC key) when valid */
   credential?: EABCredentialSummary;
-  /** Why the credential is not valid */
+  /** Why validation failed; empty when valid */
   errorMessage?: string;
-  /** Response timestamp */
+  /** Server timestamp of the check */
   timestamp?: string;
 }
 
@@ -269,15 +272,14 @@ export interface DeleteEABCredentialResponse {
 }
 
 /**
- * Get EAB QR code response: the platform.v1 GetEABCredentialQRCodeResponse
- * message as the server sends it in protojson.
+ * Get EAB QR code response
  */
 export interface GetEABQRCodeResponse {
-  /** The PNG image bytes, base64-encoded (protojson bytes encoding) */
+  /** Base64-encoded QR code image */
   qrCode: string;
-  /** Image MIME type (e.g. "image/png") */
+  /** Image MIME type (e.g., "image/png") */
   contentType: string;
-  /** Response timestamp */
+  /** Server timestamp */
   timestamp?: string;
 }
 
@@ -287,6 +289,28 @@ export interface GetEABQRCodeResponse {
 export interface GetEnrollmentURLResponse {
   /** Enrollment URL */
   url: string;
-  /** URL expiration timestamp */
-  expiresAt: string;
+  /** Server timestamp */
+  timestamp?: string;
+}
+
+/**
+ * Mark EAB credential used response
+ */
+export interface MarkEABCredentialUsedResponse {
+  /** Operation status */
+  status?: EABStatus;
+  /** Server timestamp */
+  timestamp?: string;
+}
+
+/**
+ * Cleanup expired EAB credentials response
+ */
+export interface CleanupExpiredEABCredentialsResponse {
+  /** Number of credentials removed (protojson omits zero) */
+  deletedCount?: number;
+  /** Operation status */
+  status?: EABStatus;
+  /** Server timestamp */
+  timestamp?: string;
 }
