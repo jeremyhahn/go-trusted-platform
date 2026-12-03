@@ -1814,22 +1814,24 @@ func (s *SDNService) policyRuleToFlowMod(rule *platformv1.PolicyRule, policyPrio
 		return nil, err
 	}
 
-	// Map policy action to OpenFlow action
+	// Map policy action to OpenFlow action. Only the actions a flow can
+	// enforce are accepted: an unset, rate-limit, mirror or unknown action
+	// was installed as "normal" (allow) before, which silently lets
+	// through traffic the rule meant to shape or copy.
 	switch rule.GetAction() {
 	case platformv1.PolicyRuleAction_POLICY_RULE_ACTION_ALLOW:
 		flowMod.Actions = "normal"
 	case platformv1.PolicyRuleAction_POLICY_RULE_ACTION_DENY:
 		flowMod.Actions = "drop"
-	case platformv1.PolicyRuleAction_POLICY_RULE_ACTION_RATE_LIMIT:
-		flowMod.Actions = "normal"
 	case platformv1.PolicyRuleAction_POLICY_RULE_ACTION_REDIRECT:
-		if rule.GetActionValue() != "" {
-			flowMod.Actions = fmt.Sprintf("output:%s", rule.GetActionValue())
+		if rule.GetActionValue() == "" {
+			return nil, fmt.Errorf("a redirect action needs action_value naming the output port")
 		}
+		flowMod.Actions = fmt.Sprintf("output:%s", rule.GetActionValue())
 	case platformv1.PolicyRuleAction_POLICY_RULE_ACTION_LOG:
 		flowMod.Actions = "controller"
 	default:
-		flowMod.Actions = "normal"
+		return nil, fmt.Errorf("action %s is not supported on an enabled policy (allow, deny, redirect, log)", rule.GetAction())
 	}
 
 	return flowMod, nil
