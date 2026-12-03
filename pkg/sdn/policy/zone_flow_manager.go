@@ -137,6 +137,18 @@ func NewZoneFlowManager(cfg ZoneFlowManagerConfig) (*ZoneFlowManager, error) {
 	if acme, dns := generators.ProvisioningServers(); len(acme) == 0 && len(dns) == 0 {
 		generators.SetProvisioningServers(m.provisioningZoneAddrs(), m.defaultProvisioningDNS())
 	}
+	// The boot ports (iPXE HTTP, device script, NBD) likewise default to the
+	// provisioning zone's own addresses, so a provisioning port keeps its
+	// boot-port rules when the local PXE backend is off; the PXE backend's
+	// AllowProvisioningBootPorts adds its own ports and boot server
+	// (#1694, #2590 review item 7). A generator set with boot servers
+	// already set keeps them.
+	if len(generators.ProvisioningBootServers()) == 0 {
+		if addrs := m.provisioningZoneAddrs(); len(addrs) > 0 {
+			generators.AddProvisioningBootHTTPPorts(zoneflows.DefaultProvisioningBootPorts()...)
+			generators.SetProvisioningBootServers(addrs...)
+		}
+	}
 	return m, nil
 }
 

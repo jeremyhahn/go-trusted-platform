@@ -254,6 +254,19 @@ func (sm *StateManager) List(filter *DeviceFilter) []*DeviceInfo {
 // Transition changes a device's state and emits an event.
 // Returns an error if the device is not found or the transition is invalid.
 func (sm *StateManager) Transition(deviceID string, newState ProvisioningState, reason string) error {
+	return sm.transition(deviceID, newState, reason, nil)
+}
+
+// TransitionWithVLAN moves the device to newState and records vlan as its
+// current VLAN in the same swap, so the state, the VLAN and the transition
+// event are one update (#1694).
+func (sm *StateManager) TransitionWithVLAN(deviceID string, newState ProvisioningState, reason string, vlan uint16) error {
+	return sm.transition(deviceID, newState, reason, func(d *DeviceInfo) {
+		d.CurrentVLAN = vlan
+	})
+}
+
+func (sm *StateManager) transition(deviceID string, newState ProvisioningState, reason string, mutate func(*DeviceInfo)) error {
 	if deviceID == "" {
 		return ErrDeviceNotFound{DeviceID: deviceID}
 	}
@@ -296,6 +309,9 @@ func (sm *StateManager) Transition(deviceID string, newState ProvisioningState, 
 		updatedDevice.StateReason = reason
 		updatedDevice.UpdatedAt = now
 		updatedDevice.StateChangedAt = now
+		if mutate != nil {
+			mutate(updatedDevice)
+		}
 
 		// The transition event is stored on the device with the swap, so
 		// GetEvents lists it (#1694); it is emitted only once the swap wins.

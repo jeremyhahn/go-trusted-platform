@@ -141,11 +141,12 @@ func testPXEProtocol(t *testing.T, ctx context.Context, cmd PXECommands) {
 // =============================================================================
 
 // testPXECLI is the CLI leg of TestPXEMultiProtocol. platformctl has no
-// `pxe` group (docs/daemon/cli.md:223): the PXE device lifecycle is
-// API-only, and CLIAdapter refuses every verb with ErrCLIPXENotImplemented
-// rather than faking a success (#975). This leg asserts that declared gap
-// on every verb, against a real registered device, so it fails the day a
-// verb starts answering without this leg being rewritten to drive it.
+// `pxe` group (docs/daemon/cli.md §3.2): the PXE device lifecycle is
+// API-only. CLIAdapter runs every verb as `platformctl pxe ...` through the
+// real binary and maps the binary's own `unknown command "pxe"` refusal to
+// ErrCLIPXENotImplemented, never a faked success (#975). This leg asserts
+// that refusal on every verb, against a real registered device, so it fails
+// the day the binary grows a pxe group without the adapter driving it.
 func testPXECLI(t *testing.T, ctx context.Context, cli *CLIAdapter, prefix string) {
 	t.Helper()
 	testCtx, cancel := context.WithTimeout(ctx, 3*time.Minute)
@@ -182,6 +183,9 @@ func testPXECLI(t *testing.T, ctx context.Context, cli *CLIAdapter, prefix strin
 			var gap ErrCLIPXENotImplemented
 			require.ErrorAs(t, call(), &gap, "platformctl has no pxe %s; the leg asserts the declared gap", name)
 			assert.Equal(t, name, gap.Method)
+			// The refusal comes from the real binary, not from the adapter.
+			assert.NotEmpty(t, gap.Command, "the adapter ran platformctl for %s", name)
+			assert.Contains(t, gap.Output, `unknown command "pxe"`, "platformctl itself refused %s", name)
 		})
 	}
 

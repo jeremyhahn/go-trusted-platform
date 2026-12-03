@@ -85,6 +85,28 @@ func TestZoneFlowManager_ProvisioningServersWithoutPXE(t *testing.T) {
 	}
 }
 
+// TestZoneFlowManager_ProvisioningBootPortsWithoutPXE pins #2590 review item
+// 7: with the local PXE backend off, a provisioning port still reaches the
+// default boot ports (iPXE HTTP 8080, device script 8081, NBD 10809) on the
+// provisioning zone's own addresses, and they outrank the template's drop.
+func TestZoneFlowManager_ProvisioningBootPortsWithoutPXE(t *testing.T) {
+	ctrl, m := newPartialInstallZFM(t)
+	require.NoError(t, m.ApplyZoneFlows(context.Background(), "tap0", zone.ZoneProvisioning))
+
+	z, ok := m.plan.Zone(zone.ZoneProvisioning)
+	require.True(t, ok)
+	gw := net.IP(z.Gateway.AsSlice()).String()
+	drop := maxDropPriority(ctrl.live)
+	for _, port := range []string{"8080", "8081", "10809"} {
+		t.Run(port, func(t *testing.T) {
+			match := []string{"nw_proto=6", "nw_dst=" + gw, "tp_dst=" + port}
+			r, ok := provisioningPermit(ctrl.live, match...)
+			require.True(t, ok, "no permit matching %v in %d rules", match, len(ctrl.live))
+			require.Greater(t, r.Priority, drop, "the permit outranks every drop: %s", r.Match)
+		})
+	}
+}
+
 // The daemon's PXE wiring with no pxe.dns-servers keeps the default DNS
 // destinations instead of closing provisioning DNS.
 func TestZoneFlowManager_AllowProvisioningServersEmptyDNSKeepsDefault(t *testing.T) {

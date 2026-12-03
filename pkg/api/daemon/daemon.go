@@ -141,8 +141,11 @@ func WithGRPCUDSServer(s GRPCServerInterface) DaemonOption {
 
 // Daemon manages the platformd daemon lifecycle
 type Daemon struct {
-	config     *Config
-	logger     *logging.Logger
+	config *Config
+	logger *logging.Logger
+	// forceStop is fired by ForceStop before it takes mu, so a graceful
+	// Stop holding mu while a PXE backend Close hangs gives way (#1694).
+	forceStop  forceStopSignal
 	grpcServer GRPCServerInterface // gRPC server for TCP
 	// grpcTLSCredsAttached records, immutably at construction, whether New
 	// attached TLS transport credentials to grpcServer. Start refuses to
@@ -2188,9 +2191,15 @@ func pxeGRPCServiceFromConfig(ctx context.Context, logger *logging.Logger, a *ap
 	// servers resolved above, and DNS to the per-VRF host-services address
 	// and the provisioning zone's own addresses.
 	flows.AllowProvisioningServers(cfg.ACMEServerIPs, cfg.DNSServerIPs)
+	// Device state and the IDevID binding outlive a restart: the state
+	// manager writes through to the pxe: section's state-file (#1694).
+	states, err := pxe.NewPersistentStateManager(section.StatePath())
+	if err != nil {
+		return nil, err
+	}
 	backend := pxe.NewService(
 		pxe.WithLogger(logger),
-		pxe.WithStateManager(pxe.NewStateManager()),
+		pxe.WithStateManager(states),
 		pxe.WithVLANIntegration(pxe.NewVLANIntegrationWrapper(
 			pxe.WithBridgeName(cfg.BridgeName),
 			pxe.WithFlowManager(flows),
@@ -3237,27 +3246,74 @@ func (d *Daemon) closePXEBackend(phase string, timeout time.Duration) {
 	if d.pxeGRPCService == nil {
 		return
 	}
-	if timeout <= 0 {
-		if err := d.pxeGRPCService.Close(); err != nil {
-			d.logger.Warn(phase+": PXE backend close failed", "error", err)
-		}
-		return
-	}
-	// A forced stop bounds the close: a backend stuck in Close must not
-	// hold the daemon's shutdown past the deadline (#1694).
 	done := make(chan error, 1)
 	svc := d.pxeGRPCService
 	go func() { done <- svc.Close() }()
-	timer := time.NewTimer(timeout)
-	defer timer.Stop()
+	// A graceful stop waits for the close until a ForceStop fires: Stop
+	// holds d.mu here, and a backend stuck in Close must not keep the
+	// forced stop waiting on that lock (#1694, #2590 review item 6).
+	var deadline <-chan time.Time
+	forced := d.forceStop.wait()
+	if timeout > 0 {
+		// ForceStop's own close is bounded by its deadline, not the
+		// signal it fired itself.
+		forced = nil
+		// A forced stop bounds the close: a backend stuck in Close must
+		// not hold the daemon's shutdown past the deadline (#1694).
+		timer := time.NewTimer(timeout)
+		defer timer.Stop()
+		deadline = timer.C
+	}
 	select {
 	case err := <-done:
 		if err != nil {
 			d.logger.Warn(phase+": PXE backend close failed", "error", err)
 		}
-	case <-timer.C:
+	case <-deadline:
 		d.logger.Warn(phase+": PXE backend close did not finish before the deadline", "timeout", timeout)
+	case <-forced:
+		d.logger.Warn(phase + ": PXE backend close abandoned for a forced stop")
 	}
+}
+
+// forceStopSignal is a broadcast a ForceStop fires once per stop; the zero
+// value is ready to use.
+type forceStopSignal struct {
+	mu sync.Mutex
+	ch chan struct{}
+}
+
+func (f *forceStopSignal) channel() chan struct{} {
+	if f.ch == nil {
+		f.ch = make(chan struct{})
+	}
+	return f.ch
+}
+
+// wait returns a channel closed once fire is called.
+func (f *forceStopSignal) wait() <-chan struct{} {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.channel()
+}
+
+// fire closes the channel wait returns; a second fire is a no-op.
+func (f *forceStopSignal) fire() {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	ch := f.channel()
+	select {
+	case <-ch:
+	default:
+		close(ch)
+	}
+}
+
+// reset arms the signal again for the next stop.
+func (f *forceStopSignal) reset() {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.ch = nil
 }
 
 // stopPXEBackend stops the PXE backend's iPXE server and keeps the backend
@@ -3280,8 +3336,12 @@ func (d *Daemon) ForceStop() error {
 		d.deviceService.StopChallengeSweeper()
 	}
 
+	// A graceful Stop may hold d.mu while a PXE backend Close hangs; the
+	// signal makes it give way so the forced stop is not blocked behind it.
+	d.forceStop.fire()
 	d.mu.Lock()
 	defer d.mu.Unlock()
+	defer d.forceStop.reset()
 
 	// Re-check under the lock, as Stop does.
 	if !d.running.Load() {

@@ -606,6 +606,21 @@ func (s *service) RemoveDevice(ctx context.Context, deviceID string) error {
 		return ErrDeviceNotFound{DeviceID: deviceID}
 	}
 
+	// Quarantine the port before the record goes: a removed device must keep
+	// no provisioning or authorized access on it. A failed move keeps the
+	// device registered, so the removal can be retried (#1694).
+	if s.vlanManager != nil && device.PortID != "" {
+		if vlanErr := s.vlanManager.ApplyQuarantineFlows(ctx, device.PortID, device.MACAddress); vlanErr != nil {
+			return ErrVLANTransitionFailed{
+				DeviceID: deviceID,
+				FromVLAN: device.CurrentVLAN,
+				ToVLAN:   s.config.QuarantineVLAN,
+				Reason:   "failed to quarantine the port before removal",
+				Cause:    vlanErr,
+			}
+		}
+	}
+
 	if err := s.stateManager.Unregister(deviceID); err != nil {
 		return ErrProvisioningFailed{
 			DeviceID: deviceID,
@@ -729,27 +744,19 @@ func (s *service) updateDeviceStateLocked(ctx context.Context, deviceID string, 
 		}
 	}
 
-	if err := s.stateManager.Transition(deviceID, state, reason); err != nil {
+	// The state, the VLAN the move enforced and the transition event are
+	// one update, so no reader sees the new state on the old VLAN (#1694).
+	var transitionErr error
+	if vlan, ok := s.vlanForState(state); s.vlanManager != nil && ok {
+		transitionErr = s.stateManager.TransitionWithVLAN(deviceID, state, reason, vlan)
+	} else {
+		transitionErr = s.stateManager.Transition(deviceID, state, reason)
+	}
+	if transitionErr != nil {
 		return ErrProvisioningFailed{
 			DeviceID: deviceID,
 			Reason:   "failed to transition device state",
-			Cause:    err,
-		}
-	}
-
-	// Record the VLAN the move enforced, so GetDevice and a VLAN filter
-	// report the device where its port now is.
-	if vlan, ok := s.vlanForState(state); s.vlanManager != nil && ok {
-		updateErr := s.stateManager.UpdateDevice(deviceID, func(d *DeviceInfo) error {
-			d.CurrentVLAN = vlan
-			return nil
-		})
-		if updateErr != nil {
-			return ErrProvisioningFailed{
-				DeviceID: deviceID,
-				Reason:   "failed to record current VLAN",
-				Cause:    updateErr,
-			}
+			Cause:    transitionErr,
 		}
 	}
 

@@ -183,12 +183,16 @@ reachable by unidentified machines and is rate-limited for that reason.
   protocol adapters commented out**: a multi-protocol conformance test that
   exercises the CLI alone.
 - The PXE suite's CLI leg (`testPXECLI` in `test/integration/pxe/pxe_test.go`)
-  drives the six `platformctl pxe` verbs through the real binary — get, list,
-  authorize (from enrolled), quarantine, retry and events — on devices it
-  seeds through the gRPC adapter, because registration and state writes have
-  no CLI verb. Those API-only verbs (register, remove, get-by-MAC,
-  update-state, set-enrolled, status) assert the typed
-  `ErrCLIPXENotImplemented` refusal, never a skip.
+  has no CLI to drive: `platformctl` has no `pxe` group
+  ([daemon/cli.md](../daemon/cli.md) §3.2). `CLIAdapter` still runs every
+  verb as `platformctl pxe ...` through the real binary, and each of the
+  twelve verbs (register, get, get-by-MAC, list, remove, update-state,
+  set-enrolled, authorize, quarantine, retry, events, status) asserts the
+  typed `ErrCLIPXENotImplemented` refusal carrying the binary's own
+  `unknown command "pxe"` output, never a skip. A verb that answers fails the
+  leg, which is the flip the day the group lands.
+  `TestCLIAdapter_PXEVerbsAreRefusedByTheBinary` checks the same refusal with
+  no daemon (set `PLATFORMCTL_BINARY`).
 
 All three are recorded here rather than left to be rediscovered.
 

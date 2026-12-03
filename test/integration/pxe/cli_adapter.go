@@ -21,6 +21,7 @@ package pxe
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -59,22 +60,23 @@ func (e ErrCLIBinaryNotFound) Error() string {
 
 // ErrCLIPXENotImplemented is returned by every PXE verb of this adapter.
 //
-// docs/daemon/cli.md:223 documents that there is no `pxe` top-level group:
-// "PXE device lifecycle is API-only". This adapter used to shell
-// `platformctl pxe device ...` and `platformctl pxe state ...`, which do not
-// exist, so the CLI leg of TestPXEMultiProtocol failed against the documented
-// behaviour. It now refuses each verb with this typed error and the test
-// (requireCLIPXEGap in pxe_test.go) asserts that refusal instead of a fake
-// success. When a `platformctl pxe` group is added to the CLI, the adapter
-// must drive it and this typed refusal goes away (docs/provisioning/
-// engineering.md §7 records the hole and its flip).
+// docs/daemon/cli.md §3.2 documents that there is no `pxe` top-level group:
+// the PXE device lifecycle is API-only. Each verb still runs
+// `platformctl pxe ...` through the real binary, and this error carries the
+// command line and the binary's `unknown command "pxe"` refusal, which
+// testPXECLI in pxe_test.go asserts. When a `platformctl pxe` group is added
+// to the CLI, the verbs answer, pxeVerb fails, and the adapter must drive the
+// group (docs/provisioning/engineering.md §7 records the hole and its flip).
 type ErrCLIPXENotImplemented struct {
 	Method string
+	// Command and Output are the platformctl invocation and its refusal.
+	Command string
+	Output  string
 }
 
 func (e ErrCLIPXENotImplemented) Error() string {
 	return fmt.Sprintf(
-		"platformctl has no pxe command group (docs/daemon/cli.md:223; the PXE device lifecycle is API-only), so CLI %s is refused",
+		"platformctl has no pxe command group (docs/daemon/cli.md §3.2; the PXE device lifecycle is API-only), so CLI %s is refused",
 		e.Method)
 }
 
@@ -189,96 +191,88 @@ func (c *CLIAdapter) runCommand(ctx context.Context, args ...string) ([]byte, er
 }
 
 // =============================================================================
-// Device Management Commands
+// PXE Commands
 //
-// docs/daemon/cli.md:223: there is no `pxe` top-level group, the PXE
-// device lifecycle is API-only. Every method below refuses with
-// ErrCLIPXENotImplemented rather than shelling a command that does not exist
-// or faking a success.
+// docs/daemon/cli.md §3.2: there is no `pxe` top-level group, the PXE
+// device lifecycle is API-only. Every method below runs `platformctl pxe ...`
+// through the real binary and returns ErrCLIPXENotImplemented carrying the
+// binary's own `unknown command "pxe"` refusal; it never fakes a success.
 // =============================================================================
 
-// RegisterDevice is refused: the PXE device lifecycle is API-only
-// (docs/daemon/cli.md:223).
-func (c *CLIAdapter) RegisterDevice(_ context.Context, _ RegisterDeviceOptions) (*RegisterDeviceResult, error) {
-	return nil, ErrCLIPXENotImplemented{Method: "RegisterDevice"}
+// pxeVerb runs `platformctl pxe <args>` and maps the binary's refusal of the
+// missing group to ErrCLIPXENotImplemented. A success is an error: the CLI
+// grew a pxe group and this adapter must drive it.
+func (c *CLIAdapter) pxeVerb(ctx context.Context, method string, args ...string) error {
+	out, err := c.runCommand(ctx, append([]string{"pxe"}, args...)...)
+	if err == nil {
+		return fmt.Errorf("platformctl pxe %s answered (%s): the CLI has a pxe group now, drive it in CLIAdapter.%s",
+			strings.Join(args, " "), strings.TrimSpace(string(out)), method)
+	}
+	var failed ErrCLICommandFailed
+	if errors.As(err, &failed) && strings.Contains(failed.Output, `unknown command "pxe"`) {
+		return ErrCLIPXENotImplemented{Method: method, Command: failed.Command, Output: failed.Output}
+	}
+	return err
 }
 
-// GetDevice is refused: the PXE device lifecycle is API-only
-// (docs/daemon/cli.md:223).
-func (c *CLIAdapter) GetDevice(_ context.Context, _ string) (*GetDeviceResult, error) {
-	return nil, ErrCLIPXENotImplemented{Method: "GetDevice"}
+// RegisterDevice runs `platformctl pxe device register`, which is refused.
+func (c *CLIAdapter) RegisterDevice(ctx context.Context, opts RegisterDeviceOptions) (*RegisterDeviceResult, error) {
+	return nil, c.pxeVerb(ctx, "RegisterDevice", "device", "register", "--mac", opts.MACAddress)
 }
 
-// GetDeviceByMAC is refused: the PXE device lifecycle is API-only
-// (docs/daemon/cli.md:223).
-func (c *CLIAdapter) GetDeviceByMAC(_ context.Context, _ string) (*GetDeviceResult, error) {
-	return nil, ErrCLIPXENotImplemented{Method: "GetDeviceByMAC"}
+// GetDevice runs `platformctl pxe device get`, which is refused.
+func (c *CLIAdapter) GetDevice(ctx context.Context, deviceID string) (*GetDeviceResult, error) {
+	return nil, c.pxeVerb(ctx, "GetDevice", "device", "get", deviceID)
 }
 
-// ListDevices is refused: the PXE device lifecycle is API-only
-// (docs/daemon/cli.md:223).
-func (c *CLIAdapter) ListDevices(_ context.Context, _ ListDevicesOptions) (*ListDevicesResult, error) {
-	return nil, ErrCLIPXENotImplemented{Method: "ListDevices"}
+// GetDeviceByMAC runs `platformctl pxe device get --mac`, which is refused.
+func (c *CLIAdapter) GetDeviceByMAC(ctx context.Context, mac string) (*GetDeviceResult, error) {
+	return nil, c.pxeVerb(ctx, "GetDeviceByMAC", "device", "get", "--mac", mac)
 }
 
-// RemoveDevice is refused: the PXE device lifecycle is API-only
-// (docs/daemon/cli.md:223).
-func (c *CLIAdapter) RemoveDevice(_ context.Context, _ string) (*RemoveDeviceResult, error) {
-	return nil, ErrCLIPXENotImplemented{Method: "RemoveDevice"}
+// ListDevices runs `platformctl pxe device list`, which is refused.
+func (c *CLIAdapter) ListDevices(ctx context.Context, _ ListDevicesOptions) (*ListDevicesResult, error) {
+	return nil, c.pxeVerb(ctx, "ListDevices", "device", "list")
 }
 
-// =============================================================================
-// State Management Commands
-// =============================================================================
-
-// UpdateDeviceState is refused: the PXE device lifecycle is API-only
-// (docs/daemon/cli.md:223).
-func (c *CLIAdapter) UpdateDeviceState(_ context.Context, _ UpdateStateOptions) (*UpdateStateResult, error) {
-	return nil, ErrCLIPXENotImplemented{Method: "UpdateDeviceState"}
+// RemoveDevice runs `platformctl pxe device remove`, which is refused.
+func (c *CLIAdapter) RemoveDevice(ctx context.Context, deviceID string) (*RemoveDeviceResult, error) {
+	return nil, c.pxeVerb(ctx, "RemoveDevice", "device", "remove", deviceID)
 }
 
-// SetDeviceEnrolled is refused: the PXE device lifecycle is API-only
-// (docs/daemon/cli.md:223).
-func (c *CLIAdapter) SetDeviceEnrolled(_ context.Context, _, _ string) (*SetEnrolledResult, error) {
-	return nil, ErrCLIPXENotImplemented{Method: "SetDeviceEnrolled"}
+// UpdateDeviceState runs `platformctl pxe state update`, which is refused.
+func (c *CLIAdapter) UpdateDeviceState(ctx context.Context, opts UpdateStateOptions) (*UpdateStateResult, error) {
+	return nil, c.pxeVerb(ctx, "UpdateDeviceState", "state", "update", opts.DeviceID, string(opts.State))
 }
 
-// AuthorizeDevice is refused: the PXE device lifecycle is API-only
-// (docs/daemon/cli.md:223).
-func (c *CLIAdapter) AuthorizeDevice(_ context.Context, _ string, _ uint16) (*AuthorizeResult, error) {
-	return nil, ErrCLIPXENotImplemented{Method: "AuthorizeDevice"}
+// SetDeviceEnrolled runs `platformctl pxe state enrolled`, which is refused.
+func (c *CLIAdapter) SetDeviceEnrolled(ctx context.Context, deviceID, certSerial string) (*SetEnrolledResult, error) {
+	return nil, c.pxeVerb(ctx, "SetDeviceEnrolled", "state", "enrolled", deviceID, certSerial)
 }
 
-// QuarantineDevice is refused: the PXE device lifecycle is API-only
-// (docs/daemon/cli.md:223).
-func (c *CLIAdapter) QuarantineDevice(_ context.Context, _, _ string) (*QuarantineResult, error) {
-	return nil, ErrCLIPXENotImplemented{Method: "QuarantineDevice"}
+// AuthorizeDevice runs `platformctl pxe device authorize`, which is refused.
+func (c *CLIAdapter) AuthorizeDevice(ctx context.Context, deviceID string, vlan uint16) (*AuthorizeResult, error) {
+	return nil, c.pxeVerb(ctx, "AuthorizeDevice", "device", "authorize", deviceID, "--vlan", fmt.Sprint(vlan))
 }
 
-// RetryDevice is refused: the PXE device lifecycle is API-only
-// (docs/daemon/cli.md:223).
-func (c *CLIAdapter) RetryDevice(_ context.Context, _ string) (*RetryResult, error) {
-	return nil, ErrCLIPXENotImplemented{Method: "RetryDevice"}
+// QuarantineDevice runs `platformctl pxe device quarantine`, which is refused.
+func (c *CLIAdapter) QuarantineDevice(ctx context.Context, deviceID, reason string) (*QuarantineResult, error) {
+	return nil, c.pxeVerb(ctx, "QuarantineDevice", "device", "quarantine", deviceID, "--reason", reason)
 }
 
-// =============================================================================
-// Event Commands
-// =============================================================================
-
-// GetEvents is refused: the PXE device lifecycle is API-only
-// (docs/daemon/cli.md:223).
-func (c *CLIAdapter) GetEvents(_ context.Context, _ string) (*GetEventsResult, error) {
-	return nil, ErrCLIPXENotImplemented{Method: "GetEvents"}
+// RetryDevice runs `platformctl pxe device retry`, which is refused.
+func (c *CLIAdapter) RetryDevice(ctx context.Context, deviceID string) (*RetryResult, error) {
+	return nil, c.pxeVerb(ctx, "RetryDevice", "device", "retry", deviceID)
 }
 
-// =============================================================================
-// Service Status Commands
-// =============================================================================
+// GetEvents runs `platformctl pxe device events`, which is refused.
+func (c *CLIAdapter) GetEvents(ctx context.Context, deviceID string) (*GetEventsResult, error) {
+	return nil, c.pxeVerb(ctx, "GetEvents", "device", "events", deviceID)
+}
 
-// GetStatus is refused: the PXE device lifecycle is API-only
-// (docs/daemon/cli.md:223).
-func (c *CLIAdapter) GetStatus(_ context.Context) (*GetStatusResult, error) {
-	return nil, ErrCLIPXENotImplemented{Method: "GetStatus"}
+// GetStatus runs `platformctl pxe status`, which is refused.
+func (c *CLIAdapter) GetStatus(ctx context.Context) (*GetStatusResult, error) {
+	return nil, c.pxeVerb(ctx, "GetStatus", "status")
 }
 
 // Ensure CLIAdapter implements PXECommands interface.

@@ -474,6 +474,93 @@ func TestService_RemoveDevice_NotFound(t *testing.T) {
 	assert.True(t, errors.As(err, &notFoundErr))
 }
 
+// quarantineCountingVLAN records the ports ApplyQuarantineFlows moved.
+type quarantineCountingVLAN struct {
+	VLANIntegration
+	mu    sync.Mutex
+	ports []string
+}
+
+func (q *quarantineCountingVLAN) ApplyQuarantineFlows(ctx context.Context, portID string, mac net.HardwareAddr) error {
+	q.mu.Lock()
+	q.ports = append(q.ports, portID)
+	q.mu.Unlock()
+	return q.VLANIntegration.ApplyQuarantineFlows(ctx, portID, mac)
+}
+
+// TestService_RemoveDevice_QuarantinesThePortFirst pins #2590 review item 8:
+// removing a device moves its port to quarantine before the record goes, so
+// a removed device keeps no provisioning or authorized access; when the move
+// fails the device stays registered.
+func TestService_RemoveDevice_QuarantinesThePortFirst(t *testing.T) {
+	ctx := context.Background()
+	newSvc := func(vlan VLANIntegration) *service {
+		svc := &service{
+			logger:       logging.DefaultLogger(),
+			stateManager: NewStateManager(),
+			vlanManager:  vlan,
+			config:       createTestConfig(),
+		}
+		svc.initialized.Store(true)
+		return svc
+	}
+
+	t.Run("moves the port to quarantine", func(t *testing.T) {
+		vlan := &quarantineCountingVLAN{VLANIntegration: NewNoopVLANIntegration(testNetPlan)}
+		svc := newSvc(vlan)
+		device, err := svc.RegisterDevice(ctx, "00:11:22:33:44:57", "port-7")
+		require.NoError(t, err)
+		vlan.mu.Lock()
+		vlan.ports = nil
+		vlan.mu.Unlock()
+
+		require.NoError(t, svc.RemoveDevice(ctx, device.ID))
+		vlan.mu.Lock()
+		defer vlan.mu.Unlock()
+		assert.Equal(t, []string{"port-7"}, vlan.ports)
+	})
+
+	t.Run("a failed move keeps the device", func(t *testing.T) {
+		vlan := &failingFlowVLAN{VLANIntegration: NewNoopVLANIntegration(testNetPlan)}
+		svc := newSvc(vlan)
+		device, err := svc.RegisterDevice(ctx, "00:11:22:33:44:58", "port-8")
+		require.NoError(t, err)
+		vlan.fail.Store(true)
+
+		require.Error(t, svc.RemoveDevice(ctx, device.ID))
+		_, err = svc.GetDevice(ctx, device.ID)
+		assert.NoError(t, err, "a device whose port could not be quarantined stays registered")
+	})
+}
+
+// TestService_UpdateDeviceState_StateVLANAndEventInOneUpdate pins #2590
+// review item 9: a transition's state, VLAN and event land in one swap of
+// the device record, so no reader, event handler or state-file write sees
+// the new state with the old VLAN.
+func TestService_UpdateDeviceState_StateVLANAndEventInOneUpdate(t *testing.T) {
+	svc, cfg := initializeTestService(t)
+	s := svc.(*service)
+	ctx := context.Background()
+	device, err := svc.RegisterDevice(ctx, "00:11:22:33:44:59", "port-9")
+	require.NoError(t, err)
+
+	version := func() uint64 {
+		v, ok := s.stateManager.devices.Load(device.ID)
+		require.True(t, ok)
+		return uint64(v.(*deviceEntry).version)
+	}
+	before := version()
+	require.NoError(t, svc.UpdateDeviceState(ctx, device.ID, StateBooting, "boot"))
+	assert.Equal(t, before+1, version(), "the transition and its VLAN are one update")
+
+	got, err := svc.GetDevice(ctx, device.ID)
+	require.NoError(t, err)
+	assert.Equal(t, StateBooting, got.State)
+	assert.Equal(t, cfg.ProvisioningVLAN, got.CurrentVLAN)
+	require.NotEmpty(t, got.Events)
+	assert.Equal(t, StateBooting, got.Events[len(got.Events)-1].ToState)
+}
+
 func TestService_UpdateDeviceState_NotInitialized(t *testing.T) {
 	svc := NewService()
 	ctx := context.Background()
