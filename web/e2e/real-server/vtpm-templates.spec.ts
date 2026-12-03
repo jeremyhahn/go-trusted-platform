@@ -10,8 +10,8 @@ import { enabledOpsFrom } from './fixtures/vtpm-wire';
  *    CloneTemplate are listed in GET /api/v1/capabilities;
  *  - on /devices/vtpm/templates, a template created through the New template
  *    dialog shows as its row; the row's Details (GetTemplate) shows its detail,
- *    the row's Clone (CloneTemplate) is gated and enabled (not clicked: a clone
- *    writes a bundle and may need swtpm), and the row's Delete (after the
+ *    the row's Clone (CloneTemplate) clones a bundle on the real swtpm whose
+ *    id the toast names and whose hostname the server keeps, and the row's Delete (after the
  *    confirm) removes it from the list.
  *
  * No template gaps are left; ImportBundle stays partial.
@@ -40,6 +40,8 @@ test.describe('vTPM templates (real server)', () => {
 
   test('a template created through the dialog is listed, its Details reads it and its Delete removes it', async ({ adminPage, sdk }) => {
     const templateId = `e2e-tpl-${Date.now()}`;
+    const cloneHostname = `e2e-clone-${Date.now()}.example.test`;
+    let clonedBundleId = '';
     let deletedInUI = false;
     try {
       await adminPage.goto('/devices/vtpm/templates');
@@ -72,10 +74,24 @@ test.describe('vTPM templates (real server)', () => {
       await expect(detail).toContainText(templateId);
       await expect(detail).toContainText('e2e template');
 
-      // Clone writes a bundle and may need swtpm: check its gate, never click it.
+      // Clone runs the real manufacture-and-certify path on the runner's swtpm
+      // (CI installs swtpm and swtpm_setup): the toast names the new bundle,
+      // and the server keeps it under the hostname the prompt answered.
       const clone = row.getByRole('button', { name: 'Clone' });
       await expect(clone).toHaveAttribute('data-capability-op', CLONE_OP);
       await expect(clone).toBeEnabled();
+      adminPage.once('dialog', (d) => d.accept(cloneHostname));
+      await clone.click();
+      const toast = adminPage.getByText('Bundle cloned', { exact: true });
+      await expect(toast).toBeVisible({ timeout: 60_000 });
+      const toastText = (await toast.locator('xpath=..').innerText()).replace('Bundle cloned', '').trim();
+      expect(toastText, 'the toast names the cloned bundle id').not.toBe('');
+      expect(toastText).not.toBe('-');
+      clonedBundleId = toastText;
+      const bundle = await sdk.vtpm.getBundle(clonedBundleId);
+      const got = bundle as unknown as { success?: boolean; data?: Record<string, unknown> };
+      expect(JSON.stringify(got.data ?? got), 'the cloned bundle carries its hostname').toContain(cloneHostname);
+      expect(JSON.stringify(got.data ?? got), 'the cloned bundle names its template').toContain(templateId);
 
       const del = row.getByRole('button', { name: 'Delete' });
       await expect(del).toHaveAttribute('data-capability-op', DELETE_OP);
@@ -85,6 +101,9 @@ test.describe('vTPM templates (real server)', () => {
       await expect(row).toHaveCount(0);
       deletedInUI = true;
     } finally {
+      if (clonedBundleId) {
+        await sdk.vtpm.deleteBundle(clonedBundleId).catch(() => undefined);
+      }
       if (!deletedInUI) {
         // Clean up when the UI delete did not run; a not-found answer is fine.
         await sdk.vtpm.deleteTemplate(templateId).catch(() => undefined);

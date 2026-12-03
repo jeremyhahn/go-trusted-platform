@@ -14,6 +14,7 @@ import (
 	"math/big"
 	"net"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"sync"
 	"testing"
@@ -294,6 +295,69 @@ func TestService_CloneTemplate_ClonesHaveDistinctEKs(t *testing.T) {
 		persisted = append(persisted, ek)
 	}
 	require.False(t, persisted[0].Equal(persisted[1]), "two clones persist one EK")
+}
+
+// TestService_CloneTemplate_RealSWTPMKeepsCertifiedEK runs the clone's
+// manufacture-and-certify path on a real swtpm (no seeded stand-in): a
+// template made by CreateTemplate is cloned, then the clone's persisted TPM
+// state is reopened in a new swtpm process, and its EK and the EK
+// certificate in NV RAM must be the key the CA certified for the hostname
+// (#2570 Codex round 12).
+func TestService_CloneTemplate_RealSWTPMKeepsCertifiedEK(t *testing.T) {
+	for _, bin := range []string{"swtpm", "swtpm_setup"} {
+		if _, err := exec.LookPath(bin); err != nil {
+			t.Skipf("%s is not on PATH", bin)
+		}
+	}
+	ctx := context.Background()
+
+	config := createTestConfig(t)
+	ca := &recordingCA{}
+	service, err := NewService(config, nil, ca)
+	require.NoError(t, err)
+
+	const templateID = "real-swtpm-template"
+	_, err = service.CreateTemplate(ctx, &CreateTemplateOptions{
+		ID:          templateID,
+		Description: "real swtpm clone",
+		EKAlgorithm: EKAlgorithmRSA,
+	})
+	require.NoError(t, err)
+
+	const hostname = "vm-real.example.test"
+	bundle, err := service.CloneTemplate(ctx, &CloneOptions{TemplateID: templateID, Hostname: hostname})
+	require.NoError(t, err)
+	require.Equal(t, hostname, bundle.Manifest.Hostname)
+	require.Equal(t, templateID, bundle.ClonedFrom)
+	require.NotNil(t, bundle.Manifest.EKCertificate, "a clone with a CA carries an EK certificate")
+
+	calls := ca.recorded()
+	require.Len(t, calls, 1)
+	require.Equal(t, hostname, calls[0].hostname)
+	certified, ok := calls[0].publicKey.(interface{ Equal(crypto.PublicKey) bool })
+	require.True(t, ok, "EK public key is %T", calls[0].publicKey)
+
+	// Reopen the persisted state in a new swtpm process.
+	sw, err := swtpm.NewSWTPM(&swtpm.Config{StateDir: bundle.TPMState.StateDir, PCRBanks: config.PCRBanks}, nil)
+	require.NoError(t, err)
+	require.True(t, sw.IsInitialized(), "the clone's TPM state must be persisted")
+	require.NoError(t, sw.Start(ctx))
+	t.Cleanup(func() { _ = sw.Stop() })
+	require.NoError(t, sw.WaitForSocket(10*time.Second))
+	require.NoError(t, sw.SendStartup())
+
+	exists, cert, err := NewEKCertInjector(sw.SocketPath(), nil).CheckEKCertificateExists(ctx, EKAlgorithmRSA)
+	require.NoError(t, err)
+	require.True(t, exists, "the reopened TPM keeps no EK certificate")
+	require.Equal(t, hostname, cert.Subject.CommonName)
+	require.True(t, certified.Equal(cert.PublicKey), "the persisted EK certificate does not certify the key the CA saw")
+
+	ops, err := NewTPMOperations(sw.SocketPath(), t.TempDir(), EKAlgorithmRSA, hostname, nil)
+	require.NoError(t, err)
+	defer ops.Close()
+	ek, err := ops.GetEKPublicKey()
+	require.NoError(t, err)
+	require.True(t, certified.Equal(ek), "the reopened TPM's EK is not the key the CA certified")
 }
 
 // persistedSeededEK starts a seededSWTPM on a clone's persisted state (no
