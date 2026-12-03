@@ -193,10 +193,11 @@ test.describe('IAM applications, real server', () => {
       // The static export serves the detail route as /__placeholder__/; the
       // console reaches a real app the way attest-cert-record.spec.ts does.
       await page.goto('/iam/apps/__placeholder__/');
-      // app-detail-client.tsx shows "Loading application…" while the read of
-      // the placeholder id is open and "Error loading application" once the
-      // server refuses it; either means the shell rendered.
-      await expect(page.getByText(/(error )?loading application/i).first()).toBeVisible();
+      // The placeholder resolves to no id, so the server's answer to that read
+      // is not an app error; app-detail-client.tsx draws "Back to
+      // Applications" in both its error and its loaded states, so that button
+      // is what says the shell rendered.
+      await expect(page.getByRole('button', { name: /back to applications/i })).toBeVisible();
       await page.waitForLoadState('networkidle');
       await page.evaluate((id) => window.history.pushState(null, '', `/iam/apps/${id}/`), clientId);
       await expect(page.getByText(name, { exact: true })).toBeVisible();
