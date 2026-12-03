@@ -28,9 +28,9 @@ GOVULNCHECK_VERSION=v1.8.0
 
 # trivy: a release archive, checked against these digests (upstream's
 # trivy_<version>_checksums.txt) before it is unpacked.
-TRIVY_VERSION=v0.75.0
-TRIVY_SHA256_LINUX_AMD64=c6e65abddb348e25f10549df887045629cf28cc72453cd1c63acb717316b3f3f
-TRIVY_SHA256_LINUX_ARM64=a1ee9f6ffb7d112b64ff726a2a0717c21175c1114361391f4a132956751a13b3
+TRIVY_VERSION=v0.77.0
+TRIVY_SHA256_LINUX_AMD64=c9504e6ff8184b91e8e7266c84ad8538f76347f1e5488e07cb083855883cd9a6
+TRIVY_SHA256_LINUX_ARM64=fd74c0251b136a68532f1cdbe38c3a52c2da1b4f11b0b81f643babfbc36ca595
 
 # Node.js for the integration image (`make build-public-html`, the web
 # Playwright suite): the official linux tar.xz, checked against these digests
