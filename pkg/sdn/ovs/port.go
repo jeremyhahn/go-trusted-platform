@@ -15,7 +15,9 @@ package ovs
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"net"
 )
 
 const (
@@ -344,37 +346,67 @@ func (c *Client) SetPortState(ctx context.Context, portName string, state PortSt
 		return ErrInvalidPortName
 	}
 
-	// Check if port exists
-	_, err := c.GetPort(ctx, portName)
+	port, err := c.GetPort(ctx, portName)
 	if err != nil {
 		return err
 	}
 
-	adminState := "up"
-	if state == PortStateDown {
-		adminState = "down"
-	}
-
-	// Set interface admin_state via OVSDB transaction
-	updateOp := NewUpdateOperation(
-		interfaceTable,
-		[]Condition{NewCondition("name", "==", portName)},
-		map[string]interface{}{
-			"admin_state": adminState,
-		},
-	)
-
-	results, err := c.Transact(ctx, updateOp)
-	if err != nil {
-		return &WrappedError{Msg: "failed to set interface state", Err: err}
-	}
-	// A port with no Interface of its own name (a bond) matches no row: the
-	// update did nothing, so it is not reported as done.
-	if len(results) == 0 || results[0].Count == nil || *results[0].Count == 0 {
+	// A port with no Interface of its own name (a bond) has no OpenFlow
+	// port of its own: nothing can be set, so it is not reported as done.
+	iface, err := c.GetInterface(ctx, portName)
+	if errors.Is(err, ErrPortNotFound) {
 		return ErrInterfaceNotFound
 	}
+	if err != nil {
+		return &WrappedError{Msg: "failed to read interface", Err: err}
+	}
 
+	down := state == PortStateDown
+	if iface.OFPort <= 0 {
+		// No OpenFlow port number: the interface is not in the datapath,
+		// so nothing forwards on it. Bringing it up has nothing to undo;
+		// taking it down cannot be confirmed by the switch.
+		if !down {
+			return nil
+		}
+		return &WrappedError{Msg: "failed to set port state",
+			Err: fmt.Errorf("interface %s has no OpenFlow port number", portName)}
+	}
+	hwAddr, err := net.ParseMAC(iface.MAC)
+	if err != nil {
+		return &WrappedError{Msg: "failed to set port state",
+			Err: fmt.Errorf("interface %s has no usable mac_in_use %q: %w", portName, iface.MAC, err)}
+	}
+
+	bridgeName, err := c.bridgeOfPort(ctx, port.UUID)
+	if err != nil {
+		return err
+	}
+
+	// The admin_state column is a status ovs-vswitchd writes, not a
+	// control: the port is taken down by an OpenFlow PORT_MOD, which the
+	// switch confirms with a barrier before this returns.
+	if err := c.portMod(ctx, bridgeName, uint32(iface.OFPort), hwAddr, down); err != nil {
+		return &WrappedError{Msg: "failed to set port state", Err: err}
+	}
 	return nil
+}
+
+// bridgeOfPort returns the name of the bridge whose ports include the
+// port with this UUID.
+func (c *Client) bridgeOfPort(ctx context.Context, portUUID string) (string, error) {
+	bridges, err := c.ListBridges(ctx)
+	if err != nil {
+		return "", &WrappedError{Msg: "failed to list bridges", Err: err}
+	}
+	for _, bridge := range bridges {
+		for _, p := range bridge.Ports {
+			if p == portUUID {
+				return bridge.Name, nil
+			}
+		}
+	}
+	return "", ErrPortNotFound
 }
 
 // SetIngressPolicing polices the named interface's ingress to rateBps with a

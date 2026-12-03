@@ -288,8 +288,9 @@ func TestSetPortStateEdgeCases(t *testing.T) {
 	})
 
 	t.Run("SetPortState to down", func(t *testing.T) {
+		// No OpenFlow port number: a down cannot be confirmed by the switch.
 		err := client.SetPortState(ctx, "port-state", PortStateDown)
-		require.NoError(t, err)
+		require.Error(t, err)
 	})
 }
 
