@@ -40,6 +40,13 @@ func NewInvitationRouter(
 	return &InvitationRouter{handlers: NewHandlers(logger, server, respWriter)}
 }
 
+// WithUserResolver wires the user lookup the admin routes use to turn a
+// login-name or email session subject into the stored user id.
+func (r *InvitationRouter) WithUserResolver(users UserResolver) *InvitationRouter {
+	r.handlers.WithUserResolver(users)
+	return r
+}
+
 // RegisterRoutes mounts invitation REST routes.
 //
 //	GET    /api/v1/invitations                       - ListInvitations
