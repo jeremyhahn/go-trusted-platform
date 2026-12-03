@@ -70,7 +70,6 @@ type IAMClient interface {
 	DeleteGroup(ctx context.Context, tenantID, groupID string) error
 	AddGroupMember(ctx context.Context, tenantID, groupID, userID string) error
 	RemoveGroupMember(ctx context.Context, tenantID, groupID, userID string) error
-	ListGroupMembers(ctx context.Context, tenantID, groupID string) (*iamsdk.ListMembersResponse, error)
 
 	// Role operations
 	CreateRole(ctx context.Context, tenantID string, req *iamsdk.CreateRoleRequest) (*iamsdk.Role, error)
@@ -755,8 +754,31 @@ func membersUnavailableReason(err error) string {
 }
 
 // GroupMemberLister lists a group's members: the IAM SDK's
-// Group().ListMembers, or IAMClient.ListGroupMembers.
+// Group().ListMembers, or GroupMemberListingClient.ListGroupMembers.
 type GroupMemberLister func(ctx context.Context, tenantID, groupID string) (*iamsdk.ListMembersResponse, error)
+
+// GroupMemberListingClient is the optional interface an IAMClient adapter
+// implements when it can list a group's members. IAMClient does not require
+// it, so an adapter written against the earlier interface still satisfies
+// NewIAMRouter and NewWorkspaceRoleResolver; GetGroup then answers the group
+// with MembersNotListedReason in members_unavailable.
+type GroupMemberListingClient interface {
+	ListGroupMembers(ctx context.Context, tenantID, groupID string) (*iamsdk.ListMembersResponse, error)
+}
+
+// MembersNotListedReason is members_unavailable for an IAM adapter that
+// does not implement GroupMemberListingClient.
+const MembersNotListedReason = "the IAM backend does not list group members"
+
+// groupMembers answers GetGroup's membership through the adapter's optional
+// member listing, or MembersNotListedReason when it has none.
+func (h *IAMHandlers) groupMembers(ctx context.Context, tenantID, groupID string) ([]string, string) {
+	lister, ok := h.iamClient.(GroupMemberListingClient)
+	if !ok {
+		return nil, MembersNotListedReason
+	}
+	return GroupMemberIDs(ctx, lister.ListGroupMembers, tenantID, groupID)
+}
 
 // GroupMemberIDs answers the user IDs of a group's members, or, when they
 // cannot be listed, why. REST and gRPC GetGroup both answer membership
@@ -804,7 +826,7 @@ func (h *IAMHandlers) GetGroup(w http.ResponseWriter, r *http.Request) {
 	// IAM.Group/ListMembers): the answer keeps the metadata and says why
 	// in members_unavailable, so the detail page (and Delete) still render.
 	resp := groupToResponse(group)
-	resp.Members, resp.MembersUnavailable = GroupMemberIDs(ctx, h.iamClient.ListGroupMembers, tenantID, groupID)
+	resp.Members, resp.MembersUnavailable = h.groupMembers(ctx, tenantID, groupID)
 	h.respWriter.Success200(w, r, resp)
 }
 

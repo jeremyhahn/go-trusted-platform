@@ -796,13 +796,16 @@ func (s *IAMGRPCService) GetGroup(ctx context.Context, req *platformv1.GetIAMGro
 
 	// The group record carries no members: answer them from the same
 	// lookup REST GetGroup uses, so both transports agree. A backend that
-	// cannot list them keeps the group readable without members.
+	// cannot list them keeps the group readable and says why in
+	// members_unavailable, so an empty member list is never mistaken for
+	// a group with no members.
 	group := restiam.GroupToProto(resp)
 	members, unavailable := restiam.GroupMemberIDs(ctx, s.iamClient.Group().ListMembers, req.GetTenantId(), req.GetGroupId())
 	if unavailable != "" {
 		s.logger.Warn("group members unavailable", "reason", unavailable, "tenant_id", req.GetTenantId(), "group_id", req.GetGroupId())
 	}
 	group.Members = members
+	group.MembersUnavailable = unavailable
 
 	return &platformv1.IAMGroupResponse{
 		Group:     group,

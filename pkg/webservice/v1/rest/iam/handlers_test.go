@@ -2547,6 +2547,43 @@ func TestGetGroup_MembersError(t *testing.T) {
 	}
 }
 
+// legacyIAMClient is an adapter written against the IAMClient interface
+// before member listing: embedding the interface promotes only its methods,
+// so it has no ListGroupMembers.
+type legacyIAMClient struct{ IAMClient }
+
+func TestGetGroup_AdapterWithoutMemberListing(t *testing.T) {
+	t.Parallel()
+	// An adapter that does not implement GroupMemberListingClient still
+	// satisfies IAMClient; GetGroup answers the group and says why its
+	// members are not listed.
+	var client IAMClient = legacyIAMClient{IAMClient: &mockIAMClient{
+		getGroupFn: func(ctx context.Context, tenantID, groupID string) (*iamsdk.Group, error) {
+			return &iamsdk.Group{ID: groupID, Name: "Engineering"}, nil
+		},
+	}}
+	_, lists := client.(GroupMemberListingClient)
+	require.False(t, lists)
+
+	writer := &mockHttpWriter{}
+	handlers := NewIAMHandlers(newTestLogger(), client, &mockPEPClient{}, writer)
+	req := createRequestWithVars(http.MethodGet, "/api/v1/iam/tenants/tenant-1/groups/engineering", nil, map[string]string{"tenant": "tenant-1", "id": "engineering"})
+	handlers.GetGroup(httptest.NewRecorder(), req)
+
+	require.Equal(t, http.StatusOK, writer.lastStatus)
+	body, err := json.Marshal(writer.lastPayload)
+	require.NoError(t, err)
+	var got struct {
+		ID                 string   `json:"id"`
+		Members            []string `json:"members"`
+		MembersUnavailable string   `json:"members_unavailable"`
+	}
+	require.NoError(t, json.Unmarshal(body, &got))
+	assert.Equal(t, "engineering", got.ID)
+	assert.Empty(t, got.Members)
+	assert.Equal(t, MembersNotListedReason, got.MembersUnavailable)
+}
+
 func TestUpdateGroup_MissingTenantID(t *testing.T) {
 	t.Parallel()
 	handlers, writer := newTestHandlers(&mockIAMClient{}, &mockPEPClient{})
