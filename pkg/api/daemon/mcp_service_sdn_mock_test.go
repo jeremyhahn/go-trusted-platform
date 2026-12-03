@@ -32,13 +32,17 @@ import (
 
 // createMCPTestSDNService creates an SDNService with a mock OVS client for testing
 func createMCPTestSDNService(mockOVS *ConfigurableMockOVSClient) *SDNService {
-	return &SDNService{
+	svc := &SDNService{
 		ovsClient: mockOVS,
 		bridges:   make(map[string]*bridgeResource),
 		ports:     make(map[string]*portResource),
 		taps:      make(map[string]*tapResource),
 		vlans:     make(map[string]*vlanResource),
 	}
+	if mockOVS != nil {
+		mockOVS.liveCache = svc
+	}
+	return svc
 }
 
 // =============================================================================

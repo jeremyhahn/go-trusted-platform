@@ -34,7 +34,7 @@ import (
 // =============================================================================
 
 func newTestSDNService(mockClient *ConfigurableMockOVSClient) *SDNService {
-	return &SDNService{
+	svc := &SDNService{
 		ovsClient:      mockClient,
 		netlinkManager: nil, // Not used in mock tests
 		bridges:        make(map[string]*bridgeResource),
@@ -43,6 +43,10 @@ func newTestSDNService(mockClient *ConfigurableMockOVSClient) *SDNService {
 		vlans:          make(map[string]*vlanResource),
 		policies:       make(map[string]*policyResource),
 	}
+	if mockClient != nil {
+		mockClient.liveCache = svc
+	}
+	return svc
 }
 
 // =============================================================================
