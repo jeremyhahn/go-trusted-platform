@@ -69,19 +69,10 @@ export default function AppDetailClient() {
   const updateMutation = useMutation(
     async (name: string) => {
       if (!tenantId) throw new Error('No tenant ID');
-      // The PUT hands the server the whole record: keep the app's redirect
-      // URIs and grant types rather than sending them empty with the name.
-      const raw = app as unknown as (AppWire & { app?: AppWire }) | null | undefined;
-      const current: AppWire = raw?.app ?? raw ?? {};
-      const redirectUris = current.redirect_uris ?? current.redirectUris ?? [];
-      const grantTypes = current.grant_types ?? current.grantTypes ?? [];
-      const response = await iam.updateApp({
-        tenantId,
-        clientId,
-        name,
-        ...(redirectUris.length > 0 ? { redirectUris } : {}),
-        ...(grantTypes.length > 0 ? { grantTypes } : {}),
-      });
+      // Rename sends the name alone: the REST UpdateApp treats absent
+      // redirect URIs and grant types as unchanged, so the page never
+      // rewrites them from a possibly stale copy of the record.
+      const response = await iam.updateApp({ tenantId, clientId, name });
       // A PUT the server answers with an empty body is still a success:
       // without data the mutation would fail as an empty response and the
       // page would keep showing the old name.

@@ -74,9 +74,9 @@ describe("AppDetailClient Save", () => {
     await waitFor(() => expect(screen.queryByText("old-name")).toBeNull());
   });
 
-  // PUT /apps/{clientId} hands the server the whole record: a rename keeps
-  // the app's redirect URIs and grant types instead of sending them empty.
-  it("sends the app's redirect URIs and grant types with the new name", async () => {
+  // PUT /apps/{clientId} treats absent redirect URIs and grant types as
+  // unchanged, so a rename sends the name alone.
+  it("sends a name-only PUT and leaves redirect URIs and grant types out", async () => {
     iam.getApp.mockResolvedValueOnce({
       success: true,
       data: {
@@ -101,10 +101,11 @@ describe("AppDetailClient Save", () => {
         tenantId: "t1",
         clientId: "app-1",
         name: "new-name",
-        redirectUris: ["https://example.com/callback"],
-        grantTypes: ["client_credentials"],
       }),
     );
+    const sent = iam.updateApp.mock.calls[0]?.[0] as Record<string, unknown> | undefined;
+    expect(sent).not.toHaveProperty("redirectUris");
+    expect(sent).not.toHaveProperty("grantTypes");
     const shown = await screen.findByText("new-name");
     expect(shown.textContent).toBe("new-name");
   });
