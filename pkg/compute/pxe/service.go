@@ -141,6 +141,12 @@ func (s *service) lockDevice(deviceID string) func() {
 	return s.deviceOps.lock(deviceID)
 }
 
+// portLockKey is the deviceOps key of a switch port's lock. Device IDs
+// start with "device-", so the "port:" keys never collide with them.
+func portLockKey(portID string) string {
+	return "port:" + portID
+}
+
 // ipxeRun is one run of an iPXE server, from Start until it exits.
 type ipxeRun struct {
 	server *ipxe.Server
@@ -436,12 +442,26 @@ func (s *service) RegisterDevice(ctx context.Context, macAddress, portID string)
 	unlock := s.lockDevice(deviceID)
 	defer unlock()
 
+	// The switch applies policy per port, so the port is owned by one
+	// device record. Its lock (taken after the device's, as RemoveDevice
+	// does) is held from the ownership check through the quarantine flows
+	// to publication: no other registration on the port, and no removal
+	// of its holder, can interleave.
+	if portID != "" {
+		unlockPort := s.lockDevice(portLockKey(portID))
+		defer unlockPort()
+	}
+
 	existing, err := s.stateManager.GetByMAC(mac)
 	if err == nil && existing != nil {
 		return nil, ErrDeviceAlreadyExists{
 			DeviceID:   existing.ID,
 			MACAddress: mac.String(),
 		}
+	}
+
+	if holder, held := s.stateManager.DeviceIDByPort(portID); held {
+		return nil, ErrPortInUse{PortID: portID, DeviceID: holder}
 	}
 
 	now := time.Now()
@@ -567,6 +587,13 @@ func (s *service) RemoveDevice(ctx context.Context, deviceID string) error {
 	device, err := s.stateManager.Get(deviceID)
 	if err != nil {
 		return ErrDeviceNotFound{DeviceID: deviceID}
+	}
+
+	// Releasing the port is atomic with a registration on it: both hold
+	// the port's lock (after the device's).
+	if device.PortID != "" {
+		unlockPort := s.lockDevice(portLockKey(device.PortID))
+		defer unlockPort()
 	}
 
 	if err := s.stateManager.Unregister(deviceID); err != nil {

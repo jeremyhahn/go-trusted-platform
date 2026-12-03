@@ -746,6 +746,8 @@ func (s *PXEGRPCService) mapPXEError(err error, operation string) error {
 		return status.Errorf(codes.ResourceExhausted, "max retries exceeded: %s", e.Reason)
 	case pxe.ErrNetworkEnforcementRequired:
 		return status.Errorf(codes.FailedPrecondition, "%s", e.Error())
+	case pxe.ErrPortInUse:
+		return status.Errorf(codes.AlreadyExists, "%s", e.Error())
 	case pxe.ErrVLANTransitionFailed:
 		return status.Errorf(codes.Internal, "VLAN transition failed: %s", e.Reason)
 	case pxe.ErrProvisioningFailed:

@@ -51,6 +51,7 @@ type deviceEntry struct {
 type StateManager struct {
 	devices    sync.Map       // map[string]*deviceEntry (by device ID)
 	byMAC      sync.Map       // map[string]string (MAC address string -> device ID)
+	byPort     sync.Map       // map[string]string (switch port ID -> device ID)
 	handlers   []EventHandler // Registered event handlers
 	handlersMu sync.RWMutex   // Protects handlers slice
 
@@ -150,7 +151,29 @@ func (sm *StateManager) Register(device *DeviceInfo) error {
 		}
 	}
 
+	// A switch port is owned by one device record: policy is applied per
+	// port, so a second record on it would change the first one's network.
+	if device.PortID != "" {
+		if holder, loaded := sm.byPort.LoadOrStore(device.PortID, device.ID); loaded {
+			sm.byMAC.Delete(macKey)
+			sm.devices.Delete(device.ID)
+			return ErrPortInUse{PortID: device.PortID, DeviceID: holder.(string)}
+		}
+	}
+
 	return nil
+}
+
+// DeviceIDByPort returns the ID of the device that holds portID.
+func (sm *StateManager) DeviceIDByPort(portID string) (string, bool) {
+	if portID == "" {
+		return "", false
+	}
+	id, ok := sm.byPort.Load(portID)
+	if !ok {
+		return "", false
+	}
+	return id.(string), true
 }
 
 // Unregister removes a device from the state manager.
@@ -171,6 +194,9 @@ func (sm *StateManager) Unregister(deviceID string) error {
 	// Remove from both maps
 	sm.devices.Delete(deviceID)
 	sm.byMAC.Delete(macKey)
+	if entry.device.PortID != "" {
+		sm.byPort.CompareAndDelete(entry.device.PortID, deviceID)
+	}
 
 	return nil
 }

@@ -16,8 +16,10 @@ package pxe
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -1382,6 +1384,67 @@ func TestVLANIntegrationWrapper_EnforcementReady(t *testing.T) {
 	vi := NewVLANIntegrationWrapper()
 	var noFM ErrNoFlowManager
 	require.True(t, errors.As(vi.EnforcementReady(), &noFM))
+}
+
+// Codex r14 P1: a switch port is owned by one device record. A second
+// registration on the port is refused without touching the holder, and
+// the port is free again once the holder is removed.
+func TestService_RegisterDevice_PortOwnedByOneDevice(t *testing.T) {
+	svc, _ := initializeTestService(t)
+	ctx := context.Background()
+
+	first, err := svc.RegisterDevice(ctx, "00:11:22:33:44:55", "port-1")
+	require.NoError(t, err)
+
+	_, err = svc.RegisterDevice(ctx, "00:11:22:33:44:66", "port-1")
+	var inUse ErrPortInUse
+	require.True(t, errors.As(err, &inUse), "err = %v, want ErrPortInUse", err)
+	assert.Equal(t, first.ID, inUse.DeviceID)
+
+	_, err = svc.GetDeviceByMAC(ctx, "00:11:22:33:44:66")
+	require.Error(t, err, "the refused device is not registered")
+	got, err := svc.GetDevice(ctx, first.ID)
+	require.NoError(t, err)
+	assert.Equal(t, StateDiscovered, got.State)
+
+	require.NoError(t, svc.RemoveDevice(ctx, first.ID))
+	second, err := svc.RegisterDevice(ctx, "00:11:22:33:44:66", "port-1")
+	require.NoError(t, err, "the port is free after its holder is removed")
+	assert.Equal(t, "port-1", second.PortID)
+}
+
+// Concurrent registrations of different NICs on one port: exactly one
+// record holds the port.
+func TestService_RegisterDevice_ConcurrentSamePort(t *testing.T) {
+	svc, _ := initializeTestService(t)
+	ctx := context.Background()
+
+	const n = 16
+	var wg sync.WaitGroup
+	var ok, inUse atomic.Int32
+	for i := 0; i < n; i++ {
+		wg.Add(1)
+		go func(i int) {
+			defer wg.Done()
+			_, err := svc.RegisterDevice(ctx, fmt.Sprintf("00:11:22:33:55:%02x", i), "port-shared")
+			var e ErrPortInUse
+			switch {
+			case err == nil:
+				ok.Add(1)
+			case errors.As(err, &e):
+				inUse.Add(1)
+			default:
+				t.Errorf("unexpected error: %v", err)
+			}
+		}(i)
+	}
+	wg.Wait()
+	assert.Equal(t, int32(1), ok.Load())
+	assert.Equal(t, int32(n-1), inUse.Load())
+
+	devices, err := svc.ListDevices(ctx, nil)
+	require.NoError(t, err)
+	assert.Len(t, devices, 1)
 }
 
 func TestService_ApplyVLANForState_AllStates(t *testing.T) {

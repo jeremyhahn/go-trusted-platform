@@ -502,6 +502,20 @@ func (e ErrNetworkEnforcementRequired) Unwrap() error {
 	return e.Cause
 }
 
+// ErrPortInUse is returned when a device is registered on a switch port
+// another registered device already holds: the switch applies policy per
+// port, so two records on one port would each change the other's network.
+// The holder must be removed first.
+type ErrPortInUse struct {
+	PortID   string
+	DeviceID string
+}
+
+// Error implements the error interface.
+func (e ErrPortInUse) Error() string {
+	return fmt.Sprintf("pxe: port %s is held by device %s: remove it before registering another device on the port", e.PortID, e.DeviceID)
+}
+
 // ErrNoVLANIntegration is the cause of ErrNetworkEnforcementRequired on a
 // service built without a VLAN integration.
 type ErrNoVLANIntegration struct{}
