@@ -110,6 +110,17 @@ func (ErrMissingKeyPEM) Error() string {
 }
 
 // ErrInvalidSlot indicates a slot value that does not fit in a uint8.
+// ErrBMCTokenTenantUnknown refuses a platform-token caller whose tenant was
+// not verified on its transport (a legacy bool-only token validation): the
+// BMC account toggles admit token callers of the system tenant only.
+type ErrBMCTokenTenantUnknown struct {
+	Method string
+}
+
+func (e ErrBMCTokenTenantUnknown) Error() string {
+	return e.Method + ": the platform token's tenant could not be established; only system-tenant callers may change BMC accounts"
+}
+
 type ErrInvalidSlot struct {
 	Slot uint32
 }
@@ -283,9 +294,12 @@ func (s *BMCGRPCService) SetSystemTenant(tenantID string) {
 // the system tenant, before any profile is loaded: the BMC profile store
 // resolves a profile by ID alone, whatever tenant asks.
 func (s *BMCGRPCService) authorizeSystemTenant(ctx context.Context, method string) error {
-	caller, ok := tokenCallerTenant(ctx)
-	if !ok {
+	caller, isToken, tenantKnown := tokenCaller(ctx)
+	if !isToken {
 		return nil
+	}
+	if !tenantKnown {
+		return status.Error(codes.PermissionDenied, ErrBMCTokenTenantUnknown{Method: method}.Error())
 	}
 	if err := systemCallerDecision(s.systemTenantID, caller, method); err != nil {
 		return status.Error(codes.PermissionDenied, err.Error())

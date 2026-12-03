@@ -27,14 +27,24 @@ import (
 // this file's own, so the guard test builds without the codec_msgpack tag.
 type bmcGuardTokenValidator struct {
 	scopes []string
+	// tenant is the token's tenant; empty means bmcRESTSystemTenant.
+	tenant string
 }
+
+// bmcRESTSystemTenant is the system tenant bmcRESTRouter mounts the routes
+// for.
+const bmcRESTSystemTenant = "system-tenant"
 
 func (v bmcGuardTokenValidator) ValidateToken(ctx context.Context, token string) (bool, error) {
 	return true, nil
 }
 
 func (v bmcGuardTokenValidator) AuthorizeToken(ctx context.Context, token, requiredPerm, dpopProof, htm, htu string) (*platformtoken.AuthorizedContext, error) {
-	return &platformtoken.AuthorizedContext{Subject: "u", Scopes: v.scopes}, nil
+	tenant := v.tenant
+	if tenant == "" {
+		tenant = bmcRESTSystemTenant
+	}
+	return &platformtoken.AuthorizedContext{Subject: "u", TenantID: tenant, Scopes: v.scopes}, nil
 }
 
 // bmcRESTReachedHandler is what serveBMCREST answers when the request got
@@ -119,7 +129,7 @@ func bmcRESTRouter(t *testing.T, guard *restapi.ScopeGuard) (http.Handler, []bmc
 	require.NoError(t, err)
 	s, err := NewRESTServer(cfg, svc, slog.Default())
 	require.NoError(t, err)
-	s.SetBMCHandler(bmcRESTRecorder{}, guard)
+	s.SetBMCHandler(bmcRESTRecorder{}, guard, bmcRESTSystemTenant)
 
 	var routes []bmcRESTRoute
 	for _, route := range testutil.WalkRoutes(t, s.Router()) {
@@ -198,6 +208,14 @@ func TestDaemonBMCREST_GuardsEveryRoute(t *testing.T) {
 		router, _ := bmcRESTRouter(t, restapi.NewScopeGuard(bmcGuardTokenValidator{scopes: scopes}, nil, nil))
 		for _, route := range routes {
 			assert.Equal(t, bmcRESTReachedHandler, serveBMCREST(router, route, withBMCBearer), route.String())
+		}
+	})
+
+	t.Run("a token of another tenant with every bmc scope is refused on every route", func(t *testing.T) {
+		scopes := append([]string{"bmc:admin"}, nonAdminScopes...)
+		router, _ := bmcRESTRouter(t, restapi.NewScopeGuard(bmcGuardTokenValidator{scopes: scopes, tenant: "tenant-b"}, nil, nil))
+		for _, route := range routes {
+			assert.Equal(t, forbidden, serveBMCREST(router, route, withBMCBearer), route.String())
 		}
 	})
 

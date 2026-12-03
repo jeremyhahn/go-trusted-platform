@@ -326,13 +326,14 @@ func (s *RESTServer) SetConfigDeliveryHandler(handler configdelivery.RestHandler
 // SetBMCHandler sets the BMC handler and registers bare metal management
 // routes on the daemon's REST API: the same route table the web console
 // mounts. guard checks each route's bmc:* scope; nil refuses every route.
-func (s *RESTServer) SetBMCHandler(handler bmcwebsvc.RestHandler, guard *restapi.ScopeGuard) {
+// A bearer-token caller must also belong to systemTenantID (bmcRESTGuard).
+func (s *RESTServer) SetBMCHandler(handler bmcwebsvc.RestHandler, guard *restapi.ScopeGuard, systemTenantID string) {
 	if handler == nil {
 		return
 	}
 	s.bmcHandler = handler
 
-	_ = bmcwebsvc.RegisterRoutes(s.router.PathPrefix(restBasePath).Subrouter(), handler, guard)
+	_ = bmcwebsvc.RegisterRoutes(s.router.PathPrefix(restBasePath).Subrouter(), handler, bmcRESTGuard{guard: guard, systemTenantID: systemTenantID})
 
 	s.logger.Info("BMC management routes registered")
 }

@@ -74,7 +74,7 @@ func daemonRouteTable(t *testing.T, guard *restapi.ScopeGuard) (*RESTServer, []s
 
 	log := logging.DefaultLogger()
 	s.SetConfigDeliveryHandler(routeTableConfigDelivery{})
-	s.SetBMCHandler(routeTableBMC{}, guard)
+	s.SetBMCHandler(routeTableBMC{}, guard, "")
 	s.SetNTPHandlers(platformv1.UnimplementedNTPServiceServer{}, guard)
 	s.SetVPNHandlers(platformv1.UnimplementedVPNServiceServer{}, guard)
 	s.SetAppServiceHandlers(restapi.AppServiceServers{}, guard)

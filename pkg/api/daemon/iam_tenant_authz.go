@@ -57,23 +57,51 @@ func callerTenant(ctx context.Context) (string, bool) {
 // identity: callers authenticated by the transport alone (an operator
 // client certificate, the Unix-socket operator, the embedded host) carry
 // no token and report false.
-func tokenCallerTenant(ctx context.Context) (string, bool) {
+// tokenCaller classifies a caller for a rule that binds platform-token
+// callers only (the BMC account toggles' system-tenant rule). isToken is
+// true for a caller that presented a platform bearer token on any
+// transport; tenantKnown reports whether that token's tenant was verified
+// and carried on ctx. A token caller on a legacy (bool-only) validation
+// path has no verified tenant: it reports isToken true and tenantKnown
+// false, and the rule refuses it. A caller authenticated by its transport
+// alone (an operator client certificate on QUIC, MCP or gRPC, the
+// Unix-socket operator, the embedded host) carries no token and reports
+// isToken false, even when a peer grant with the certificate's tenant is on
+// ctx.
+func tokenCaller(ctx context.Context) (tenantID string, isToken, tenantKnown bool) {
+	if token, _ := grpcapi.TokenFromContext(ctx); token != "" {
+		if authCtx, ok := grpcapi.AuthorizedContextFromContext(ctx); ok && authCtx != nil {
+			return authCtx.TenantID, true, true
+		}
+		return "", true, false
+	}
+	if token, _ := quic.TokenFromContext(ctx); token != "" {
+		if authCtx, ok := quic.AuthorizedContextFromContext(ctx); ok && authCtx != nil {
+			return authCtx.TenantID, true, true
+		}
+		return "", true, false
+	}
+	if mcp.TokenFromContext(ctx) != "" {
+		if authCtx, ok := mcp.AuthorizedContextFromContext(ctx); ok && authCtx != nil {
+			return authCtx.TenantID, true, true
+		}
+		if tenantID, ok := mcp.PEPTenantFromContext(ctx); ok {
+			return tenantID, true, true
+		}
+		return "", true, false
+	}
+	// A gRPC grant with no token on ctx: the interceptor binds a grant only
+	// for a token, so it is treated as one.
 	if authCtx, ok := grpcapi.AuthorizedContextFromContext(ctx); ok && authCtx != nil {
-		return authCtx.TenantID, true
-	}
-	if authCtx, ok := quic.AuthorizedContextFromContext(ctx); ok && authCtx != nil {
-		return authCtx.TenantID, true
-	}
-	if authCtx, ok := mcp.AuthorizedContextFromContext(ctx); ok && authCtx != nil {
-		return authCtx.TenantID, true
+		return authCtx.TenantID, true, true
 	}
 	if authCtx, ok := webiam.AuthorizedContextFromContext(ctx); ok && authCtx != nil {
-		return authCtx.TenantID, true
+		return authCtx.TenantID, true, true
 	}
 	if session, ok := webiam.GetSessionFromContext(ctx); ok && session != nil {
-		return session.TenantID(), true
+		return session.TenantID(), true, true
 	}
-	return "", false
+	return "", false, false
 }
 
 // admitUnboundCaller decides a caller with no tenant-bound identity. It is
