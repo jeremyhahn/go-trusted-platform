@@ -34,6 +34,10 @@ import { Shield, Key, FileText, AlertCircle, Loader2, Users } from 'lucide-react
 const CHECK_OP = 'POST /api/v1/iam/tenants/{tenant}/permissions/check';
 
 interface CheckResult {
+  /** The request this verdict answers. */
+  subject: string;
+  resource: string;
+  action: string;
   allowed: boolean;
   matchedPolicy?: string | undefined;
   reason?: string | undefined;
@@ -62,14 +66,23 @@ function CheckPermissionCard({ tenantId }: { tenantId: string }) {
     setBusy(true);
     setFailure(null);
     setResult(null);
+    // The verdict is kept with the exact request it answers: it is shown
+    // only while the form still holds these inputs.
+    const asked = { subject, resource, action };
     try {
-      const res = await iam.checkPermission({ tenantId, subjectId: subject, resource, action });
+      const res = await iam.checkPermission({
+        tenantId,
+        subjectId: asked.subject,
+        resource: asked.resource,
+        action: asked.action,
+      });
       if (res.success === false) throw res.error;
       if (!res.data) {
         setFailure('The server returned no answer');
         return;
       }
       setResult({
+        ...asked,
         allowed: res.data.allowed,
         matchedPolicy: res.data.matchedPolicy,
         reason: res.data.reason,
@@ -82,6 +95,15 @@ function CheckPermissionCard({ tenantId }: { tenantId: string }) {
       setBusy(false);
     }
   };
+
+  // A verdict for other inputs than the form now holds is never shown.
+  const shownResult =
+    result &&
+    result.subject === subject &&
+    result.resource === resource &&
+    result.action === action
+      ? result
+      : null;
 
   return (
     <Card data-testid="iam-permission-check">
@@ -105,7 +127,7 @@ function CheckPermissionCard({ tenantId }: { tenantId: string }) {
               value={subject}
               onChange={(e) => setSubject(e.target.value)}
               required
-              disabled={!!unavailable}
+              disabled={!!unavailable || busy}
             />
           </div>
           <div className="space-y-1">
@@ -115,7 +137,7 @@ function CheckPermissionCard({ tenantId }: { tenantId: string }) {
               value={resource}
               onChange={(e) => setResource(e.target.value)}
               required
-              disabled={!!unavailable}
+              disabled={!!unavailable || busy}
             />
           </div>
           <div className="space-y-1">
@@ -125,7 +147,7 @@ function CheckPermissionCard({ tenantId }: { tenantId: string }) {
               value={action}
               onChange={(e) => setAction(e.target.value)}
               required
-              disabled={!!unavailable}
+              disabled={!!unavailable || busy}
             />
           </div>
           <Gated op={CHECK_OP} unavailableReason={unavailable}>
@@ -135,16 +157,16 @@ function CheckPermissionCard({ tenantId }: { tenantId: string }) {
             </Button>
           </Gated>
         </form>
-        {result && (
+        {shownResult && (
           <div data-testid="iam-permission-check-result" className="mt-4 flex items-center gap-2">
-            <Badge variant={result.allowed ? 'default' : 'destructive'}>
-              {result.allowed ? 'Allowed' : 'Denied'}
+            <Badge variant={shownResult.allowed ? 'default' : 'destructive'}>
+              {shownResult.allowed ? 'Allowed' : 'Denied'}
             </Badge>
-            {result.matchedPolicy && (
-              <span className="text-sm">Policy: {result.matchedPolicy}</span>
+            {shownResult.matchedPolicy && (
+              <span className="text-sm">Policy: {shownResult.matchedPolicy}</span>
             )}
-            {result.reason && (
-              <span className="text-sm text-muted-foreground">{result.reason}</span>
+            {shownResult.reason && (
+              <span className="text-sm text-muted-foreground">{shownResult.reason}</span>
             )}
           </div>
         )}
@@ -442,6 +464,10 @@ export default function PermissionsPage() {
             </p>
           </CardContent>
         </Card>
+        {/* The check needs none of the lists: it follows its own capability. */}
+        <div className="mt-6">
+          <CheckPermissionCard tenantId={tenantId} />
+        </div>
       </div>
     );
   }

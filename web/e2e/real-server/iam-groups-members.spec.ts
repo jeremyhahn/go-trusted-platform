@@ -160,8 +160,8 @@ test.describe('IAM group members, permission check and tenants against the real 
     const caps = await capabilityList(sdk);
     await adminPage.goto('/iam/permissions');
     if (PERMISSION_LIST_OPS.every((op) => !entry(caps, op).enabled)) {
+      // The lists are off, but the check follows its own capability.
       await expect(adminPage.getByTestId('iam-permissions-not-enabled')).toBeVisible();
-      return;
     }
 
     const card = adminPage.getByTestId('iam-permission-check');

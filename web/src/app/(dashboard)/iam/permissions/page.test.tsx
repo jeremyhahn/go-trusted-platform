@@ -113,6 +113,38 @@ describe('PermissionsPage check permission', () => {
     expect(result.textContent).toContain('p-read');
   });
 
+  it('hides the verdict once the subject no longer matches the checked request', async () => {
+    h.iam.checkPermission.mockResolvedValue({ success: true, data: { allowed: true } });
+    render(<PermissionsPage />);
+    fill();
+    await submit();
+    expect((await screen.findByTestId('iam-permission-check-result')).textContent).toContain('Allowed');
+
+    fireEvent.change(screen.getByLabelText('Subject'), { target: { value: 'bob' } });
+    expect(screen.queryByTestId('iam-permission-check-result')).toBeNull();
+
+    // Back to the checked subject: the verdict is for this request again.
+    fireEvent.change(screen.getByLabelText('Subject'), { target: { value: 'alice' } });
+    expect(screen.getByTestId('iam-permission-check-result').textContent).toContain('Allowed');
+  });
+
+  it('locks the inputs while a check is in flight', async () => {
+    let answer: (v: unknown) => void = () => {};
+    h.iam.checkPermission.mockReturnValue(new Promise((r) => { answer = r; }));
+    render(<PermissionsPage />);
+    fill();
+    fireEvent.submit(button().closest('form') as HTMLFormElement);
+    await waitFor(() => expect(h.iam.checkPermission).toHaveBeenCalled());
+    for (const label of ['Subject', 'Resource', 'Action']) {
+      expect((screen.getByLabelText(label) as HTMLInputElement).disabled).toBe(true);
+    }
+    answer({ success: true, data: { allowed: false } });
+    expect((await screen.findByTestId('iam-permission-check-result')).textContent).toContain('Denied');
+    for (const label of ['Subject', 'Resource', 'Action']) {
+      expect((screen.getByLabelText(label) as HTMLInputElement).disabled).toBe(false);
+    }
+  });
+
   it.each([501, 503])('shows the server reason and holds the check off on a %i answer', async (status) => {
     h.iam.checkPermission.mockResolvedValue({
       success: false,
@@ -171,5 +203,18 @@ describe('PermissionsPage check permission', () => {
     expect(screen.getByText('Error Loading Data')).toBeTruthy();
     expect(screen.getByText('policies: not implemented')).toBeTruthy();
     expect(screen.getByTestId('iam-permission-check')).toBeTruthy();
+  });
+
+  it('offers the check when the three list operations are disabled', async () => {
+    caps.capability.mockImplementation((op: string) =>
+      op === checkOp ? { enabled: true } : { enabled: false, reason: 'not-configured: iam' },
+    );
+    h.iam.checkPermission.mockResolvedValue({ success: true, data: { allowed: true } });
+    render(<PermissionsPage />);
+    expect(screen.getByTestId('iam-permissions-not-enabled')).toBeTruthy();
+    fill();
+    expect(button().disabled).toBe(false);
+    await submit();
+    expect((await screen.findByTestId('iam-permission-check-result')).textContent).toContain('Allowed');
   });
 });
