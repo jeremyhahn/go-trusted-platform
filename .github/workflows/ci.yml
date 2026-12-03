@@ -323,9 +323,9 @@
 #     the tag set (`make -s print-build-tags`), and `make test` runs
 #     `make check-go-build-tags`, which fails if any CI target drops it.
 #   - The test stage is make test, make test-sdk-go and make test-race, not
-#     make coverage: coverage has no -race and no threshold, and the repo is
-#     at 80.9% against the 90% gate #965 waits on. COVERAGE_THRESHOLD is
-#     absent until #965 lands.
+#     make coverage: coverage has no -race. The coverage job runs
+#     make coverage-report, which gates at COVERAGE_THRESHOLD 80 (measured
+#     80.9%, CI Wave 1); #965's 90% floor is reached by ratcheting it up.
 #   - make build is followed by the CGO build (build-no-web), the untagged
 #     `go build ./...`, the Raspberry Pi cross-build and the sdk/go module.
 #   - lint-gates runs on the runner with setup-go: its gates are greps that
@@ -381,7 +381,7 @@
 #   PR tier       every ready PR. preflight, lint (deps-check from v1.28
 #                 and gosec from v1.30 included; a docs-only PR runs it),
 #                 lint-gates, and the docs tier: image (build and test),
-#                 sdkjs and race.
+#                 sdkjs, race and coverage.
 #   Full tier     push to main, workflow_dispatch, the schedule, or a PR
 #                 labelled `ci:full`. web, integration, fips, vuln, and the
 #                 image job's security and trivy steps.
@@ -2211,6 +2211,50 @@ jobs:
           GOFLAGS: -mod=readonly -buildvcs=false
         run: make check-insecure-tls check-go-build-tags test-noopa
 
+  # CUSTOMIZE (coverage, CI Wave 1): the unit suite with a coverage profile
+  # and the hard gate, `make coverage-report` (COVERAGE_THRESHOLD 80, measured
+  # 80.9%; ratchet it up toward #965's 90). Modelled on the race job: same
+  # runner, if: guard, preflight need, mask, setup-go and apt steps, no
+  # matrix, since the gate needs one profile of the whole package set.
+  coverage:
+    name: Coverage [make coverage-report, 80% gate]
+    runs-on: ${{ github.server_url == 'https://github.com' && fromJSON(needs.preflight.outputs.runner) || 'ubuntu-latest' }}   # v1.48
+    if: ${{ needs.preflight.outputs.docs_only != 'true' && !github.event.pull_request.draft && (needs.preflight.outputs.verdict == 'run') }}
+    needs: preflight
+    timeout-minutes: 120
+    env:
+      GOFLAGS: -buildvcs=false -mod=readonly   # ruling 869: modules are never rewritten on the pool
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+
+      # Ruling 887 (ci-template v1.53), as in the race job.
+      - name: Mask the LAN addresses
+        env:
+          # CUSTOMIZE: one such line per other *_REGISTRY secret this job reads
+          # (testdata/ci-mask-lan-tests.py M1 to M5).
+          CI_IMAGE_REGISTRY: ${{ runner.environment != 'github-hosted' && secrets.CI_IMAGE_REGISTRY || '' }}
+        run: scripts/ci-mask-lan.sh
+
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
+        with:
+          cache: ${{ runner.environment != 'self-hosted' }}
+          go-version: ${{ env.GO_VERSION }}
+
+      # cpio and libssl-dev, for the same tests as in the race job.
+      - name: Install cpio and the OpenSSL headers
+        if: runner.environment == 'github-hosted'
+        run: sudo apt-get update && sudo apt-get install -y cpio libssl-dev
+
+      - name: make coverage-report
+        # Ruling 869, as in the race job.
+        env:
+          GOFLAGS: -mod=readonly -buildvcs=false
+        run: |
+          scripts/ci-go-integrity.sh
+          make coverage-report
+
   # ==========================================================================
   # The full tier. These gate every push to main, the schedule, and a PR
   # labelled `ci:full`.
@@ -3528,7 +3572,7 @@ jobs:
     # of its own (`ready_for_review`). With no merge queue a draft still
     # fails CI Gate (v1.70): a skipped required check counts as passed.
     if: ${{ ((github.event_name == 'merge_group' || (startsWith(github.event_name, 'pull_request') && vars.CI_MERGE_QUEUE != 'true')) && always() || !cancelled()) && (github.event_name != 'schedule' || needs.preflight.outputs.verdict != 'busy') && !(github.event_name == 'pull_request' && vars.CI_MERGE_QUEUE == 'true' && needs.preflight.result == 'success' && needs.preflight.outputs.verdict == 'held' && startsWith(needs.preflight.outputs.hold, 'draft')) }}
-    needs: [preflight, lint, vet, gosec, image, build-go, lint-gates, sdkjs, race, web, web-e2e, integration-image, integration, soak, fips, signatures]   # v1.34, v1.30 lint, v1.35 signatures, v1.42 no vuln
+    needs: [preflight, lint, vet, gosec, image, build-go, lint-gates, sdkjs, race, coverage, web, web-e2e, integration-image, integration, soak, fips, signatures]   # v1.34, v1.30 lint, v1.35 signatures, v1.42 no vuln
     steps:
       # v1.70 (a Codex P1 on v1.67): a held pull request run (a draft, a
       # conflict with the base, or a hold label; only a pull_request run is
@@ -3580,6 +3624,7 @@ jobs:
           RESULT_LINT_GATES: ${{ needs.lint-gates.result }}
           RESULT_SDK_JS: ${{ needs.sdkjs.result }}
           RESULT_RACE: ${{ needs.race.result }}
+          RESULT_COVERAGE: ${{ needs.coverage.result }}
           RESULT_WEB: ${{ needs.web.result }}
           RESULT_WEB_E2E: ${{ needs.web-e2e.result }}
           RESULT_INTEGRATION_IMAGE: ${{ needs.integration-image.result }}
@@ -3661,6 +3706,7 @@ jobs:
           check pr lint-gates "$RESULT_LINT_GATES"
           check docs sdkjs "$RESULT_SDK_JS"
           check docs race "$RESULT_RACE"
+          check docs coverage "$RESULT_COVERAGE"
           check full web "$RESULT_WEB"
           check full web-e2e "$RESULT_WEB_E2E"
           check full integration-image "$RESULT_INTEGRATION_IMAGE"
