@@ -560,10 +560,10 @@ Issue #1666, slice 1 of the UI epic #1665. One row per gRPC operation (`Service.
 |---|---|---|---|---|---|
 | `RegistryService.Push` | `POST /` | - | - | - | not-UI: streaming plumbing |
 | `RegistryService.Pull` | - | - | - | - | not-UI: streaming plumbing |
-| `RegistryService.List` | `GET /{name:.+}/tags/list` | - | - | - | missing |
-| `RegistryService.Inspect` | - | - | - | - | missing |
-| `RegistryService.Delete` | `DELETE /{name:.+}/manifests/{reference}` | - | - | - | missing |
-| `RegistryService.Status` | `GET /status` | - | - | - | missing |
+| `RegistryService.List` | `GET /compute/images`; tags `GET /v2/{name:.+}/tags/list` | `/compute/registry` | - | `registry-seeded.spec.ts` | covered |
+| `RegistryService.Inspect` | `GET /compute/images/{repository:.+}` | `/compute/registry` | - | `registry-seeded.spec.ts` | covered |
+| `RegistryService.Delete` | `DELETE /v2/{name:.+}/manifests/{reference}` | `/compute/registry` | - | `registry-seeded.spec.ts` | covered |
+| `RegistryService.Status` | `GET /compute/images/status` | `/compute/registry` | - | `registry-seeded.spec.ts` | covered |
 
 ## SchedulerService (`scheduler.proto`)
 
@@ -758,15 +758,15 @@ Issue #1666, slice 1 of the UI epic #1665. One row per gRPC operation (`Service.
 | ProvisioningGateway | 4 | 0 | 0 | 0 | 4 | 0 |
 | ProxyService | 14 | 14 | 0 | 0 | 0 | 0 |
 | PXEService | 15 | 3 | 1 | 11 | 0 | 0 |
-| RegistryService | 6 | 0 | 0 | 4 | 2 | 0 |
+| RegistryService | 6 | 4 | 0 | 0 | 2 | 0 |
 | SchedulerService | 11 | 0 | 0 | 0 | 0 | 11 |
 | SDNService | 29 | 11 | 1 | 16 | 1 | 0 |
 | SwitchService | 5 | 5 | 0 | 0 | 0 | 0 |
 | TenantService | 19 | 4 | 4 | 11 | 0 | 0 |
-| TPMService | 31 | 17 | 7 | 7 | 0 | 0 |
+| TPMService | 31 | 23 | 7 | 1 | 0 | 0 |
 | VPNService | 8 | 8 | 0 | 0 | 0 | 0 |
 | VTPMService | 23 | 8 | 9 | 5 | 1 | 0 |
-| **Total** | **529** | **260** | **40** | **145** | **53** | **31** |
+| **Total** | **529** | **270** | **40** | **135** | **53** | **31** |
 
 ## Proposed slices
 
@@ -795,9 +795,9 @@ Each slice builds the missing pages and the missing specs for at most 15 operati
 21. **NTPService: Status, Source, Step**: 3 operations (3 missing, 0 partial): GetStatus, ListSources, Step.
 22. **OverlayService: VTEP, VNI, Tunnel, TunnelStat, RemoteMAC, MAC…**: 8 operations (7 missing, 1 partial): ListVTEPs, GetVTEP, DeleteVNI, ListTunnels, GetTunnelStats, ListRemoteMACs, ForgetMAC, GetOverlayStatus.
 23. **DNSService: Zone, Record, DNSSECStatus, Resolve, Register**: 10 operations (5 missing, 5 partial): GetZone, UpdateZone, SignZone, AddRecord, DeleteRecord, UpdateRecord, ListRecords, GetDNSSECStatus, Resolve, Register.
-24. **ProxyService: Route, Pool, ProxyConfig, ProxyStatus, ZoneMatrix**: 14 operations (14 missing, 0 partial): CreateRoute, GetRoute, UpdateRoute, DeleteRoute, ListRoutes, CreatePool, GetPool, UpdatePool, DeletePool, ListPools, GetProxyConfig, ReloadProxyConfig, GetProxyStatus, GetZoneMatrix.
+24. **ProxyService: Route, Pool, ProxyConfig, ProxyStatus, ZoneMatrix**: 0 operations left: all 14 operations of #2061 are covered (CreateRoute, GetRoute, UpdateRoute, DeleteRoute, ListRoutes, GetProxyStatus and ReloadProxyConfig by (dashboard)/networking/proxy/page.tsx, visited by real-server/proxy-routes.spec.ts; CreatePool, GetPool, UpdatePool, DeletePool, ListPools, GetProxyConfig and GetZoneMatrix by (dashboard)/networking/proxy/pools/page.tsx, visited by real-server/proxy-pools.spec.ts) through the SDK ProxyService.
 25. **PXEService: Device, DeviceByMAC, State, DeviceEnrolled, Authorize, Quarantine…**: 12 operations (11 missing, 1 partial): GetDevice, RemoveDevice, GetDeviceByMAC, UpdateState, SetDeviceEnrolled, Authorize, Quarantine, Retry, GetEvents, StartService, StopService, WebhookComplete.
-26. **RegistryService: List, Inspect, Delete, Status**: 4 operations (4 missing, 0 partial): List, Inspect, Delete, Status.
+26. **RegistryService: List, Inspect, Delete, Status**: 0 operations left: all 4 operations are covered on `/compute/registry` (List through the Images card and the tags list, Inspect, Delete behind the confirm and the read-only check, Status), checked by `real-server/registry-seeded.spec.ts`; Push and Pull are not-UI (streaming plumbing).
 27. **SDNService (1/2): Bridge, Port, PortState, Flow, PortAuth, PortStat…**: 13 operations (12 missing, 1 partial): DeleteBridge, GetBridge, GetPort, AuthenticatePort, SetPortState, FlushFlows, RevokePortAuth, GetPortStats, GetFlowStats, ApplyPolicy, GetPolicy, ListPolicies, DeletePolicy.
 28. **SDNService (2/2): NetworkZone**: 4 operations (4 missing, 0 partial): CreateNetworkZone, UpdateNetworkZone, DeleteNetworkZone, ListNetworkZones.
 29. **SwitchService: Port, PortStatus, PortVLAN**: 5 operations (5 missing, 0 partial): ListPorts, EnablePort, DisablePort, GetPortStatus, SetPortVLAN.
