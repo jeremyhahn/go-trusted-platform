@@ -25,6 +25,7 @@ import {
 } from '@/components/ui/card';
 import { Badge } from '@/components/ui/badge';
 import { PolicyValidateCard } from '@/components/features/iam';
+import { PolicyTestCard } from '@/components/features/iam/policy-test-card';
 
 // Policy record as the REST API sends it: camelCase or snake_case keys (#445).
 interface PolicyWire {
@@ -177,6 +178,17 @@ export default function PolicyDetailClient() {
           if (!tenantId) throw new Error('No tenant ID');
           const r = await iam.validatePolicy({ tenantId, specYaml: y });
           if (!r.data) throw new Error('Empty validation response');
+          return r.data;
+        }}
+      />
+
+      <PolicyTestCard
+        policyName={policyName}
+        test={async (c) => {
+          if (!tenantId) throw new Error('No tenant ID');
+          const r = await iam.testPolicy({ tenantId, policyName, ...c });
+          if (!r.success) throw new Error(r.error?.message ?? 'Failed to test policy');
+          if (!r.data) throw new Error('Empty policy test response');
           return r.data;
         }}
       />

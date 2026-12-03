@@ -11,7 +11,24 @@ const iam = {
   deletePolicy: vi.fn(async () => ({ success: true, data: {} })),
   updatePolicy: vi.fn(async (_req: Record<string, unknown>) => ({ success: true, data: {} })),
   validatePolicy: vi.fn(async () => ({ success: true, data: { valid: true } })),
+  testPolicy: vi.fn(async (_req: Record<string, unknown>) => ({ success: true, data: { allowed: true } })),
 };
+
+describe("PolicyDetailClient test card", () => {
+  it("sends the page's policy name with the case and shows the decision", async () => {
+    render(<PolicyDetailClient />);
+    fireEvent.change(screen.getByLabelText("Subject"), { target: { value: "alice" } });
+    fireEvent.change(screen.getByLabelText("Action"), { target: { value: "read" } });
+    fireEvent.change(screen.getByLabelText("Resource"), { target: { value: "doc/1" } });
+    fireEvent.click(screen.getByRole("button", { name: "Run test" }));
+
+    await waitFor(() => expect(iam.testPolicy).toHaveBeenCalledTimes(1));
+    expect(iam.testPolicy.mock.calls[0]?.[0]).toEqual({
+      tenantId: "t1", policyName: "p1", subjectId: "alice", action: "read", resource: "doc/1", roles: [],
+    });
+    expect(await screen.findByText("Allowed")).toBeTruthy();
+  });
+});
 const toastResult = { toast: vi.fn() };
 const routerResult = { push: vi.fn() };
 const authResult = { tenantId: "t1", isLoading: false };

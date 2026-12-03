@@ -103,7 +103,8 @@ describe("AppDetailClient Save", () => {
         name: "new-name",
       }),
     );
-    const sent = iam.updateApp.mock.calls[0]?.[0] as Record<string, unknown> | undefined;
+    const calls = iam.updateApp.mock.calls as unknown as Array<[Record<string, unknown>]>;
+    const sent = calls[0]?.[0];
     expect(sent).not.toHaveProperty("redirectUris");
     expect(sent).not.toHaveProperty("grantTypes");
     const shown = await screen.findByText("new-name");
