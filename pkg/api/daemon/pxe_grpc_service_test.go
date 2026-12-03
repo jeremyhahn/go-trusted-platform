@@ -1406,6 +1406,7 @@ func TestPXEGRPCServiceFromConfig_DaemonPXESection(t *testing.T) {
 			InstallsDir:     t.TempDir(),
 			FirmwareDir:     t.TempDir(),
 			FirmwareOffline: true,
+			StateFile:       filepath.Join(t.TempDir(), "pxe-state.json"),
 			BootEntries:     []ipxe.BootEntry{{Name: "test", Description: "Test Entry", Kernel: "http://example.com/kernel"}},
 		}
 		svc, err := pxeGRPCServiceFromConfig(ctx, logger, pxeSectionApp(), section, pxeTestFlowManager(t, &pxeRecordingPort{}))
@@ -1468,6 +1469,7 @@ func TestPXEGRPCServiceFromConfig_PartialZoneOverride(t *testing.T) {
 			InstallsDir:     t.TempDir(),
 			FirmwareDir:     t.TempDir(),
 			FirmwareOffline: true,
+			StateFile:       filepath.Join(t.TempDir(), "pxe-state.json"),
 			BootEntries:     []ipxe.BootEntry{{Name: "test", Description: "Test Entry", Kernel: "http://example.com/kernel"}},
 		}
 	}
@@ -1555,6 +1557,7 @@ func pxeEnabledSection(t *testing.T) *pxe.DaemonConfig {
 		InstallsDir:     t.TempDir(),
 		FirmwareDir:     t.TempDir(),
 		FirmwareOffline: true,
+		StateFile:       filepath.Join(t.TempDir(), "pxe-state.json"),
 		BootEntries:     []ipxe.BootEntry{{Name: "test", Description: "Test Entry", Kernel: "http://example.com/kernel"}},
 	}
 }
@@ -1810,6 +1813,31 @@ func TestPXEGRPC_BootingAllowsTheIPXEHTTPPort(t *testing.T) {
 		}
 	}
 	assert.True(t, allowed, "no provisioning allow rule for the iPXE HTTP port %d", ipxe.DefaultHTTPPort)
+}
+
+// TestDaemonPXEBackendPersistsDeviceState pins the daemon wiring of the
+// pxe: section's state-file: a device registered through the daemon's
+// backend is written to the state file, and a backend built again from the
+// same section restores it (#1694, #2590 review item 5).
+func TestDaemonPXEBackendPersistsDeviceState(t *testing.T) {
+	ctx := operatorContext()
+	section := pxeEnabledSection(t)
+	svc, err := pxeGRPCServiceFromConfig(ctx, logging.DefaultLogger(), pxeSectionApp(), section, pxeTestFlowManager(t, &pxeRecordingPort{}))
+	require.NoError(t, err)
+
+	reg, err := svc.RegisterDevice(ctx, &platformv1.RegisterPXEDeviceRequest{MacAddress: "00:11:22:33:44:f0", PortId: "port-1"})
+	require.NoError(t, err)
+	require.NoError(t, svc.Close())
+
+	_, err = os.Stat(section.StatePath())
+	require.NoError(t, err, "the daemon's PXE backend wrote no state file")
+
+	again, err := pxeGRPCServiceFromConfig(ctx, logging.DefaultLogger(), pxeSectionApp(), section, pxeTestFlowManager(t, &pxeRecordingPort{}))
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = again.Close() })
+	got, err := again.GetDevice(ctx, &platformv1.GetPXEDeviceRequest{DeviceId: reg.GetDevice().GetId()})
+	require.NoError(t, err)
+	assert.Equal(t, reg.GetDevice().GetId(), got.GetDevice().GetId())
 }
 
 // http-port 65535 leaves no adjacent port for the device-script server

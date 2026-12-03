@@ -2188,9 +2188,15 @@ func pxeGRPCServiceFromConfig(ctx context.Context, logger *logging.Logger, a *ap
 	// servers resolved above, and DNS to the per-VRF host-services address
 	// and the provisioning zone's own addresses.
 	flows.AllowProvisioningServers(cfg.ACMEServerIPs, cfg.DNSServerIPs)
+	// Device state and the IDevID binding outlive a restart: the state
+	// manager writes through to the pxe: section's state-file (#1694).
+	states, err := pxe.NewPersistentStateManager(section.StatePath())
+	if err != nil {
+		return nil, err
+	}
 	backend := pxe.NewService(
 		pxe.WithLogger(logger),
-		pxe.WithStateManager(pxe.NewStateManager()),
+		pxe.WithStateManager(states),
 		pxe.WithVLANIntegration(pxe.NewVLANIntegrationWrapper(
 			pxe.WithBridgeName(cfg.BridgeName),
 			pxe.WithFlowManager(flows),
