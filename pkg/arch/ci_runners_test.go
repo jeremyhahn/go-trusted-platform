@@ -289,6 +289,7 @@ var selectionRunsOn = map[string]string{
 	"soak":              selectionDocker,
 	"fips":              selectionRunner,
 	"signatures":        selectionRunner,
+	"template-harness":  hostedRunner, // v1.78: hosted on every event, as preflight
 	"ci-gate":           selectionGate,
 }
 
