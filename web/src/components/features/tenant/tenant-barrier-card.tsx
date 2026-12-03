@@ -34,6 +34,10 @@ function TenantBarrierCardFor({ tenantId }: { tenantId: string }) {
   const barrier = useTenantBarrier();
   const statusCap = useCapabilities().capability('GET /api/v1/tenants/{id}/barrier');
   const [status, setStatus] = useState<TenantBarrierStatus | null>(null);
+  // Set when a mutation starts: the shown status may no longer hold, so it
+  // is cleared and the card says the status is unknown until a fresh read
+  // answers (a failed read leaves it unknown, with a retry).
+  const [statusUnknown, setStatusUnknown] = useState(false);
   const [initPassphrase, setInitPassphrase] = useState('');
   const [unsealKey, setUnsealKey] = useState('');
   const [busy, setBusy] = useState(false);
@@ -55,6 +59,7 @@ function TenantBarrierCardFor({ tenantId }: { tenantId: string }) {
       }
       if (res.success) {
         setStatus(res.data?.barrierStatus ?? null);
+        setStatusUnknown(false);
       } else {
         setError(res.error?.message ?? 'request failed');
       }
@@ -81,6 +86,8 @@ function TenantBarrierCardFor({ tenantId }: { tenantId: string }) {
   const run = async (action: () => Promise<ActionResult>, onSuccess?: () => void) => {
     setBusy(true);
     setError(null);
+    setStatus(null);
+    setStatusUnknown(true);
     try {
       try {
         const res = await action();
@@ -109,7 +116,15 @@ function TenantBarrierCardFor({ tenantId }: { tenantId: string }) {
         {!statusCap.enabled ? (
           <p className="text-sm text-muted-foreground">{statusCap.reason}</p>
         ) : (
-          <div data-testid="tenant-barrier-status" className="flex flex-wrap gap-4 text-sm">
+          <div data-testid="tenant-barrier-status" className="flex flex-wrap items-center gap-4 text-sm">
+            {statusUnknown && (
+              <>
+                <span data-testid="tenant-barrier-status-unknown">Status unknown</span>
+                <Button size="sm" variant="outline" disabled={busy} onClick={() => void load()}>
+                  Retry status
+                </Button>
+              </>
+            )}
             {status && noBarrier && (
               <span data-testid="tenant-barrier-not-applicable">Not applicable: {status.isolation} isolation</span>
             )}
@@ -162,7 +177,7 @@ function TenantBarrierCardFor({ tenantId }: { tenantId: string }) {
             <p className="text-xs text-muted-foreground">The barrier passphrase given at initialization; sent as its UTF-8 bytes and never stored. The server refuses an empty one.</p>
           </div>
           <Gated op="POST /api/v1/tenants/{id}/barrier/unseal">
-            <Button disabled={noBarrier || busy || unsealKey.trim() === ''} onClick={() => run(() => barrier.unseal(tenantId, unsealKey), () => setUnsealKey(''))}>
+            <Button disabled={noBarrier || busy || unsealKey === ''} onClick={() => run(() => barrier.unseal(tenantId, unsealKey), () => setUnsealKey(''))}>
               Unseal
             </Button>
           </Gated>

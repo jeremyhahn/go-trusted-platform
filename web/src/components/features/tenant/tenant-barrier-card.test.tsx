@@ -194,11 +194,63 @@ describe('TenantBarrierCard', () => {
     fireEvent.click(unseal);
     expect(sent.some((r) => r.path === '/api/v1/tenants/t1/barrier/unseal')).toBe(false);
 
-    const key = screen.getByLabelText('Unseal passphrase');
-    fireEvent.change(key, { target: { value: '   ' } });
-    expect(unseal.disabled).toBe(true);
-    fireEvent.change(key, { target: { value: 'a2V5' } });
+    fireEvent.change(screen.getByLabelText('Unseal passphrase'), { target: { value: 'a2V5' } });
     await enabledButton('Unseal');
+  });
+
+  it('applies one passphrase rule to Initialize and Unseal: only empty is refused, nothing is trimmed', async () => {
+    const sent = stubControlPlane({
+      'GET /api/v1/capabilities': caps(),
+      'GET /api/v1/tenants/t1/barrier': barrier({ sealed: true, initialized: false }),
+      'POST /api/v1/tenants/t1/barrier/init': ok({ status: { code: 0 } }),
+      'POST /api/v1/tenants/t1/barrier/unseal': ok({ status: { code: 0 } }),
+    });
+    renderCard();
+
+    // A passphrase of spaces is a passphrase: init stores it as typed, so
+    // unseal must accept and send the very same bytes.
+    fireEvent.change(screen.getByTestId('tenant-barrier-init-passphrase'), { target: { value: '   ' } });
+    fireEvent.click(await enabledButton('Initialize'));
+    await waitFor(() =>
+      expect(sent).toContainEqual({ method: 'POST', path: '/api/v1/tenants/t1/barrier/init', body: { passphrase: '   ' } })
+    );
+
+    fireEvent.change(screen.getByLabelText('Unseal passphrase'), { target: { value: '   ' } });
+    fireEvent.click(await enabledButton('Unseal'));
+    await waitFor(() =>
+      expect(sent).toContainEqual({ method: 'POST', path: '/api/v1/tenants/t1/barrier/unseal', body: { key: 'ICAg' } })
+    );
+  });
+
+  it('clears the shown status when a mutation starts and shows it unknown, with a retry, until a fresh read answers', async () => {
+    stubControlPlane({
+      'GET /api/v1/capabilities': caps(),
+      'POST /api/v1/tenants/t1/barrier/seal': ok({ status: { code: 0 } }),
+    });
+    const held = holdStatusReads();
+    renderCard();
+
+    await waitFor(() => expect(held).toHaveLength(1));
+    const status = screen.getByTestId('tenant-barrier-status');
+    held[0](barrier({ sealed: false, initialized: true }));
+    await waitFor(() => expect(status.textContent).toMatch(/^Unsealed/));
+
+    fireEvent.click(await enabledButton('Seal'));
+    await waitFor(() => expect(held).toHaveLength(2));
+    expect(status.textContent).not.toMatch(/Unsealed/);
+    expect(screen.getByTestId('tenant-barrier-status-unknown')).toBeTruthy();
+
+    // The refresh fails: the status stays unknown and the retry reads again.
+    await answerAndSettle(held[1], refused(400, 'status unavailable'));
+    expect(status.textContent).not.toMatch(/Unsealed|Sealed/);
+    expect(screen.getByTestId('tenant-barrier-status-unknown')).toBeTruthy();
+    fireEvent.click(await enabledButton('Retry status'));
+    await waitFor(() => expect(held).toHaveLength(3));
+    await answerAndSettle(held[2], barrier({ sealed: true, initialized: true }));
+
+    expect(status.textContent).toMatch(/^Sealed/);
+    expect(screen.queryByTestId('tenant-barrier-status-unknown')).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Retry status' })).toBeNull();
   });
 
   it('seals and shows a refusal in an alert', async () => {
