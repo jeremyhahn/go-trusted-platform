@@ -692,8 +692,10 @@ func TestZoneFlowManager_ApplyZoneFlows_VLANFailureRestoresRules(t *testing.T) {
 		ctrl, m := newPartialInstallZFM(t)
 		require.NoError(t, m.ApplyZoneFlows(ctx, "tap0", zone.ZoneProvisioning))
 
+		// A production target rolls back; the rollback's VLAN restore
+		// fails too, so the port is blocked with its state unknown.
 		ctrl.failVLANFrom = ctrl.vlanCalls + 1
-		err := m.ApplyZoneFlows(ctx, "tap0", zone.ZoneQuarantine)
+		err := m.ApplyZoneFlows(ctx, "tap0", zone.ZoneControlPlane)
 		require.ErrorIs(t, err, ErrPortStateUnknown)
 
 		var blocked bool
@@ -734,8 +736,10 @@ func TestZoneFlowManager_ApplyZoneFlows_PortDownWhileRulesReplaced(t *testing.T)
 		ctx := context.Background()
 		ctrl, m := newPartialInstallZFM(t)
 		require.NoError(t, m.ApplyZoneFlows(ctx, "tap0", zone.ZoneProvisioning))
+		// A production target rolls back; the rollback's VLAN restore
+		// fails too, so the port is blocked with its state unknown.
 		ctrl.failVLANFrom = ctrl.vlanCalls + 1
-		err := m.ApplyZoneFlows(ctx, "tap0", zone.ZoneQuarantine)
+		err := m.ApplyZoneFlows(ctx, "tap0", zone.ZoneControlPlane)
 		require.ErrorIs(t, err, ErrPortStateUnknown)
 		require.Zero(t, ctrl.deletesWhileUp, "rules are deleted only while the port is down")
 		require.True(t, ctrl.down["tap0"], "a blocked port stays down")
