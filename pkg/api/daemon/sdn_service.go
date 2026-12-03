@@ -30,6 +30,7 @@ import (
 	"github.com/jeremyhahn/go-trusted-platform/pkg/sdn/ovs"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/sdn/policy"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/sdn/zone"
+	"github.com/jeremyhahn/go-trusted-platform/pkg/tenant"
 	platformv1 "github.com/jeremyhahn/go-trusted-platform/sdk/go/gen"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
@@ -44,9 +45,12 @@ type SDNService struct {
 	// policyEngineBridge is the bridge the SDN policy engine manages; a
 	// flush there is refused. Empty when the engine is not running.
 	policyEngineBridge string
-	netlinkManager     *netlink.Manager
-	zoneSvc            gateway.ZoneService
-	mu                 sync.RWMutex
+	// systemTenantID is the only tenant whose callers may write host port
+	// state (WithSDNSystemTenant).
+	systemTenantID string
+	netlinkManager *netlink.Manager
+	zoneSvc        gateway.ZoneService
+	mu             sync.RWMutex
 	// policyMu is held for the whole of ApplyPolicy and DeletePolicy, from
 	// the snapshot of the prior record to the record write, so a policy's
 	// flows and its record change together; DeleteFlow holds it across its
@@ -143,6 +147,31 @@ func WithPolicyEngineBridge(name string) SDNServiceOption {
 	return func(s *SDNService) {
 		s.policyEngineBridge = name
 	}
+}
+
+// WithSDNSystemTenant names the system tenant. Host port writes
+// (SetPortState) are refused to any authenticated caller outside it: the
+// switch's ports carry no tenant owner, so a tenant administrator must not
+// reach host uplinks or another tenant's ports.
+func WithSDNSystemTenant(tenantID string) SDNServiceOption {
+	return func(s *SDNService) {
+		s.systemTenantID = tenantID
+	}
+}
+
+// requireSystemTenantCaller refuses an authenticated caller outside the
+// system tenant. A caller with no bound identity (the in-process CLI and
+// the local socket) is admitted, as before.
+func (s *SDNService) requireSystemTenantCaller(ctx context.Context) error {
+	caller, bound := callerTenant(ctx)
+	if !bound {
+		return nil
+	}
+	if tenant.IsSystemTenant(s.systemTenantID, caller) {
+		return nil
+	}
+	return status.Error(codes.PermissionDenied,
+		"host port state is managed by the system tenant only")
 }
 
 // NewSDNService creates a new SDN service
@@ -1262,6 +1291,10 @@ func (s *SDNService) SetPortState(ctx context.Context, req *platformv1.SetPortSt
 	}
 	if err := ovs.ValidateEgressShaping(req.GetEgressRate(), req.GetEgressBurst()); err != nil {
 		return nil, status.Error(codes.InvalidArgument, err.Error())
+	}
+	// Ownership before OVS: no port is looked up for a tenant caller.
+	if err := s.requireSystemTenantCaller(ctx); err != nil {
+		return nil, err
 	}
 
 	portName, found, err := s.resolvePortName(ctx, req.GetBridgeId(), req.GetPortId())
