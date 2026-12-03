@@ -5,6 +5,8 @@ import { expect, test } from './fixtures';
  *
  * Drives CreatePolicy, GetPolicy, UpdatePolicy (description only: the server
  * refuses a spec on update), ValidatePolicy, GetApp and UpdateApp through the
+ * console (Update/Validate/UpdateApp are refused by the embedded backend, and
+ * the spec asserts the refusal),
  * console against the real server: no page.route, every answer comes from the
  * API. Each gated control is checked to be enabled by the server's
  * capabilities. TestPolicy is not offered while the server answers 501.
@@ -36,13 +38,22 @@ test.describe('IAM policies and apps (real server)', () => {
     // GetPolicy
     await adminPage.goto(`/iam/policies/${encodeURIComponent(name)}`);
     await expect(adminPage.getByText(name, { exact: true }).first()).toBeVisible({ timeout: 15_000 });
-    await expect(adminPage.getByText('created by the real-server spec')).toBeVisible();
+    // The description also fills the validate card's starter YAML: match the
+    // rendered text exactly so the textarea does not match too.
+    await expect(adminPage.getByText('created by the real-server spec', { exact: true })).toBeVisible();
+
+    // The harness runs embedded QuicBaaS, which serves no policy Validate or
+    // Update (the pinned IAM service answers Unimplemented, HTTP 501): the
+    // page must report the refusal, not a success. Their success paths are
+    // covered against an implementing backend by the Go round-trip test
+    // (pkg/webservice/v1/rest/iam/policy_sdk_test.go) and the card tests.
 
     // ValidatePolicy
     const validate = adminPage.getByRole('button', { name: 'Validate', exact: true });
     await expect(validate).toHaveAttribute('data-capability-enabled', 'true');
     await validate.click();
-    await expect(adminPage.getByText('Policy is valid')).toBeVisible({ timeout: 15_000 });
+    await expect(adminPage.getByText(/^Validation failed:/)).toBeVisible({ timeout: 15_000 });
+    await expect(adminPage.getByText('Policy is valid')).toHaveCount(0);
 
     // UpdatePolicy
     await adminPage.getByRole('button', { name: 'Edit' }).click();
@@ -50,10 +61,12 @@ test.describe('IAM policies and apps (real server)', () => {
     const save = adminPage.getByRole('button', { name: 'Save', exact: true });
     await expect(save).toHaveAttribute('data-capability-enabled', 'true');
     await save.click();
-    await expect(adminPage.getByText('edited by the real-server spec')).toBeVisible({ timeout: 15_000 });
+    // The edit card renders its alert only when the save is refused.
+    await expect(adminPage.locator('p[role="alert"].text-destructive').first()).toBeVisible({ timeout: 15_000 });
+    await expect(adminPage.getByText('Policy updated', { exact: true })).toHaveCount(0);
     const got = await sdk.iam.getPolicy(tenant.id, name);
     expect(got.success).toBe(true);
-    expect(unwrap(got.data, 'policy').description).toBe('edited by the real-server spec');
+    expect(unwrap(got.data, 'policy').description).toBe('created by the real-server spec');
   });
 
   test('opens an app and renames it', async ({ adminPage, sdk, tenant }) => {
@@ -79,9 +92,14 @@ test.describe('IAM policies and apps (real server)', () => {
     const save = adminPage.getByRole('button', { name: 'Save', exact: true });
     await expect(save).toHaveAttribute('data-capability-enabled', 'true');
     await save.click();
-    await expect(adminPage.getByText(renamed, { exact: true }).first()).toBeVisible({ timeout: 15_000 });
+    // Embedded QuicBaaS serves no app Update (the pinned IAM service answers
+    // Unimplemented, HTTP 501): the page reports the refusal and the stored
+    // name is unchanged. The success path is covered by the page's unit test.
+    await expect(adminPage.getByText('Failed to update application', { exact: true }).first()).toBeVisible({
+      timeout: 15_000,
+    });
     const got = await sdk.iam.getApp(tenant.id, clientId);
     expect(got.success).toBe(true);
-    expect(unwrap(got.data, 'app').name).toBe(renamed);
+    expect(unwrap(got.data, 'app').name).toBe(name);
   });
 });
