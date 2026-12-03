@@ -116,11 +116,6 @@ vi.mock("@/components/ui/select", () => ({
   SelectItem: ({ value, children }: { value: string; children: ReactNode }) => <option value={value}>{children}</option>,
 }));
 
-// #2033: the page reads the capability gate; these tests run with every op on.
-vi.mock("@/hooks/use-capabilities", () => ({
-  useCapabilities: () => ({ loading: false, error: undefined, capability: () => ({ enabled: true }), reload: () => {} }),
-}));
-
 import IPAMPage from "./page";
 
 const LIST = "GET /api/v1/sdn/gateway/ipam/pools";
@@ -473,7 +468,10 @@ describe("IPAMPage capability gates", () => {
     off.add(CREATE);
     hookWith([poolA]);
     render(<IPAMPage />);
-    await screen.findByTestId("row-pool-a");
+    // #2033: with the list op off the page shows the reason, not the table.
+    const notEnabled = await screen.findByTestId("ipam-not-enabled");
+    expect(notEnabled.textContent).toContain("not-configured: gateway");
+    expect(screen.queryByTestId("row-pool-a")).toBeNull();
 
     const [refresh] = gated(LIST);
     expect(refresh.disabled).toBe(true);
