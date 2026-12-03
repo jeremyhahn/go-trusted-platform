@@ -606,6 +606,21 @@ func (s *service) RemoveDevice(ctx context.Context, deviceID string) error {
 		return ErrDeviceNotFound{DeviceID: deviceID}
 	}
 
+	// Quarantine the port before the record goes: a removed device must keep
+	// no provisioning or authorized access on it. A failed move keeps the
+	// device registered, so the removal can be retried (#1694).
+	if s.vlanManager != nil && device.PortID != "" {
+		if vlanErr := s.vlanManager.ApplyQuarantineFlows(ctx, device.PortID, device.MACAddress); vlanErr != nil {
+			return ErrVLANTransitionFailed{
+				DeviceID: deviceID,
+				FromVLAN: device.CurrentVLAN,
+				ToVLAN:   s.config.QuarantineVLAN,
+				Reason:   "failed to quarantine the port before removal",
+				Cause:    vlanErr,
+			}
+		}
+	}
+
 	if err := s.stateManager.Unregister(deviceID); err != nil {
 		return ErrProvisioningFailed{
 			DeviceID: deviceID,
