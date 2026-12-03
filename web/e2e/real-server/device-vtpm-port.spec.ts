@@ -58,15 +58,6 @@ async function answerOf(res: Response): Promise<Answer> {
   return { ok: res.ok(), status: res.status(), body: await res.json().catch(() => null) };
 }
 
-/**
- * The service registry's structured answer for a service the daemon runs
- * without: the only refusal a happy-path case tolerates, and then it skips.
- */
-function notConfigured(a: Answer): boolean {
-  const b = a.body as { reason?: string } | null;
-  return a.status === 503 && b?.reason === 'SERVICE_NOT_CONFIGURED';
-}
-
 function escapeRe(s: string): string {
   return s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 }
@@ -263,7 +254,6 @@ test.describe('Device vTPM, real server', () => {
       // The console sends the VM name as the bundle hostname.
       expect((res.request().postDataJSON() as { hostname?: string }).hostname).toBe(name);
       const created1 = await answerOf(res);
-      test.skip(notConfigured(created1), 'the vtpm service answered 503 SERVICE_NOT_CONFIGURED: no vTPM backend on this harness');
       expect(created1.ok, `vTPM create refused: ${created1.status} ${JSON.stringify(created1.body)}`).toBe(true);
       await expect(adminPage.getByText('vTPM instance created successfully')).toBeVisible();
       await expect(adminPage.getByRole('dialog')).toBeHidden();
@@ -362,7 +352,6 @@ test.describe('Device vTPM, real server', () => {
       await adminPage.getByRole('menuitem', { name: 'Delete' }).click();
       const res = await answerOf(await answer);
       expect(prompt).toContain(`Are you sure you want to delete vTPM ${seeds[0].name}?`);
-      test.skip(notConfigured(res), 'the vtpm service answered 503 SERVICE_NOT_CONFIGURED: no vTPM backend on this harness');
       expect(res.ok, `vTPM delete refused: ${res.status} ${JSON.stringify(res.body)}`).toBe(true);
       await expect(adminPage.getByText('vTPM deleted successfully')).toBeVisible();
       await expect(rowOf(adminPage, seeds[0].name)).toHaveCount(0);

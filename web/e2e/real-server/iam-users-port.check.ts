@@ -71,4 +71,14 @@ assert.ok(port.includes('unwrapPayload('), 'iam-users-port.spec.ts unwraps raw a
 assert.ok(port.includes("from './fixtures/wire'"), "iam-users-port.spec.ts imports unwrapPayload from './fixtures/wire'");
 assert.ok(!port.includes('userOf(await res.json())'), 'iam-users-port.spec.ts reads no user from the raw envelope');
 
+// Codex round 10 P1 on #2509: the create, edit, delete and disable happy paths
+// require a successful answer; the refusals are the Error States cases.
+for (const verb of ['create', 'update', 'delete', 'disable']) {
+  assert.ok(
+    port.includes(`expect(res.ok(), \`${verb} user answered \${res.status()}\`).toBe(true);`),
+    `iam-users-port.spec.ts: the ${verb} happy path requires a successful answer`,
+  );
+}
+assert.ok(!port.includes("'Error updating user'"), 'iam-users-port.spec.ts: no happy path accepts the update refusal');
+
 console.log('iam-users-port.check: ok');

@@ -304,9 +304,9 @@ test.describe('Compute, real server', () => {
       const a = await open(adminPage, sdk, '/compute/snapshots', '/api/v1/compute/vms');
       if (notConfigured(a)) {
         await expectUnavailable(adminPage, a);
-        await expect(adminPage.getByText(/error loading snapshots/i)).not.toBeVisible();
+        await expect(adminPage.getByText(/error loading vms/i)).not.toBeVisible();
       } else if (a.status >= 400) {
-        await expect(adminPage.getByText(/error loading snapshots/i).first()).toBeVisible();
+        await expect(adminPage.getByText(/error loading vms/i).first()).toBeVisible();
         await expect(adminPage.getByText(NOT_AVAILABLE)).not.toBeVisible();
       } else {
         await expect(adminPage.getByText(NOT_AVAILABLE)).not.toBeVisible();
@@ -511,7 +511,7 @@ test.describe('Compute, real server', () => {
         if (notConfigured(a)) {
           await expectUnavailable(adminPage, a);
         } else if (a.status >= 400) {
-          await expect(adminPage.getByText(/error loading snapshots/i).first()).toBeVisible();
+          await expect(adminPage.getByText(/error loading vms/i).first()).toBeVisible();
         } else if (items(a, 'vms').length === 0) {
           await expect(adminPage.getByText(/no vms are currently running|no snapshots/i).first()).toBeVisible();
         } else if (snapId) {

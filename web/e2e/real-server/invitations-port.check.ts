@@ -77,4 +77,13 @@ assert.ok(
 // Codex round 8 P1: only a registration session carries is_tenant_owner.
 assert.ok(port.includes('test.use({ freshOwner: true })'), 'invitations-port.spec.ts signs in a freshly registered tenant owner');
 
+// Codex round 10 P1 on #2509: a successful revoke is required, not one of two
+// accepted answers; the refusal is its own case.
+assert.ok(!port.includes('is still listed after a refusal'), 'the revoke happy paths accept no refusal branch');
+assert.equal(
+  port.match(/expect\(res\.ok\(\), `revoke answered \$\{res\.status\(\)\}`\)\.toBe\(true\)/g)?.length,
+  2,
+  'both revoke happy paths require a successful DELETE',
+);
+
 console.log('invitations-port.check: ok');

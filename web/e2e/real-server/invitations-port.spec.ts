@@ -261,16 +261,13 @@ test.describe('Invitations management, real server', () => {
       const view = await openOwner(adminPage);
       await expectListed(adminPage, view, inv);
       const res = await revokeThroughPage(adminPage, inv);
-      const listed = await listedOf(sdk, inv.email);
-      if (res.ok()) {
-        await expect(adminPage.getByText('Invitation revoked successfully')).toBeVisible();
-        await expect(row(adminPage, inv.email)).toHaveCount(0);
-        // DELETE removes the record.
-        expect(listed, `${inv.email} is gone from the server list`).toBeUndefined();
-      } else {
-        await expect(adminPage.getByText('Failed to revoke invitation', { exact: true })).toBeVisible();
-        expect(listed, `${inv.email} is still listed after a refusal`).toBeDefined();
-      }
+      // A pending invitation the admin owns: the revoke must succeed (the
+      // refusal is 'should handle API error when revoking invitation').
+      expect(res.ok(), `revoke answered ${res.status()}`).toBe(true);
+      await expect(adminPage.getByText('Invitation revoked successfully')).toBeVisible();
+      await expect(row(adminPage, inv.email)).toHaveCount(0);
+      // DELETE removes the record.
+      expect(await listedOf(sdk, inv.email), `${inv.email} is gone from the server list`).toBeUndefined();
     });
 
     test('should show invitation in list after creation', async ({ adminPage, sdk }) => {
@@ -375,14 +372,10 @@ test.describe('Invitations management, real server', () => {
       const res = await revokeThroughPage(adminPage, first);
       const onServer = await serverInvitations(sdk);
       const firstOnServer = onServer.find((i) => i.email === first.email);
-      if (res.ok()) {
-        await expect(row(adminPage, first.email)).toHaveCount(0);
-        // DELETE removes the record.
-        expect(firstOnServer, `${first.email} is gone from the server list`).toBeUndefined();
-      } else {
-        await expect(adminPage.getByText('Failed to revoke invitation', { exact: true })).toBeVisible();
-        expect(firstOnServer, `${first.email} is still listed after a refusal`).toBeDefined();
-      }
+      expect(res.ok(), `revoke answered ${res.status()}`).toBe(true);
+      await expect(row(adminPage, first.email)).toHaveCount(0);
+      // DELETE removes the record.
+      expect(firstOnServer, `${first.email} is gone from the server list`).toBeUndefined();
       await expect(row(adminPage, second.email)).toBeVisible();
       const secondOnServer = onServer.find((i) => i.email === second.email);
       expect(secondOnServer).toBeDefined();

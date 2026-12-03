@@ -246,17 +246,14 @@ test.describe('IAM users, real server', () => {
       await adminPage.getByRole('dialog').getByRole('button', { name: 'Create User' }).click();
       const res = await answer;
 
-      if (res.ok()) {
-        const created = userOf(unwrapPayload(await res.json()));
-        expect(created.email).toBe(u.email);
-        await expect(adminPage.getByText('User created', { exact: true })).toBeVisible();
-        await expect(adminPage.getByText(u.email)).toBeVisible();
-        expect((await listedUsers(sdk, tenant)).some((x) => x.email === u.email)).toBe(true);
-      } else {
-        const message = serverMessage(await res.json().catch(() => null));
-        await expect(adminPage.getByText('Error creating user', { exact: true })).toBeVisible();
-        if (message) await expect(adminPage.getByText(message).first()).toBeVisible();
-      }
+      // A fresh email in the admin's own tenant: the create must succeed (the
+      // refusal is the separate 'should handle create user error' case).
+      expect(res.ok(), `create user answered ${res.status()}`).toBe(true);
+      const created = userOf(unwrapPayload(await res.json()));
+      expect(created.email).toBe(u.email);
+      await expect(adminPage.getByText('User created', { exact: true })).toBeVisible();
+      await expect(adminPage.getByText(u.email)).toBeVisible();
+      expect((await listedUsers(sdk, tenant)).some((x) => x.email === u.email)).toBe(true);
     });
 
     test('should validate required fields', async ({ adminPage, sdk, tenant }) => {
@@ -291,18 +288,12 @@ test.describe('IAM users, real server', () => {
       await adminPage.getByRole('dialog').getByRole('button', { name: 'Update User' }).click();
       const res = await answer;
 
-      if (res.ok()) {
-        await expect(adminPage.getByText('User updated', { exact: true })).toBeVisible();
-        const after = await sdk.iam.getUser(tenant.id, a.id);
-        expect(userOf(after.data).name).toBe(newName);
-        await expect(adminPage.getByText(newName, { exact: true })).toBeVisible();
-      } else {
-        const message = serverMessage(await res.json().catch(() => null));
-        await expect(adminPage.getByText('Error updating user', { exact: true })).toBeVisible();
-        if (message) await expect(adminPage.getByText(message).first()).toBeVisible();
-        const after = await sdk.iam.getUser(tenant.id, a.id);
-        expect(userOf(after.data).name).toBe(a.name);
-      }
+      expect(res.ok(), `update user answered ${res.status()}`).toBe(true);
+      await expect(adminPage.getByText('User updated', { exact: true })).toBeVisible();
+      const after = await sdk.iam.getUser(tenant.id, a.id);
+      expect(after.success).toBe(true);
+      expect(userOf(after.data).name).toBe(newName);
+      await expect(adminPage.getByText(newName, { exact: true })).toBeVisible();
     });
 
     test('should delete user with confirmation', async ({ adminPage, sdk, tenant }) => {
@@ -315,16 +306,11 @@ test.describe('IAM users, real server', () => {
       await rowMenu(adminPage, a.email, /delete/i);
       const res = await answer;
 
-      if (res.ok()) {
-        await expect(adminPage.getByText('User deleted', { exact: true })).toBeVisible();
-        await expect(adminPage.getByText(a.email)).toBeHidden();
-        expect((await listedUsers(sdk, tenant)).some((x) => x.id === a.id)).toBe(false);
-      } else {
-        const message = serverMessage(await res.json().catch(() => null));
-        await expect(adminPage.getByText('Error deleting user', { exact: true })).toBeVisible();
-        if (message) await expect(adminPage.getByText(message).first()).toBeVisible();
-        await expect(adminPage.getByText(a.email)).toBeVisible();
-      }
+      // The refusal is the separate 'should handle delete user error' case.
+      expect(res.ok(), `delete user answered ${res.status()}`).toBe(true);
+      await expect(adminPage.getByText('User deleted', { exact: true })).toBeVisible();
+      await expect(adminPage.getByText(a.email)).toBeHidden();
+      expect((await listedUsers(sdk, tenant)).some((x) => x.id === a.id)).toBe(false);
     });
 
     test('should disable/enable user', async ({ adminPage, sdk, tenant }) => {
@@ -338,18 +324,13 @@ test.describe('IAM users, real server', () => {
       await rowMenu(adminPage, a.email, /disable/i);
       const res = await answer;
 
-      if (res.ok()) {
-        await expect(adminPage.getByText('User disabled', { exact: true })).toBeVisible();
-        const after = await sdk.iam.getUser(tenant.id, a.id);
-        expect(after.success).toBe(true);
-        expect(userOf(after.data).email).toBe(a.email);
-        // No status on the server: the refreshed row still reads Active.
-        await expect(rowOf(adminPage, a.email).getByText('Active', { exact: true })).toBeVisible();
-      } else {
-        const message = serverMessage(await res.json().catch(() => null));
-        await expect(adminPage.getByText('Error updating user', { exact: true })).toBeVisible();
-        if (message) await expect(adminPage.getByText(message).first()).toBeVisible();
-      }
+      expect(res.ok(), `disable user answered ${res.status()}`).toBe(true);
+      await expect(adminPage.getByText('User disabled', { exact: true })).toBeVisible();
+      const after = await sdk.iam.getUser(tenant.id, a.id);
+      expect(after.success).toBe(true);
+      expect(userOf(after.data).email).toBe(a.email);
+      // No status on the server: the refreshed row still reads Active.
+      await expect(rowOf(adminPage, a.email).getByText('Active', { exact: true })).toBeVisible();
     });
   });
 
