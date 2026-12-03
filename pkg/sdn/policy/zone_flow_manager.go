@@ -710,6 +710,7 @@ func (m *ZoneFlowManager) compilePortMatrixFlows(portID string, z zone.Zone) []z
 		Zones:          m.zones,
 		NetworksByZone: sdn.NetworkSummaries(m.plan),
 		Terminal:       m.terminal,
+		BootHTTPPorts:  m.generators.ProvisioningBootHTTPPorts(),
 	}, portID, z)
 }
 
@@ -725,5 +726,6 @@ func (m *ZoneFlowManager) compileMatrixFlows() []zoneflows.FlowRule {
 		Zones:          m.zones,
 		NetworksByZone: sdn.NetworkSummaries(m.plan),
 		Terminal:       m.terminal,
+		BootHTTPPorts:  m.generators.ProvisioningBootHTTPPorts(),
 	})
 }

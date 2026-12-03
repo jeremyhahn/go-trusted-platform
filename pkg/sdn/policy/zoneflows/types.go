@@ -233,6 +233,12 @@ type MatrixRuleConfig struct {
 	// else (including the empty string) drops. CompileMatrixRules ignores
 	// this field.
 	DefaultPolicy string
+
+	// BootHTTPPorts are the provisioning template's custom boot HTTP
+	// ports (GeneratorSet.AddProvisioningBootHTTPPorts). A reverse pair's
+	// "http" service hands their replies to conntrack too, so a boot
+	// server's reply on a custom port passes the server zone's deny.
+	BootHTTPPorts []uint16
 }
 
 // Terminal is the action a platformd allow rule terminates in.

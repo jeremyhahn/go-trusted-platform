@@ -70,8 +70,13 @@ const (
 	// prioMatrixServiceAllow is a service-scoped pair's permits: above
 	// the pair's destination deny at prioMatrixDeny (#1896).
 	prioMatrixServiceAllow = 210
-	prioDefaultDrop        = prioBase - 100 // 900 — provisioning default drop
-	prioQDropDefault       = prioBase + 100 // 1100 — quarantine default drop (per doc: priority=100 relative to base)
+	// prioMatrixReplyAny sits between the service permits and the deny:
+	// the catch-all reply hand-off of a pair whose reverse is open beyond
+	// mapped services, and the commit-all permit of an open pair whose
+	// reverse is restricted.
+	prioMatrixReplyAny = 205
+	prioDefaultDrop    = prioBase - 100 // 900 — provisioning default drop
+	prioQDropDefault   = prioBase + 100 // 1100 — quarantine default drop (per doc: priority=100 relative to base)
 )
 
 // GeneratorSet holds per-zone generators selected by map dispatch.
@@ -128,6 +133,13 @@ func (gs *GeneratorSet) AddProvisioningBootHTTPPorts(ports ...uint16) {
 		}
 		gs.cfg.Provisioning.BootHTTPPorts = append(gs.cfg.Provisioning.BootHTTPPorts, p)
 	}
+}
+
+// ProvisioningBootHTTPPorts returns a copy of the custom boot HTTP ports.
+// Like AddProvisioningBootHTTPPorts it is not safe for concurrent use with
+// Generate or the setters.
+func (gs *GeneratorSet) ProvisioningBootHTTPPorts() []uint16 {
+	return append([]uint16(nil), gs.cfg.Provisioning.BootHTTPPorts...)
 }
 
 // SetProvisioningBootServers replaces the addresses the provisioning
@@ -304,7 +316,7 @@ func compileMatrix(cfg MatrixRuleConfig, onlyFrom zone.Zone, ingress func(Networ
 				// must pass this pair's deny: they are handed to
 				// conntrack and admitted only as established/related
 				// connections, never by source port alone (#1896).
-				replies, repliesScoped := reverseReplyRules(cfg, from.Name, to.Name, f, in, toSubnet)
+				replies := reverseReplyRules(cfg, from.Name, to.Name, f, in, toSubnet)
 				if !verdict.Allowed {
 					// Emit a deny rule for this (from→to) pair.
 					flows = append(flows, replies...)
@@ -325,6 +337,7 @@ func compileMatrix(cfg MatrixRuleConfig, onlyFrom zone.Zone, ingress func(Networ
 				// need no additional matrix rule — the template's
 				// normal action covers them.
 				if len(verdict.Services) == 0 {
+					flows = append(flows, commitForReverse(cfg, from.Name, to.Name, f, in, toSubnet)...)
 					continue
 				}
 				unmapped := false
@@ -340,12 +353,14 @@ func compileMatrix(cfg MatrixRuleConfig, onlyFrom zone.Zone, ingress func(Networ
 					}
 					flows = append(flows, rules...)
 				}
-				// When the reverse pair is open beyond mapped services,
-				// its replies cannot be scoped by port, so the deny is
-				// left out as for an unmapped service.
-				if !unmapped && repliesScoped {
+				// The deny holds whatever the reverse pair allows: replies
+				// to its connections are handed to conntrack above the
+				// deny (#1896, round 6).
+				if !unmapped {
 					flows = append(flows, replies...)
 					flows = append(flows, deny)
+				} else {
+					flows = append(flows, commitForReverse(cfg, from.Name, to.Name, f, in, toSubnet)...)
 				}
 			}
 		}
@@ -361,30 +376,78 @@ func compileMatrix(cfg MatrixRuleConfig, onlyFrom zone.Zone, ingress func(Networ
 // through conntrack into tableMatrixReply. A source port alone never
 // forwards: the reply table admits the packet only when conntrack ties it
 // to a request a committed service permit forwarded (established/related).
-// scoped is false when the reverse pair is allowed with no service scope or
-// with a service that has no port mapping: its replies cannot be told apart
-// by port, so a deny on from→to would drop them. A denied reverse pair
-// needs no replies and is scoped.
-func reverseReplyRules(cfg MatrixRuleConfig, from, to zone.Zone, f family, in, toSubnet string) (rules []FlowRule, scoped bool) {
+// When the reverse pair is allowed with no service scope or with a service
+// that has no port mapping, its replies cannot be told apart by port: one
+// catch-all hand-off at prioMatrixReplyAny is returned instead, so the
+// from→to deny still holds. A denied reverse pair needs no replies.
+func reverseReplyRules(cfg MatrixRuleConfig, from, to zone.Zone, f family, in, toSubnet string) []FlowRule {
 	reverse := cfg.Matrix.Allowed(to, from)
 	if !reverse.Allowed {
-		return nil, true
+		return nil
 	}
-	if len(reverse.Services) == 0 {
-		return nil, false
+	handOff := func(p FlowRule) FlowRule {
+		p.Actions = fmt.Sprintf("ct(table=%d)", tableMatrixReply)
+		return p
 	}
+	if !servicesMapped(reverse.Services) {
+		// The reverse pair is open beyond mapped services: its replies
+		// cannot be told apart by port, so every untracked packet toward
+		// the destination is handed to conntrack below the service
+		// permits and above the deny. commitForReverse commits the
+		// reverse pair's connections so their replies are established.
+		return []FlowRule{handOff(FlowRule{
+			Table:    0,
+			Priority: prioMatrixReplyAny,
+			Match:    fmt.Sprintf("%s,%s,ct_state=-trk", in, f.ipMatch(f.toDst(toSubnet))),
+		})}
+	}
+	var rules []FlowRule
 	for _, svc := range reverse.Services {
 		permits := serviceFlowRules(f, in, toSubnet, svc, prioMatrixServiceAllow)
-		if len(permits) == 0 {
-			return nil, false
+		if svc == "http" {
+			// A boot server's reply on a custom boot port (#1694).
+			permits = append(permits, tcpPermits(f, in, toSubnet, prioMatrixServiceAllow, cfg.BootHTTPPorts...)...)
 		}
 		for _, p := range permits {
 			p.Match = swapTransportPorts(p.Match) + ",ct_state=-trk"
-			p.Actions = fmt.Sprintf("ct(table=%d)", tableMatrixReply)
-			rules = append(rules, p)
+			rules = append(rules, handOff(p))
 		}
 	}
-	return rules, true
+	return rules
+}
+
+// servicesMapped reports whether services is a non-empty scope whose every
+// service compiles to port permits: only then is the pair restricted to
+// those permits by a destination deny.
+func servicesMapped(services []string) bool {
+	if len(services) == 0 {
+		return false
+	}
+	for _, svc := range services {
+		if len(serviceFlowRules(ipv4, "", "0.0.0.0/0", svc, 0)) == 0 {
+			return false
+		}
+	}
+	return true
+}
+
+// commitForReverse returns, for an allowed from→to pair that emits no
+// destination deny, a permit that commits every connection toward
+// toSubnet when the reverse pair (to→from) is restricted by a deny: the
+// reverse pair's reply hand-off admits only established connections, so
+// an uncommitted connection would get no replies. An unrestricted reverse
+// pair needs no commit.
+func commitForReverse(cfg MatrixRuleConfig, from, to zone.Zone, f family, in, toSubnet string) []FlowRule {
+	reverse := cfg.Matrix.Allowed(to, from)
+	if reverse.Allowed && !servicesMapped(reverse.Services) {
+		return nil
+	}
+	return []FlowRule{{
+		Table:    0,
+		Priority: prioMatrixReplyAny,
+		Match:    fmt.Sprintf("%s,%s", in, f.ipMatch(f.toDst(toSubnet))),
+		Actions:  "ct(commit),normal",
+	}}
 }
 
 // swapTransportPorts swaps the tp_src and tp_dst fields of a match, turning
@@ -832,9 +895,12 @@ func (gs *GeneratorSet) provisioning(portID string, in Ingress) []FlowRule {
 
 	cfg := gs.cfg.Provisioning
 
-	// DNS, only to the configured DNS servers; none configured opens nothing.
-	flows = append(flows, gs.serverRules(portID, in, prioDNS, "nw_proto=17",
-		cfg.DNSServerIPs, []uint16{portDNS, portDNSAlt1, portDNSAlt2})...)
+	// DNS, UDP and TCP (truncated answers retry over TCP), only to the
+	// configured DNS servers; none configured opens nothing.
+	for _, proto := range []string{"nw_proto=17", "nw_proto=6"} {
+		flows = append(flows, gs.serverRules(portID, in, prioDNS, proto,
+			cfg.DNSServerIPs, []uint16{portDNS, portDNSAlt1, portDNSAlt2})...)
+	}
 
 	// TFTP (PXE boot), only to the boot servers SetProvisioningBootServers
 	// set; none configured opens nothing, so the inter-zone denies hold on

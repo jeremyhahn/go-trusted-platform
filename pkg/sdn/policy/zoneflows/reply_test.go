@@ -93,10 +93,10 @@ func TestMatrixServiceRules_DeniedReverseStillGetsReplies(t *testing.T) {
 	}
 }
 
-// TestMatrixServiceRules_OpenReverseKeepsNoDeny proves a service-scoped pair
-// whose reverse pair is open without a service scope emits no destination
-// deny: replies to the reverse pair's connections cannot be told apart by
-// port, so a deny would drop them.
+// TestMatrixServiceRules_OpenReverseKeepsNoDeny proves a reply to the open
+// reverse pair's connection is not dropped at table 0 by the service-scoped
+// pair's destination deny: it is handed to conntrack instead (see
+// TestMatrixServiceRules_OpenReverseKeepsForwardDeny).
 func TestMatrixServiceRules_OpenReverseKeepsNoDeny(t *testing.T) {
 	zones := []zone.ZoneConfig{
 		{Name: zone.ZoneProvisioning, Isolate: true, AllowTo: []zone.ZonePath{{Zone: zone.ZoneStorage, Services: []string{"dns"}}}},
