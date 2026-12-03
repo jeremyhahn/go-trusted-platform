@@ -140,10 +140,12 @@ func testPXEProtocol(t *testing.T, ctx context.Context, cmd PXECommands) {
 // CLI Declared Gap: the PXE device lifecycle is API-only
 // =============================================================================
 
-// testPXECLI is the CLI leg of TestPXEMultiProtocol. Every PXEService verb
-// an operator uses has a platformctl pxe counterpart (docs/provisioning/cli.md
-// §5), and every assertion on them goes through the real binary. The gRPC
-// adapter only seeds devices into the states a subtest starts from.
+// testPXECLI is the CLI leg of TestPXEMultiProtocol. platformctl has no
+// `pxe` group (docs/daemon/cli.md:223): the PXE device lifecycle is
+// API-only, and CLIAdapter refuses every verb with ErrCLIPXENotImplemented
+// rather than faking a success (#975). This leg asserts that declared gap
+// on every verb, against a real registered device, so it fails the day a
+// verb starts answering without this leg being rewritten to drive it.
 func testPXECLI(t *testing.T, ctx context.Context, cli *CLIAdapter, prefix string) {
 	t.Helper()
 	testCtx, cancel := context.WithTimeout(ctx, 3*time.Minute)
@@ -153,169 +155,39 @@ func testPXECLI(t *testing.T, ctx context.Context, cli *CLIAdapter, prefix strin
 	require.NoError(t, seed.Setup(testCtx), "Setup: gRPC seed adapter")
 	defer func() { _ = seed.Teardown() }()
 
-	register := func(t *testing.T, name string, states ...string) (string, RegisterDeviceOptions) {
-		t.Helper()
-		// A real port on the daemon's bridge: registration applies
-		// quarantine flows, which refuse a port the bridge does not have.
-		opts := RegisterOptionsOnBridge(t, prefix+"-"+name)
-		dev, err := seed.RegisterDevice(testCtx, opts)
-		require.NoError(t, err, "Setup: RegisterDevice")
-		t.Cleanup(func() { _ = CleanupDevice(testCtx, seed, dev.ID) })
-		for _, s := range states {
-			_, err := seed.UpdateDeviceState(testCtx, UpdateStateOptions{
-				DeviceID: dev.ID, State: s, Reason: "Setup progression",
-			})
-			require.NoError(t, err, "Setup: UpdateDeviceState to %s", s)
-		}
-		return dev.ID, opts
+	opts := RegisterOptionsOnBridge(t, prefix+"-cli-gap")
+	dev, err := seed.RegisterDevice(testCtx, opts)
+	require.NoError(t, err, "Setup: RegisterDevice")
+	t.Cleanup(func() { _ = CleanupDevice(testCtx, seed, dev.ID) })
+
+	verbs := map[string]func() error{
+		"RegisterDevice": func() error { _, err := cli.RegisterDevice(testCtx, opts); return err },
+		"GetDevice":      func() error { _, err := cli.GetDevice(testCtx, dev.ID); return err },
+		"GetDeviceByMAC": func() error { _, err := cli.GetDeviceByMAC(testCtx, opts.MACAddress); return err },
+		"ListDevices":    func() error { _, err := cli.ListDevices(testCtx, ListDevicesOptions{}); return err },
+		"RemoveDevice":   func() error { _, err := cli.RemoveDevice(testCtx, dev.ID); return err },
+		"UpdateDeviceState": func() error {
+			_, err := cli.UpdateDeviceState(testCtx, UpdateStateOptions{DeviceID: dev.ID, State: StateBooting})
+			return err
+		},
+		"SetDeviceEnrolled": func() error { _, err := cli.SetDeviceEnrolled(testCtx, dev.ID, "0a1b"); return err },
+		"AuthorizeDevice":   func() error { _, err := cli.AuthorizeDevice(testCtx, dev.ID, 100); return err },
+		"QuarantineDevice":  func() error { _, err := cli.QuarantineDevice(testCtx, dev.ID, "gap"); return err },
+		"RetryDevice":       func() error { _, err := cli.RetryDevice(testCtx, dev.ID); return err },
+		"GetEvents":         func() error { _, err := cli.GetEvents(testCtx, dev.ID); return err },
+		"GetStatus":         func() error { _, err := cli.GetStatus(testCtx); return err },
 	}
-	seededState := func(t *testing.T, id string) string {
-		t.Helper()
-		dev, err := seed.GetDevice(testCtx, id)
-		require.NoError(t, err, "GetDevice through gRPC")
-		return dev.State
-	}
-
-	t.Run("Get", func(t *testing.T) {
-		id, opts := register(t, "get")
-		got, err := cli.GetDevice(testCtx, id)
-		require.NoError(t, err, "platformctl pxe get")
-		assert.Equal(t, id, got.ID)
-		assert.Equal(t, opts.MACAddress, got.MACAddress)
-		assert.Equal(t, opts.PortID, got.PortID)
-		assert.Equal(t, StateDiscovered, got.State)
-	})
-
-	t.Run("GetNonexistentFails", func(t *testing.T) {
-		_, err := cli.GetDevice(testCtx, "nonexistent-device-id")
-		var failed ErrCLICommandFailed
-		require.ErrorAs(t, err, &failed, "platformctl pxe get of an unknown device must exit non-zero")
-	})
-
-	t.Run("List", func(t *testing.T) {
-		id, opts := register(t, "list", StateBooting)
-		byMAC, err := cli.ListDevices(testCtx, ListDevicesOptions{MACAddress: opts.MACAddress})
-		require.NoError(t, err, "platformctl pxe list --mac")
-		require.Len(t, byMAC.Devices, 1, "--mac selects the one device")
-		assert.Equal(t, id, byMAC.Devices[0].ID)
-		assert.Equal(t, StateBooting, byMAC.Devices[0].State)
-
-		byState, err := cli.ListDevices(testCtx, ListDevicesOptions{State: StateBooting, Limit: 1000})
-		require.NoError(t, err, "platformctl pxe list --state")
-		var ids []string
-		for _, d := range byState.Devices {
-			assert.Equal(t, StateBooting, d.State, "--state returns only booting devices")
-			ids = append(ids, d.ID)
-		}
-		assert.Contains(t, ids, id)
-	})
-
-	t.Run("ListRejectsOutOfRangeVLAN", func(t *testing.T) {
-		_, err := cli.ListDevices(testCtx, ListDevicesOptions{VLAN: 4095})
-		var failed ErrCLICommandFailed
-		require.ErrorAs(t, err, &failed, "--vlan 4095 must be refused")
-		assert.Contains(t, failed.Output, "out of range")
-	})
-
-	t.Run("AuthorizeEnrolledDevice", func(t *testing.T) {
-		id, _ := register(t, "authorize",
-			StateBooting, StateInstalling, StateInstallComplete, StateEnrolling)
-		_, err := seed.SetDeviceEnrolled(testCtx, id, GenerateTestCertSerial())
-		require.NoError(t, err, "Setup: SetDeviceEnrolled")
-
-		// The daemon maps the target VLAN to a zone through its plan, so
-		// it must be a VLAN the integration plan carries (#1896 F47).
-		target := integrationTargetVLAN(t)
-		got, err := cli.AuthorizeDevice(testCtx, id, target)
-		require.NoError(t, err, "platformctl pxe authorize of an enrolled device")
-		assert.Equal(t, StateAuthorized, got.State)
-		assert.Equal(t, target, got.TargetVLAN)
-		assert.Equal(t, StateAuthorized, seededState(t, id))
-	})
-
-	t.Run("AuthorizeRefusesUnenrolledDevice", func(t *testing.T) {
-		id, _ := register(t, "authorize-early", StateBooting)
-		_, err := cli.AuthorizeDevice(testCtx, id, integrationTargetVLAN(t))
-		var failed ErrCLICommandFailed
-		require.ErrorAs(t, err, &failed, "authorize of a booting device must be refused")
-		assert.Equal(t, StateBooting, seededState(t, id), "a refused authorize leaves the state")
-	})
-
-	t.Run("Quarantine", func(t *testing.T) {
-		id, _ := register(t, "quarantine", StateBooting)
-		reason := "Security policy violation"
-		got, err := cli.QuarantineDevice(testCtx, id, reason)
-		require.NoError(t, err, "platformctl pxe quarantine")
-		assert.Equal(t, StateQuarantined, got.State)
-		assert.Equal(t, reason, got.Reason)
-		assert.Equal(t, StateQuarantined, seededState(t, id))
-	})
-
-	t.Run("Retry", func(t *testing.T) {
-		id, _ := register(t, "retry", StateBooting, StateFailed)
-		got, err := cli.RetryDevice(testCtx, id)
-		require.NoError(t, err, "platformctl pxe retry")
-		assert.Equal(t, StateDiscovered, got.State)
-		assert.Greater(t, got.RetryCount, 0)
-	})
-
-	t.Run("Events", func(t *testing.T) {
-		id, _ := register(t, "events", StateBooting)
-		got, err := cli.GetEvents(testCtx, id)
-		require.NoError(t, err, "platformctl pxe events")
-		assert.Equal(t, id, got.DeviceID)
-		require.GreaterOrEqual(t, len(got.Events), 2, "register and the state change")
-		var toBooting bool
-		for _, e := range got.Events {
-			assert.Equal(t, id, e.DeviceID)
-			toBooting = toBooting || e.ToState == StateBooting
-		}
-		assert.True(t, toBooting, "an event records the move to booting")
-	})
-
-	t.Run("RegisterLifecycle", func(t *testing.T) {
-		// Every step goes through the binary; the gRPC seed adapter only
-		// walks the install states the CLI has no reason to drive one by one.
-		opts := RegisterOptionsOnBridge(t, prefix+"-cli-register")
-		dev, err := cli.RegisterDevice(testCtx, opts)
-		require.NoError(t, err, "platformctl pxe register")
-		t.Cleanup(func() { _ = CleanupDevice(testCtx, seed, dev.ID) })
-		require.NotEmpty(t, dev.ID)
-		assert.Equal(t, opts.MACAddress, dev.MACAddress)
-		assert.Equal(t, StateDiscovered, dev.State)
-
-		byMAC, err := cli.GetDeviceByMAC(testCtx, opts.MACAddress)
-		require.NoError(t, err, "platformctl pxe get-by-mac")
-		assert.Equal(t, dev.ID, byMAC.ID)
-
-		moved, err := cli.UpdateDeviceState(testCtx, UpdateStateOptions{
-			DeviceID: dev.ID, State: StateBooting, Reason: "re-image",
+	for name, call := range verbs {
+		t.Run(name, func(t *testing.T) {
+			var gap ErrCLIPXENotImplemented
+			require.ErrorAs(t, call(), &gap, "platformctl has no pxe %s; the leg asserts the declared gap", name)
+			assert.Equal(t, name, gap.Method)
 		})
-		require.NoError(t, err, "platformctl pxe set-state")
-		assert.Equal(t, StateBooting, moved.ToState)
-		assert.Equal(t, StateBooting, seededState(t, dev.ID))
+	}
 
-		for _, s := range []string{StateInstalling, StateInstallComplete, StateEnrolling} {
-			_, err := seed.UpdateDeviceState(testCtx, UpdateStateOptions{
-				DeviceID: dev.ID, State: s, Reason: "Setup progression",
-			})
-			require.NoError(t, err, "Setup: UpdateDeviceState to %s", s)
-		}
-		enrolled, err := cli.SetDeviceEnrolled(testCtx, dev.ID, "0a1b")
-		require.NoError(t, err, "platformctl pxe set-enrolled")
-		assert.Equal(t, StateEnrolled, enrolled.State)
-		assert.Equal(t, "0a1b", enrolled.CertificateSerial)
-
-		status, err := cli.GetStatus(testCtx)
-		require.NoError(t, err, "platformctl pxe status")
-		assert.GreaterOrEqual(t, status.DeviceCount, 1, "the registered device is tracked")
-
-		removed, err := cli.RemoveDevice(testCtx, dev.ID)
-		require.NoError(t, err, "platformctl pxe remove")
-		assert.True(t, removed.Removed)
-		_, err = seed.GetDevice(testCtx, dev.ID)
-		assert.Error(t, err, "a removed device is gone")
-	})
+	got, err := seed.GetDevice(testCtx, dev.ID)
+	require.NoError(t, err, "a refused CLI verb leaves the device in place")
+	assert.Equal(t, StateDiscovered, got.State, "a refused CLI verb leaves the state")
 }
 
 // =============================================================================
