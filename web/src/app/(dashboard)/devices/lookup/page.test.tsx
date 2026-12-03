@@ -1,0 +1,202 @@
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+
+import { ok, refused, stubControlPlane, withControlPlane, type Answer } from '@/test/control-plane-fetch';
+import DeviceLookupPage from './page';
+
+// The device lookup page (#2049) drives the real SDK client through the
+// stubbed fetch: the counts come from GET /devices/count and
+// GET /device/profiles/count; a serial search reads the device and the
+// profile by serial; a MAC search reads the profile by MAC; the match form
+// posts mac_address, serial and model; a 404 shows "not found"; every read
+// and control is gated on the server's capabilities listing.
+
+const COUNT_DEVICES = 'GET /api/v1/devices/count';
+const COUNT_PROFILES = 'GET /api/v1/device/profiles/count';
+const DEVICE_SERIAL = 'GET /api/v1/devices/serial/{serial}';
+const PROFILE_SERIAL = 'GET /api/v1/device/profiles/serial/{serial}';
+const PROFILE_MAC = 'GET /api/v1/device/profiles/mac/{mac}';
+const PROFILE_MATCH = 'POST /api/v1/device/profiles/match';
+const CAPS_PATH = 'GET /api/v1/capabilities';
+
+const OPS = [COUNT_DEVICES, COUNT_PROFILES, DEVICE_SERIAL, PROFILE_SERIAL, PROFILE_MAC, PROFILE_MATCH];
+
+function caps(off: string[] = []): Answer {
+  const capabilities = OPS.map((op) =>
+    off.includes(op)
+      ? { op, kind: 'route', enabled: false, reason: 'not-configured: device' }
+      : { op, kind: 'route', enabled: true },
+  );
+  return ok({ capabilities, total: capabilities.length, enabled: capabilities.filter((c) => c.enabled).length });
+}
+
+const device = { id: 'd1', serial: 'SN1', model: 'm1' };
+const profile = { id: 'p1', name: 'worker-profile' };
+
+function renderPage() {
+  render(withControlPlane(<DeviceLookupPage />));
+}
+
+function inputOf(label: string): HTMLInputElement {
+  return screen.getByLabelText(label) as HTMLInputElement;
+}
+
+async function click(name: string) {
+  await act(async () => {
+    fireEvent.click(screen.getByRole('button', { name }));
+  });
+}
+
+async function waitEnabled(name: string) {
+  await waitFor(() =>
+    expect(screen.getByRole('button', { name }).getAttribute('data-capability-enabled')).toBe('true'),
+  );
+}
+
+describe('DeviceLookupPage', () => {
+  afterEach(() => {
+    cleanup();
+    vi.unstubAllGlobals();
+  });
+
+  it('shows the device and profile counts', async () => {
+    const sent = stubControlPlane({
+      [CAPS_PATH]: caps(),
+      ['GET /api/v1/devices/count']: ok({ count: 7 }),
+      ['GET /api/v1/device/profiles/count']: ok({ count: 3 }),
+    });
+    renderPage();
+
+    await waitFor(() => expect(screen.getByTestId('device-count').textContent).toBe('7'));
+    expect(screen.getByTestId('profile-count').textContent).toBe('3');
+    expect(sent.some((r) => r.method === 'GET' && r.path === '/api/v1/devices/count')).toBe(true);
+    expect(sent.some((r) => r.method === 'GET' && r.path === '/api/v1/device/profiles/count')).toBe(true);
+  });
+
+  it('finds the device and the profile by serial', async () => {
+    const sent = stubControlPlane({
+      [CAPS_PATH]: caps(),
+      ['GET /api/v1/devices/serial/SN1']: ok(device),
+      ['GET /api/v1/device/profiles/serial/SN1']: ok(profile),
+    });
+    renderPage();
+
+    fireEvent.change(inputOf('Serial number'), { target: { value: 'SN1' } });
+    await waitEnabled('Find by serial');
+    await click('Find by serial');
+
+    const deviceLink = await screen.findByRole('link', { name: 'd1' });
+    expect(deviceLink.getAttribute('href')).toBe('/devices/d1');
+    expect((await screen.findByTestId('serial-profile-name')).textContent).toBe('worker-profile');
+    expect(sent.some((r) => r.path === '/api/v1/devices/serial/SN1')).toBe(true);
+    expect(sent.some((r) => r.path === '/api/v1/device/profiles/serial/SN1')).toBe(true);
+  });
+
+  it('shows not found when the serial is unknown', async () => {
+    stubControlPlane({
+      [CAPS_PATH]: caps(),
+      ['GET /api/v1/devices/serial/NOPE']: refused(404, 'device not found'),
+      ['GET /api/v1/device/profiles/serial/NOPE']: refused(404, 'profile not found'),
+    });
+    renderPage();
+
+    fireEvent.change(inputOf('Serial number'), { target: { value: 'NOPE' } });
+    await waitEnabled('Find by serial');
+    await click('Find by serial');
+
+    expect((await screen.findByTestId('serial-device-result')).textContent).toContain('not found');
+    expect((await screen.findByTestId('serial-profile-result')).textContent).toContain('not found');
+    expect(screen.queryByTestId('lookup-loading')).toBeNull();
+  });
+
+  // Only the HTTP status decides a miss (#2515): a non-404 answer whose
+  // message says "not found" is a failure, never an absent device or profile.
+  // (A 5xx is retried with backoff by the SDK; 403 and 409 answer at once.)
+  it('shows a server failure whose message says not found as a failure', async () => {
+    stubControlPlane({
+      [CAPS_PATH]: caps(),
+      ['GET /api/v1/devices/serial/SN1']: refused(403, 'device store not found'),
+      ['GET /api/v1/device/profiles/serial/SN1']: refused(409, 'profile backend not found'),
+    });
+    renderPage();
+
+    fireEvent.change(inputOf('Serial number'), { target: { value: 'SN1' } });
+    await waitEnabled('Find by serial');
+    await click('Find by serial');
+
+    const deviceResult = await screen.findByTestId('serial-device-result');
+    const profileResult = await screen.findByTestId('serial-profile-result');
+    expect(deviceResult.querySelector('.text-destructive')?.textContent).toBe('device store not found');
+    expect(profileResult.querySelector('.text-destructive')?.textContent).toBe('profile backend not found');
+    expect(deviceResult.querySelector('.text-muted-foreground')).toBeNull();
+    expect(profileResult.querySelector('.text-muted-foreground')).toBeNull();
+  });
+
+  it('finds the profile by MAC address', async () => {
+    const sent = stubControlPlane({
+      [CAPS_PATH]: caps(),
+      ['GET /api/v1/device/profiles/mac/aa%3Abb%3Acc%3Add%3Aee%3Aff']: ok(profile),
+      ['GET /api/v1/device/profiles/mac/aa:bb:cc:dd:ee:ff']: ok(profile),
+    });
+    renderPage();
+
+    fireEvent.change(inputOf('MAC address'), { target: { value: 'aa:bb:cc:dd:ee:ff' } });
+    await waitEnabled('Find by MAC');
+    await click('Find by MAC');
+
+    expect((await screen.findByTestId('mac-profile-name')).textContent).toBe('worker-profile');
+    expect(sent.some((r) => r.method === 'GET' && r.path.startsWith('/api/v1/device/profiles/mac/'))).toBe(true);
+  });
+
+  it('matches a profile with mac_address, serial and model', async () => {
+    const sent = stubControlPlane({
+      [CAPS_PATH]: caps(),
+      [PROFILE_MATCH]: ok(profile),
+    });
+    renderPage();
+
+    fireEvent.change(inputOf('Match MAC address'), { target: { value: 'aa:bb:cc:dd:ee:ff' } });
+    fireEvent.change(inputOf('Match serial number'), { target: { value: 'SN1' } });
+    fireEvent.change(inputOf('Model'), { target: { value: 'm1' } });
+    await waitEnabled('Match profile');
+    await click('Match profile');
+
+    await waitFor(() =>
+      expect(sent).toContainEqual({
+        method: 'POST',
+        path: '/api/v1/device/profiles/match',
+        body: { mac_address: 'aa:bb:cc:dd:ee:ff', serial: 'SN1', model: 'm1' },
+      }),
+    );
+    expect((await screen.findByTestId('match-profile-name')).textContent).toBe('worker-profile');
+  });
+
+  it('withholds the controls and reads the server does not offer', async () => {
+    const sent = stubControlPlane({
+      [CAPS_PATH]: caps(OPS),
+      ['GET /api/v1/devices/count']: ok({ count: 7 }),
+      ['GET /api/v1/device/profiles/count']: ok({ count: 3 }),
+      ['GET /api/v1/devices/serial/SN1']: ok(device),
+      [PROFILE_MATCH]: ok(profile),
+    });
+    renderPage();
+
+    fireEvent.change(inputOf('Serial number'), { target: { value: 'SN1' } });
+    fireEvent.change(inputOf('MAC address'), { target: { value: 'aa:bb:cc:dd:ee:ff' } });
+    fireEvent.change(inputOf('Match serial number'), { target: { value: 'SN1' } });
+
+    for (const name of ['Find by serial', 'Find by MAC', 'Match profile']) {
+      await waitFor(() => {
+        const button = screen.getByRole('button', { name }) as HTMLButtonElement;
+        expect(button.getAttribute('data-capability-enabled')).toBe('false');
+        expect(button.getAttribute('title')).toBe('not-configured: device');
+        expect(button.disabled).toBe(true);
+      });
+      await click(name);
+    }
+
+    await waitFor(() => expect(screen.getByTestId('device-count').getAttribute('title')).toBe('not-configured: device'));
+    expect(screen.getByTestId('profile-count').getAttribute('title')).toBe('not-configured: device');
+    expect(sent.some((r) => r.path.startsWith('/api/v1/device'))).toBe(false);
+  });
+});
