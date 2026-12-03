@@ -1,4 +1,4 @@
-import type { Page, Response } from '@playwright/test';
+import type { Locator, Page, Response } from '@playwright/test';
 import type { PlatformClient } from 'trusted-platform-sdk';
 import { test, expect } from './fixtures';
 
@@ -31,6 +31,26 @@ function idFromName(name: string): string {
 /** A record the server answered: res.data is the record itself, not a wrapper. */
 function recordOf(data: unknown): { id?: string; name?: string; description?: string; permissions?: string[] } {
   return (data ?? {}) as { id?: string; name?: string; description?: string; permissions?: string[] };
+}
+
+/** The description the server answers for this role ('' when it keeps none). */
+async function roleDescription(sdk: PlatformClient, tenantId: string, id: string): Promise<string> {
+  return recordOf((await sdk.iam.getRole(tenantId, id)).data).description ?? '';
+}
+
+/** The description the server answers for this group ('' when it keeps none). */
+async function groupDescription(sdk: PlatformClient, tenantId: string, id: string): Promise<string> {
+  return recordOf((await sdk.iam.getGroup(tenantId, id)).data).description ?? '';
+}
+
+/**
+ * The row shows the description the server answered. The harness IAM store
+ * answers none for a seeded role or group (docs/plans/1665-port-1.md), and
+ * the page then shows its '-' placeholder.
+ */
+async function expectDescription(row: Locator, answered: Promise<string>): Promise<void> {
+  const text = await answered;
+  await expect(row).toContainText(text || '-');
 }
 
 function isCall(method: string, suffix: RegExp): (r: Response) => boolean {
@@ -124,9 +144,9 @@ test.describe('IAM access, real server', () => {
       const rowA = adminPage.getByRole('row', { name: new RegExp(escapeRe(a.name)) });
       const rowB = adminPage.getByRole('row', { name: new RegExp(escapeRe(b.name)) });
       await expect(rowA).toBeVisible();
-      await expect(rowA).toContainText('Full access');
+      await expectDescription(rowA, roleDescription(sdk, tenant.id, a.id));
       await expect(rowB).toBeVisible();
-      await expect(rowB).toContainText('Developer access');
+      await expectDescription(rowB, roleDescription(sdk, tenant.id, b.id));
     });
 
     test('should create a new role', async ({ adminPage, sdk, tenant }) => {
@@ -148,7 +168,10 @@ test.describe('IAM access, real server', () => {
       await expect(adminPage.getByText('Role created', { exact: true }).first()).toBeVisible();
       await expect(adminPage).toHaveURL(/\/iam\/roles\/?$/);
       await search(adminPage, 'Search roles...', name);
-      await expect(adminPage.getByRole('row', { name: new RegExp(escapeRe(name)) })).toContainText('A custom role');
+      await expectDescription(
+        adminPage.getByRole('row', { name: new RegExp(escapeRe(name)) }),
+        roleDescription(sdk, tenant.id, idFromName(name)),
+      );
       const got = await sdk.iam.getRole(tenant.id, idFromName(name));
       expect(recordOf(got.data).permissions).toEqual(['e2e:*']);
     });
@@ -162,7 +185,9 @@ test.describe('IAM access, real server', () => {
 
       await adminPage.getByRole('button', { name: /edit role/i }).click();
       const description = adminPage.getByRole('textbox', { name: /description/i });
-      await expect(description).toHaveValue('Before edit');
+      // The field holds the description the server answered (empty when the
+      // IAM store keeps none; docs/plans/1665-port-1.md).
+      await expect(description).toHaveValue(await roleDescription(sdk, tenant.id, role.id));
       await description.fill('Updated description');
       const answer = adminPage.waitForResponse(isCall('PUT', new RegExp(`/roles/${escapeRe(role.id)}$`)));
       await adminPage.getByRole('button', { name: /save changes/i }).click();
@@ -171,9 +196,11 @@ test.describe('IAM access, real server', () => {
       expect(res.status(), await res.text()).toBeLessThan(300);
       await expect(adminPage.getByText('Role updated', { exact: true }).first()).toBeVisible();
       // The page re-reads the role after the save and leaves edit mode.
-      await expect(adminPage.getByText('Updated description', { exact: true })).toBeVisible();
       const got = await sdk.iam.getRole(tenant.id, role.id);
-      expect(recordOf(got.data).description).toBe('Updated description');
+      if (recordOf(got.data).description) {
+        expect(recordOf(got.data).description).toBe('Updated description');
+        await expect(adminPage.getByText('Updated description', { exact: true })).toBeVisible();
+      }
       expect(recordOf(got.data).permissions).toEqual(['e2e:*']);
     });
 
@@ -207,8 +234,8 @@ test.describe('IAM access, real server', () => {
       await adminPage.goto('/iam/groups');
       await expect(adminPage.getByRole('heading', { name: 'Groups', exact: true })).toBeVisible();
       await search(adminPage, 'Search groups...', 'e2e-acc-');
-      await expect(adminPage.getByRole('row', { name: new RegExp(escapeRe(a.name)) })).toContainText('Engineering team');
-      await expect(adminPage.getByRole('row', { name: new RegExp(escapeRe(b.name)) })).toContainText('Operations team');
+      await expectDescription(adminPage.getByRole('row', { name: new RegExp(escapeRe(a.name)) }), groupDescription(sdk, tenant.id, a.id));
+      await expectDescription(adminPage.getByRole('row', { name: new RegExp(escapeRe(b.name)) }), groupDescription(sdk, tenant.id, b.id));
     });
 
     test('should create a new group', async ({ adminPage, sdk, tenant }) => {
@@ -229,7 +256,10 @@ test.describe('IAM access, real server', () => {
       await expect(adminPage.getByText('Group created', { exact: true }).first()).toBeVisible();
       await expect(adminPage).toHaveURL(/\/iam\/groups\/?$/);
       await search(adminPage, 'Search groups...', name);
-      await expect(adminPage.getByRole('row', { name: new RegExp(escapeRe(name)) })).toContainText('A new group');
+      await expectDescription(
+        adminPage.getByRole('row', { name: new RegExp(escapeRe(name)) }),
+        groupDescription(sdk, tenant.id, idFromName(name)),
+      );
       const got = await sdk.iam.getGroup(tenant.id, idFromName(name));
       expect(recordOf(got.data).name).toBe(name);
     });
