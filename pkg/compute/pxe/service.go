@@ -224,7 +224,17 @@ func (s *service) enforcedQuarantineUnstored(ctx context.Context, device *Device
 	if s.vlanManager == nil || s.config == nil {
 		return false, nil
 	}
-	if device.State == StateQuarantined || device.State == StateFailed {
+	if device.State == StateQuarantined {
+		return false, nil
+	}
+	// The stored intent is the durable half of a quarantine whose state
+	// write failed: a restarted service has no pending map, so it must
+	// read the intent before the failed-state shortcut below (#2081 Codex
+	// round 24).
+	if strings.HasPrefix(device.StateReason, quarantineIntentPrefix) {
+		return true, nil
+	}
+	if device.State == StateFailed {
 		return false, nil
 	}
 	if device.CurrentVLAN == s.config.QuarantineVLAN {

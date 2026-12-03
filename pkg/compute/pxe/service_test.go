@@ -2423,6 +2423,49 @@ func TestService_RetryDevice_PendingQuarantineKeepsRetry(t *testing.T) {
 	assert.Equal(t, 1, reloaded.RetryCount)
 }
 
+// TestService_RetryDevice_PendingQuarantineKeepsRetry_AfterRestart covers
+// #2081 Codex round 24: the in-memory pending map is empty after a restart,
+// so a failed device whose quarantine intent is stored but whose quarantine
+// write failed must still refuse the retry from its durable record.
+func TestService_RetryDevice_PendingQuarantineKeepsRetry_AfterRestart(t *testing.T) {
+	svc, vlan, store, id := newStoreBackedService(t, StateQuarantined)
+	svc.config.MaxRetries = 1
+	setStoredDevice(t, svc, store, id, StateFailed, svc.config.QuarantineVLAN,
+		func(d *DeviceInfo) bool { return d.State == StateQuarantined })
+
+	require.Error(t, svc.QuarantineDevice(context.Background(), id, "posture failed"))
+	assert.Equal(t, "quarantine", vlan.flows())
+
+	store.mu.Lock()
+	store.failPut = nil
+	store.mu.Unlock()
+
+	// A newly constructed service over the same store: no pending map.
+	restarted := &service{
+		logger:       logging.DefaultLogger(),
+		stateManager: reloadFrom(t, store),
+		vlanManager:  vlan,
+		config:       svc.config,
+	}
+	restarted.initialized.Store(true)
+
+	err := restarted.RetryDevice(context.Background(), id)
+	var refused ErrInvalidStateTransition
+	require.ErrorAs(t, err, &refused, "the stored quarantine intent refuses the retry after a restart")
+	reloaded, err := reloadFrom(t, store).Get(id)
+	require.NoError(t, err)
+	assert.Equal(t, StateFailed, reloaded.State)
+	assert.Equal(t, 0, reloaded.RetryCount, "the refused retry spends no attempt")
+
+	// Quarantining again stores the quarantine; then the one retry starts.
+	require.NoError(t, restarted.QuarantineDevice(context.Background(), id, "posture failed"))
+	require.NoError(t, restarted.RetryDevice(context.Background(), id))
+	reloaded, err = reloadFrom(t, store).Get(id)
+	require.NoError(t, err)
+	assert.Equal(t, StateDiscovered, reloaded.State)
+	assert.Equal(t, 1, reloaded.RetryCount)
+}
+
 // State and the VLAN it enforces are committed together (#2081 Codex P1).
 func TestService_UpdateDeviceState_FailedVLANWriteKeepsState(t *testing.T) {
 	svc, _, store, id := newStoreBackedService(t, StateQuarantined)
