@@ -1167,10 +1167,42 @@ export async function mockExtendedIAMApi(
 // Test Suites
 // ============================================================================
 
+/**
+ * The app and policy pages gate their list read and their controls on
+ * GET /api/v1/capabilities and fail closed (#2054): the mocked server offers
+ * every app and policy op, so the list loads and Rotate Secret is enabled.
+ */
+const IAM_APP_POLICY_OPS = [
+  'GET /api/v1/iam/tenants/{tenant}/apps',
+  'GET /api/v1/iam/tenants/{tenant}/apps/{id}',
+  'POST /api/v1/iam/tenants/{tenant}/apps',
+  'PUT /api/v1/iam/tenants/{tenant}/apps/{id}',
+  'DELETE /api/v1/iam/tenants/{tenant}/apps/{id}',
+  'POST /api/v1/iam/tenants/{tenant}/apps/{id}/rotate',
+  'GET /api/v1/iam/tenants/{tenant}/policies',
+  'GET /api/v1/iam/tenants/{tenant}/policies/{id}',
+  'POST /api/v1/iam/tenants/{tenant}/policies',
+  'PUT /api/v1/iam/tenants/{tenant}/policies/{id}',
+  'DELETE /api/v1/iam/tenants/{tenant}/policies/{id}',
+  'POST /api/v1/iam/tenants/{tenant}/policies/validate',
+  'POST /api/v1/iam/tenants/{tenant}/policies/test',
+];
+
 test.describe('IAM Management', () => {
-  test.beforeEach(() => {
+  test.beforeEach(async ({ page }) => {
     resetIdCounters();
     resetIAMIdCounters();
+    await page.route('**/api/v1/capabilities*', (route: Route) =>
+      route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({
+          capabilities: IAM_APP_POLICY_OPS.map((op) => ({ op, kind: 'route', enabled: true })),
+          total: IAM_APP_POLICY_OPS.length,
+          enabled: IAM_APP_POLICY_OPS.length,
+        }),
+      }),
+    );
   });
 
   // ==========================================================================
