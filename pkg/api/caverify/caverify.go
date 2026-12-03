@@ -216,7 +216,7 @@ func PlatformResolver(ca PlatformCA, stores StoreFor) Resolver {
 			return nil
 		}
 		if issuing != nil && bytes.Equal(issuer.Raw, issuing.Raw) {
-			return issuingCASource(ca, issuing)
+			return issuingCASource(ca, stores, issuing)
 		}
 		for _, c := range held {
 			if bytes.Equal(issuer.Raw, c.Raw) {
@@ -230,10 +230,25 @@ func PlatformResolver(ca PlatformCA, stores StoreFor) Resolver {
 // issuingCASource answers from the CA's IsRevoked and its CRL: revoked when
 // either lists the certificate, undetermined when either fails or neither
 // is available.
-func issuingCASource(ca PlatformCA, issuer *x509.Certificate) Source {
+func issuingCASource(ca PlatformCA, stores StoreFor, issuer *x509.Certificate) Source {
+	record := recordSource(stores, issuer)
 	return func(ctx context.Context, cert *x509.Certificate) (bool, error) {
 		var failures []error
 		answered := false
+		// The revocation record the CA SDK writes to the issuing CA's own
+		// object store survives a reload, like the CRL; an in-memory
+		// IsRevoked answer alone does not.
+		if stores != nil {
+			revoked, err := record(ctx, cert)
+			switch {
+			case err != nil:
+				failures = append(failures, err)
+			case revoked:
+				return true, nil
+			default:
+				answered = true
+			}
+		}
 		if c, ok := ca.(revokedChecker); ok {
 			revoked, err := c.IsRevoked(cert.SerialNumber)
 			switch {

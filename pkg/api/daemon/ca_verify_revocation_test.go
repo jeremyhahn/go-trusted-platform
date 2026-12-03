@@ -17,6 +17,7 @@ import (
 	"github.com/jeremyhahn/go-trusted-platform/pkg/app"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/logging"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/store/object"
+	platformv1 "github.com/jeremyhahn/go-trusted-platform/sdk/go/gen"
 	xkmssdk "github.com/jeremyhahn/go-xkms/sdk/go"
 )
 
@@ -103,22 +104,41 @@ func signTestCSR(t *testing.T, ca quicbaasca.CACertificateAuthority, cn string) 
 	return cert
 }
 
-func TestExperimentRevocationReload(t *testing.T) {
+// TestCAGRPCService_VerifyCertificate_RevokedSurvivesReload revokes through a
+// real go-xkms CA (RevokeCert, no hand-written record), reloads the CA from
+// the same storage the way a restarted daemon does, and checks that
+// VerifyCertificate still reports the certificate revoked while a sibling
+// certificate stays valid.
+func TestCAGRPCService_VerifyCertificate_RevokedSurvivesReload(t *testing.T) {
+	const platformDir = "trusted-data"
 	storage := object.NewMemoryClient()
 	keys, keyCerts := xkmssdk.NewStorageMemory(), xkmssdk.NewStorageMemory()
-	ca1 := newStoredRootCA(t, storage, keys, keyCerts, "trusted-data")
-	leaf := signTestCSR(t, ca1, "x.example.com")
-	if err := ca1.RevokeCert(context.Background(), leaf, quicbaasca.RevokeOptions{}); err != nil {
+
+	ca := newStoredRootCA(t, storage, keys, keyCerts, platformDir)
+	revoked := signTestCSR(t, ca, "revoked.example.com")
+	kept := signTestCSR(t, ca, "kept.example.com")
+	if err := ca.RevokeCert(context.Background(), revoked, quicbaasca.RevokeOptions{}); err != nil {
 		t.Fatalf("RevokeCert: %v", err)
 	}
-	r1, e1 := ca1.IsRevoked(leaf.SerialNumber)
-	crl1, ce1 := ca1.CRL(context.Background())
-	ca2 := newStoredRootCA(t, storage, keys, keyCerts, "trusted-data")
-	r2, e2 := ca2.IsRevoked(leaf.SerialNumber)
-	crl2, ce2 := ca2.CRL(context.Background())
-	n := -1
-	if l, err := x509.ParseRevocationList(crl2); err == nil {
-		n = len(l.RevokedCertificateEntries)
+
+	reloaded := newStoredRootCA(t, storage, keys, keyCerts, platformDir)
+	svc := (&CAGRPCService{ca: reloaded, objStorage: storage}).WithPlatformDir(platformDir)
+	verify := func(cert *x509.Certificate) *platformv1.VerifyCertificateResponse {
+		t.Helper()
+		resp, err := svc.VerifyCertificate(context.Background(), &platformv1.VerifyCertificateRequest{
+			CertificateDer:   cert.Raw,
+			VerifyRevocation: true,
+		})
+		if err != nil {
+			t.Fatalf("VerifyCertificate: %v", err)
+		}
+		return resp
 	}
-	t.Logf("before reload IsRevoked=%v %v crl=%d %v; after reload IsRevoked=%v %v crl=%d %v entries=%d", r1, e1, len(crl1), ce1, r2, e2, len(crl2), ce2, n)
+
+	if resp := verify(revoked); resp.Valid || !resp.Revoked {
+		t.Errorf("revoked after reload: Valid=%v Revoked=%v errors=%v, want revoked", resp.Valid, resp.Revoked, resp.Errors)
+	}
+	if resp := verify(kept); !resp.Valid || resp.Revoked {
+		t.Errorf("unrevoked after reload: Valid=%v Revoked=%v errors=%v, want valid", resp.Valid, resp.Revoked, resp.Errors)
+	}
 }

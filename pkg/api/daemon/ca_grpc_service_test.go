@@ -27,7 +27,6 @@ import (
 	"math/big"
 	"net"
 	"net/url"
-	"strings"
 	"testing"
 	"time"
 
@@ -37,9 +36,7 @@ import (
 	xkmsbackend "github.com/jeremyhahn/go-quicbaas/sdk/go/xkms/backend"
 	xkmsca "github.com/jeremyhahn/go-quicbaas/sdk/go/xkms/ca"
 	grpcapi "github.com/jeremyhahn/go-trusted-platform/pkg/api/grpc"
-	"github.com/jeremyhahn/go-trusted-platform/pkg/app"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/ca/issuance/issuancetest"
-	"github.com/jeremyhahn/go-trusted-platform/pkg/logging"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/store/object"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/util/peercred"
 	platformv1 "github.com/jeremyhahn/go-trusted-platform/sdk/go/gen"
@@ -1368,51 +1365,6 @@ func TestCAGRPCService_VerifyCertificate_RevocationFailsClosed(t *testing.T) {
 				}
 			}
 		})
-	}
-}
-
-// TestCAGRPCService_VerifyCertificate_RevocationThroughCAStore issues a
-// certificate, revokes it by writing the record through the per-CA object
-// store CAStoreFactory hands the CA (the adapter Revoke persists through),
-// and verifies it through the daemon over the same platform storage.
-func TestCAGRPCService_VerifyCertificate_RevocationThroughCAStore(t *testing.T) {
-	t.Parallel()
-
-	const platformDir = "trusted-data"
-	rootCA := createTestCAWithKey(t, "Test Root CA")
-	leafCert := createCertSignedByCA(t, "issued.example.com", rootCA)
-	storage := object.NewMemoryClient()
-	svc := (&CAGRPCService{ca: &configurableMockCA{trustedRoot: rootCA.cert}, objStorage: storage}).
-		WithPlatformDir(platformDir)
-	verify := func() *platformv1.VerifyCertificateResponse {
-		t.Helper()
-		resp, err := svc.VerifyCertificate(context.Background(), &platformv1.VerifyCertificateRequest{
-			CertificateDer:   leafCert.Raw,
-			VerifyRevocation: true,
-		})
-		if err != nil {
-			t.Fatalf("VerifyCertificate: %v", err)
-		}
-		return resp
-	}
-
-	if resp := verify(); !resp.Valid || resp.Revoked {
-		t.Fatalf("before revoke: Valid=%v Revoked=%v errors=%v, want valid and not revoked", resp.Valid, resp.Revoked, resp.Errors)
-	}
-
-	factory := app.NewCAStoreFactory(&app.App{Logger: logging.DefaultLogger(), PlatformDir: platformDir}, platformDir, storage, nil, nil)
-	caStore, err := factory.CreateObjectStore(leafCert.Issuer.CommonName)
-	if err != nil {
-		t.Fatalf("CreateObjectStore: %v", err)
-	}
-	record := "revocations/" + leafCert.SerialNumber.Text(10) + ".json"
-	if err := caStore.(*object.ObjStoreAdapter).Put(record, strings.NewReader(`{"serial":"`+leafCert.SerialNumber.Text(10)+`"}`)); err != nil {
-		t.Fatalf("revoke (write record): %v", err)
-	}
-
-	resp := verify()
-	if resp.Valid || !resp.Revoked {
-		t.Fatalf("after revoke: Valid=%v Revoked=%v errors=%v, want revoked", resp.Valid, resp.Revoked, resp.Errors)
 	}
 }
 
