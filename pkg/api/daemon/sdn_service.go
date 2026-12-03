@@ -817,6 +817,7 @@ func (s *SDNService) FlushFlows(ctx context.Context, req *platformv1.FlushFlowsR
 	// prefix, after the ownership check passed.
 	cookies := make([]uint64, 0, len(flows))
 	seen := make(map[uint64]bool, len(flows))
+	perCookie := make(map[uint64]uint32, len(flows))
 	for _, fl := range flows {
 		if fl == nil {
 			continue
@@ -829,13 +830,22 @@ func (s *SDNService) FlushFlows(ctx context.Context, req *platformv1.FlushFlowsR
 			seen[c] = true
 			cookies = append(cookies, c)
 		}
+		perCookie[c]++
 	}
 	deletedCount := uint32(len(flows))
 
-	for _, c := range cookies {
+	// One delete per cookie: a failure part way leaves the bridge partly
+	// flushed. Say so, with how far it got, instead of a bare failure that
+	// reads as "nothing changed".
+	var removed uint32
+	for i, c := range cookies {
 		if err := client.DeleteFlowsByCookie(ctx, bridgeName, c, ^uint64(0)); err != nil {
-			return nil, status.Error(codes.Internal, fmt.Sprintf("failed to flush flows: %v", err))
+			if i == 0 {
+				return nil, status.Error(codes.Internal, fmt.Sprintf("failed to flush flows: nothing was removed: %v", err))
+			}
+			return nil, status.Errorf(codes.Internal, "flush of bridge %s stopped part way: %d of %d cookie groups (%d of %d flows) were removed before cookie %#x failed: %v; the bridge is partly flushed, list its flows before retrying", bridgeName, i, len(cookies), removed, deletedCount, c, err)
 		}
+		removed += perCookie[c]
 	}
 
 	return &platformv1.FlushFlowsResponse{
