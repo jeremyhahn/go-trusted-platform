@@ -48,6 +48,12 @@ interface CheckResult {
  * on a resource (POST /api/v1/iam/tenants/{tenant}/permissions/check). Held
  * unavailable while the embedded IAM decision point is not configured.
  */
+/** The subject's IAM record as GetUser answers it: its assigned roles and groups. */
+interface SubjectWire {
+  roles?: string[] | null;
+  groups?: string[] | null;
+}
+
 function CheckPermissionCard({ tenantId }: { tenantId: string }) {
   const iam = useIAM();
   const [subject, setSubject] = React.useState('');
@@ -70,9 +76,23 @@ function CheckPermissionCard({ tenantId }: { tenantId: string }) {
     // only while the form still holds these inputs.
     const asked = { subject, resource, action };
     try {
+      // The decision point evaluates only the roles and groups the request
+      // carries: resolve the subject's assigned ones first, so a user
+      // granted the action through a role is not shown as Denied.
+      const subjectRes = await iam.getUser(tenantId, asked.subject);
+      if (subjectRes.success === false) throw subjectRes.error;
+      const raw = subjectRes.data as { user?: SubjectWire } | SubjectWire | undefined;
+      const subjectRecord: SubjectWire | undefined =
+        raw && 'user' in raw && raw.user ? raw.user : (raw as SubjectWire | undefined);
+      if (!subjectRecord) {
+        setFailure(`The server returned no record for subject ${asked.subject}`);
+        return;
+      }
       const res = await iam.checkPermission({
         tenantId,
         subjectId: asked.subject,
+        roles: subjectRecord.roles ?? [],
+        groups: subjectRecord.groups ?? [],
         resource: asked.resource,
         action: asked.action,
       });

@@ -34,6 +34,7 @@ const h = vi.hoisted(() => ({
     listPolicies: vi.fn(),
     listRoles: vi.fn(),
     checkPermission: vi.fn(),
+    getUser: vi.fn(),
   },
 }));
 const api = vi.hoisted(() => ({ error: null as unknown }));
@@ -68,6 +69,8 @@ describe('PermissionsPage check permission', () => {
     caps.capability.mockReset();
     caps.capability.mockImplementation(() => ({ enabled: true }));
     h.iam.checkPermission.mockReset();
+    h.iam.getUser.mockReset();
+    h.iam.getUser.mockResolvedValue({ success: true, data: { user: { id: 'alice', roles: [], groups: [] } } });
     api.error = null;
   });
 
@@ -105,12 +108,48 @@ describe('PermissionsPage check permission', () => {
     expect(h.iam.checkPermission).toHaveBeenCalledWith({
       tenantId: 't-1',
       subjectId: 'alice',
+      roles: [],
+      groups: [],
       resource: '/api/v1/secrets/*',
       action: 'read',
     });
     const result = await screen.findByTestId('iam-permission-check-result');
     expect(result.textContent).toContain('Allowed');
     expect(result.textContent).toContain('p-read');
+  });
+
+  it("evaluates the subject's assigned roles and groups", async () => {
+    // The decision point evaluates only what the request carries: a user
+    // granted the action through an assigned role must be checked with it.
+    h.iam.getUser.mockResolvedValue({
+      success: true,
+      data: { user: { id: 'alice', roles: ['secret-reader'], groups: ['ops'] } },
+    });
+    h.iam.checkPermission.mockImplementation(async (req: { roles?: string[] }) => ({
+      success: true,
+      data: { allowed: (req.roles ?? []).includes('secret-reader'), matchedPolicy: 'role:secret-reader' },
+    }));
+    render(<PermissionsPage />);
+
+    fill();
+    await submit();
+    expect(h.iam.getUser).toHaveBeenCalledWith('t-1', 'alice');
+    expect(h.iam.checkPermission).toHaveBeenCalledWith(
+      expect.objectContaining({ subjectId: 'alice', roles: ['secret-reader'], groups: ['ops'] })
+    );
+    const result = await screen.findByTestId('iam-permission-check-result');
+    expect(result.textContent).toContain('Allowed');
+  });
+
+  it('sends no check when the subject cannot be resolved', async () => {
+    h.iam.getUser.mockResolvedValue({ success: false, error: { status: 404, message: 'user not found' } });
+    render(<PermissionsPage />);
+
+    fill();
+    await submit();
+    expect(await screen.findByText(/user not found/)).toBeTruthy();
+    expect(h.iam.checkPermission).not.toHaveBeenCalled();
+    expect(screen.queryByTestId('iam-permission-check-result')).toBeNull();
   });
 
   it('hides the verdict once the subject no longer matches the checked request', async () => {
