@@ -932,19 +932,12 @@ func (s *service) SetDeviceEnrolled(ctx context.Context, deviceID, certSerial st
 		}
 	}
 
-	updateErr := s.stateManager.UpdateDevice(deviceID, func(d *DeviceInfo) error {
+	// Serial and enrolled state in one record write: a failed write keeps
+	// neither, so a restart never restores an enrolling device that
+	// carries the new serial (#2081 Codex round 24).
+	if err := s.stateManager.TransitionWithUpdate(deviceID, StateEnrolled, "enrollment completed", func(d *DeviceInfo) {
 		d.CertificateSerial = certSerial
-		return nil
-	})
-	if updateErr != nil {
-		return ErrProvisioningFailed{
-			DeviceID: deviceID,
-			Reason:   "failed to update certificate serial",
-			Cause:    updateErr,
-		}
-	}
-
-	if err := s.stateManager.Transition(deviceID, StateEnrolled, "enrollment completed"); err != nil {
+	}); err != nil {
 		return ErrProvisioningFailed{
 			DeviceID: deviceID,
 			Reason:   "failed to transition to enrolled state",

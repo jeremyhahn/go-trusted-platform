@@ -2466,6 +2466,36 @@ func TestService_RetryDevice_PendingQuarantineKeepsRetry_AfterRestart(t *testing
 	assert.Equal(t, 1, reloaded.RetryCount)
 }
 
+// TestService_SetDeviceEnrolled_FailedWriteStoresNoSerial covers #2081 Codex
+// round 24: the certificate serial and the enrolled state share one record
+// write, so a failed write leaves neither in memory nor in the store.
+func TestService_SetDeviceEnrolled_FailedWriteStoresNoSerial(t *testing.T) {
+	svc, _, store, id := newStoreBackedService(t, StateEnrolled)
+	setStoredDevice(t, svc, store, id, StateEnrolling, svc.config.ProvisioningVLAN,
+		func(d *DeviceInfo) bool { return d.State == StateEnrolled })
+
+	require.Error(t, svc.SetDeviceEnrolled(context.Background(), id, "serial-1"))
+
+	got, err := svc.stateManager.Get(id)
+	require.NoError(t, err)
+	assert.Equal(t, StateEnrolling, got.State)
+	assert.Empty(t, got.CertificateSerial, "a failed enrollment write keeps no serial in memory")
+	reloaded, err := reloadFrom(t, store).Get(id)
+	require.NoError(t, err)
+	assert.Equal(t, StateEnrolling, reloaded.State)
+	assert.Empty(t, reloaded.CertificateSerial, "a failed enrollment write stores no serial")
+
+	// The datastore is back: one write commits both.
+	store.mu.Lock()
+	store.failPut = nil
+	store.mu.Unlock()
+	require.NoError(t, svc.SetDeviceEnrolled(context.Background(), id, "serial-1"))
+	reloaded, err = reloadFrom(t, store).Get(id)
+	require.NoError(t, err)
+	assert.Equal(t, StateEnrolled, reloaded.State)
+	assert.Equal(t, "serial-1", reloaded.CertificateSerial)
+}
+
 // State and the VLAN it enforces are committed together (#2081 Codex P1).
 func TestService_UpdateDeviceState_FailedVLANWriteKeepsState(t *testing.T) {
 	svc, _, store, id := newStoreBackedService(t, StateQuarantined)
