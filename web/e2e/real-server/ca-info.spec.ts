@@ -2,7 +2,6 @@ import type { Page, Request, Response } from '@playwright/test';
 import type {
   CAInfo,
   GetCAInfoResponse,
-  IssueCertificateResponse,
   PlatformClient,
   VerifyCertificateResponse,
 } from 'trusted-platform-sdk';
@@ -12,35 +11,34 @@ import { unwrapPayload } from './fixtures/wire';
 /*
  * The /ca/info page against the real server (#2041, UI epic #1665). The spec
  * compares what the page shows with what the server answered to
- * GET /api/v1/ca/info, POST /api/v1/ca/certificates/verify and
- * POST /api/v1/ca/sign-csr, or, when the server does not offer a route,
- * checks the control is withheld with the server's reason and sends nothing.
+ * GET /api/v1/ca/info and POST /api/v1/ca/certificates/verify, or, when the
+ * server does not offer a route, checks the control is withheld with the
+ * server's reason and sends nothing. The page has no Sign CSR control:
+ * sign-csr needs a scoped ca:sign-csr token a browser session does not hold.
  * No page.route mocks.
  */
 
 const INFO_OP = 'GET /api/v1/ca/info';
 const VERIFY_OP = 'POST /api/v1/ca/certificates/verify';
-const SIGN_OP = 'POST /api/v1/ca/sign-csr';
 const INFO_PATH = '/api/v1/ca/info';
 const VERIFY_PATH = '/api/v1/ca/certificates/verify';
 const SIGN_PATH = '/api/v1/ca/sign-csr';
 const NOT_OFFERED = 'not offered by this server';
 const JUNK_CERT_PEM = '-----BEGIN CERTIFICATE-----\nbm90IGEgY2VydGlmaWNhdGU=\n-----END CERTIFICATE-----';
-const JUNK_CSR_PEM = '-----BEGIN CERTIFICATE REQUEST-----\nbm90IGEgY3Ny\n-----END CERTIFICATE REQUEST-----';
 
 interface Capability {
   enabled: boolean;
   reason: string;
 }
 
-/** The server's answers for the three CA ops from its capabilities list. */
+/** The server's answers for the page's two CA ops from its capabilities list. */
 async function caCapabilities(sdk: PlatformClient): Promise<Record<string, Capability>> {
   const res = await sdk.capabilities.list();
   if (!res.success || !res.data) {
     throw new Error(`capabilities list failed: ${JSON.stringify(res.error)}`);
   }
   const out: Record<string, Capability> = {};
-  for (const op of [INFO_OP, VERIFY_OP, SIGN_OP]) {
+  for (const op of [INFO_OP, VERIFY_OP]) {
     const entry = res.data.capabilities.find((c) => c.op === op);
     out[op] = entry ? { enabled: entry.enabled, reason: entry.reason ?? '' } : { enabled: false, reason: NOT_OFFERED };
   }
@@ -247,45 +245,18 @@ test.describe('CA info page (real server)', () => {
     for (const w of answer.warnings ?? []) await expect(verdict).toContainText(w);
   });
 
-  test("Sign CSR shows the server's answer or its refusal, or is withheld", async ({ adminPage, sdk }) => {
-    const caps = await caCapabilities(sdk);
-    if (!caps[SIGN_OP].enabled) {
-      await expectWithheld(adminPage, 'Sign', caps[SIGN_OP], SIGN_PATH);
-      return;
-    }
-    const initialized = await caInitialized(sdk);
+  test('offers no Sign CSR control and sends no sign-csr request', async ({ adminPage }) => {
+    // POST /api/v1/ca/sign-csr needs a platform token scoped ca:sign-csr,
+    // which a browser session does not hold; the console leaves signing out
+    // until a scoped-token design lands.
+    const seen: string[] = [];
+    adminPage.on('request', (req) => {
+      if (new URL(req.url()).pathname === SIGN_PATH) seen.push(req.url());
+    });
     await openCAInfo(adminPage);
-    // A junk CSR. A browser session is refused by the token-only sign-csr
-    // guard (403) before the CSR is read, until a scoped ca:sign-csr token
-    // flow exists (Codex P1, waiting on a ruling). A success case needs a CSR
-    // signed by a KMS key named in its CN (SignCSRRequest contract); that is
-    // a follow-up.
-    await adminPage.getByLabel('CSR (PEM)').fill(JUNK_CSR_PEM);
-    await adminPage.getByLabel('Valid days').fill('1');
-
-    const button = adminPage.getByRole('button', { name: 'Sign', exact: true });
-    await expect(button).toHaveAttribute('data-capability-enabled', 'true');
-    const res = callResponse(adminPage, 'POST', SIGN_PATH);
-    await button.click();
-    const r = await res;
-
-    if (initialized) expect(r.status(), 'the token-only sign-csr guard refuses a browser session without a ca:sign-csr bearer token').toBe(403);
-    if (!r.ok()) {
-      const text = await refusalText(r);
-      const err = adminPage.getByTestId('ca-sign-error');
-      await expect(err).toContainText('Signing refused');
-      if (text) await expect(err).toContainText(text);
-      await expect(adminPage.getByTestId('ca-sign-result')).toHaveCount(0);
-      return;
-    }
-
-    const answer = unwrapPayload<IssueCertificateResponse>(await r.json());
-    const result = adminPage.getByTestId('ca-sign-result');
-    await expect(result).toContainText('Issued certificate');
-    if (answer.certificate?.serial) await expect(result).toContainText(answer.certificate.serial);
-    if (answer.certificate?.pem) {
-      const pem = Buffer.from(answer.certificate.pem, 'base64').toString('utf8');
-      await expect(result).toContainText(pem.split('\n')[0]);
-    }
+    await expect(adminPage.getByText('Sign CSR', { exact: true })).toHaveCount(0);
+    await expect(adminPage.getByLabel('CSR (PEM)')).toHaveCount(0);
+    await expect(adminPage.getByRole('button', { name: 'Sign', exact: true })).toHaveCount(0);
+    expect(seen).toEqual([]);
   });
 });

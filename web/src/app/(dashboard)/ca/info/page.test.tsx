@@ -3,11 +3,12 @@ import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/re
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 // #2041 (CAService slice 4): the CA info page reads GET /api/v1/ca/info,
-// verifies a pasted certificate and signs a pasted CSR through useCA
-// (network boundary, mocked here), each control behind its capability op.
+// and verifies a pasted certificate through useCA (network boundary, mocked
+// here), each control behind its capability op. It has no Sign CSR control:
+// sign-csr needs a scoped ca:sign-csr token a browser session does not hold.
 
 const { ca, toast, capability, caps } = vi.hoisted(() => ({
-  ca: { getInfo: vi.fn(), verifyCertificate: vi.fn(), signCSR: vi.fn() },
+  ca: { getInfo: vi.fn(), verifyCertificate: vi.fn() },
   toast: vi.fn(),
   capability: vi.fn(),
   caps: { loading: false },
@@ -30,8 +31,6 @@ const VERIFY_OP = "POST /api/v1/ca/certificates/verify";
 const SIGN_OP = "POST /api/v1/ca/sign-csr";
 const REASON = "blocked: integration";
 const CERT_PEM = "-----BEGIN CERTIFICATE-----\nMIIBcert\n-----END CERTIFICATE-----\n";
-const CSR_PEM = "-----BEGIN CERTIFICATE REQUEST-----\nMIIBcsr\n-----END CERTIFICATE REQUEST-----\n";
-const ISSUED_PEM = "-----BEGIN CERTIFICATE-----\nMIIBissued\n-----END CERTIFICATE-----\n";
 
 const INFO = {
   caInfo: {
@@ -77,11 +76,6 @@ beforeEach(() => {
   ca.verifyCertificate.mockResolvedValue({
     success: true,
     data: { valid: true, chain: ["01"], errors: [], warnings: [], timestamp: "" },
-  });
-  ca.signCSR.mockReset();
-  ca.signCSR.mockResolvedValue({
-    success: true,
-    data: { certificate: { serial: "0a", pem: btoa(ISSUED_PEM) }, timestamp: "" },
   });
   toast.mockReset();
   caps.loading = false;
@@ -161,41 +155,15 @@ describe("CAInfoPage", () => {
     expect(verdict.textContent).toContain("unknown authority");
   });
 
-  it("signs the pasted CSR through ca.signCSR and shows the issued certificate", async () => {
+  it("renders no Sign CSR control: browser signing waits on a scoped-token design", async () => {
     render(<CAInfoPage />);
 
-    fireEvent.change(screen.getByLabelText("CSR (PEM)"), { target: { value: CSR_PEM } });
-    fireEvent.change(screen.getByLabelText("Valid days"), { target: { value: "30" } });
-    fireEvent.click(button("Sign"));
-
-    await waitFor(() => expect(ca.signCSR).toHaveBeenCalledWith({ csrPem: CSR_PEM, validDays: 30 }));
-    const result = (await screen.findByTestId("ca-sign-result")).textContent ?? "";
-    expect(result).toContain("-----BEGIN CERTIFICATE-----");
-    expect(result).toContain("MIIBissued");
-    expect(result).not.toContain(btoa(ISSUED_PEM));
-  });
-
-  it("shows the issued PEM as given when the answer is already PEM text", async () => {
-    ca.signCSR.mockResolvedValue({
-      success: true,
-      data: { certificate: { serial: "0a", pem: ISSUED_PEM }, timestamp: "" },
-    });
-    render(<CAInfoPage />);
-
-    fireEvent.change(screen.getByLabelText("CSR (PEM)"), { target: { value: CSR_PEM } });
-    fireEvent.click(button("Sign"));
-
-    expect((await screen.findByTestId("ca-sign-result")).textContent).toContain("MIIBissued");
-  });
-
-  it("shows the server's refusal when sign-csr is refused", async () => {
-    ca.signCSR.mockResolvedValue({ success: false, error: { code: "UNAVAILABLE", message: "no KMS configured" } });
-    render(<CAInfoPage />);
-
-    fireEvent.change(screen.getByLabelText("CSR (PEM)"), { target: { value: CSR_PEM } });
-    fireEvent.click(button("Sign"));
-
-    expect((await screen.findByTestId("ca-sign-error")).textContent).toContain("no KMS configured");
+    await screen.findByTestId("ca-info");
+    expect(screen.queryByText("Sign CSR")).toBeNull();
+    expect(screen.queryByLabelText("CSR (PEM)")).toBeNull();
+    expect(screen.queryByLabelText("Valid days")).toBeNull();
+    expect(screen.queryByRole("button", { name: "Sign" })).toBeNull();
+    expect(capability).not.toHaveBeenCalledWith(SIGN_OP);
   });
 
   it("does not read and withholds Refresh when GET /api/v1/ca/info is off", async () => {
@@ -213,14 +181,7 @@ describe("CAInfoPage", () => {
     render(<CAInfoPage />);
 
     expectWithheld(button("Verify"), VERIFY_OP);
-    expect(button("Sign").disabled).toBe(false);
-  });
-
-  it("withholds Sign with the reason when its op is off", async () => {
-    offExcept([SIGN_OP]);
-    render(<CAInfoPage />);
-
-    expectWithheld(button("Sign"), SIGN_OP);
-    expect(button("Verify").disabled).toBe(false);
+    await screen.findByTestId("ca-info");
+    expect(button("Refresh").disabled).toBe(false);
   });
 });
