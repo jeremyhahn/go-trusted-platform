@@ -174,12 +174,24 @@ func encodeUpdateIAMPolicy(body interface{}) (interface{}, error) {
 	if !ok {
 		return nil, ErrUnexpectedRequestType{Method: platformv1.PlatformIAMService_UpdatePolicy_FullMethodName}
 	}
-	return iamPolicyWriteBody{
+	return iamPolicyUpdateBody{
 		Description: in.GetDescription(),
 		Priority:    in.GetPriority(),
 		SpecYAML:    string(in.GetSpecYaml()),
 		Labels:      in.GetLabels(),
 	}, nil
+}
+
+// iamPolicyUpdateBody is the UpdatePolicyRequest body. Description and
+// priority are always sent, as the daemon's gRPC UpdatePolicy always sets
+// them: the proto request has no field presence, so an empty description
+// or a priority of 0 is the value the caller asked for, and omitting it
+// would leave the stored one in place.
+type iamPolicyUpdateBody struct {
+	Description string            `json:"description"`
+	Priority    int32             `json:"priority"`
+	SpecYAML    string            `json:"spec_yaml,omitempty"`
+	Labels      map[string]string `json:"labels,omitempty"`
 }
 
 func encodeValidateIAMPolicy(body interface{}) (interface{}, error) {

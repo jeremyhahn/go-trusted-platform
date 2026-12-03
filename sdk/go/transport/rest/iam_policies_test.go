@@ -331,6 +331,40 @@ func TestIAMListPolicies_PaginationTravelsAsLimitAndOffset(t *testing.T) {
 	}
 }
 
+// TestIAMUpdatePolicy_ZeroValuesTravel: an update that clears the
+// description or sets priority 0 must send both fields, as the daemon's
+// gRPC UpdatePolicy applies them; omitting them leaves the old values.
+func TestIAMUpdatePolicy_ZeroValuesTravel(t *testing.T) {
+	var gotBody []byte
+	a, _ := adapterAgainst(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/health/live" {
+			w.WriteHeader(http.StatusOK)
+			return
+		}
+		gotBody, _ = io.ReadAll(r.Body)
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"name":"p1"}`))
+	})
+	req := &platformv1.UpdateIAMPolicyRequest{TenantId: "t1", PolicyName: "p1"}
+	if err := a.Connection().Invoke(context.Background(),
+		platformv1.PlatformIAMService_UpdatePolicy_FullMethodName, req, &platformv1.IAMPolicyResponse{}); err != nil {
+		t.Fatalf("Invoke: %v", err)
+	}
+	var body map[string]interface{}
+	if err := json.Unmarshal(gotBody, &body); err != nil {
+		t.Fatalf("body %q: %v", gotBody, err)
+	}
+	if v, ok := body["description"]; !ok || v != "" {
+		t.Errorf("description = %v (present %v), want an explicit empty string", v, ok)
+	}
+	if v, ok := body["priority"]; !ok || v != float64(0) {
+		t.Errorf("priority = %v (present %v), want an explicit 0", v, ok)
+	}
+	if _, ok := body["spec_yaml"]; ok {
+		t.Errorf("body carries spec_yaml %v; an unset spec is not sent", body["spec_yaml"])
+	}
+}
+
 // A page whose offset is past the server's signed 32-bit ?offset= is
 // refused before the wire: the server would read it as 0 and answer the
 // first page.
