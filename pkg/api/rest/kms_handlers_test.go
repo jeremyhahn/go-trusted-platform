@@ -2653,16 +2653,20 @@ func TestHandleRandom(t *testing.T) {
 // =============================================================================
 
 func TestHandleBackendStatus(t *testing.T) {
-	t.Run("gets backend status successfully", func(t *testing.T) {
-		svc := newMockKMSService()
-		_, router := setupKMSTestHandler(svc)
-
+	const readToken = "kms-read"
+	serve := func(svc KMSService) *http.Response {
+		guard := NewScopeGuard(&scopedAuthorizer{scopes: map[string][]string{readToken: {kmsScopeRead}}}, nil, nil)
+		router := mux.NewRouter()
+		NewKMSHandlers(svc, slog.Default()).WithScopeGuard(guard).RegisterRoutes(router)
 		req := httptest.NewRequest(http.MethodGet, "/api/v1/kms/status", nil)
+		req.Header.Set("Authorization", "Bearer "+readToken)
 		w := httptest.NewRecorder()
-
 		router.ServeHTTP(w, req)
+		return w.Result()
+	}
 
-		resp := w.Result()
+	t.Run("gets backend status successfully", func(t *testing.T) {
+		resp := serve(newMockKMSService())
 		defer resp.Body.Close()
 
 		assert.Equal(t, http.StatusOK, resp.StatusCode)
@@ -2674,16 +2678,7 @@ func TestHandleBackendStatus(t *testing.T) {
 	})
 
 	t.Run("returns error when service not available", func(t *testing.T) {
-		handlers := NewKMSHandlers(nil, slog.Default())
-		router := mux.NewRouter()
-		handlers.RegisterRoutes(router)
-
-		req := httptest.NewRequest(http.MethodGet, "/api/v1/kms/status", nil)
-		w := httptest.NewRecorder()
-
-		router.ServeHTTP(w, req)
-
-		resp := w.Result()
+		resp := serve(nil)
 		defer resp.Body.Close()
 
 		assert.Equal(t, http.StatusServiceUnavailable, resp.StatusCode)
@@ -2692,14 +2687,7 @@ func TestHandleBackendStatus(t *testing.T) {
 	t.Run("returns error when service fails", func(t *testing.T) {
 		svc := newMockKMSService()
 		svc.backendStatusErr = ErrKMSServiceUnavailable{Reason: "backend down"}
-		_, router := setupKMSTestHandler(svc)
-
-		req := httptest.NewRequest(http.MethodGet, "/api/v1/kms/status", nil)
-		w := httptest.NewRecorder()
-
-		router.ServeHTTP(w, req)
-
-		resp := w.Result()
+		resp := serve(svc)
 		defer resp.Body.Close()
 
 		assert.Equal(t, http.StatusServiceUnavailable, resp.StatusCode)

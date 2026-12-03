@@ -39,7 +39,7 @@ func kmsDaemonSDKClient(t *testing.T, svc *mockKMSService) platformv1.KeyManagem
 	router.HandleFunc("/health/live", func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusOK) })
 	// The daemon listener verifies the client certificate; the guard grants
 	// that verified caller the KMS write scope the status route needs.
-	guard := NewScopeGuard(nil, grantingPeers{scopes: []string{kmsScopeWrite}}, nil)
+	guard := NewScopeGuard(nil, grantingPeers{scopes: []string{kmsScopeRead, kmsScopeWrite}}, nil)
 	NewKMSHandlers(svc, slog.Default()).WithScopeGuard(guard).RegisterRoutes(router)
 	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		r.TLS.VerifiedChains = [][]*x509.Certificate{{{Subject: pkix.Name{CommonName: "operator"}}}}
@@ -219,4 +219,39 @@ func TestKMSBackendStatus_SDKRoundTripAgainstDaemon(t *testing.T) {
 	require.Equal(t, "tpm2", resp.GetBackendType())
 	require.Equal(t, "healthy", resp.GetBackendStatus())
 	require.Equal(t, "tpm0", resp.GetDevice())
+}
+
+// TestKMSStatusAliasesRequireKMSRead: both backend status aliases are refused
+// to a caller without kms:read, and to every caller when no guard is wired,
+// without asking the service.
+func TestKMSStatusAliasesRequireKMSRead(t *testing.T) {
+	const readToken, otherToken = "kms-read", "ca-read"
+	guard := NewScopeGuard(&scopedAuthorizer{scopes: map[string][]string{
+		readToken:  {kmsScopeRead},
+		otherToken: {"ca:read"},
+	}}, nil, nil)
+
+	for _, path := range []string{"/api/v1/kms/status", "/api/v1/kms/backend/status"} {
+		for _, tc := range []struct {
+			name  string
+			guard *ScopeGuard
+			token string
+			want  int
+		}{
+			{"no kms:read is refused", guard, otherToken, http.StatusForbidden},
+			{"no guard is refused", nil, readToken, http.StatusForbidden},
+			{"kms:read reaches the service", guard, readToken, http.StatusOK},
+		} {
+			t.Run(path+" "+tc.name, func(t *testing.T) {
+				svc := newMockKMSService()
+				router := mux.NewRouter()
+				NewKMSHandlers(svc, slog.Default()).WithScopeGuard(tc.guard).RegisterRoutes(router)
+				req := httptest.NewRequest(http.MethodGet, path, nil)
+				req.Header.Set("Authorization", "Bearer "+tc.token)
+				rec := httptest.NewRecorder()
+				router.ServeHTTP(rec, req)
+				require.Equal(t, tc.want, rec.Code, rec.Body.String())
+			})
+		}
+	}
 }
