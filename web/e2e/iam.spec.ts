@@ -4347,7 +4347,7 @@ test.describe('IAM Management', () => {
       await expect(loadingSpinner).toBeVisible({ timeout: 2000 });
     });
 
-    test('should show toast when rotate secret is clicked', async ({ page }) => {
+    test('rotates the secret after the confirmation and shows the new secret once', async ({ page }) => {
       const apps = [
         createMockOAuthApp({
           clientId: 'rotate-app',
@@ -4357,20 +4357,57 @@ test.describe('IAM Management', () => {
 
       await mockOAuthAppsApi(page, { initialApps: apps });
       await mockTenantApi(page);
+      // The page gates its reads and Rotate Secret on GET /api/v1/capabilities
+      // and fails closed: the mocked server offers the apps ops.
+      const appOps = [
+        'GET /api/v1/iam/tenants/{tenant}/apps',
+        'PUT /api/v1/iam/tenants/{tenant}/apps/{id}',
+        'DELETE /api/v1/iam/tenants/{tenant}/apps/{id}',
+        'POST /api/v1/iam/tenants/{tenant}/apps/{id}/rotate',
+      ];
+      await page.route('**/api/v1/capabilities*', (route: Route) =>
+        route.fulfill({
+          status: 200,
+          contentType: 'application/json',
+          body: JSON.stringify({
+            capabilities: appOps.map((op) => ({ op, kind: 'route', enabled: true })),
+            total: appOps.length,
+            enabled: appOps.length,
+          }),
+        })
+      );
 
       await page.goto('/iam/apps');
 
       // Wait for app to load
       await expect(page.getByText('Rotate Secret App')).toBeVisible();
 
+      // The action asks for a confirmation first: accept it.
+      let confirmMessage = '';
+      page.once('dialog', async (dialog) => {
+        confirmMessage = dialog.message();
+        await dialog.accept();
+      });
+
       // Click on actions menu
       await page.getByRole('row', { name: /Rotate Secret App/i }).getByRole('button').last().click();
 
-      // Click rotate secret
+      // Click rotate secret: the page POSTs the app's /rotate route.
+      const rotateRequest = page.waitForRequest(
+        (req) => req.method() === 'POST' && /\/apps\/rotate-app\/rotate$/.test(new URL(req.url()).pathname)
+      );
+      const rotateResponse = page.waitForResponse(
+        (res) => res.request().method() === 'POST' && /\/apps\/rotate-app\/rotate$/.test(new URL(res.url()).pathname)
+      );
       await page.getByRole('menuitem', { name: /rotate secret/i }).click();
+      await rotateRequest;
+      const body = (await (await rotateResponse).json()) as { clientSecret: string };
 
-      // Should show coming soon toast (as per the page implementation)
-      await expect(page.getByText(/feature coming soon|coming soon/i).first()).toBeVisible();
+      expect(confirmMessage).toContain('Rotate the client secret of "Rotate Secret App"');
+      // Success feedback, and the returned secret shown once.
+      await expect(page.getByText('Client secret rotated').first()).toBeVisible();
+      await expect(page.getByText('New client secret for Rotate Secret App')).toBeVisible();
+      await expect(page.getByText(body.clientSecret, { exact: true })).toBeVisible();
     });
 
     test('should display client ID truncated in table', async ({ page }) => {
