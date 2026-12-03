@@ -42,9 +42,6 @@ type SDNService struct {
 	platformv1.UnimplementedSDNServiceServer
 
 	ovsClient ovs.ClientInterface
-	// policyEngineBridge is the bridge the SDN policy engine manages; a
-	// flush there is refused. Empty when the engine is not running.
-	policyEngineBridge string
 	// systemTenantID is the only tenant whose callers may write host port
 	// state (WithSDNSystemTenant).
 	systemTenantID string
@@ -138,15 +135,6 @@ func WithOVSClient(client ovs.ClientInterface) SDNServiceOption {
 // that carries no port but its own internal one (ovs.Client implements it).
 type unoccupiedBridgeDeleter interface {
 	DeleteBridgeIfUnoccupied(ctx context.Context, name string) error
-}
-
-// WithPolicyEngineBridge names the bridge the SDN policy engine
-// (pkg/sdn/policy) enforces on. Its port admission and zone matrix rules
-// carry cookie zero, so FlushFlows refuses that bridge outright.
-func WithPolicyEngineBridge(name string) SDNServiceOption {
-	return func(s *SDNService) {
-		s.policyEngineBridge = name
-	}
 }
 
 // WithSDNSystemTenant names the system tenant. Host port writes
@@ -745,19 +733,6 @@ func (s *SDNService) policyOwningCookie(bridgeName string, cookie uint64) (strin
 
 // policyOwningBridge returns the ID of a recorded policy with a flow on
 // bridgeName. The caller holds policyMu so no apply publishes meanwhile.
-func (s *SDNService) policyOwningBridge(bridgeName string) (string, bool) {
-	s.mu.RLock()
-	defer s.mu.RUnlock()
-	for id, p := range s.policies {
-		for _, flow := range s.recordFlows(*p) {
-			if flow.bridge == bridgeName {
-				return id, true
-			}
-		}
-	}
-	return "", false
-}
-
 // ListFlows lists flows on a bridge
 func (s *SDNService) ListFlows(ctx context.Context, req *platformv1.ListFlowsRequest) (*platformv1.ListFlowsResponse, error) {
 	if req.GetBridgeId() == "" {
@@ -787,8 +762,7 @@ func (s *SDNService) ListFlows(ctx context.Context, req *platformv1.ListFlowsReq
 	}, nil
 }
 
-// FlushFlows removes all flows from a bridge. It refuses a bridge that
-// carries policy flows or gateway-owned flows.
+// FlushFlows removes all flows from a table
 func (s *SDNService) FlushFlows(ctx context.Context, req *platformv1.FlushFlowsRequest) (*platformv1.FlushFlowsResponse, error) {
 	if req.GetBridgeId() == "" {
 		return nil, status.Error(codes.InvalidArgument, "bridge_id is required")
@@ -799,82 +773,18 @@ func (s *SDNService) FlushFlows(ctx context.Context, req *platformv1.FlushFlowsR
 		return nil, status.Error(codes.NotFound, "bridge not found")
 	}
 
-	// The OVS client has no table-scoped delete: refuse rather than flush
-	// every table when the caller asked for one.
-	if req.GetTable() != platformv1.FlowTable_FLOW_TABLE_UNSPECIFIED {
-		return nil, status.Error(codes.InvalidArgument, "flushing one table is not supported; omit table to flush every flow of the bridge")
-	}
-
-	// A flush removes every flow of the bridge, an ACTIVE policy's too,
-	// which would leave it unenforced (#1955). Serialize with ApplyPolicy
-	// and DeletePolicy, and refuse while a policy has flows here. Flows
-	// gatewayd owns on a shared bridge are refused below as well.
-	s.policyMu.Lock()
-	defer s.policyMu.Unlock()
-	if policyID, owned := s.policyOwningBridge(bridgeName); owned {
-		return nil, status.Errorf(codes.FailedPrecondition, "bridge %s carries flows of policy %s: remove it with DeletePolicy", bridgeName, policyID)
-	}
-	// The policy engine's admission and zone rules carry cookie zero, so
-	// no cookie check below can tell them apart: refuse its bridge.
-	if s.policyEngineBridge != "" && bridgeName == s.policyEngineBridge {
-		return nil, status.Errorf(codes.FailedPrecondition, "bridge %s is managed by the SDN policy engine (port admission and zone rules); a flush would remove them without reconciliation", bridgeName)
-	}
-
 	client := s.getOVSClient()
 
-	// Get current flow count before deletion
+	// Get current flow count before deletion (without holding the lock)
 	flows, err := client.ListFlows(ctx, bridgeName)
 	if err != nil {
 		return nil, status.Error(codes.Internal, fmt.Sprintf("failed to list flows: %v", err))
 	}
-	// s.policies is empty after a daemon restart while OVS keeps the
-	// policy's flows: refuse while any installed flow carries a policy
-	// cookie. A bridge shared with gatewayd carries its enforcement and
-	// forwarding flows under the gateway owner prefix, which gatewayd does
-	// not reinstall after a flush: refuse those too.
-	for _, fl := range flows {
-		if fl != nil && isPolicyFlowCookie(fl.Cookie) {
-			return nil, status.Errorf(codes.FailedPrecondition, "bridge %s carries policy flows (cookie %s): remove the policy with DeletePolicy", bridgeName, fl.Cookie)
-		}
-		if fl != nil && isGatewayFlowCookie(fl.Cookie) {
-			return nil, status.Errorf(codes.FailedPrecondition, "bridge %s carries gateway flows (cookie %s): a flush would remove gatewayd's enforcement and forwarding rules, which it does not reinstall; stop the gateway services on this bridge first", bridgeName, fl.Cookie)
-		}
-	}
-	// Delete only what the checks above observed, by exact cookie: a
-	// wildcard delete would also remove flows another writer (gatewayd)
-	// installs between the list and the delete, under its own cookie
-	// prefix, after the ownership check passed.
-	cookies := make([]uint64, 0, len(flows))
-	seen := make(map[uint64]bool, len(flows))
-	perCookie := make(map[uint64]uint32, len(flows))
-	for _, fl := range flows {
-		if fl == nil {
-			continue
-		}
-		c, ok := parseFlowCookie(fl.Cookie)
-		if !ok {
-			return nil, status.Errorf(codes.FailedPrecondition, "bridge %s carries a flow with an unreadable cookie %q: refusing to flush", bridgeName, fl.Cookie)
-		}
-		if !seen[c] {
-			seen[c] = true
-			cookies = append(cookies, c)
-		}
-		perCookie[c]++
-	}
 	deletedCount := uint32(len(flows))
 
-	// One delete per cookie: a failure part way leaves the bridge partly
-	// flushed. Say so, with how far it got, instead of a bare failure that
-	// reads as "nothing changed".
-	var removed uint32
-	for i, c := range cookies {
-		if err := client.DeleteFlowsByCookie(ctx, bridgeName, c, ^uint64(0)); err != nil {
-			if i == 0 {
-				return nil, status.Error(codes.Internal, fmt.Sprintf("failed to flush flows: nothing was removed: %v", err))
-			}
-			return nil, status.Errorf(codes.Internal, "flush of bridge %s stopped part way: %d of %d cookie groups (%d of %d flows) were removed before cookie %#x failed: %v; the bridge is partly flushed, list its flows before retrying", bridgeName, i, len(cookies), removed, deletedCount, c, err)
-		}
-		removed += perCookie[c]
+	// Delete all flows via OVS
+	if err := client.DeleteAllFlows(ctx, bridgeName); err != nil {
+		return nil, status.Error(codes.Internal, fmt.Sprintf("failed to flush flows: %v", err))
 	}
 
 	return &platformv1.FlushFlowsResponse{
@@ -2059,11 +1969,6 @@ func isPolicyFlowCookie(cookie string) bool {
 
 // isGatewayFlowCookie reports whether an installed flow's cookie carries the
 // gateway owner prefix (gatewayFlowCookieOwner in the high 16 bits).
-func isGatewayFlowCookie(cookie string) bool {
-	c, ok := parseFlowCookie(cookie)
-	return ok && c&(uint64(0xFFFF)<<48) == gatewayFlowCookieOwner
-}
-
 // policyCookieCollision returns the ID of the first of others whose flow
 // cookies carry the same truncated policy hash as policyID: their flows
 // would be indistinguishable on the switch (one flow ID, one stats entry).

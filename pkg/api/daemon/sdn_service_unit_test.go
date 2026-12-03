@@ -1289,7 +1289,7 @@ func TestSDNServiceUnit_FlushFlows_Success(t *testing.T) {
 	mockClient.OnListFlows(func(ctx context.Context, bridgeName string) ([]*ovs.Flow, error) {
 		return []*ovs.Flow{{}, {}, {}}, nil // 3 flows
 	})
-	mockClient.OnDeleteFlowsByCookie(func(ctx context.Context, bridgeName string, _, _ uint64) error {
+	mockClient.OnDeleteAllFlows(func(ctx context.Context, bridgeName string) error {
 		return nil
 	})
 
@@ -1330,7 +1330,7 @@ func TestSDNServiceUnit_FlushFlows_DeleteError(t *testing.T) {
 	mockClient.OnListFlows(func(ctx context.Context, bridgeName string) ([]*ovs.Flow, error) {
 		return []*ovs.Flow{{}}, nil
 	})
-	mockClient.OnDeleteFlowsByCookie(func(ctx context.Context, bridgeName string, _, _ uint64) error {
+	mockClient.OnDeleteAllFlows(func(ctx context.Context, bridgeName string) error {
 		return errors.New("delete failed")
 	})
 
