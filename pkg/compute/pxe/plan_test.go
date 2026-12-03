@@ -63,10 +63,10 @@ func TestNewServiceConfig_DoesNotAdvertiseTheGateway(t *testing.T) {
 	require.NotNil(t, cfg.IPXEConfig)
 	require.Empty(t, cfg.IPXEConfig.DHCPServerIP)
 
-	cfg.IPXEConfig.BindHost = "10.4.5.10"
+	cfg.IPXEConfig.BindHost = "192.0.2.10"
 	got, err := cfg.IPXEConfig.GetServerIP()
 	require.NoError(t, err)
-	require.Equal(t, "10.4.5.10", got)
+	require.Equal(t, "192.0.2.10", got)
 }
 
 // TestNoopVLANIntegration_NoPlan fails every zone operation without a plan.

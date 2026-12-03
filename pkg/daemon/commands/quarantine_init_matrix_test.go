@@ -391,10 +391,10 @@ func TestSharedZoneFlowManagerProvisioningFollowsPXEConfig(t *testing.T) {
 		require.Equal(t, []string{want}, got["nw_proto=6,tp_dst=8080"])
 		require.Equal(t, []string{want}, got["nw_proto=17,tp_dst=69"])
 
-		planCfg.IPXEConfig.BindHost = "10.4.5.10"
+		planCfg.IPXEConfig.BindHost = "192.0.2.10"
 		got = permits(t, planCfg)
 		for _, svc := range []string{"nw_proto=6,tp_dst=8080", "nw_proto=6,tp_dst=443", "nw_proto=17,tp_dst=69"} {
-			require.Equal(t, []string{"nw_dst=10.4.5.10"}, got[svc], svc)
+			require.Equal(t, []string{"nw_dst=192.0.2.10"}, got[svc], svc)
 		}
 	})
 
