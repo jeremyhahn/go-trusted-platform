@@ -101,6 +101,13 @@ export {
   type RegistryStatus,
   type RegistryTagList,
   type RegistryComponentHealth,
+  type RegistryImageSummary,
+  type RegistryImageList,
+  type ListImagesOptions,
+  type RegistryArtifact,
+  type RegistryArtifactSignature,
+  type RegistryScanResult,
+  type RegistryArtifactDetail,
   SDNService,
   SwitchService,
   TenantService,
@@ -399,6 +406,7 @@ export type {
   GetDeviceAttributesRequest,
   FlushTransientContextsRequest,
   ActivateCredentialRequest,
+  CreateLDevIDRequest,
   IDevIDStatus,
   GenerateIDevIDResponse,
   GetIDevIDInfoResponse,
@@ -419,6 +427,7 @@ export type {
   GetDeviceAttributesResponse,
   FlushTransientContextsResponse,
   ActivateCredentialResponse,
+  CreateLDevIDResponse,
 } from './types/idevid.js';
 
 // TPM types
@@ -459,6 +468,9 @@ export type {
   GetRandomRequest,
   TPMStatus,
   TPMInfoResponse,
+  TPMCapabilitiesResponse,
+  TPMKeyRef,
+  TPMPlatformAttributesResponse,
   TPMProvisionResponse,
   TPMClearResponse,
   CreateEKResponse,
@@ -531,6 +543,7 @@ export type {
   FindMatchingProfileRequest,
   ActivateDeviceRequest,
   DeviceAttestRequest,
+  DeviceAttestChallengeResponse,
   DeviceAttestResponse,
   DisableDeviceRequest,
   DeviceLifecycleResponse,
@@ -715,6 +728,8 @@ export type {
   ExecContainerResponse,
   AttestVMResponse,
   VerifyVMAttestationResponse,
+  AttestContainerRequest,
+  AttestContainerResponse,
 } from './types/compute.js';
 
 // IAM types

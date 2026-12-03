@@ -5,7 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 // maps each protojson Zone with readZone and creates zones from a dialog.
 
 const { dns, toast, capability } = vi.hoisted(() => ({
-  dns: { listZones: vi.fn(), createZone: vi.fn() },
+  dns: { listZones: vi.fn(), createZone: vi.fn(), resolve: vi.fn(), register: vi.fn() },
   toast: vi.fn(),
   capability: vi.fn(),
 }));
@@ -51,6 +51,8 @@ function statValue(label: string): string {
 beforeEach(() => {
   dns.listZones.mockReset();
   dns.createZone.mockReset();
+  dns.resolve.mockReset();
+  dns.register.mockReset();
   toast.mockReset();
   capability.mockReset();
   capability.mockImplementation(() => ({ enabled: true }));
@@ -272,5 +274,147 @@ describe("DNSZonesPage", () => {
     const refresh = container.querySelector('[data-capability-op="GET /api/v1/dns/zones"]') as HTMLButtonElement;
     expect(refresh).not.toBeNull();
     expect(refresh.getAttribute("data-capability-enabled")).toBe("true");
+  });
+});
+
+// #2060 (DNSService slice 3): the page resolves a name through dns.resolve
+// and registers an FQDN through dns.register, each behind its op's gate.
+describe("DNSZonesPage resolve and register", () => {
+  it("resolves a name with the chosen type and lists the answers", async () => {
+    dns.listZones.mockResolvedValue({ data: { zones: [] } });
+    dns.resolve.mockResolvedValue({
+      data: {
+        authoritative: true,
+        records: [{ type: "RECORD_TYPE_A", a: { name: "www.example.com.", value: "192.0.2.10", ttl: 300 } }],
+      },
+    });
+    render(<DNSZonesPage />);
+
+    const card = screen.getByTestId("dns-resolve-card");
+    fireEvent.change(screen.getByLabelText("Name to resolve"), { target: { value: "www.example.com" } });
+    fireEvent.change(screen.getByLabelText("Query type"), { target: { value: "A" } });
+    fireEvent.click(screen.getByRole("button", { name: "Resolve" }));
+
+    await waitFor(() => expect(dns.resolve).toHaveBeenCalledWith({ fqdn: "www.example.com", type: "A" }));
+    await waitFor(() => expect(card.textContent).toContain("192.0.2.10"));
+    expect(screen.getAllByTestId("dns-resolve-answer")).toHaveLength(1);
+  });
+
+  it("resolves SRV answers with their full data", async () => {
+    dns.listZones.mockResolvedValue({ data: { zones: [] } });
+    dns.resolve.mockResolvedValue({
+      data: {
+        authoritative: true,
+        records: [
+          {
+            type: "RECORD_TYPE_SRV",
+            srv: { name: "_sip._tcp.example.com.", target: "sip.example.com.", port: 5060, priority: 10, weight: 20, ttl: 300 },
+          },
+        ],
+      },
+    });
+    render(<DNSZonesPage />);
+
+    const card = screen.getByTestId("dns-resolve-card");
+    fireEvent.change(screen.getByLabelText("Name to resolve"), { target: { value: "_sip._tcp.example.com" } });
+    fireEvent.change(screen.getByLabelText("Query type"), { target: { value: "SRV" } });
+    fireEvent.click(screen.getByRole("button", { name: "Resolve" }));
+
+    await waitFor(() => expect(dns.resolve).toHaveBeenCalledWith({ fqdn: "_sip._tcp.example.com", type: "SRV" }));
+    await waitFor(() => expect(card.textContent).toContain("10 20 5060 sip.example.com."));
+    expect(screen.getAllByTestId("dns-resolve-answer")[0].textContent).toContain("SRV");
+  });
+
+  it("offers no PTR query type", () => {
+    dns.listZones.mockResolvedValue({ data: { zones: [] } });
+    render(<DNSZonesPage />);
+
+    const select = screen.getByLabelText("Query type") as HTMLSelectElement;
+    const options = Array.from(select.options).map((o) => o.value);
+    expect(options).toContain("SRV");
+    expect(options).not.toContain("PTR");
+  });
+
+  it("shows the server's reason when resolve is refused", async () => {
+    dns.listZones.mockResolvedValue({ data: { zones: [] } });
+    dns.resolve.mockResolvedValue({ error: { message: "forbidden", status: 403 } });
+    render(<DNSZonesPage />);
+
+    fireEvent.change(screen.getByLabelText("Name to resolve"), { target: { value: "www.example.com" } });
+    fireEvent.click(screen.getByRole("button", { name: "Resolve" }));
+
+    await waitFor(() => expect(screen.getByTestId("dns-resolve-card").textContent).toContain("forbidden"));
+  });
+
+  it("registers an FQDN with its IP", async () => {
+    dns.listZones.mockResolvedValue({ data: { zones: [] } });
+    dns.register.mockResolvedValue({ data: { status: { success: true, message: "registered" } } });
+    render(<DNSZonesPage />);
+
+    fireEvent.change(screen.getByLabelText("FQDN"), { target: { value: "host1.example.com" } });
+    fireEvent.change(screen.getByLabelText("IP address"), { target: { value: "192.0.2.20" } });
+    fireEvent.click(screen.getByRole("button", { name: "Register" }));
+
+    await waitFor(() => expect(dns.register).toHaveBeenCalledWith({ fqdn: "host1.example.com", ip: "192.0.2.20" }));
+    await waitFor(() => expect(toast).toHaveBeenCalledWith(expect.objectContaining({ title: "Name registered" })));
+  });
+
+  it("refetches the zone list after a successful Register", async () => {
+    dns.listZones
+      .mockResolvedValueOnce({ data: { zones: [] } })
+      .mockResolvedValue({ data: { zones: [{ id: 9, name: "example.com.", internal: true, ttl: 300, records: { a: [{}] } }] } });
+    dns.register.mockResolvedValue({});
+    render(<DNSZonesPage />);
+    await waitFor(() => expect(dns.listZones).toHaveBeenCalledTimes(1));
+    expect(screen.queryAllByTestId("zone-row")).toHaveLength(0);
+
+    fireEvent.change(screen.getByLabelText("FQDN"), { target: { value: "host1.example.com" } });
+    fireEvent.change(screen.getByLabelText("IP address"), { target: { value: "192.0.2.20" } });
+    fireEvent.click(screen.getByRole("button", { name: "Register" }));
+
+    await waitFor(() => expect(dns.register).toHaveBeenCalledTimes(1));
+    await waitFor(() => expect(dns.listZones).toHaveBeenCalledTimes(2));
+    await waitFor(() => expect(screen.getAllByTestId("zone-row").map((r) => r.textContent)).toEqual(["example.com.|primary|1"]));
+    expect(statValue("Total Records")).toBe("1");
+  });
+
+  it("does not refetch when Register fails", async () => {
+    dns.listZones.mockResolvedValue({ data: { zones: [] } });
+    dns.register.mockResolvedValue({ error: { message: "x", status: 400 } });
+    render(<DNSZonesPage />);
+    await waitFor(() => expect(dns.listZones).toHaveBeenCalledTimes(1));
+
+    fireEvent.change(screen.getByLabelText("FQDN"), { target: { value: "host1.example.com" } });
+    fireEvent.change(screen.getByLabelText("IP address"), { target: { value: "192.0.2.20" } });
+    fireEvent.click(screen.getByRole("button", { name: "Register" }));
+
+    await waitFor(() => expect(toast).toHaveBeenCalledWith(expect.objectContaining({ title: "Failed to register name" })));
+    expect(dns.listZones).toHaveBeenCalledTimes(1);
+  });
+
+  it("withholds Resolve and Register with the server's reason when their ops are off", async () => {
+    capability.mockImplementation((op: string) =>
+      op === "GET /api/v1/dns/resolve" || op === "POST /api/v1/dns/register"
+        ? { enabled: false, reason: "not-configured: dns" }
+        : { enabled: true },
+    );
+    dns.listZones.mockResolvedValue({ data: { zones: [] } });
+    render(<DNSZonesPage />);
+
+    fireEvent.change(screen.getByLabelText("Name to resolve"), { target: { value: "www.example.com" } });
+    fireEvent.change(screen.getByLabelText("FQDN"), { target: { value: "host1.example.com" } });
+    fireEvent.change(screen.getByLabelText("IP address"), { target: { value: "192.0.2.20" } });
+    for (const [name, op] of [
+      ["Resolve", "GET /api/v1/dns/resolve"],
+      ["Register", "POST /api/v1/dns/register"],
+    ]) {
+      const button = screen.getByRole("button", { name }) as HTMLButtonElement;
+      expect(button.disabled).toBe(true);
+      expect(button.title).toBe("not-configured: dns");
+      expect(button.getAttribute("data-capability-op")).toBe(op);
+      fireEvent.click(button);
+    }
+    expect(dns.resolve).not.toHaveBeenCalled();
+    expect(dns.register).not.toHaveBeenCalled();
   });
 });

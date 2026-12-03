@@ -261,6 +261,9 @@ func (s *DNSServiceServer) AddRecord(ctx context.Context, req *platformv1.AddRec
 	if err := s.addRecordToZone(zone, req.GetRecord()); err != nil {
 		return nil, status.Error(codes.InvalidArgument, err.Error())
 	}
+	// The operator now owns this name: a restart must not restore the
+	// template record a first boot held back for it.
+	dns.ClearPendingAddressRecords(zone, pendingTypeName(req.GetRecord().GetType()), s.getRecordName(req.GetRecord()))
 
 	if err := s.service.Save(ctx, zone); err != nil {
 		s.logger.Error("failed to save zone after add record", slog.String("zone", req.GetZoneName()), slog.String("error", err.Error()))
@@ -299,6 +302,8 @@ func (s *DNSServiceServer) DeleteRecord(ctx context.Context, req *platformv1.Del
 		return nil, err
 	}
 	s.deleteRecordFromZone(zone, req.GetType(), req.GetName())
+	// A deleted address record must not come back from the template.
+	dns.ClearPendingAddressRecords(zone, pendingTypeName(req.GetType()), req.GetName())
 
 	if err := s.service.Save(ctx, zone); err != nil {
 		s.logger.Error("failed to save zone after delete record", slog.String("zone", req.GetZoneName()), slog.String("error", err.Error()))
@@ -346,6 +351,9 @@ func (s *DNSServiceServer) UpdateRecord(ctx context.Context, req *platformv1.Upd
 	if err := s.addRecordToZone(zone, req.GetNewRecord()); err != nil {
 		return nil, status.Error(codes.InvalidArgument, err.Error())
 	}
+	// Both the replaced and the new owner are operator-owned now.
+	dns.ClearPendingAddressRecords(zone, pendingTypeName(oldType), oldName)
+	dns.ClearPendingAddressRecords(zone, pendingTypeName(req.GetNewRecord().GetType()), s.getRecordName(req.GetNewRecord()))
 
 	if err := s.service.Save(ctx, zone); err != nil {
 		s.logger.Error("failed to save zone after update record", slog.String("zone", req.GetZoneName()), slog.String("error", err.Error()))
@@ -519,7 +527,7 @@ func (s *DNSServiceServer) Register(ctx context.Context, req *platformv1.Registe
 	zone, err := s.service.Register(ctx, req.GetFqdn(), req.GetIp())
 	if err != nil {
 		s.logger.Error("failed to register", slog.String("fqdn", req.GetFqdn()), slog.String("error", err.Error()))
-		return nil, status.Error(codes.Internal, err.Error())
+		return nil, registerStatus(err)
 	}
 
 	var protoZone *platformv1.Zone
@@ -815,6 +823,29 @@ func requireRecord(zone *entities.Zone, recordType platformv1.RecordType, name s
 	return status.Error(codes.InvalidArgument, err.Error())
 }
 
+// registerStatus maps a refusal from the DNS service's Register to its gRPC
+// code: a zone that already exists, a registration kind the configuration
+// disallows, or a malformed FQDN or IP. Anything else is Internal.
+func registerStatus(err error) error {
+	switch {
+	case errors.Is(err, dns.ErrZoneAlreadyExists):
+		return status.Error(codes.AlreadyExists, err.Error())
+	case errors.Is(err, dns.ErrRegistrationDisabled),
+		errors.Is(err, dns.ErrInternalRegistrationDisabled),
+		errors.Is(err, dns.ErrExternalRegistrationDisabled):
+		return status.Error(codes.FailedPrecondition, err.Error())
+	case errors.Is(err, dns.ErrInvalidIPAddress),
+		errors.Is(err, dns.ErrParsingDomainName),
+		errors.Is(err, dns.ErrInvalidPrivateIP),
+		errors.Is(err, dns.ErrInvalidPublicIP),
+		errors.Is(err, dns.ErrInvalidPrivateTLD),
+		errors.Is(err, dns.ErrInvalidPublicTLD):
+		return status.Error(codes.InvalidArgument, err.Error())
+	default:
+		return status.Error(codes.Internal, err.Error())
+	}
+}
+
 func (s *DNSServiceServer) deleteRecordFromZone(zone *entities.Zone, recordType platformv1.RecordType, name string) {
 	switch recordType {
 	case platformv1.RecordType_RECORD_TYPE_A:
@@ -876,6 +907,21 @@ func (s *DNSServiceServer) getRecordName(record *platformv1.Record) string {
 		if tlsa := record.GetTlsa(); tlsa != nil {
 			return tlsa.GetName()
 		}
+	}
+	return ""
+}
+
+// pendingTypeName maps a record type to the name dns.ClearPendingAddressRecords
+// takes: "A", "AAAA" or "CNAME", and "" for a type that never supersedes a
+// pending template address record.
+func pendingTypeName(t platformv1.RecordType) string {
+	switch t {
+	case platformv1.RecordType_RECORD_TYPE_A:
+		return "A"
+	case platformv1.RecordType_RECORD_TYPE_AAAA:
+		return "AAAA"
+	case platformv1.RecordType_RECORD_TYPE_CNAME:
+		return "CNAME"
 	}
 	return ""
 }

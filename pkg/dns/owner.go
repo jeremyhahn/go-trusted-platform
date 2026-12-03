@@ -36,6 +36,13 @@ func recordOwnerFQDN(name, zoneName string) string {
 	return dns.Fqdn(name + "." + strings.TrimSuffix(zoneFQDN, "."))
 }
 
+// ownerKey returns the canonical (fully qualified, lower-case) owner name of
+// a record name in zoneName, so that "www", "WWW" and "www.example.com." map
+// to the same key.
+func ownerKey(name, zoneName string) string {
+	return dns.CanonicalName(recordOwnerFQDN(name, zoneName))
+}
+
 // ownerMatchesQuery reports whether a stored record owner name denotes the
 // queried name within the zone. Owners are stored either relative to the zone
 // ("www", or "@" for the apex) or fully qualified ("www.example.com."); both

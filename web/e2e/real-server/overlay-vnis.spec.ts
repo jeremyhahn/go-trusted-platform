@@ -5,11 +5,12 @@ import { unwrapPayload } from './fixtures/wire';
  * Overlay VNIs page against the real platformd (#2059, epic #1665).
  *
  * The page lists the VNIs (GET /api/v1/overlay/vnis) and gates Create Overlay
- * and Refresh on GET /api/v1/capabilities. The test daemon has no overlay
- * controller, so the overlay routes answer 503 and the capabilities list the
- * writes as not configured; with a controller the same assertions hold for a
- * 200. No spec here submits the create dialog: the daemon is shared by every
- * spec, so nothing is created.
+ * and Refresh on GET /api/v1/capabilities. The test daemon runs a loopback
+ * overlay controller (platformd.test.yaml `sdn.overlay`), so the overlay
+ * routes answer 200 with one VTEP and no VNI, tunnel or MAC; the refusal
+ * branches remain for a daemon without a controller (503). No spec here
+ * submits the create dialog: the daemon is shared by every spec, so nothing
+ * is created.
  */
 
 type AdminPage = Parameters<Parameters<typeof test>[2]>[0]['adminPage'];
