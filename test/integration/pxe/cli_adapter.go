@@ -70,6 +70,9 @@ func (e ErrCLIBinaryNotFound) Error() string {
 // engineering.md §7 records the hole and its flip).
 type ErrCLIPXENotImplemented struct {
 	Method string
+	// Command and Output are the platformctl invocation and its refusal.
+	Command string
+	Output  string
 }
 
 func (e ErrCLIPXENotImplemented) Error() string {
