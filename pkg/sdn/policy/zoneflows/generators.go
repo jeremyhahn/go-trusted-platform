@@ -947,9 +947,18 @@ func (gs *GeneratorSet) permitAction() string {
 // returnCTRules are a template port's conntrack return path, emitted only
 // with a return conntrack zone: an untracked IP packet recirculates through
 // conntrack in that zone, an invalid one drops, and an established or
-// related one (a reply on a connection the matrix or a template permit
-// committed) forwards, all above the template's default drop. A new
-// connection still falls to the default drop (#2541).
+// related one in the reply direction (+rpl: the port answers a connection
+// another zone opened toward it) forwards, all above the template's default
+// drop. A new connection still falls to the default drop (#2541).
+//
+// The port's own connections (original direction, -rpl) are not let
+// through by conntrack state: they pass only by a permit of the current
+// template, which outranks these rules. Conntrack entries outlive a zone
+// move (ApplyZoneFlows replaces flows, not the conntrack table, and every
+// zone shares the one conntrack zone), so an "established" match without
+// +rpl would keep a connection the earlier placement permitted, such as a
+// provisioning boot or NBD session, open after a move to quarantine
+// (#2541 Codex P1).
 func (gs *GeneratorSet) returnCTRules(portID string, in Ingress) []FlowRule {
 	z := gs.cfg.ReturnCTZone
 	if z == 0 {
@@ -973,13 +982,13 @@ func (gs *GeneratorSet) returnCTRules(portID string, in Ingress) []FlowRule {
 			FlowRule{
 				Table:    0,
 				Priority: prioTemplateCTEstRel,
-				Match:    matchInVLAN(portID, in, f.ipMatch("ct_state=+est+trk")),
+				Match:    matchInVLAN(portID, in, f.ipMatch("ct_state=+est+rpl+trk")),
 				Actions:  "normal",
 			},
 			FlowRule{
 				Table:    0,
 				Priority: prioTemplateCTEstRel,
-				Match:    matchInVLAN(portID, in, f.ipMatch("ct_state=+rel+trk")),
+				Match:    matchInVLAN(portID, in, f.ipMatch("ct_state=+rel+rpl+trk")),
 				Actions:  "normal",
 			},
 		)

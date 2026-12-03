@@ -769,8 +769,12 @@ func TestTemplates_KeepConntrackReturnTraffic(t *testing.T) {
 			}{
 				{"DNS request", pkt(port.id, port.vlan, "17", "", fam.dns, "53"), port.wantDNS},
 				{"reply before conntrack", pkt(port.id, port.vlan, "6", "", fam.client, "40000"), gate},
-				{"reply", pkt(port.id, port.vlan, "6", "+est+trk", fam.client, "40000"), "normal"},
-				{"related ICMP error", pkt(port.id, port.vlan, "6", "+rel+trk", fam.client, "40000"), "normal"},
+				{"reply", pkt(port.id, port.vlan, "6", "+est+rpl+trk", fam.client, "40000"), "normal"},
+				{"related ICMP error", pkt(port.id, port.vlan, "6", "+rel+rpl+trk", fam.client, "40000"), "normal"},
+				// The port's own established connection with no permit
+				// of this template (an earlier placement's) drops.
+				{"own established, unpermitted", pkt(port.id, port.vlan, "6", "+est+trk", fam.client, "40000"), "drop"},
+				{"own related, unpermitted", pkt(port.id, port.vlan, "6", "+rel+trk", fam.client, "40000"), "drop"},
 				{"invalid", pkt(port.id, port.vlan, "6", "+inv+trk", fam.client, "40000"), "drop"},
 				{"new connection", pkt(port.id, port.vlan, "6", "+new+trk", fam.client, "40000"), "drop"},
 			} {
@@ -779,6 +783,59 @@ func TestTemplates_KeepConntrackReturnTraffic(t *testing.T) {
 					t.Errorf("%s %s %s: winner %q (%s, priority %d), want %s",
 						port.name, fam.dns, step.name, w.Match, w.Actions, w.Priority, step.want)
 				}
+			}
+		}
+	}
+}
+
+// TestTemplates_ZoneMoveDropsEarlierConnections pins #2541 Codex P1: a
+// connection the provisioning template permitted (boot HTTP, NBD) stays
+// established in conntrack after the port moves to quarantine, as the zone
+// move replaces flows only. Quarantine must drop the device's further
+// packets on it, while it still forwards the device's replies on a
+// connection another zone opened toward it.
+func TestTemplates_ZoneMoveDropsEarlierConnections(t *testing.T) {
+	const ctZone = 7
+	for _, fam := range []struct{ boot, dns, peer string }{
+		{"192.0.2.10", "192.0.2.53", "10.4.6.20"},
+		{"2001:db8:1::10", "2001:db8:1::53", "2001:db8:6::20"},
+	} {
+		gs := zoneflows.NewGeneratorSet(zoneflows.ZoneFlowConfig{
+			ReturnCTZone: ctZone,
+			Quarantine:   zoneflows.QuarantineConfig{DNSServerIP: net.ParseIP(fam.dns)},
+		})
+		gs.AddProvisioningBootHTTPPorts(8080, 10809)
+		gs.SetProvisioningBootServers(net.ParseIP(fam.boot))
+
+		pkt := func(ct, dst, tp string) map[string]string {
+			p := map[string]string{"in_port": "5", "dl_vlan": "201", "nw_proto": "6", "tp_dst": tp, "ct_state": ct}
+			if strings.Contains(dst, ":") {
+				p["dl_type"], p["ipv6_dst"] = "0x86dd", dst
+			} else {
+				p["dl_type"], p["nw_dst"] = "0x0800", dst
+			}
+			return p
+		}
+
+		prov := gs.Generate("5", zone.ZoneProvisioning, zoneflows.Tagged(201))
+		quar := gs.Generate("5", zone.ZoneQuarantine, zoneflows.Tagged(201))
+		for _, step := range []struct {
+			name  string
+			rules []zoneflows.FlowRule
+			pkt   map[string]string
+			want  string
+		}{
+			{"provisioning NBD request", prov, pkt("", fam.boot, "10809"), "ct(commit,zone=7),normal"},
+			{"provisioning NBD established", prov, pkt("+est+trk", fam.boot, "10809"), "ct(commit,zone=7),normal"},
+			{"quarantine NBD established", quar, pkt("+est+trk", fam.boot, "10809"), "drop"},
+			{"quarantine boot HTTP established", quar, pkt("+est+trk", fam.boot, "8080"), "drop"},
+			{"quarantine NBD related", quar, pkt("+rel+trk", fam.boot, "10809"), "drop"},
+			{"quarantine reply to an inbound connection", quar, pkt("+est+rpl+trk", fam.peer, "40000"), "normal"},
+		} {
+			w, ok := winner(step.rules, step.pkt)
+			if !ok || w.Actions != step.want {
+				t.Errorf("%s %s: winner %q (%s, priority %d), want %s",
+					fam.boot, step.name, w.Match, w.Actions, w.Priority, step.want)
 			}
 		}
 	}
