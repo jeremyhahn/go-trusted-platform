@@ -20,15 +20,19 @@ interface Capability {
   enabled?: boolean;
 }
 
-// The body is read inside the waitForResponse chain, the moment the response
-// arrives: once the page moves on the browser may drop it, and a later
-// r.json() fails with "No resource with given identifier found".
+// The wait proves the page asked and gives its status, but the body is read
+// again over the context's API request (same URL, same session cookie): the
+// browser may already have dropped the page's response body, and r.json()
+// then fails with "No resource with given identifier found".
 function capabilitiesResponse(page: Page): Promise<{ ok: boolean; status: number; body: unknown }> {
   return page
     .waitForResponse(
       (r) => r.request().method() === 'GET' && new URL(r.url()).pathname === '/api/v1/capabilities',
     )
-    .then(async (r) => ({ ok: r.ok(), status: r.status(), body: await r.json() }));
+    .then(async (r) => {
+      const res = await page.context().request.get(r.url());
+      return { ok: r.ok(), status: r.status(), body: await res.json() };
+    });
 }
 
 async function openBMCPage(page: Page): Promise<Map<string, boolean>> {
@@ -36,7 +40,7 @@ async function openBMCPage(page: Page): Promise<Map<string, boolean>> {
   await page.goto('/devices/bmc');
   await expect(page.getByRole('heading', { name: 'BMC', exact: true })).toBeVisible();
   // The page asks for its capabilities only once a profile is entered, so the
-  // fill comes first; the body is already read inside capabilitiesResponse.
+  // fill comes first; capabilitiesResponse reads the body over the request context.
   await page.getByLabel('BMC profile ID').fill(UNKNOWN_PROFILE_ID);
   const r = await answer;
   expect(r.ok, `GET /api/v1/capabilities answered ${r.status}`).toBe(true);
