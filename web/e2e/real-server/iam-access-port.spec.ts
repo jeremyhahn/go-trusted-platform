@@ -35,12 +35,19 @@ function recordOf(data: unknown): { id?: string; name?: string; description?: st
 
 /** The description the server answers for this role ('' when it keeps none). */
 async function roleDescription(sdk: PlatformClient, tenantId: string, id: string): Promise<string> {
-  return recordOf((await sdk.iam.getRole(tenantId, id)).data).description ?? '';
+  const res = await sdk.iam.getRole(tenantId, id);
+  // A refused read would read as an empty description: require the answer.
+  expect(res.success, `getRole(${id}) succeeded`).toBe(true);
+  expect(res.data).toBeTruthy();
+  return recordOf(res.data).description ?? '';
 }
 
 /** The description the server answers for this group ('' when it keeps none). */
 async function groupDescription(sdk: PlatformClient, tenantId: string, id: string): Promise<string> {
-  return recordOf((await sdk.iam.getGroup(tenantId, id)).data).description ?? '';
+  const res = await sdk.iam.getGroup(tenantId, id);
+  expect(res.success, `getGroup(${id}) succeeded`).toBe(true);
+  expect(res.data).toBeTruthy();
+  return recordOf(res.data).description ?? '';
 }
 
 /**
@@ -50,7 +57,12 @@ async function groupDescription(sdk: PlatformClient, tenantId: string, id: strin
  */
 async function expectDescription(row: Locator, answered: Promise<string>): Promise<void> {
   const text = await answered;
-  await expect(row).toContainText(text || '-');
+  // The Description cell, found by its column in the row's own table: a
+  // hyphen anywhere in the row proves nothing, as every seeded name has one.
+  const headers = row.locator('xpath=ancestor::table[1]').getByRole('columnheader');
+  const col = (await headers.allTextContents()).map((h) => h.trim()).indexOf('Description');
+  expect(col, 'the table has a Description column').toBeGreaterThanOrEqual(0);
+  await expect(row.getByRole('cell').nth(col)).toHaveText(text || '-');
 }
 
 function isCall(method: string, suffix: RegExp): (r: Response) => boolean {

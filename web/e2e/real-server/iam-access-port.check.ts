@@ -57,4 +57,12 @@ for (const t of MOCKED) {
   assert.ok(port.includes(t), `iam-access-port.spec.ts ports or lists: ${t}`);
 }
 
+// Codex round 13 P1 on #2509: the description check reads the Description
+// cell's exact text after a successful SDK read, not a hyphen anywhere in
+// the row (every seeded name already carries one).
+assert.ok(!port.includes("toContainText(text || '-')"), 'the description is not matched anywhere in the row');
+assert.ok(port.includes("toHaveText(text || '-')"), "the Description cell holds exactly the answered text or '-'");
+assert.ok(port.includes("indexOf('Description')"), 'the cell is found by its Description column');
+assert.equal(port.match(/expect\(res\.success, `get(Role|Group)\(/g)?.length, 2, 'both description reads require success');
+
 console.log('iam-access-port.check: ok');
