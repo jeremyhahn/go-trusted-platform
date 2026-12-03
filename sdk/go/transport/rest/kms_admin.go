@@ -213,6 +213,19 @@ func (e kmsWireEnum) status() platformv1.KeyStatus {
 	return kmsKeyStatusesByName[e.name]
 }
 
+// usage reads a key usage by number (daemon) or by the server's name.
+func (e kmsWireEnum) usage() platformv1.KeyUsage {
+	if e.isNum {
+		return platformv1.KeyUsage(e.number)
+	}
+	for usage, name := range kmsKeyUsageNames {
+		if name == e.name {
+			return usage
+		}
+	}
+	return platformv1.KeyUsage_KEY_USAGE_UNSPECIFIED
+}
+
 // kmsWireTime is a timestamp as either server sends it: the webservice
 // as RFC 3339 text, the daemon listener as unix seconds.
 type kmsWireTime int64
@@ -257,6 +270,8 @@ type kmsImportKeyReply struct {
 		Name        string            `json:"name"`
 		Description string            `json:"description"`
 		Tags        map[string]string `json:"tags"`
+		Usage       []kmsWireEnum     `json:"usage"`
+		UpdatedAt   kmsWireTime       `json:"updated_at"`
 	} `json:"metadata"`
 	Timestamp int64 `json:"timestamp"`
 }
@@ -306,6 +321,12 @@ func decodeKMSImportKey(raw []byte) (*platformv1.ImportKeyResponse, error) {
 			md.CreatedAt = int64(m.CreatedAt)
 		}
 		md.Name, md.Description, md.Tags = m.Name, m.Description, m.Tags
+		md.UpdatedAt = int64(m.UpdatedAt)
+		for _, u := range m.Usage {
+			if usage := u.usage(); usage != platformv1.KeyUsage_KEY_USAGE_UNSPECIFIED {
+				md.Usage = append(md.Usage, usage)
+			}
+		}
 	}
 	return out, nil
 }

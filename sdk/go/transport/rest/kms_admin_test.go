@@ -4,6 +4,8 @@ import (
 	"context"
 	"net/http"
 	"reflect"
+	"slices"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -219,6 +221,32 @@ func TestKMSAdmin_DaemonImportReplyDecodes(t *testing.T) {
 	}
 	if resp.GetTimestamp() != 99 {
 		t.Fatalf("timestamp = %d", resp.GetTimestamp())
+	}
+}
+
+// TestKMSAdmin_ImportReplyKeepsUsageAndUpdatedAt: the daemon's import
+// metadata carries the key's usages (numbered) and updated_at; the
+// webservice names its usages. Both reach the proto metadata.
+func TestKMSAdmin_ImportReplyKeepsUsageAndUpdatedAt(t *testing.T) {
+	want := []platformv1.KeyUsage{platformv1.KeyUsage_KEY_USAGE_ENCRYPT, platformv1.KeyUsage_KEY_USAGE_DECRYPT}
+	for name, raw := range map[string]string{
+		"daemon numbers": `{"key":{"key_id":"kek","version":1},"metadata":{"key_id":"kek","usage":[` +
+			strconv.Itoa(int(want[0])) + `,` + strconv.Itoa(int(want[1])) + `],"created_at":10,"updated_at":20}}`,
+		"names": `{"key":{"key_id":"kek","version":1},"metadata":{"key_id":"kek","usage":["ENCRYPT","DECRYPT"],"created_at":10,"updated_at":20}}`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			resp, err := decodeKMSImportKey([]byte(raw))
+			if err != nil {
+				t.Fatalf("decode: %v", err)
+			}
+			m := resp.GetMetadata()
+			if !slices.Equal(m.GetUsage(), want) {
+				t.Fatalf("usage = %v, want %v", m.GetUsage(), want)
+			}
+			if m.GetUpdatedAt() != 20 {
+				t.Fatalf("updated_at = %d, want 20", m.GetUpdatedAt())
+			}
+		})
 	}
 }
 
