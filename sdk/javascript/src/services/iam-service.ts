@@ -529,10 +529,16 @@ export class IAMService extends BaseService {
       timestamp: typeof raw.timestamp === 'string' ? raw.timestamp : '',
     };
     const matchedPolicy = opt('matchedPolicy', 'matched_policy');
-    if (matchedPolicy !== undefined) data.matchedPolicy = matchedPolicy;
+    if (matchedPolicy !== undefined) {
+      data.matchedPolicy = matchedPolicy;
+    }
     const matchedRule = opt('matchedRule', 'matched_rule');
-    if (matchedRule !== undefined) data.matchedRule = matchedRule;
-    if (typeof ns === 'number') data.evaluationTimeNs = ns;
+    if (matchedRule !== undefined) {
+      data.matchedRule = matchedRule;
+    }
+    if (typeof ns === 'number') {
+      data.evaluationTimeNs = ns;
+    }
     return { ...res, data };
   }
 
