@@ -9,17 +9,15 @@ import {
   CardTitle,
 } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
-import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Textarea } from "@/components/ui/textarea";
-import { Loader2, ShieldCheck, FileSignature, Info } from "lucide-react";
+import { Loader2, ShieldCheck, Info } from "lucide-react";
 import { useCA, useApi, useToast } from "@/hooks";
 import { useCapabilities } from "@/hooks/use-capabilities";
 import { Gated } from "@/components/features/capabilities/gated";
 import type {
   CAInfo,
   GetCAInfoResponse,
-  IssueCertificateResponse,
   VerifyCertificateResponse,
 } from "trusted-platform-sdk";
 
@@ -27,8 +25,10 @@ import type {
  * CA Info Page (#2041, CAService slice 4)
  *
  * Shows GET /api/v1/ca/info, verifies a pasted certificate against this CA
- * (POST /api/v1/ca/certificates/verify, asking for the revocation check) and signs a pasted CSR
- * (POST /api/v1/ca/sign-csr). Each control sits behind the server's
+ * (POST /api/v1/ca/certificates/verify, asking for the revocation check).
+ * There is no Sign CSR control: POST /api/v1/ca/sign-csr needs a platform
+ * token scoped ca:sign-csr, which a browser session does not hold; it waits
+ * on a scoped-token design. Each control sits behind the server's
  * capability for its op; the info read is not fetched when its op is off.
  * Certificate PEM fields are protobuf bytes, so the page sends them base64
  * and decodes them for display.
@@ -36,7 +36,6 @@ import type {
 
 const INFO_OP = "GET /api/v1/ca/info";
 const VERIFY_OP = "POST /api/v1/ca/certificates/verify";
-const SIGN_OP = "POST /api/v1/ca/sign-csr";
 
 // useApi may hand back the payload or the full REST envelope.
 type InfoWire = Partial<GetCAInfoResponse> & { payload?: Partial<GetCAInfoResponse> };
@@ -88,19 +87,6 @@ function pemToWire(pem: string): string {
   let binary = "";
   for (const b of bytes) binary += String.fromCharCode(b);
   return btoa(binary);
-}
-
-/** The PEM text of a protobuf bytes field; text that is already PEM is returned as given. */
-function wirePemToText(value: string | undefined): string | undefined {
-  if (!value) return value;
-  if (value.startsWith("-----BEGIN")) return value;
-  try {
-    const binary = atob(value);
-    const bytes = Uint8Array.from(binary, (c) => c.charCodeAt(0));
-    return new TextDecoder("utf-8", { fatal: true }).decode(bytes);
-  } catch {
-    return undefined;
-  }
 }
 
 /** Unix seconds as ISO text; absent or zero stays empty. */
@@ -176,12 +162,6 @@ export default function CAInfoPage() {
   const [verdict, setVerdict] = React.useState<VerifyCertificateResponse | undefined>();
   const [verifyError, setVerifyError] = React.useState<string | undefined>();
 
-  const [csrPem, setCsrPem] = React.useState("");
-  const [validDays, setValidDays] = React.useState("");
-  const [signing, setSigning] = React.useState(false);
-  const [issued, setIssued] = React.useState<IssueCertificateResponse | undefined>();
-  const [signError, setSignError] = React.useState<string | undefined>();
-
   const handleVerify = async () => {
     if (!certPem.trim()) {
       toast({ title: "No certificate", description: "Paste a PEM certificate first.", variant: "destructive" });
@@ -202,40 +182,13 @@ export default function CAInfoPage() {
     }
   };
 
-  const handleSign = async () => {
-    if (!csrPem.trim()) {
-      toast({ title: "No CSR", description: "Paste a PEM CSR first.", variant: "destructive" });
-      return;
-    }
-    const days = validDays.trim() ? Number(validDays) : undefined;
-    if (days !== undefined && (!Number.isInteger(days) || days < 0)) {
-      toast({ title: "Invalid validity", description: "Valid days must be a whole number.", variant: "destructive" });
-      return;
-    }
-    setSigning(true);
-    setIssued(undefined);
-    setSignError(undefined);
-    try {
-      const res = (await ca.signCSR(
-        days === undefined ? { csrPem } : { csrPem, validDays: days },
-      )) as SdkAnswer<IssueCertificateResponse>;
-      const msg = answerError(res);
-      if (msg) setSignError(msg);
-      else setIssued(res.data);
-    } catch (err) {
-      setSignError(errorText(err));
-    } finally {
-      setSigning(false);
-    }
-  };
-
   return (
     <div className="flex flex-col gap-6">
       <div className="flex items-center justify-between">
         <div>
           <h1 className="text-3xl font-bold tracking-tight">CA Info</h1>
           <p className="text-muted-foreground">
-            Certificate authority identity, certificate verification and CSR signing
+            Certificate authority identity and certificate verification
           </p>
         </div>
         <Gated op={INFO_OP}>
@@ -359,65 +312,6 @@ export default function CAInfoPage() {
         </CardContent>
       </Card>
 
-      <Card>
-        <CardHeader>
-          <div className="flex items-center gap-4">
-            <div className="flex h-12 w-12 items-center justify-center rounded-lg bg-primary/10">
-              <FileSignature className="h-6 w-6 text-primary" />
-            </div>
-            <div>
-              <CardTitle>Sign CSR</CardTitle>
-              <CardDescription>Issue a certificate for a PEM certificate signing request</CardDescription>
-            </div>
-          </div>
-        </CardHeader>
-        <CardContent className="flex flex-col gap-4">
-          <div className="flex flex-col gap-2">
-            <Label htmlFor="ca-sign-csr">CSR (PEM)</Label>
-            <Textarea
-              id="ca-sign-csr"
-              className="min-h-[120px] font-mono text-xs"
-              placeholder="-----BEGIN CERTIFICATE REQUEST-----"
-              value={csrPem}
-              onChange={(e) => setCsrPem(e.target.value)}
-            />
-          </div>
-          <div className="flex max-w-[200px] flex-col gap-2">
-            <Label htmlFor="ca-sign-days">Valid days</Label>
-            <Input
-              id="ca-sign-days"
-              type="number"
-              min={0}
-              placeholder="CA default"
-              value={validDays}
-              onChange={(e) => setValidDays(e.target.value)}
-            />
-          </div>
-          <div>
-            <Gated op={SIGN_OP}>
-              <Button onClick={handleSign} disabled={signing}>
-                {signing ? <Loader2 className="mr-2 h-4 w-4 animate-spin" /> : null}
-                Sign
-              </Button>
-            </Gated>
-          </div>
-          {signError ? (
-            <div data-testid="ca-sign-error" className="rounded-md border border-destructive/50 bg-destructive/10 p-4 text-sm text-destructive">
-              Signing refused: {signError}
-            </div>
-          ) : null}
-          {issued ? (
-            <div data-testid="ca-sign-result" className="flex flex-col gap-2 text-sm">
-              <div className="font-medium">
-                Issued certificate{issued.certificate?.serial ? ` ${issued.certificate.serial}` : ""}
-              </div>
-              <pre className="max-h-[320px] overflow-auto whitespace-pre-wrap break-all rounded-md border bg-muted p-4 font-mono text-xs">
-                {wirePemToText(issued.certificate?.pem) || "(no PEM in the answer)"}
-              </pre>
-            </div>
-          ) : null}
-        </CardContent>
-      </Card>
     </div>
   );
 }

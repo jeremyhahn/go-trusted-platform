@@ -85,7 +85,7 @@ Issue #1666, slice 1 of the UI epic #1665. One row per gRPC operation (`Service.
 | `CAService.InstallCACertificates` | - | - | - | - | missing |
 | `CAService.UninstallCACertificates` | - | - | - | - | missing |
 | `CAService.IssueCertificate` | `POST /certificates` | `(dashboard)/ca/certificates/page.tsx` | - | `ca.spec.ts`<br>`dashboard.spec.ts` | covered |
-| `CAService.SignCSR` | `POST /sign-csr` | `(dashboard)/ca/info/page.tsx` | - | `real-server/ca-info.spec.ts` | covered |
+| `CAService.SignCSR` | `POST /sign-csr` | - | - | `real-server/ca-info.spec.ts` (asserts no control) | missing: not in the console; needs a platform token scoped `ca:sign-csr`, which a browser session does not hold (waits on a scoped-token design) |
 | `CAService.GetCertificate` | `GET /certificates/{serial}` | `(dashboard)/ca/certificates/[id]/page.tsx` | - | `ca.spec.ts` | covered |
 | `CAService.ListCertificates` | `GET /certificates` | `(dashboard)/ca/certificates/page.tsx`<br>`(dashboard)/dashboard/page.tsx` | - | `auth.spec.ts`<br>`ca.spec.ts`<br>`dashboard.spec.ts` (+1) | covered |
 | `CAService.RevokeCertificate` | `DELETE /certificates/{serial}` | `(dashboard)/ca/certificates/[id]/page.tsx`<br>`(dashboard)/ca/certificates/page.tsx` | - | `ca.spec.ts`<br>`dashboard.spec.ts` | covered |
@@ -733,7 +733,7 @@ Issue #1666, slice 1 of the UI epic #1665. One row per gRPC operation (`Service.
 | AttestationService | 16 | 15 | 0 | 0 | 1 | 0 |
 | BarrierService | 5 | 0 | 0 | 0 | 5 | 0 |
 | BMCService | 23 | 15 | 0 | 8 | 0 | 0 |
-| CAService | 13 | 7 | 0 | 6 | 0 | 0 |
+| CAService | 13 | 9 | 0 | 4 | 0 | 0 |
 | CacheService | 4 | 0 | 0 | 0 | 0 | 4 |
 | CeremonyService | 7 | 0 | 0 | 7 | 0 | 0 |
 | ClusterService | 5 | 0 | 0 | 5 | 0 | 0 |
@@ -766,7 +766,7 @@ Issue #1666, slice 1 of the UI epic #1665. One row per gRPC operation (`Service.
 | TPMService | 31 | 23 | 7 | 1 | 0 | 0 |
 | VPNService | 8 | 8 | 0 | 0 | 0 | 0 |
 | VTPMService | 23 | 8 | 9 | 5 | 1 | 0 |
-| **Total** | **529** | **273** | **43** | **129** | **53** | **31** |
+| **Total** | **529** | **275** | **43** | **127** | **53** | **31** |
 
 ## Proposed slices
 
