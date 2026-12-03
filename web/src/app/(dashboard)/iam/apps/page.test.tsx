@@ -171,6 +171,31 @@ describe("AppsPage Rotate Secret", () => {
     await waitFor(() => expect(screen.getByText("rotated-secret-2")).toBeTruthy());
   });
 
+  it("clears the earlier secret and toasts an error when a rotation returns no secret", async () => {
+    vi.spyOn(window, "confirm").mockReturnValue(true);
+    iam.rotateAppSecret
+      .mockResolvedValueOnce({ success: true, data: { clientId: "app-1", name: "billing", clientSecret: "first-secret" } })
+      .mockResolvedValueOnce({ success: true, data: { clientId: "app-1", name: "billing", clientSecret: "" } });
+    render(<AppsPage />);
+    clickRotate();
+    await waitFor(() => expect(screen.getByText("first-secret")).toBeTruthy());
+    clickRotate();
+    await waitFor(() => expect(iam.rotateAppSecret).toHaveBeenCalledTimes(2));
+    await waitFor(() => expect(screen.queryByText("first-secret")).toBeNull());
+    await waitFor(() =>
+      expect(toast).toHaveBeenCalledWith(
+        expect.objectContaining({
+          title: "Secret rotated, but no new secret was returned",
+          variant: "destructive",
+        }),
+      ),
+    );
+    // The second rotation never announces success.
+    expect(toast).toHaveBeenLastCalledWith(
+      expect.objectContaining({ title: "Secret rotated, but no new secret was returned" }),
+    );
+  });
+
   it("toasts a destructive error and shows no secret when the rotate fails", async () => {
     vi.spyOn(window, "confirm").mockReturnValue(true);
     iam.rotateAppSecret.mockRejectedValue(new Error("boom"));

@@ -151,15 +151,25 @@ export default function AppsPage() {
         // names it clientSecret.
         const secret =
           data?.clientSecret ?? (data as { client_secret?: string } | undefined)?.client_secret;
+        rotatingRef.current = false;
+        setRotating(false);
+        if (!secret) {
+          // The server invalidated the old secret but sent no new one: never
+          // report success, and never leave an earlier secret on screen.
+          setRotatedSecret(null);
+          toast({
+            title: 'Secret rotated, but no new secret was returned',
+            description:
+              'The old client secret no longer works. Rotate again to obtain a new secret.',
+            variant: 'destructive',
+          });
+          return;
+        }
+        setRotatedSecret({ name: data?.name || clientId, secret });
         toast({
           title: 'Client secret rotated',
           variant: 'success',
         });
-        rotatingRef.current = false;
-        setRotating(false);
-        if (secret) {
-          setRotatedSecret({ name: data?.name || clientId, secret });
-        }
       },
       onError: (error) => {
         rotatingRef.current = false;
@@ -182,6 +192,8 @@ export default function AppsPage() {
     ) {
       rotatingRef.current = true;
       setRotating(true);
+      // A rotation invalidates any secret shown earlier: clear it now.
+      setRotatedSecret(null);
       rotateSecretMutation.mutate(app.clientId);
     }
   }, [rotateSecretMutation]);
