@@ -35,9 +35,7 @@ describe('IAMService wire shapes', () => {
 
     await service.addGroupMember({ tenantId: 't 1', groupId: 'g/1', userId: 'u-1' });
 
-    const call = vi.mocked(mockClient.post).mock.calls[0];
-    expect(call[0]).toBe('/v1/iam/tenants/t%201/groups/g%2F1/members/u-1');
-    expect(call[1]).toBeUndefined();
+    expect(mockClient.post).toHaveBeenCalledWith('/v1/iam/tenants/t%201/groups/g%2F1/members/u-1');
   });
 
   it('removeGroupMember deletes /groups/<g>/members/<u>', async () => {
@@ -45,9 +43,7 @@ describe('IAMService wire shapes', () => {
 
     await service.removeGroupMember({ tenantId: 't1', groupId: 'g1', userId: 'u-1' });
 
-    expect(vi.mocked(mockClient.delete).mock.calls[0][0]).toBe(
-      '/v1/iam/tenants/t1/groups/g1/members/u-1',
-    );
+    expect(mockClient.delete).toHaveBeenCalledWith('/v1/iam/tenants/t1/groups/g1/members/u-1');
   });
 
   it('listTenants sends the page size as limit and the offset', async () => {
@@ -55,7 +51,9 @@ describe('IAMService wire shapes', () => {
 
     await service.listTenants({ pageSize: 50, offset: 100 });
 
-    const url = vi.mocked(mockClient.get).mock.calls[0][0];
+    const call = vi.mocked(mockClient.get).mock.calls[0];
+    if (!call) throw new Error('listTenants made no GET');
+    const url = call[0];
     const query = new URLSearchParams(url.split('?')[1]);
     expect(url.startsWith('/v1/iam/tenants?')).toBe(true);
     expect(query.get('limit')).toBe('50');
@@ -82,9 +80,7 @@ describe('IAMService wire shapes', () => {
       resource: 'devices/*',
     });
 
-    const call = vi.mocked(mockClient.post).mock.calls[0];
-    expect(call[0]).toBe('/v1/iam/tenants/t1/permissions/check');
-    expect(call[1]).toEqual({
+    expect(mockClient.post).toHaveBeenCalledWith('/v1/iam/tenants/t1/permissions/check', {
       subject_id: 'u-1',
       roles: ['admin'],
       groups: ['ops'],
@@ -97,5 +93,25 @@ describe('IAMService wire shapes', () => {
       matchedRule: 'r1',
       evaluationTimeNs: 42,
     });
+  });
+
+  it('checkPermission answers an explicit false as a denial', async () => {
+    vi.mocked(mockClient.post).mockResolvedValue({ success: true, data: { allowed: false } } as never);
+
+    const res = await service.checkPermission({ tenantId: 't1', subjectId: 'u-1', action: 'read', resource: 'r' });
+
+    expect(res.success).toBe(true);
+    expect(res.data?.allowed).toBe(false);
+  });
+
+  it('checkPermission answers an empty payload as an error, not a denial', async () => {
+    // ApiClient unwraps a success envelope with a null payload to {}.
+    vi.mocked(mockClient.post).mockResolvedValue({ success: true, data: {} } as never);
+
+    const res = await service.checkPermission({ tenantId: 't1', subjectId: 'u-1', action: 'read', resource: 'r' });
+
+    expect(res.success).toBe(false);
+    expect(res.data).toBeUndefined();
+    expect(res.error?.message).toMatch(/no allowed verdict/);
   });
 });

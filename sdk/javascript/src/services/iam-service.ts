@@ -5,6 +5,7 @@
  */
 
 import type { ApiClient } from '../client/api-client.js';
+import { ErrorCode } from '../errors/types.js';
 import type { Transport } from '../transport/transport.js';
 import type { ApiResponse } from '../types/api.js';
 import { BaseService } from './base-service.js';
@@ -363,9 +364,20 @@ export class IAMService extends BaseService {
       return res as unknown as ApiResponse<CheckIAMPermissionResponse>;
     }
     const w = res.data;
+    // A success with no boolean verdict (ApiClient unwraps a null payload to
+    // {}) is not a denial: it is an answer the server never gave.
+    if (typeof w.allowed !== 'boolean') {
+      return {
+        success: false,
+        error: {
+          code: ErrorCode.PARSE_ERROR,
+          message: 'the permission check answered no allowed verdict',
+        },
+      };
+    }
     // exactOptionalPropertyTypes: set the optional fields only when present.
     const data: CheckIAMPermissionResponse = {
-      allowed: w.allowed === true,
+      allowed: w.allowed,
       timestamp: w.timestamp ?? '',
     };
     const matchedPolicy = w.matched_policy ?? w.matchedPolicy;
