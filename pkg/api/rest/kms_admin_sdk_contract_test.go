@@ -18,6 +18,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 
 	"github.com/gorilla/mux"
@@ -121,4 +122,47 @@ func TestKMSGetKeyVersions_SDKRoundTripAgainstDaemon(t *testing.T) {
 	require.Equal(t, int64(1767323045), v1.GetCreatedAt())
 	require.Equal(t, int64(1770001445), v1.GetDisabledAt())
 	require.Equal(t, platformv1.KeyStatus_KEY_STATUS_ENABLED, resp.GetVersions()[1].GetStatus())
+}
+
+// TestKMSUpdateKeyStatus_SDKRoundTripAgainstDaemon: the SDK's claimed
+// PUT /api/v1/kms/keys/{id}/status is served by the daemon, statuses by
+// name both ways (DESTROYED travels as DELETED).
+func TestKMSUpdateKeyStatus_SDKRoundTripAgainstDaemon(t *testing.T) {
+	// The mock echoes the request's key, version and status back.
+	client := kmsDaemonSDKClient(t, newMockKMSService())
+
+	resp, err := client.UpdateKeyStatus(context.Background(), &platformv1.UpdateKeyStatusRequest{
+		KeyId: "kek", Version: 2, Status: platformv1.KeyStatus_KEY_STATUS_DESTROYED,
+	})
+	require.NoError(t, err)
+	require.Equal(t, "kek", resp.GetKeyId())
+	require.Equal(t, uint64(2), resp.GetVersion())
+	require.Equal(t, platformv1.KeyStatus_KEY_STATUS_DESTROYED, resp.GetKeyStatus())
+}
+
+// TestKMSUpdateKeyStatus_DaemonRefusesUnknownStatus: a name with no
+// platform.v1 status is a 400, never a default.
+func TestKMSUpdateKeyStatus_DaemonRefusesUnknownStatus(t *testing.T) {
+	router := mux.NewRouter()
+	NewKMSHandlers(newMockKMSService(), slog.Default()).RegisterRoutes(router)
+	for _, body := range []string{`{"status":"BOGUS"}`, `{}`} {
+		req := httptest.NewRequest(http.MethodPut, "/api/v1/kms/keys/kek/status", strings.NewReader(body))
+		rec := httptest.NewRecorder()
+		router.ServeHTTP(rec, req)
+		require.Equal(t, http.StatusBadRequest, rec.Code, body)
+	}
+}
+
+// TestKMSBackendStatus_SDKRoundTripAgainstDaemon: the SDK's claimed
+// /api/v1/kms/backend/status is served by the daemon.
+func TestKMSBackendStatus_SDKRoundTripAgainstDaemon(t *testing.T) {
+	svc := newMockKMSService()
+	svc.backendStatusResp = &KMSBackendStatusServiceResponse{BackendType: "tpm2", Status: "healthy", Device: "tpm0"}
+	client := kmsDaemonSDKClient(t, svc)
+
+	resp, err := client.BackendStatus(context.Background(), &platformv1.BackendStatusRequest{})
+	require.NoError(t, err)
+	require.Equal(t, "tpm2", resp.GetBackendType())
+	require.Equal(t, "healthy", resp.GetBackendStatus())
+	require.Equal(t, "tpm0", resp.GetDevice())
 }

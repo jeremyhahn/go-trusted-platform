@@ -507,6 +507,7 @@ func (h *KMSHandlers) RegisterRoutes(router *mux.Router) {
 	router.HandleFunc("/api/v1/kms/keys/{id}/rotate", h.handleRotateKey).Methods(http.MethodPost)
 	router.HandleFunc("/api/v1/kms/keys/{id}/export", h.handleExportKey).Methods(http.MethodGet)
 	router.HandleFunc("/api/v1/kms/keys/{id}/versions", h.handleGetKeyVersions).Methods(http.MethodGet)
+	router.HandleFunc("/api/v1/kms/keys/{id}/status", h.handleUpdateKeyStatus).Methods(http.MethodPut)
 
 	// Cryptographic operations
 	router.HandleFunc("/api/v1/kms/encrypt", h.handleEncrypt).Methods(http.MethodPost)
@@ -522,6 +523,8 @@ func (h *KMSHandlers) RegisterRoutes(router *mux.Router) {
 
 	// Backend status
 	router.HandleFunc("/api/v1/kms/status", h.handleBackendStatus).Methods(http.MethodGet)
+	// The webservice's path for the same report, which the SDK claims.
+	router.HandleFunc("/api/v1/kms/backend/status", h.handleBackendStatus).Methods(http.MethodGet)
 
 	h.logger.Info("KMS REST routes registered")
 }
@@ -921,6 +924,90 @@ func (h *KMSHandlers) handleGetKeyVersions(w http.ResponseWriter, r *http.Reques
 	}
 
 	h.writeJSON(w, http.StatusOK, apiResp)
+}
+
+// kmsKeyStatusNumbers maps the status names the webservice and the SDK
+// use (PUT /api/v1/kms/keys/{name}/status) onto platform.v1 KeyStatus.
+var kmsKeyStatusNumbers = map[string]platformv1.KeyStatus{
+	"ENABLED":          platformv1.KeyStatus_KEY_STATUS_ENABLED,
+	"DISABLED":         platformv1.KeyStatus_KEY_STATUS_DISABLED,
+	"PENDING_DELETION": platformv1.KeyStatus_KEY_STATUS_PENDING_DELETION,
+	"DELETED":          platformv1.KeyStatus_KEY_STATUS_DESTROYED,
+}
+
+// kmsKeyStatusName is the wire name of a platform.v1 KeyStatus number.
+func kmsKeyStatusName(number int32) string {
+	for name, st := range kmsKeyStatusNumbers {
+		if int32(st) == number {
+			return name
+		}
+	}
+	return platformv1.KeyStatus(number).String()
+}
+
+// KMSUpdateKeyStatusRequest is the body of PUT /api/v1/kms/keys/{id}/status.
+type KMSUpdateKeyStatusRequest struct {
+	Status  string `json:"status"`
+	Version uint64 `json:"version,omitempty"`
+}
+
+// KMSUpdateKeyStatusResponse is the reply of PUT /api/v1/kms/keys/{id}/status.
+type KMSUpdateKeyStatusResponse struct {
+	KeyID     string `json:"key_id"`
+	Version   uint64 `json:"version"`
+	Status    string `json:"status"`
+	Timestamp int64  `json:"timestamp"`
+}
+
+// handleUpdateKeyStatus handles PUT /api/v1/kms/keys/{id}/status, the
+// same contract as the webservice's route: the status by name.
+func (h *KMSHandlers) handleUpdateKeyStatus(w http.ResponseWriter, r *http.Request) {
+	ctx, cancel := context.WithTimeout(r.Context(), kmsRequestTimeout)
+	defer cancel()
+
+	if h.service == nil {
+		h.writeError(w, http.StatusServiceUnavailable, ErrKMSServiceNotAvailable{})
+		return
+	}
+
+	keyID := mux.Vars(r)["id"]
+	if keyID == "" {
+		h.writeError(w, http.StatusBadRequest, ErrInvalidKeyID{})
+		return
+	}
+
+	var req KMSUpdateKeyStatusRequest
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		h.writeError(w, http.StatusBadRequest, ErrKMSRequestBodyInvalid{Reason: err.Error()})
+		return
+	}
+	if req.Status == "" {
+		h.writeError(w, http.StatusBadRequest, ErrKMSMissingRequiredField{Field: "status"})
+		return
+	}
+	status, ok := kmsKeyStatusNumbers[req.Status]
+	if !ok {
+		h.writeError(w, http.StatusBadRequest, ErrKMSInvalidKeyStatus{Status: req.Status})
+		return
+	}
+
+	resp, err := h.service.UpdateKeyStatus(ctx, &KMSUpdateKeyStatusServiceRequest{
+		KeyID:   keyID,
+		Version: req.Version,
+		Status:  int32(status),
+	})
+	if err != nil {
+		h.logger.Error("Failed to update key status", "error", err, "key_id", keyID)
+		h.writeKMSError(w, "update_key_status", err)
+		return
+	}
+
+	h.writeJSON(w, http.StatusOK, KMSUpdateKeyStatusResponse{
+		KeyID:     resp.KeyID,
+		Version:   resp.Version,
+		Status:    kmsKeyStatusName(resp.Status),
+		Timestamp: resp.Timestamp,
+	})
 }
 
 // handleImportKey handles POST /api/v1/kms/keys/import
