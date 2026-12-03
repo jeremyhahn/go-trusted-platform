@@ -391,8 +391,9 @@ func TestRegistryListHonoursOffsetAndWalksEveryPage(t *testing.T) {
 	t.Cleanup(func() { _ = reg.Close() })
 	ctx := context.Background()
 
-	// Each PutManifest stores the tag and its digest-keyed copy; a distinct
-	// annotation per manifest gives each its own digest: 120 entries.
+	// Each PutManifest stores the tag and its digest-keyed copy (120 storage
+	// entries over many pages); List leaves out the digest-keyed copies, so
+	// it returns the 60 tags.
 	for i := 0; i < 60; i++ {
 		tag := fmt.Sprintf("t%03d", i)
 		body := strings.Replace(string(ociTestManifest()), `"layers": []`,
@@ -410,8 +411,8 @@ func TestRegistryListHonoursOffsetAndWalksEveryPage(t *testing.T) {
 	if err != nil {
 		t.Fatalf("List: %v", err)
 	}
-	if len(full) != 120 {
-		t.Fatalf("List with no limit returned %d manifests, want 120", len(full))
+	if len(full) != 60 {
+		t.Fatalf("List with no limit returned %d manifests, want 60", len(full))
 	}
 	mock.mu.Lock()
 	calls := mock.listCalls
@@ -423,8 +424,8 @@ func TestRegistryListHonoursOffsetAndWalksEveryPage(t *testing.T) {
 	for _, m := range full {
 		seen[m.Reference] = true
 	}
-	if len(seen) != 120 {
-		t.Errorf("List returned %d distinct References, want 120", len(seen))
+	if len(seen) != 60 {
+		t.Errorf("List returned %d distinct References, want 60", len(seen))
 	}
 
 	window, err := reg.List(ctx, RegistryListOptions{Offset: 5, Limit: 4})
@@ -453,12 +454,12 @@ func TestRegistryListHonoursOffsetAndWalksEveryPage(t *testing.T) {
 		}
 	}
 
-	past, err := reg.List(ctx, RegistryListOptions{Offset: 200})
+	past, err := reg.List(ctx, RegistryListOptions{Offset: 60})
 	if err != nil {
 		t.Fatalf("List offset 200: %v", err)
 	}
 	if len(past) != 0 {
-		t.Errorf("List offset 200 returned %d manifests, want 0", len(past))
+		t.Errorf("List offset 60 returned %d manifests, want 0", len(past))
 	}
 }
 
