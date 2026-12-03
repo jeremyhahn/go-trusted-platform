@@ -60,9 +60,7 @@ func platformTenantManager(logger *logging.Logger, a *app.App) *tenant.Manager {
 	if svc := sdk.TenantMgmtService(); svc == nil {
 		logger.Warn("platform tenant barrier not wired: QuicBaaS tenant service unavailable")
 	} else {
-		// One QRDB tenant client per tenant, bound to it: the tenants never
-		// share a barrier client (docs/SPEC.md client isolation).
-		bc = tenant.NewPerTenantBarrierClient(svc.Tenant)
+		bc = usableBarrierClient(logger, svc.Tenant)
 	}
 	mgr, err := newIAMOnlyTenantManager(iamClient.Tenant(), iamClient.Role(), bc)
 	if err != nil {
@@ -71,6 +69,28 @@ func platformTenantManager(logger *logging.Logger, a *app.App) *tenant.Manager {
 	}
 	logger.Info("platform tenant manager wired", "barrier", mgr.BarrierConfigured())
 	return mgr
+}
+
+// usableBarrierClient returns the per-tenant barrier backend only when its
+// factory yields a QRDB tenant client now: a factory that cannot build one
+// would leave BarrierConfigured true, so the barrier routes would be
+// advertised and every call would fail. The backend binds one QRDB tenant
+// client per tenant: the tenants never share a barrier client
+// (docs/SPEC.md client isolation).
+func usableBarrierClient(logger *logging.Logger, factory tenant.TenantClientFactory) tenant.TenantBarrierClient {
+	if factory == nil {
+		return nil
+	}
+	tc, err := factory()
+	if err != nil {
+		logger.Warn("platform tenant barrier not wired: QRDB tenant client unavailable", "error", err)
+		return nil
+	}
+	if tc == nil {
+		logger.Warn("platform tenant barrier not wired: QRDB tenant client unavailable")
+		return nil
+	}
+	return tenant.NewPerTenantBarrierClient(factory)
 }
 
 // platformTenantID returns the platform's operating tenant — the firstboot

@@ -14,11 +14,13 @@
 package commands
 
 import (
+	"errors"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	quicbaassdk "github.com/jeremyhahn/go-quicbaas/sdk/go"
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/client/iam"
 
 	"github.com/jeremyhahn/go-trusted-platform/pkg/app"
@@ -74,6 +76,33 @@ func TestNewPlatformTenantManager_NilBarrierClientStaysDark(t *testing.T) {
 	require.NotNil(t, mgr)
 	assert.False(t, mgr.BarrierConfigured())
 	assert.False(t, mgr.DEKConfigured())
+}
+
+// stubQRDBTenantClient is a QRDB tenant client the probe never calls.
+type stubQRDBTenantClient struct{ quicbaassdk.QRDBTenantClient }
+
+// The barrier is advertised only when its factory builds a client: a
+// factory that fails or yields nothing leaves the barrier routes dark.
+func TestUsableBarrierClient_AdvertisedOnlyWithAClient(t *testing.T) {
+	logger := logging.NewLogger(0, nil)
+	cases := []struct {
+		name    string
+		factory tenant.TenantClientFactory
+		want    bool
+	}{
+		{"nil factory", nil, false},
+		{"factory error", func() (quicbaassdk.QRDBTenantClient, error) { return nil, errors.New("qrdb not configured") }, false},
+		{"nil client", func() (quicbaassdk.QRDBTenantClient, error) { return nil, nil }, false},
+		{"usable client", func() (quicbaassdk.QRDBTenantClient, error) { return stubQRDBTenantClient{}, nil }, true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			bc := usableBarrierClient(logger, tc.factory)
+			mgr, err := newIAMOnlyTenantManager(stubTenantClient{}, stubRoleClient{}, bc)
+			require.NoError(t, err)
+			assert.Equal(t, tc.want, mgr.BarrierConfigured())
+		})
+	}
 }
 
 func TestPlatformTenantManager_NilAppWiresNothing(t *testing.T) {
