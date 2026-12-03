@@ -258,13 +258,6 @@ func (s *Simulator) Stop() {
 	<-s.done
 }
 
-// passwordSnapshot snapshots the password under the credential lock.
-func (s *Simulator) passwordSnapshot() string {
-	s.credMu.RLock()
-	defer s.credMu.RUnlock()
-	return s.password
-}
-
 // hashFuncFor returns the hash constructor for the session's negotiated
 // auth algorithm. authAlgo is written once during Open Session and is
 // thereafter read-only, so this may be called without holding sessMu.
@@ -444,7 +437,14 @@ func (s *Simulator) handleRAKP1(packet []byte) []byte {
 		return nil
 	}
 
-	password := s.passwordSnapshot()
+	password, ok := s.passwordFor(string(payload[28 : 28+userLen]))
+	if !ok {
+		// RMCP+ status 0x0D: unauthorized name (IPMI Table 13-15).
+		resp := make([]byte, 8)
+		resp[1] = 0x0D
+		binary.LittleEndian.PutUint32(resp[4:8], clientSessionID)
+		return bmc.BuildRMCPPlusUnauthPacket(bmc.PayloadTypeRAKP2, 0, 0, resp)
+	}
 
 	// authAlgo is set once in handleOpenSession and never modified;
 	// safe to read without the lock.
