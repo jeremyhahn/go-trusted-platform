@@ -7,6 +7,9 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"go/ast"
+	"go/parser"
+	"go/token"
 	"strings"
 	"sync"
 	"testing"
@@ -125,9 +128,9 @@ func (f *fakeQRDBTenants) GetTenant(ctx context.Context, tenantID string) (*quic
 }
 
 func TestNewTenantBarrierClient_NilIsNil(t *testing.T) {
-	bc := NewTenantBarrierClient(nil)
+	bc := newSDKTenantBarrierClient(nil)
 	if bc != nil {
-		t.Fatalf("NewTenantBarrierClient(nil) = %#v, want a nil interface", bc)
+		t.Fatalf("newSDKTenantBarrierClient(nil) = %#v, want a nil interface", bc)
 	}
 
 	m, err := NewManager(&ManagerConfig{
@@ -145,11 +148,34 @@ func TestNewTenantBarrierClient_NilIsNil(t *testing.T) {
 	}
 }
 
+// The only exported constructor of a barrier backend is the per-tenant one:
+// an exported constructor of the unbound SDK adapter would let a caller
+// route every tenant through a single client.
+func TestBarrierClient_OnlyPerTenantConstructorExported(t *testing.T) {
+	fset := token.NewFileSet()
+	file, err := parser.ParseFile(fset, "barrier_client.go", nil, 0)
+	if err != nil {
+		t.Fatalf("parse barrier_client.go: %v", err)
+	}
+	for _, decl := range file.Decls {
+		fn, ok := decl.(*ast.FuncDecl)
+		if !ok || fn.Recv != nil || !fn.Name.IsExported() || fn.Type.Results == nil {
+			continue
+		}
+		for _, res := range fn.Type.Results.List {
+			if id, ok := res.Type.(*ast.Ident); ok && id.Name == "TenantBarrierClient" &&
+				fn.Name.Name != "NewPerTenantBarrierClient" {
+				t.Errorf("exported %s returns an unbound TenantBarrierClient; only NewPerTenantBarrierClient may", fn.Name.Name)
+			}
+		}
+	}
+}
+
 func TestSDKTenantBarrierClient_ForwardsEachVerb(t *testing.T) {
 	fake := newFakeQRDBTenants()
-	bc := NewTenantBarrierClient(fake)
+	bc := newSDKTenantBarrierClient(fake)
 	if bc == nil {
-		t.Fatal("NewTenantBarrierClient(fake) = nil")
+		t.Fatal("newSDKTenantBarrierClient(fake) = nil")
 	}
 	ctx := context.Background()
 	const id = "tenant-a"
@@ -350,7 +376,7 @@ func TestManager_DeleteTenantEvictsBarrierClient(t *testing.T) {
 func TestSDKTenantBarrierClient_InitErrorPropagates(t *testing.T) {
 	fake := newFakeQRDBTenants()
 	fake.initErr = errors.New("barrier backend down")
-	bc := NewTenantBarrierClient(fake)
+	bc := newSDKTenantBarrierClient(fake)
 
 	err := bc.TenantBarrierInit(context.Background(), &quicbaassdk.QRDBTenantBarrierInitRequest{TenantID: "t", Passphrase: []byte("operator-pass")})
 	if !errors.Is(err, fake.initErr) {
@@ -364,7 +390,7 @@ func TestManager_BarrierLifecycleThroughSDKAdapter(t *testing.T) {
 	cfg := &ManagerConfig{
 		IAMTenantClient:     iamClient,
 		IAMRoleClient:       iamClient,
-		TenantBarrierClient: NewTenantBarrierClient(fake),
+		TenantBarrierClient: newSDKTenantBarrierClient(fake),
 		Config:              DefaultConfig(),
 		Logger:              newTestLogger(),
 	}
@@ -432,7 +458,7 @@ func TestManager_BarrierLifecycleThroughSDKAdapter(t *testing.T) {
 // refused and the tenant stays sealed; the init passphrase opens it.
 func TestSDKTenantBarrierClient_UnsealRefusesWrongKey(t *testing.T) {
 	fake := newFakeQRDBTenants()
-	bc := NewTenantBarrierClient(fake)
+	bc := newSDKTenantBarrierClient(fake)
 	ctx := context.Background()
 	const id = "t"
 
@@ -470,7 +496,7 @@ func TestSDKTenantBarrierClient_UnsealRefusesWrongKey(t *testing.T) {
 // barrier was never initialized cannot be unsealed.
 func TestSDKTenantBarrierClient_UnsealUninitializedRefused(t *testing.T) {
 	fake := newFakeQRDBTenants()
-	bc := NewTenantBarrierClient(fake)
+	bc := newSDKTenantBarrierClient(fake)
 	if err := bc.TenantBarrierUnseal(context.Background(), &quicbaassdk.QRDBTenantBarrierUnsealRequest{TenantID: "never-init", Key: []byte("operator-pass")}); err == nil {
 		t.Fatal("TenantBarrierUnseal of a never-initialized tenant = nil, want a refusal")
 	}
@@ -540,7 +566,7 @@ func newSDKAdapterManager(t *testing.T, fake *fakeQRDBTenants) *Manager {
 	cfg := &ManagerConfig{
 		IAMTenantClient:     iamClient,
 		IAMRoleClient:       iamClient,
-		TenantBarrierClient: NewTenantBarrierClient(fake),
+		TenantBarrierClient: newSDKTenantBarrierClient(fake),
 		Config:              DefaultConfig(),
 		Logger:              newTestLogger(),
 	}
