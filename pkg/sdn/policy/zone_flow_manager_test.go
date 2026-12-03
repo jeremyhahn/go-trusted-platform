@@ -1023,3 +1023,40 @@ func TestApplyZoneFlows_PortDownFailureKeepsExistingDrop(t *testing.T) {
 		require.False(t, dropping(live), "a clean port keeps forwarding on its current rules")
 	})
 }
+
+// TestApplyZoneFlows_QuarantinePortDownFailureKeepsHold checks an admitted
+// production port moved to quarantine (failed attestation) whose
+// SetPortState(Down) fails keeps its hold drop: lifting it would leave the
+// device its production access (docs/SPEC.md: quarantine, remediate or
+// disconnect; #2541 Codex P1).
+func TestApplyZoneFlows_QuarantinePortDownFailureKeepsHold(t *testing.T) {
+	ctx := context.Background()
+	ctrl, m := newPartialInstallZFM(t)
+	require.NoError(t, m.ApplyZoneFlows(ctx, "tap0", zone.ZoneControlPlane))
+	ctrl.mu.Lock()
+	ctrl.calls = nil
+	ctrl.failStateDown = true
+	ctrl.mu.Unlock()
+
+	err := m.ApplyZoneFlows(ctx, "tap0", zone.ZoneQuarantine)
+	require.ErrorIs(t, err, ErrPortStateUnknown)
+
+	calls, live := snapshotCalls(ctrl)
+	require.Contains(t, calls, "hold:in_port=7", "the port is held by an OpenFlow drop: %v", calls)
+	require.NotContains(t, calls, "release-hold", "a failed quarantine move keeps the hold: %v", calls)
+	held := 0
+	for _, r := range live {
+		if isPortHold(r, "7") {
+			held++
+		}
+	}
+	require.Equal(t, 1, held, "the port's top-priority drop stays installed")
+
+	// A retry that still cannot set the port down keeps the drop too.
+	ctrl.mu.Lock()
+	ctrl.calls = nil
+	ctrl.mu.Unlock()
+	require.Error(t, m.ApplyZoneFlows(ctx, "tap0", zone.ZoneQuarantine))
+	calls, _ = snapshotCalls(ctrl)
+	require.NotContains(t, calls, "release-hold", "the retry keeps the hold: %v", calls)
+}
