@@ -118,8 +118,10 @@ const CommandItem = React.forwardRef<
   React.HTMLAttributes<HTMLDivElement> & {
     onSelect?: (value: string) => void
     disabled?: boolean
+    /** Whether the option is the caller's current choice (its checkmark). */
+    selected?: boolean
   }
->(({ className, onSelect, disabled, onClick, onKeyDown, ...props }, ref) => {
+>(({ className, onSelect, disabled, selected = false, onClick, onKeyDown, ...props }, ref) => {
   const select = () => {
     if (!disabled) onSelect?.(props.children as string)
   }
@@ -127,7 +129,7 @@ const CommandItem = React.forwardRef<
     <div
       ref={ref}
       role="option"
-      aria-selected={false}
+      aria-selected={selected}
       aria-disabled={disabled || undefined}
       data-disabled={disabled ? "true" : undefined}
       tabIndex={disabled ? -1 : 0}
