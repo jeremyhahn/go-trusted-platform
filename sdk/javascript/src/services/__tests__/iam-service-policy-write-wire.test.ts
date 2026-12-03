@@ -53,6 +53,17 @@ describe('IAMService policy write wire', () => {
     });
   });
 
+  it('createPolicy sends specYaml as the plain YAML text the server parses, never base64', async () => {
+    vi.mocked(mockClient.post).mockResolvedValue({ success: true, data: {} });
+    const yaml = 'spec:\n  rules:\n    - name: read\n      actions: ["iam:get"]\n';
+
+    await service.createPolicy({ tenantId: 't1', name: 'p1', specYaml: yaml });
+
+    const body = vi.mocked(mockClient.post).mock.calls[0]?.[1] as { spec_yaml: string };
+    expect(body.spec_yaml).toBe(yaml);
+    expect(body.spec_yaml).not.toBe(btoa(yaml));
+  });
+
   it('updatePolicy puts the snake_case body with spec_yaml and no camelCase keys', async () => {
     vi.mocked(mockClient.put).mockResolvedValue({ success: true, data: {} });
 

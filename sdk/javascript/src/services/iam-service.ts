@@ -494,15 +494,16 @@ export class IAMService extends BaseService {
 
   /**
    * Test a policy: POST /v1/iam/tenants/{tenant}/policies/test with the
-   * snake_case body the server decodes ({tenant_id, subject_id, roles, groups,
+   * snake_case body the server decodes ({tenant_id, policy_name, subject_id, roles, groups,
    * action, resource, context, attributes}). Omitted optional fields stay
    * undefined and drop out of the JSON.
    */
   async testPolicy(request: TestIAMPolicyRequest): Promise<ApiResponse<TestIAMPolicyResponse>> {
-    return this.client.post<TestIAMPolicyResponse>(
+    const res = await this.client.post<TestIAMPolicyResponse>(
       this.buildUrl(`/tenants/${this.encodePathSegment(request.tenantId)}/policies/test`),
       {
         tenant_id: request.tenantId,
+        policy_name: request.policyName,
         subject_id: request.subjectId,
         roles: request.roles,
         groups: request.groups,
@@ -512,6 +513,27 @@ export class IAMService extends BaseService {
         attributes: request.attributes,
       }
     );
+    if (!res.success || !res.data) {
+      return res;
+    }
+    // The server answers in snake_case (matched_policy, matched_rule,
+    // evaluation_time_ns); callers read the camelCase fields.
+    const raw = res.data as unknown as Record<string, unknown>;
+    const opt = (camel: string, snake: string): string | undefined => {
+      const v = raw[camel] ?? raw[snake];
+      return typeof v === 'string' && v !== '' ? v : undefined;
+    };
+    const ns = raw.evaluationTimeNs ?? raw.evaluation_time_ns;
+    const data: TestIAMPolicyResponse = {
+      allowed: raw.allowed === true,
+      timestamp: typeof raw.timestamp === 'string' ? raw.timestamp : '',
+    };
+    const matchedPolicy = opt('matchedPolicy', 'matched_policy');
+    if (matchedPolicy !== undefined) data.matchedPolicy = matchedPolicy;
+    const matchedRule = opt('matchedRule', 'matched_rule');
+    if (matchedRule !== undefined) data.matchedRule = matchedRule;
+    if (typeof ns === 'number') data.evaluationTimeNs = ns;
+    return { ...res, data };
   }
 
   // =========================================================================
@@ -584,9 +606,32 @@ export class IAMService extends BaseService {
    * Posts to the served route `POST /v1/iam/tenants/{tenant}/apps/{id}/rotate`.
    */
   async rotateAppSecret(tenantId: string, clientId: string): Promise<ApiResponse<RotateIAMAppSecretResponse>> {
-    return this.client.post<RotateIAMAppSecretResponse>(
+    // Rotation is not idempotent: a replayed POST would rotate again and
+    // invalidate the secret the first attempt issued, so this request never
+    // retries (not even on a network error after the server committed it).
+    const res = await this.client.post<RotateIAMAppSecretResponse>(
       this.buildUrl(`/tenants/${this.encodePathSegment(tenantId)}/apps/${this.encodePathSegment(clientId)}/rotate`),
-      {}
+      {},
+      { retry: { enabled: false } }
     );
+    if (!res.success || !res.data) {
+      return res;
+    }
+    // The server answers in snake_case (client_id, client_secret); callers
+    // read the camelCase RotateIAMAppSecretResponse fields.
+    const raw = res.data as unknown as Record<string, unknown>;
+    const str = (camel: string, snake: string): string => {
+      const v = raw[camel] ?? raw[snake];
+      return typeof v === 'string' ? v : '';
+    };
+    return {
+      ...res,
+      data: {
+        clientId: str('clientId', 'client_id'),
+        name: str('name', 'name'),
+        clientSecret: str('clientSecret', 'client_secret'),
+        timestamp: str('timestamp', 'timestamp'),
+      },
+    };
   }
 }

@@ -55,6 +55,7 @@ describe('IAMService policy validate/test wire', () => {
   it('testPolicy posts the snake_case test request', async () => {
     await service.testPolicy({
       tenantId: 't1',
+      policyName: 'read-only',
       subjectId: 'u1',
       roles: ['r'],
       groups: ['g'],
@@ -66,6 +67,7 @@ describe('IAMService policy validate/test wire', () => {
     expect(mockClient.post).toHaveBeenCalledTimes(1);
     expect(mockClient.post).toHaveBeenCalledWith('/v1/iam/tenants/t1/policies/test', {
       tenant_id: 't1',
+      policy_name: 'read-only',
       subject_id: 'u1',
       roles: ['r'],
       groups: ['g'],
@@ -73,6 +75,19 @@ describe('IAMService policy validate/test wire', () => {
       resource: '/x',
       context: { k: 'v' },
       attributes: { a: 'b' },
+    });
+  });
+
+  it("testPolicy normalizes the server's snake_case decision", async () => {
+    vi.mocked(mockClient.post).mockResolvedValue({
+      success: true,
+      data: { allowed: true, matched_policy: 'read-only', matched_rule: 'read', evaluation_time_ns: 42 },
+    });
+    const res = await service.testPolicy({
+      tenantId: 't1', policyName: 'read-only', subjectId: 'u1', action: 'read', resource: '/x',
+    });
+    expect(res.data).toEqual({
+      allowed: true, matchedPolicy: 'read-only', matchedRule: 'read', evaluationTimeNs: 42, timestamp: '',
     });
   });
 });
