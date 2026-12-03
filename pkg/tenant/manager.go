@@ -151,6 +151,9 @@ type Manager struct {
 	// Per-tenant barrier client for barrier init/unseal
 	tenantBarrierClient TenantBarrierClient
 
+	// Tenants whose DEK deletion is owed after the IAM delete
+	pendingDEK PendingDEKCleanupStore
+
 	// Platform barrier manager for global barrier awareness
 	barrierManager *barrier.Manager
 
@@ -175,8 +178,13 @@ type ManagerConfig struct {
 	BarrierManager      *barrier.Manager
 	QuotaEnforcer       *quota.Enforcer
 	UsageTracker        *quota.Tracker
-	Config              *Config
-	Logger              *slog.Logger
+	// PendingDEKCleanup records tenants whose DEK deletion is still owed
+	// after their IAM record is gone. Nil selects an in-process store; a
+	// deployment with DEK isolation passes NewFilePendingDEKCleanupStore so
+	// the record survives a restart.
+	PendingDEKCleanup PendingDEKCleanupStore
+	Config            *Config
+	Logger            *slog.Logger
 }
 
 // CreateTenantRequest contains parameters for creating a new tenant.
@@ -245,8 +253,12 @@ func NewManager(cfg *ManagerConfig) (*Manager, error) {
 		barrierManager:      cfg.BarrierManager,
 		quotaEnforcer:       cfg.QuotaEnforcer,
 		usageTracker:        cfg.UsageTracker,
+		pendingDEK:          cfg.PendingDEKCleanup,
 		config:              cfg.Config,
 		logger:              cfg.Logger,
+	}
+	if m.pendingDEK == nil {
+		m.pendingDEK = NewMemoryPendingDEKCleanupStore()
 	}
 
 	return m, nil
@@ -597,6 +609,15 @@ func (m *Manager) DeleteTenant(ctx context.Context, id string) error {
 
 	entity, err := m.GetTenant(ctx, id)
 	if err != nil {
+		// A tenant IAM already deleted may still owe its DEK cleanup
+		// (key-service error, or a process exit before it): a retry by
+		// tenant ID finishes it.
+		var nf ErrTenantNotFound
+		if errors.As(err, &nf) {
+			if pending, perr := m.pendingDEK.Has(ctx, id); perr == nil && pending {
+				return m.cleanupTenantDEK(ctx, id)
+			}
+		}
 		return err
 	}
 
@@ -619,40 +640,57 @@ func (m *Manager) DeleteTenant(ctx context.Context, id string) error {
 	}
 	m.cache.Store(id, entity)
 
-	// Step 3: Delete from QuicBaaS IAM. The upstream delete deprovisions the
+	// Step 3: record the DEK cleanup the delete will owe, before the IAM
+	// record goes: a process exit between the IAM delete and the key delete
+	// then leaves a record a retry by tenant ID acts on.
+	ownsDEK := m.config.EnableDEKIsolation && entity.DEKPath != ""
+	if ownsDEK {
+		if err := m.pendingDEK.Add(ctx, id); err != nil {
+			return ErrStorageFailed{Operation: "DeleteTenant record DEK cleanup", Err: err}
+		}
+	}
+
+	// Step 4: Delete from QuicBaaS IAM. The upstream delete deprovisions the
 	// tenant's users while the barrier is still open, then destroys it.
 	if err := m.deleteFromIAM(ctx, id); err != nil {
 		m.logger.Error("failed to delete tenant from IAM",
 			slog.String("tenant_id", id),
 			slog.Any("error", err),
 		)
+		if ownsDEK {
+			// The tenant is still live and still needs its key.
+			if rerr := m.pendingDEK.Remove(ctx, id); rerr != nil {
+				m.logger.Warn("pending DEK cleanup record not cleared after a refused IAM delete",
+					slog.String("tenant_id", id), slog.Any("error", rerr))
+			}
+		}
 		return ErrStorageFailed{Operation: "DeleteTenant", Err: err}
 	}
 
-	// Step 4: Delete the DEK only once IAM has deprovisioned the tenant: a
-	// refused IAM delete leaves a live tenant, which still needs its key.
-	if m.config.EnableDEKIsolation && entity.DEKPath != "" {
-		if err := m.deleteTenantDEK(ctx, id); err != nil {
-			m.logger.Error("failed to delete DEK",
+	// The IAM record is gone: drop the cached entry whatever the key
+	// cleanup does.
+	m.cache.Delete(id)
+	if m.usageTracker != nil {
+		m.usageTracker.Invalidate(id)
+	}
+
+	// Step 5: Delete the DEK only once IAM has deprovisioned the tenant: a
+	// refused IAM delete leaves a live tenant, which still needs its key. A
+	// failure keeps the pending record and is returned, so the caller can
+	// retry the delete by tenant ID.
+	if ownsDEK {
+		if err := m.cleanupTenantDEK(ctx, id); err != nil {
+			m.logger.Error("failed to delete DEK; cleanup pending",
 				slog.String("tenant_id", id),
 				slog.String("dek_path", entity.DEKPath),
 				slog.Any("error", err),
 			)
-			// The tenant is gone; log the orphaned key and carry on.
-		} else {
-			m.logger.Info("DEK deleted for tenant",
-				slog.String("tenant_id", id),
-				slog.String("dek_path", entity.DEKPath),
-			)
+			return err
 		}
-	}
-
-	// Remove from cache
-	m.cache.Delete(id)
-
-	// Invalidate usage tracker cache
-	if m.usageTracker != nil {
-		m.usageTracker.Invalidate(id)
+		m.logger.Info("DEK deleted for tenant",
+			slog.String("tenant_id", id),
+			slog.String("dek_path", entity.DEKPath),
+		)
 	}
 
 	m.logger.Info("tenant deleted successfully",
