@@ -308,6 +308,10 @@ func TestDeleteTenant_ProceedsWithBarrierClient(t *testing.T) {
 	if !bc.isInitialized(entity.ID) {
 		t.Error("barrier should be initialized after init")
 	}
+	// IAM deprovisions through the open barrier, so delete needs it unsealed.
+	if err := m.UnsealTenantBarrier(ctx, entity.ID, []byte("operator-pass")); err != nil {
+		t.Fatalf("UnsealTenantBarrier: %v", err)
+	}
 
 	err = m.DeleteTenant(ctx, entity.ID)
 	if err != nil {
@@ -359,6 +363,50 @@ func TestDeleteTenant_LeavesTheBarrierOpenForIAMDeprovisioning(t *testing.T) {
 	}
 	if _, err := m.GetTenant(ctx, id); err == nil {
 		t.Error("GetTenant should fail after DeleteTenant")
+	}
+}
+
+// A tenant whose barrier the operator sealed is refused before any
+// destructive work: the state stays active and IAM Delete never runs.
+func TestDeleteTenant_RefusesASealedBarrierBeforeAnyChange(t *testing.T) {
+	m, iamClient, _ := newTestManagerWithBarrier(t)
+	ctx := context.Background()
+
+	entity, err := m.CreateTenant(ctx, &CreateTenantRequest{Name: "delete-sealed-barrier"})
+	if err != nil {
+		t.Fatalf("CreateTenant failed: %v", err)
+	}
+	id := entity.ID
+	if err := m.InitTenantBarrier(ctx, id, []byte("operator-pass")); err != nil {
+		t.Fatalf("InitTenantBarrier: %v", err)
+	}
+	if err := m.UnsealTenantBarrier(ctx, id, []byte("operator-pass")); err != nil {
+		t.Fatalf("UnsealTenantBarrier: %v", err)
+	}
+	if err := m.SealTenantBarrier(ctx, id); err != nil {
+		t.Fatalf("SealTenantBarrier: %v", err)
+	}
+
+	deleteRan := false
+	iamClient.onDelete = func(string) error {
+		deleteRan = true
+		return nil
+	}
+
+	err = m.DeleteTenant(ctx, id)
+	var invalid ErrInvalidRequest
+	if !errors.As(err, &invalid) {
+		t.Fatalf("DeleteTenant on a sealed barrier = %v, want ErrInvalidRequest", err)
+	}
+	if deleteRan {
+		t.Error("IAM Delete ran for a tenant with a sealed barrier")
+	}
+	got, err := m.GetTenant(ctx, id)
+	if err != nil {
+		t.Fatalf("GetTenant after the refused delete: %v", err)
+	}
+	if got.State == StateDeleting {
+		t.Error("the refused delete left the tenant in the deleting state")
 	}
 }
 

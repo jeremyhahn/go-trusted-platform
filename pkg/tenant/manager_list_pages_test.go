@@ -15,6 +15,7 @@ package tenant
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"math"
 	"strconv"
@@ -140,6 +141,55 @@ func TestListTenants_WalksIAMPageTokens(t *testing.T) {
 		{50, 100, 20, "t-100"},
 		{50, 150, 0, ""},
 	})
+}
+
+// A by-name lookup with a cold cache walks every IAM page: a tenant on
+// page two is found, not reported missing.
+func TestGetTenantByName_ColdCacheFindsATenantOnPageTwo(t *testing.T) {
+	paged := newPagedIAMClient(120)
+	manager := newListManager(t, paged, paged.mockIAMClient)
+	if n := manager.GetCacheSize(); n != 0 {
+		t.Fatalf("cache holds %d tenants, want a cold cache", n)
+	}
+	got, err := manager.GetTenantByName(context.Background(), "t-075")
+	if err != nil {
+		t.Fatalf("GetTenantByName(t-075) on page two: %v", err)
+	}
+	if got.ID != "t-075" {
+		t.Fatalf("GetTenantByName returned %q, want t-075", got.ID)
+	}
+}
+
+// repeatingIAMClient pages like pagedIAMClient but hands back its first
+// page token again on the second page, so the walk cycles.
+type repeatingIAMClient struct {
+	*pagedIAMClient
+}
+
+func (r *repeatingIAMClient) List(ctx context.Context, req *iam.ListTenantsRequest) (*iam.ListTenantsResponse, error) {
+	resp, err := r.pagedIAMClient.List(ctx, req)
+	if err != nil {
+		return nil, err
+	}
+	if req.PageToken != "" {
+		resp.Pagination.NextPageToken = req.PageToken
+	}
+	return resp, nil
+}
+
+// A repeated page token is a pagination error, never a short list
+// published as complete; the by-name walk fails the same way.
+func TestListTenants_RepeatedPageTokenIsAnError(t *testing.T) {
+	paged := &repeatingIAMClient{pagedIAMClient: newPagedIAMClient(120)}
+	manager := newListManager(t, paged, paged.mockIAMClient)
+	ctx := context.Background()
+
+	if _, _, err := manager.listFromIAM(ctx, 50, 0); !errors.Is(err, ErrIAMPageTokenRepeated) {
+		t.Fatalf("listFromIAM error = %v, want ErrIAMPageTokenRepeated", err)
+	}
+	if _, err := manager.getFromIAMByName(ctx, "t-119"); !errors.Is(err, ErrIAMPageTokenRepeated) {
+		t.Fatalf("getFromIAMByName error = %v, want ErrIAMPageTokenRepeated", err)
+	}
 }
 
 func TestListTenants_ReadsTheWholeEmbeddedList(t *testing.T) {

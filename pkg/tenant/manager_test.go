@@ -2585,6 +2585,42 @@ func TestDeleteTenant_WithDEKIsolation(t *testing.T) {
 	}
 }
 
+// A refused IAM delete leaves a live tenant, so its DEK must survive: the
+// key is deleted only after IAM deprovisioning succeeds.
+func TestDeleteTenant_IAMRefusalKeepsTheDEK(t *testing.T) {
+	manager, iamClient, dekClient := newTestManagerWithDEK(t)
+	ctx := context.Background()
+
+	created, err := manager.CreateTenant(ctx, &CreateTenantRequest{Name: "dek-kept"})
+	if err != nil {
+		t.Fatalf("failed to create tenant: %v", err)
+	}
+	iamClient.onDelete = func(string) error { return errors.New("deprovision refused") }
+
+	if err := manager.DeleteTenant(ctx, created.ID); err == nil {
+		t.Fatal("DeleteTenant should fail when IAM refuses the delete")
+	}
+	dekClient.mu.RLock()
+	_, exists := dekClient.deks[created.ID]
+	dekClient.mu.RUnlock()
+	if !exists {
+		t.Error("the DEK was deleted although IAM refused the tenant delete")
+	}
+}
+
+// DEK routes are a capability only with DEK isolation on: a DEK client
+// with isolation off answers every DEK request with a refusal.
+func TestDEKConfigured_NeedsDEKIsolation(t *testing.T) {
+	manager, _, _ := newTestManagerWithDEK(t)
+	if !manager.DEKConfigured() {
+		t.Fatal("DEKConfigured = false with a DEK client and isolation on")
+	}
+	manager.config.EnableDEKIsolation = false
+	if manager.DEKConfigured() {
+		t.Error("DEKConfigured = true with DEK isolation off")
+	}
+}
+
 func TestRotateTenantDEK(t *testing.T) {
 	manager, _, dekClient := newTestManagerWithDEK(t)
 	ctx := context.Background()

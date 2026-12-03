@@ -592,28 +592,19 @@ func (m *Manager) DeleteTenant(ctx context.Context, id string) error {
 		slog.String("name", entity.Name),
 	)
 
-	// Step 1: Set state to deleting
+	// Step 1: the barrier precondition, before any destructive work. IAM
+	// deprovisions the tenant's users through its open barrier, so a sealed
+	// barrier would refuse the delete after the state change and the DEK
+	// removal; refuse it here instead, with nothing changed.
+	if err := m.requireDeletableBarrier(ctx, id); err != nil {
+		return err
+	}
+
+	// Step 2: Set state to deleting
 	if err := entity.SetState(StateDeleting); err != nil {
 		return err
 	}
 	m.cache.Store(id, entity)
-
-	// Step 2: Delete DEK
-	if m.config.EnableDEKIsolation && entity.DEKPath != "" {
-		if err := m.deleteTenantDEK(ctx, id); err != nil {
-			m.logger.Error("failed to delete DEK",
-				slog.String("tenant_id", id),
-				slog.String("dek_path", entity.DEKPath),
-				slog.Any("error", err),
-			)
-			// Continue with deletion, log the error
-		} else {
-			m.logger.Info("DEK deleted for tenant",
-				slog.String("tenant_id", id),
-				slog.String("dek_path", entity.DEKPath),
-			)
-		}
-	}
 
 	// Step 3: Delete from QuicBaaS IAM. The upstream delete deprovisions the
 	// tenant's users while the barrier is still open, then destroys it.
@@ -623,6 +614,24 @@ func (m *Manager) DeleteTenant(ctx context.Context, id string) error {
 			slog.Any("error", err),
 		)
 		return ErrStorageFailed{Operation: "DeleteTenant", Err: err}
+	}
+
+	// Step 4: Delete the DEK only once IAM has deprovisioned the tenant: a
+	// refused IAM delete leaves a live tenant, which still needs its key.
+	if m.config.EnableDEKIsolation && entity.DEKPath != "" {
+		if err := m.deleteTenantDEK(ctx, id); err != nil {
+			m.logger.Error("failed to delete DEK",
+				slog.String("tenant_id", id),
+				slog.String("dek_path", entity.DEKPath),
+				slog.Any("error", err),
+			)
+			// The tenant is gone; log the orphaned key and carry on.
+		} else {
+			m.logger.Info("DEK deleted for tenant",
+				slog.String("tenant_id", id),
+				slog.String("dek_path", entity.DEKPath),
+			)
+		}
 	}
 
 	// Remove from cache
@@ -1162,7 +1171,10 @@ func (m *Manager) BarrierConfigured() bool {
 // DEKConfigured reports whether the manager has a per-tenant DEK backend.
 // Without one, RotateTenantDEK and GetTenantDEKStatus cannot answer.
 func (m *Manager) DEKConfigured() bool {
-	return m != nil && m.dekClient != nil
+	// A DEK client with isolation off serves no DEK route: GetTenantDEKStatus
+	// and RotateTenantDEKWithOptions refuse every request, so the capability
+	// is off too.
+	return m != nil && m.dekClient != nil && m.config.EnableDEKIsolation
 }
 
 // ---------------------------------------------------------------------------
@@ -1308,21 +1320,55 @@ func (m *Manager) getFromIAMByName(ctx context.Context, name string) (*iam.Tenan
 // visit with each tenant and the number of tenants read. The walk stops
 // when visit returns false.
 func (m *Manager) walkIAMTenants(ctx context.Context, visit func(t *iam.Tenant, total int) bool) error {
-	// The pinned embedded SDK ignores PageToken and returns no Pagination,
-	// so the walk reads the whole list once (PageSize 0) and the total is
-	// its length, as QuicBaaSIAMAdapter.ListTenants does.
-	resp, err := m.iamTenantClient.List(ctx, &iam.ListTenantsRequest{})
+	// The walk shares listAllIAMTenants with the directory, so a cold-cache
+	// lookup reaches tenants on every IAM page, not only the first.
+	all, err := m.listAllIAMTenants(ctx)
 	if err != nil {
 		return err
 	}
-	all := resp.Tenants
-	sort.SliceStable(all, func(i, j int) bool { return all[i].ID < all[j].ID })
 	for i := range all {
 		if !visit(&all[i], len(all)) {
 			return nil
 		}
 	}
 	return nil
+}
+
+// listAllIAMTenants reads every IAM page, following NextPageToken, and
+// returns the tenants sorted by ID. A backend that hands back a token it
+// already gave is a pagination error: the rows read so far are not
+// published as a complete list. The pinned embedded SDK ignores PageToken
+// and returns no NextPageToken, so it is read in one request.
+func (m *Manager) listAllIAMTenants(ctx context.Context) ([]iam.Tenant, error) {
+	var all []iam.Tenant
+	seen := make(map[string]struct{})
+	token := ""
+	for {
+		resp, err := m.iamTenantClient.List(ctx, &iam.ListTenantsRequest{
+			PageSize:  0,
+			PageToken: token,
+		})
+		if err != nil {
+			return nil, err
+		}
+		next := resp.Pagination.NextPageToken
+		if next != "" {
+			if _, dup := seen[next]; dup || next == token {
+				return nil, ErrStorageFailed{
+					Operation: "list IAM tenants",
+					Err:       fmt.Errorf("%w %q", ErrIAMPageTokenRepeated, next),
+				}
+			}
+		}
+		all = append(all, resp.Tenants...)
+		if next == "" || len(resp.Tenants) == 0 {
+			break
+		}
+		seen[next] = struct{}{}
+		token = next
+	}
+	sort.SliceStable(all, func(i, j int) bool { return all[i].ID < all[j].ID })
+	return all, nil
 }
 
 // listFromIAM reads the whole IAM tenant list and returns its limit/offset
@@ -1333,32 +1379,10 @@ func (m *Manager) walkIAMTenants(ctx context.Context, visit func(t *iam.Tenant, 
 // collected rather than Pagination.TotalCount, which the embedded handler
 // reports as 0, and the limit/offset window is cut after the walk.
 func (m *Manager) listFromIAM(ctx context.Context, limit, offset int) ([]iam.Tenant, int, error) {
-	var all []iam.Tenant
-	seen := make(map[string]struct{})
-	token := ""
-	for {
-		resp, err := m.iamTenantClient.List(ctx, &iam.ListTenantsRequest{
-			PageSize:  0,
-			PageToken: token,
-		})
-		if err != nil {
-			return nil, 0, err
-		}
-		all = append(all, resp.Tenants...)
-
-		next := resp.Pagination.NextPageToken
-		if next == "" || len(resp.Tenants) == 0 {
-			break
-		}
-		// Guard against a backend that hands back a token it already gave.
-		if _, dup := seen[next]; dup || next == token {
-			break
-		}
-		seen[next] = struct{}{}
-		token = next
+	all, err := m.listAllIAMTenants(ctx)
+	if err != nil {
+		return nil, 0, err
 	}
-	// Same order as walkIAMTenants: sorted by ID.
-	sort.SliceStable(all, func(i, j int) bool { return all[i].ID < all[j].ID })
 
 	total := len(all)
 	if limit <= 0 || offset >= total {
@@ -1463,4 +1487,24 @@ func (m *Manager) requireBarrierIsolation(ctx context.Context, tenantID, op stri
 		iso = "prefix"
 	}
 	return ErrInvalidRequest{Reason: fmt.Sprintf("tenant %s uses %s isolation: its data does not route through a per-tenant barrier, so barrier %s is refused", tenantID, iso, op)}
+}
+
+// requireDeletableBarrier refuses to delete a tenant whose per-tenant
+// barrier is initialized and sealed: IAM deprovisions the tenant's users
+// through the open barrier, so the delete would fail part-way. A manager
+// with no barrier backend, and a tenant with no per-tenant barrier (prefix
+// isolation) or an uninitialized one, pass. A failed status read fails
+// closed.
+func (m *Manager) requireDeletableBarrier(ctx context.Context, tenantID string) error {
+	if m.tenantBarrierClient == nil {
+		return nil
+	}
+	state, err := m.TenantBarrierStatus(ctx, tenantID)
+	if err != nil {
+		return err
+	}
+	if state.Initialized && state.Sealed {
+		return ErrInvalidRequest{Reason: fmt.Sprintf("tenant %s has a sealed barrier: unseal it before deleting the tenant", tenantID)}
+	}
+	return nil
 }

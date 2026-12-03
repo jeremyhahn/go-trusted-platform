@@ -73,6 +73,11 @@ func (e ErrInvalidTransition) Error() string {
 }
 
 // ErrStorageFailed is returned when a storage operation fails.
+// ErrIAMPageTokenRepeated is the cause when the IAM backend hands back a
+// page token it already gave: the tenant list is incomplete, so it is an
+// error, never a short successful list.
+var ErrIAMPageTokenRepeated = errors.New("IAM tenant list repeated page token")
+
 type ErrStorageFailed struct {
 	Operation string
 	Err       error
