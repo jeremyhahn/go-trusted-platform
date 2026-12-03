@@ -131,8 +131,11 @@ func (s *PXEDeviceStore) List(ctx context.Context) ([]*pxe.DeviceInfo, error) {
 		for _, entity := range page {
 			var device pxe.DeviceInfo
 			if err := datastore.DecodeEntity(entity.Data, &device); err != nil {
-				s.logger.Warn("Failed to decode PXE device", "id", entity.ID, "error", err)
-				continue
+				// A skipped record would leave its MAC unindexed, and a
+				// later RegisterDevice for that MAC would overwrite it under
+				// the same deterministic key. Fail the load instead, so the
+				// record is recovered before the backend starts (#2081).
+				return nil, fmt.Errorf("pxe device store: list: decode record %d: %w", entity.ID, err)
 			}
 			if _, dup := seenIDs[device.ID]; dup {
 				continue

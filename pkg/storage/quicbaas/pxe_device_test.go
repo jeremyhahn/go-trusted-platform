@@ -102,6 +102,35 @@ func TestPXEDeviceStore_Errors_Mock(t *testing.T) {
 	require.Error(t, err)
 }
 
+// TestPXEDeviceStore_List_UndecodableRecordFails covers #2081 Codex round 24:
+// a record List cannot decode must fail the load, not be skipped. A skipped
+// record builds no MAC index, so RegisterDevice for that MAC would write a
+// fresh record over the same deterministic key and destroy its binding.
+func TestPXEDeviceStore_List_UndecodableRecordFails(t *testing.T) {
+	mock := NewMockStorage()
+	require.NoError(t, mock.Start(context.Background()))
+	t.Cleanup(func() { _ = mock.Stop(context.Background()) })
+	entities := pxeDeviceEntities(t, 0, 2)
+	entities = append(entities, &service.Entity{
+		EntityType: entityTypePXEDevice,
+		ID:         pxeDeviceEntityID("dev-bad"),
+		Data:       []byte("{not json"),
+	})
+	paging := &pagingStorage{
+		MockStorage: mock,
+		listFn: func(string) ([]*service.Entity, string) {
+			return entities, ""
+		},
+		maxCalls: 2,
+	}
+	store := mustPXEDeviceStore(t, paging)
+
+	devices, err := store.List(context.Background())
+	require.Error(t, err)
+	require.Contains(t, err.Error(), fmt.Sprint(pxeDeviceEntityID("dev-bad")))
+	require.Nil(t, devices)
+}
+
 // pagingStorage wraps MockStorage and serves List from listFn, failing
 // after maxCalls so a List that loops ends the test instead of hanging.
 type pagingStorage struct {
