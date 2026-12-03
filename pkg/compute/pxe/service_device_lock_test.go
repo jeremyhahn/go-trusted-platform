@@ -77,23 +77,20 @@ func TestService_ConcurrentBootAndQuarantineKeepVLANWithState(t *testing.T) {
 	case <-time.After(200 * time.Millisecond):
 	}
 	close(vi.release)
-	<-bootErr
-	<-quarantineErr
+	require.NoError(t, <-bootErr, "the boot transition succeeds")
+	require.NoError(t, <-quarantineErr, "the quarantine succeeds after the boot")
 
 	got, err := svc.GetDevice(ctx, device.ID)
 	require.NoError(t, err)
-	wantVLAN, ok := svc.vlanForState(got.State)
-	require.True(t, ok, "state %s", got.State)
-	require.Equal(t, wantVLAN, got.CurrentVLAN, "CurrentVLAN matches the recorded state %s", got.State)
+	require.Equal(t, StateQuarantined, got.State, "the quarantine lands after the boot")
+	wantVLAN, ok := svc.vlanForState(StateQuarantined)
+	require.True(t, ok)
+	require.Equal(t, wantVLAN, got.CurrentVLAN, "CurrentVLAN is the quarantine VLAN")
 
 	vi.mu.Lock()
 	last := vi.last
 	vi.mu.Unlock()
-	wantFlows := "provisioning"
-	if got.State == StateQuarantined {
-		wantFlows = "quarantine"
-	}
-	require.Equal(t, wantFlows, last, "the switch holds the flows of the recorded state %s", got.State)
+	require.Equal(t, "quarantine", last, "the switch holds the quarantine flows")
 }
 
 // TestStateManager_TransitionWithCommitsOnlyWithTheState checks the apply
