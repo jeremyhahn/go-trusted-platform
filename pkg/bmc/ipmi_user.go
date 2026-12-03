@@ -243,45 +243,45 @@ func (m *ipmiUserManager) ListUsers(_ context.Context) ([]User, error) {
 // It checks ctx before every write and stops when ctx has ended: before the
 // name write it returns ctx.Err() with nothing written; after it, the stop
 // follows the failure path above.
-func (m *ipmiUserManager) CreateUser(ctx context.Context, u User, password *memguard.MemoryEnclave) (uint8, error) {
+func (m *ipmiUserManager) CreateUser(ctx context.Context, u User, password *memguard.MemoryEnclave) error {
 	if err := validateSlot(u.Slot); err != nil {
-		return 0, err
+		return err
 	}
 	if u.Slot == ipmiAnonymousUserSlot {
-		return 0, ErrInvalidConfig{Field: "slot", Reason: "slot 1 is the built-in anonymous user; its name is fixed and it cannot hold a created account"}
+		return ErrInvalidConfig{Field: "slot", Reason: "slot 1 is the built-in anonymous user; its name is fixed and it cannot hold a created account"}
 	}
 	if err := validateUsername(u.Username); err != nil {
-		return 0, err
+		return err
 	}
 	// getUserName decodes an empty or NUL-led name as an empty slot, so such
 	// an account would be hidden from ListUsers and open to a later create.
 	// Refuse both here, before the first write; DeleteUser still writes an
 	// empty name through validateUsername.
 	if u.Username == "" {
-		return 0, ErrInvalidConfig{Field: "username", Reason: "a username may not be empty"}
+		return ErrInvalidConfig{Field: "username", Reason: "a username may not be empty"}
 	}
 	if strings.IndexByte(u.Username, 0) >= 0 {
-		return 0, ErrInvalidConfig{Field: "username", Reason: "a username may not contain a NUL byte"}
+		return ErrInvalidConfig{Field: "username", Reason: "a username may not contain a NUL byte"}
 	}
 	if !u.Privilege.IsValid() {
-		return 0, ErrInvalidConfig{Field: "privilege", Reason: "unrecognized privilege level"}
+		return ErrInvalidConfig{Field: "privilege", Reason: "unrecognized privilege level"}
 	}
 	// Refuse an oversized password before the first write, so a refusal
 	// leaves the slot untouched.
 	if password != nil && password.Size() > ipmiMaxPasswordLen {
-		return 0, ErrInvalidConfig{Field: "password", Reason: "password exceeds 20 bytes"}
+		return ErrInvalidConfig{Field: "password", Reason: "password exceeds 20 bytes"}
 	}
 	// IPMI keeps a slot's old password state (DeleteUser does not clear
 	// it), so enabling a slot with no password set could activate it with
 	// an old or blank one. Refuse before the first write.
 	if u.Enabled && (password == nil || password.Size() == 0) {
-		return 0, ErrInvalidConfig{Field: "password", Reason: "an enabled user needs a password"}
+		return ErrInvalidConfig{Field: "password", Reason: "an enabled user needs a password"}
 	}
 	// IPMI zero-pads the password field, so a NUL byte would store a
 	// truncated secret, and an all-NUL one a blank secret on an enabled user.
 	if password != nil {
 		if err := refuseNULPassword(password); err != nil {
-			return 0, err
+			return err
 		}
 	}
 	// Probe the slot before the first write: a slot that already holds an
@@ -290,28 +290,28 @@ func (m *ipmiUserManager) CreateUser(ctx context.Context, u User, password *memg
 	// check. A short answer is an error, not an empty slot.
 	name, err := m.getUserName(u.Slot)
 	if err != nil {
-		return 0, err
+		return err
 	}
 	if name != "" {
-		return 0, ErrSlotOccupied{Slot: u.Slot}
+		return ErrSlotOccupied{Slot: u.Slot}
 	}
 	// Nothing is written yet, so a context that has ended returns as is.
 	if err := ctx.Err(); err != nil {
-		return 0, err
+		return err
 	}
 	if err := m.setUserName(u.Slot, u.Username); err != nil {
 		// The BMC may have applied the name and lost only the response, and
 		// a name cannot show whose write it was, so the slot is left as it is.
-		return 0, errors.Join(err, m.leaveFailedCreate(u))
+		return errors.Join(err, m.leaveFailedCreate(u))
 	}
 	if err := m.finishCreate(ctx, u, password); err != nil {
 		// A failed step may still have been applied on the BMC (an enable
 		// whose UDP response is lost), but nothing proves the slot is this
 		// call's, so it is not rolled back: the failure is returned with
 		// ErrSlotOccupied joined when the slot shows a name.
-		return 0, errors.Join(err, m.leaveFailedCreate(u))
+		return errors.Join(err, m.leaveFailedCreate(u))
 	}
-	return u.Slot, nil
+	return nil
 }
 
 // finishCreate sets the password, the channel access and the IPMI enable

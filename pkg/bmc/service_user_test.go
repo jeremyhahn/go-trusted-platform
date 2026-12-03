@@ -32,9 +32,9 @@ func (f *listOnlyUserManager) ListUsers(context.Context) ([]User, error) {
 	return f.users, nil
 }
 
-func (f *listOnlyUserManager) CreateUser(_ context.Context, u User, _ *memguard.MemoryEnclave) (uint8, error) {
+func (f *listOnlyUserManager) CreateUser(_ context.Context, u User, _ *memguard.MemoryEnclave) error {
 	f.writes = append(f.writes, "create")
-	return u.Slot, nil
+	return nil
 }
 
 func (f *listOnlyUserManager) SetUserEnabled(context.Context, uint8, bool) error {

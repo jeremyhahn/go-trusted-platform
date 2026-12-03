@@ -152,42 +152,39 @@ func (s *Service) ListUsers(ctx context.Context, profileID uint64) ([]User, erro
 // the occupancy check cannot see it: CreateUser refuses slot 1 on such a
 // profile with ErrConnectionAccount, since overwriting it would lock the
 // profile out (#2145).
-func (s *Service) CreateUser(ctx context.Context, profileID uint64, user User, password string) (uint8, error) {
+func (s *Service) CreateUser(ctx context.Context, profileID uint64, user User, password string) error {
 	if user.Enabled && password == "" {
-		return 0, ErrInvalidConfig{Field: "password", Reason: "an enabled user needs a password"}
+		return ErrInvalidConfig{Field: "password", Reason: "an enabled user needs a password"}
 	}
 	// Hold the profile's user lock from the session open through the write.
 	unlock, err := s.lockUsers(ctx, profileID)
 	if err != nil {
-		return 0, err
+		return err
 	}
 	defer unlock()
 	mgr, cfg, err := s.userManagerFor(ctx, profileID)
 	if err != nil {
-		return 0, err
+		return err
 	}
 	defer mgr.Close()
 
 	if cfg.Username == "" && user.Slot == ipmiAnonymousUserSlot {
-		return 0, ErrConnectionAccount{ProfileID: profileID, Slot: user.Slot}
+		return ErrConnectionAccount{ProfileID: profileID, Slot: user.Slot}
 	}
 
 	// Refuse a slot that already holds an account: writing it would silently
 	// overwrite that account (on most BMCs slot 1 or 2 is the administrator).
-	// Slot 0 leaves the choice to the BMC: there is no slot to check.
-	if user.Slot != 0 {
-		users, err := mgr.ListUsers(ctx)
-		if err != nil {
-			return 0, err
-		}
-		for _, u := range users {
-			if u.Slot == user.Slot && u.Username != "" {
-				return 0, ErrSlotOccupied{ProfileID: profileID, Slot: user.Slot}
-			}
+	users, err := mgr.ListUsers(ctx)
+	if err != nil {
+		return err
+	}
+	for _, u := range users {
+		if u.Slot == user.Slot && u.Username != "" {
+			return ErrSlotOccupied{ProfileID: profileID, Slot: user.Slot}
 		}
 	}
 	if err := ctx.Err(); err != nil {
-		return 0, err
+		return err
 	}
 
 	pwSecret := memguard.NewMemoryEnclaveFromString(password)
