@@ -314,22 +314,30 @@ test.describe('IAM users, real server', () => {
     });
 
     test('should disable/enable user', async ({ adminPage, sdk, tenant }) => {
-      // The console's Disable sends an update with the user's name only (the
-      // server has no status field); the server's answer decides the toast.
+      // Coverage gap: the server keeps no user status (its UpdateUserRequest
+      // has no status field), so an account cannot be disabled. The console
+      // offers Disable disabled, with that reason, and sends nothing; the
+      // user stays Active on a fresh read.
       const a = await seedUser(sdk, tenant, seeded);
       await openUsers(adminPage);
       await expect(adminPage.getByText(a.email)).toBeVisible();
 
-      const answer = adminPage.waitForResponse(isUpdateUser(a.id));
-      await rowMenu(adminPage, a.email, /disable/i);
-      const res = await answer;
+      let updates = 0;
+      adminPage.on('request', (r) => {
+        if (r.method() === 'PUT' && r.url().includes(`/users/${encodeURIComponent(a.id)}`)) updates++;
+      });
+      await rowOf(adminPage, a.email).getByRole('button').last().click();
+      const disable = adminPage.getByRole('menuitem', { name: /disable/i });
+      await expect(disable).toBeVisible();
+      await expect(disable).toHaveAttribute('aria-disabled', 'true');
+      await expect(disable).toHaveAttribute('title', /no user status/i);
+      await adminPage.keyboard.press('Escape');
 
-      expect(res.ok(), `disable user answered ${res.status()}`).toBe(true);
-      await expect(adminPage.getByText('User disabled', { exact: true })).toBeVisible();
+      expect(updates, 'Disable sent no update').toBe(0);
+      await expect(adminPage.getByText('User disabled', { exact: true })).toHaveCount(0);
       const after = await sdk.iam.getUser(tenant.id, a.id);
       expect(after.success).toBe(true);
       expect(userOf(after.data).email).toBe(a.email);
-      // No status on the server: the refreshed row still reads Active.
       await expect(rowOf(adminPage, a.email).getByText('Active', { exact: true })).toBeVisible();
     });
   });
