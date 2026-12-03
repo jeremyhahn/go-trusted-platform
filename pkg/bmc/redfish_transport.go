@@ -311,8 +311,19 @@ func isRedfishServiceRoot(root *redfishServiceRoot) bool {
 
 // parseRedfishError decodes a Redfish-style error body into a typed
 // error. Falls back to the raw body if the JSON shape doesn't match.
+// redfishMaxErrorBody bounds how much of a non-success reply is read;
+// redfishMaxErrorText bounds the raw excerpt of a non-Redfish error body
+// carried in ErrRedfishRequest.
+const (
+	redfishMaxErrorBody = 64 << 10
+	redfishMaxErrorText = 1 << 10
+)
+
 func parseRedfishError(resp *http.Response, method, path string) error {
-	body, err := io.ReadAll(resp.Body)
+	// A controller's error reply is read only up to redfishMaxErrorBody: a
+	// faulty or hostile controller must not make the daemon buffer an
+	// unbounded body.
+	body, err := io.ReadAll(io.LimitReader(resp.Body, redfishMaxErrorBody))
 	if err != nil {
 		return ErrRedfishRequest{
 			Method: method, Path: path,
@@ -338,6 +349,11 @@ func parseRedfishError(resp *http.Response, method, path string) error {
 			Method: method, Path: path,
 			StatusCode: resp.StatusCode, Message: msg,
 		}
+	}
+	if len(body) > redfishMaxErrorText {
+		// A body that is not a Redfish error is copied into the error
+		// (and so into logs) only as a bounded excerpt.
+		body = body[:redfishMaxErrorText]
 	}
 	msg := string(body)
 	if msg == "" {

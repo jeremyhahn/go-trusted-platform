@@ -64,11 +64,12 @@ type redfishAccountsList struct {
 
 // redfishAccount is the relevant subset of a ManagerAccount resource.
 type redfishAccount struct {
-	ODataID  string `json:"@odata.id,omitempty"`
-	ID       string `json:"Id,omitempty"`
-	Username string `json:"UserName,omitempty"`
-	RoleID   string `json:"RoleId,omitempty"`
-	Enabled  bool   `json:"Enabled"`
+	ODataID   string `json:"@odata.id,omitempty"`
+	ODataEtag string `json:"@odata.etag,omitempty"`
+	ID        string `json:"Id,omitempty"`
+	Username  string `json:"UserName,omitempty"`
+	RoleID    string `json:"RoleId,omitempty"`
+	Enabled   bool   `json:"Enabled"`
 }
 
 // redfishAccountPatch is the body sent to PATCH a ManagerAccount. Fields
@@ -262,10 +263,12 @@ func (m *redfishUserManager) SetUserEnabled(ctx context.Context, slot uint8, ena
 }
 
 // redfishTaskPollInterval is the wait between task monitor reads when the
-// service gives no Retry-After; redfishTaskMaxPoll caps a Retry-After.
+// service gives no Retry-After; redfishTaskMaxPoll caps a Retry-After;
+// redfishTaskMaxWait bounds the whole poll of one task.
 var (
 	redfishTaskPollInterval = time.Second
 	redfishTaskMaxPoll      = 5 * time.Second
+	redfishTaskMaxWait      = 2 * time.Minute
 )
 
 // redfishTask is the part of a Redfish Task resource a monitor read needs.
@@ -279,10 +282,17 @@ type redfishTask struct {
 // profile's credential is sent only to the configured HTTPS origin. When ctx
 // ends first the outcome is unknown and pending is returned.
 func (m *redfishUserManager) awaitTask(ctx context.Context, pending ErrRedfishPending) error {
-	monitor, err := sameOriginPath(m.transport.baseURL, pending.TaskMonitor)
+	monitor, err := sameOriginPath(m.transport.baseURL, pending.Path, pending.TaskMonitor)
 	if err != nil {
 		return ErrRedfishRequest{Method: "GET", Path: pending.TaskMonitor, Cause: err}
 	}
+	// The whole poll is bounded, whatever deadline the caller set (gRPC
+	// and embedded callers may set none): a service that keeps the task
+	// running is reported as pending, with its monitor, when the budget
+	// ends.
+	ctx, cancel := context.WithTimeout(ctx, redfishTaskMaxWait)
+	defer cancel()
+	pending.TaskMonitor = monitor
 	for {
 		wait, done, err := m.readTask(ctx, monitor, pending.Path)
 		if done || err != nil {
@@ -353,8 +363,14 @@ func retryAfter(v string) time.Duration {
 // Location) against base and returns it as a path on base's origin. A
 // reference to another scheme, host or port, or one carrying user info, is
 // refused, so the transport never attaches the credential elsewhere.
-func sameOriginPath(base, ref string) (string, error) {
+func sameOriginPath(base, reqPath, ref string) (string, error) {
 	b, err := url.Parse(base)
+	if err != nil {
+		return "", err
+	}
+	// A relative Location is relative to the request that answered with
+	// it (RFC 9110 section 10.2.2), not to the service root.
+	req, err := url.Parse(base + reqPath)
 	if err != nil {
 		return "", err
 	}
@@ -362,8 +378,8 @@ func sameOriginPath(base, ref string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	u := b.ResolveReference(r)
-	if u.Scheme != b.Scheme || u.Host != b.Host || u.User != nil || !strings.HasPrefix(u.Path, "/") {
+	u := req.ResolveReference(r)
+	if !sameOrigin(b, u) || !strings.HasPrefix(u.Path, "/") {
 		return "", fmt.Errorf("task monitor %q is not on %s", ref, base)
 	}
 	p := u.EscapedPath()
@@ -376,10 +392,35 @@ func sameOriginPath(base, ref string) (string, error) {
 	// The transport joins base and path as text: the joined URL must
 	// still name base's origin.
 	j, err := url.Parse(base + p)
-	if err != nil || j.Scheme != b.Scheme || j.Host != b.Host || j.User != nil {
+	if err != nil || !sameOrigin(b, j) {
 		return "", fmt.Errorf("task monitor %q is not on %s", ref, base)
 	}
 	return p, nil
+}
+
+// sameOrigin reports whether u names b's origin: the same scheme and
+// hostname (both case-insensitive) and the same effective port, so an
+// absolute URL that omits the scheme's default port matches a base that
+// names it. A URL carrying user info never matches.
+func sameOrigin(b, u *url.URL) bool {
+	if u.User != nil || !strings.EqualFold(u.Scheme, b.Scheme) {
+		return false
+	}
+	return strings.EqualFold(u.Hostname(), b.Hostname()) && effectivePort(u) == effectivePort(b)
+}
+
+// effectivePort is u's port, or its scheme's default when it names none.
+func effectivePort(u *url.URL) string {
+	if p := u.Port(); p != "" {
+		return p
+	}
+	switch strings.ToLower(u.Scheme) {
+	case "https":
+		return "443"
+	case "http":
+		return "80"
+	}
+	return ""
 }
 
 // readAccount GETs one ManagerAccount and returns it with its ETag ("" when
@@ -397,7 +438,13 @@ func (m *redfishUserManager) readAccount(ctx context.Context, path string) (redf
 	if err := json.NewDecoder(io.LimitReader(resp.Body, redfishMaxAccountBody)).Decode(&acc); err != nil {
 		return acc, "", ErrRedfishRequest{Method: "GET", Path: path, Cause: err}
 	}
-	return acc, resp.Header.Get("ETag"), nil
+	etag := resp.Header.Get("ETag")
+	if etag == "" {
+		// Services that send no ETag header carry the resource's
+		// version in the body (Redfish @odata.etag).
+		etag = strings.TrimSpace(acc.ODataEtag)
+	}
+	return acc, etag, nil
 }
 
 // patchAccount sends an account PATCH, conditional on etag when it is set.

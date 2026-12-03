@@ -895,6 +895,140 @@ func TestRedfishUM_ToggleTaskOtherOrigin(t *testing.T) {
 	}
 }
 
+// TestRedfishUM_ToggleTaskBudget: with no caller deadline, a task the
+// service keeps running is reported pending, with its monitor, once the
+// poll budget ends.
+func TestRedfishUM_ToggleTaskBudget(t *testing.T) {
+	fastTaskPoll(t)
+	budget := redfishTaskMaxWait
+	redfishTaskMaxWait = 100 * time.Millisecond
+	t.Cleanup(func() { redfishTaskMaxWait = budget })
+	bmc := newFakeBMC(t)
+	defer bmc.close()
+	bmc.patchStatus = http.StatusAccepted
+	bmc.task = func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"TaskState":"Running"}`))
+	}
+	um, _ := NewRedfishUserManager(bmc.cfg(), nil)
+	defer um.Close()
+	done := make(chan error, 1)
+	go func() { done <- um.SetUserEnabled(context.Background(), 2, false) }()
+	select {
+	case err := <-done:
+		var pending ErrRedfishPending
+		if !errors.As(err, &pending) {
+			t.Fatalf("err = %v, want ErrRedfishPending", err)
+		}
+		if pending.TaskMonitor != "/redfish/v1/TaskService/Tasks/1" {
+			t.Fatalf("TaskMonitor = %q, want the task location", pending.TaskMonitor)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("task poll ran past its budget")
+	}
+}
+
+// TestRedfishUM_ToggleTaskRelativeLocation: a path-relative Location is
+// resolved against the PATCHed account, not the service root.
+func TestRedfishUM_ToggleTaskRelativeLocation(t *testing.T) {
+	fastTaskPoll(t)
+	bmc := newFakeBMC(t)
+	defer bmc.close()
+	bmc.patchStatus = http.StatusAccepted
+	bmc.taskLocation = "../../TaskService/Tasks/7"
+	polled := make(chan string, 8)
+	bmc.task = func(w http.ResponseWriter, r *http.Request) {
+		polled <- r.URL.Path
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"TaskState":"Completed","TaskStatus":"OK"}`))
+	}
+	um, _ := NewRedfishUserManager(bmc.cfg(), nil)
+	defer um.Close()
+	if err := um.SetUserEnabled(context.Background(), 2, false); err != nil {
+		t.Fatalf("err = %v, want nil", err)
+	}
+	if p := <-polled; p != "/redfish/v1/TaskService/Tasks/7" {
+		t.Fatalf("polled %q, want /redfish/v1/TaskService/Tasks/7", p)
+	}
+}
+
+// TestSameOriginPath_EffectivePort: the origin check compares scheme,
+// hostname and effective port, so a monitor that omits (or names) the
+// default port is on the service; another port, host or scheme is not.
+func TestSameOriginPath_EffectivePort(t *testing.T) {
+	const acct = "/redfish/v1/AccountService/Accounts/2"
+	cases := []struct {
+		base, ref string
+		ok        bool
+	}{
+		{"https://bmc.example:443", "https://bmc.example/redfish/v1/TaskService/Tasks/1", true},
+		{"https://bmc.example", "https://BMC.example:443/redfish/v1/TaskService/Tasks/1", true},
+		{"https://bmc.example:443", "Tasks/9", true},
+		{"https://bmc.example:443", "https://bmc.example:8443/redfish/v1/TaskService/Tasks/1", false},
+		{"https://bmc.example:443", "http://bmc.example/redfish/v1/TaskService/Tasks/1", false},
+		{"https://bmc.example:443", "https://other.example/redfish/v1/TaskService/Tasks/1", false},
+		{"https://bmc.example:443", "https://u@bmc.example/redfish/v1/TaskService/Tasks/1", false},
+	}
+	for _, tc := range cases {
+		p, err := sameOriginPath(tc.base, acct, tc.ref)
+		if (err == nil) != tc.ok {
+			t.Errorf("sameOriginPath(%q, %q) = %q, %v; want ok=%v", tc.base, tc.ref, p, err, tc.ok)
+		}
+	}
+	if p, _ := sameOriginPath("https://bmc.example:443", acct, "Tasks/9"); p != "/redfish/v1/AccountService/Accounts/Tasks/9" {
+		t.Errorf("relative monitor = %q, want it resolved against the account", p)
+	}
+}
+
+// TestRedfishUM_SetUserEnabled_BodyETag: a service that sends no ETag
+// header but carries @odata.etag in the account body gets a conditional
+// PATCH with that version.
+func TestRedfishUM_SetUserEnabled_BodyETag(t *testing.T) {
+	bmc := newFakeBMC(t)
+	defer bmc.close()
+	bmc.noETag = true
+	bmc.accounts[2].ODataEtag = `W/"v0"`
+	um, _ := NewRedfishUserManager(bmc.cfg(), nil)
+	defer um.Close()
+	if err := um.SetUserEnabled(context.Background(), 2, false); err != nil {
+		t.Fatalf("disable: %v", err)
+	}
+	if p := patchReqs(bmc); len(p) != 1 || p[0].ifMatch != `W/"v0"` {
+		t.Errorf("PATCHes = %+v, want one with If-Match W/\"v0\"", p)
+	}
+}
+
+// endlessBody is a response body that never ends; it counts what was read.
+type endlessBody struct{ read int }
+
+func (b *endlessBody) Read(p []byte) (int, error) {
+	for i := range p {
+		p[i] = 'x'
+	}
+	b.read += len(p)
+	return len(p), nil
+}
+
+func (b *endlessBody) Close() error { return nil }
+
+// TestParseRedfishError_BoundedBody: an error reply is read only up to the
+// bound, and its raw text is carried only as a bounded excerpt.
+func TestParseRedfishError_BoundedBody(t *testing.T) {
+	body := &endlessBody{}
+	resp := &http.Response{StatusCode: http.StatusInternalServerError, Status: "500", Body: body}
+	err := parseRedfishError(resp, "PATCH", "/redfish/v1/AccountService/Accounts/2")
+	var rerr ErrRedfishRequest
+	if !errors.As(err, &rerr) {
+		t.Fatalf("err = %v, want ErrRedfishRequest", err)
+	}
+	if body.read > redfishMaxErrorBody+64<<10 {
+		t.Fatalf("read %d bytes of the error body, want at most about %d", body.read, redfishMaxErrorBody)
+	}
+	if len(rerr.Message) > redfishMaxErrorText {
+		t.Fatalf("message carries %d bytes, want at most %d", len(rerr.Message), redfishMaxErrorText)
+	}
+}
+
 // TestRedfishUM_AccountWrites_RedirectNotFollowed: a redirected PATCH is a
 // failed write, and neither the request nor its body follows the redirect.
 func TestRedfishUM_AccountWrites_RedirectNotFollowed(t *testing.T) {
