@@ -335,6 +335,20 @@ func TestSDNHandlers_DeletePolicyByNameKeepsContract(t *testing.T) {
 	assert.Equal(t, http.StatusBadRequest, rec.Code, rec.Body.String())
 }
 
+func TestSDNHandlers_DeletePolicyEncodedSlashID(t *testing.T) {
+	t.Parallel()
+	svc := &exactDeleteSDN{}
+	router := mux.NewRouter()
+	NewSDNHandlers(svc, slog.Default()).RegisterRoutes(router)
+
+	rec := sdnServe(router, http.MethodDelete, "/api/v1/sdn/policies/team%2Fweb?match=id", "")
+	assert.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	assert.Equal(t, "team/web", svc.id, "the escaped slash stays in the one ID segment")
+
+	rec = sdnServe(router, http.MethodDelete, "/api/v1/sdn/policies/team/web?match=id", "")
+	assert.Equal(t, http.StatusNotFound, rec.Code, "an unescaped slash is a different route")
+}
+
 func TestSDNHandlers_RefusesWhatTheBindingCannotDecode(t *testing.T) {
 	t.Parallel()
 	cases := []struct {

@@ -20,6 +20,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"net/url"
 	"strings"
 	"time"
 
@@ -218,6 +219,24 @@ type PolicyByIDDeleter interface {
 	DeletePolicyByID(ctx context.Context, id string) (*platformv1.DeletePolicyResponse, error)
 }
 
+// unescapedPathVars replaces a route's percent-encoded path variables (an
+// encoded-path router's) with their unescaped values.
+func unescapedPathVars(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		vars := mux.Vars(r)
+		out := make(map[string]string, len(vars))
+		for k, v := range vars {
+			u, err := url.PathUnescape(v)
+			if err != nil {
+				http.Error(w, fmt.Sprintf("path variable %s is not a valid escaped segment", k), http.StatusBadRequest)
+				return
+			}
+			out[k] = u
+		}
+		next.ServeHTTP(w, mux.SetURLVars(r, out))
+	})
+}
+
 // PolicyMatchParam is the query parameter of DELETE
 // /api/v1/sdn/policies/{policy_id} that selects the lookup: absent, the
 // segment is a policy ID or name (docs/sdn/api-reference-rest.md); "id",
@@ -307,8 +326,15 @@ func (h *SDNHandlers) RegisterRoutes(router *mux.Router) {
 	router.HandleFunc("/api/v1/sdn/policies", sdnRPC(h, platformv1.SDNServiceServer.ApplyPolicy)).Methods(http.MethodPost)
 	router.HandleFunc("/api/v1/sdn/policies/create", sdnRPCCreated(h, platformv1.SDNServiceServer.CreatePolicy)).Methods(http.MethodPost)
 	router.HandleFunc("/api/v1/sdn/policies", sdnRPC(h, platformv1.SDNServiceServer.ListPolicies)).Methods(http.MethodGet)
-	router.HandleFunc("/api/v1/sdn/policies/{policy_id}", sdnRPC(h, platformv1.SDNServiceServer.GetPolicy)).Methods(http.MethodGet)
-	router.HandleFunc("/api/v1/sdn/policies/{policy_id}", h.deletePolicy).Methods(http.MethodDelete)
+	// A policy ID may hold a slash, which the SDK sends as %2F: these routes
+	// match on the escaped path so the ID stays one segment, and the
+	// variables are unescaped before the request is decoded, as on the
+	// webservice listener's SDN subrouter.
+	policies := router.PathPrefix("/api/v1/sdn/policies/").Subrouter()
+	policies.UseEncodedPath()
+	policies.Use(unescapedPathVars)
+	policies.HandleFunc("/{policy_id}", sdnRPC(h, platformv1.SDNServiceServer.GetPolicy)).Methods(http.MethodGet)
+	policies.HandleFunc("/{policy_id}", h.deletePolicy).Methods(http.MethodDelete)
 
 	// Network Zone operations
 	router.HandleFunc("/api/v1/sdn/zones", h.handleCreateNetworkZone).Methods(http.MethodPost)
