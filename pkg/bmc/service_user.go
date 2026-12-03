@@ -37,14 +37,17 @@ func (s *Service) userManagerFor(ctx context.Context, profileID uint64) (Managed
 }
 
 // profileConfig loads the stored BMC config of the given profile; a missing
-// store or profile is ErrProfileNotFound.
+// store is ErrProfileNotFound. The store's own error passes through
+// unchanged: the store says whether the profile is missing
+// (ErrProfileNotFound) or the lookup failed, and a storage fault must not
+// reach the caller as a missing profile.
 func (s *Service) profileConfig(ctx context.Context, profileID uint64) (*Config, error) {
 	if s.profiles == nil {
 		return nil, ErrProfileNotFound{ProfileID: profileID}
 	}
 	cfg, err := s.profiles.Get(ctx, profileID)
 	if err != nil {
-		return nil, ErrProfileNotFound{ProfileID: profileID}
+		return nil, err
 	}
 	return cfg, nil
 }
@@ -278,6 +281,10 @@ func (s *Service) SetUserEnabled(ctx context.Context, profileID uint64, slot uin
 	if redfish {
 		mgr, err = NewRedfishUserManager(cfg, s.logger)
 	} else {
+		// A slot IPMI cannot name is refused before any session is opened.
+		if err := validateSlot(slot); err != nil {
+			return err
+		}
 		mgr, err = NewUserManager(ctx, cfg, s.logger)
 	}
 	if err != nil {

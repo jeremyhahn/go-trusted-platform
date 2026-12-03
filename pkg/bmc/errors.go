@@ -213,6 +213,21 @@ func (e ErrProfileNotFound) Error() string {
 	return fmt.Sprintf("bmc: profile not found: %d", e.ProfileID)
 }
 
+// ErrProfileLookup is returned when the profile store fails to read a
+// profile for a reason other than its absence (a storage fault). It is not
+// ErrProfileNotFound: the caller must see an operational failure, not a
+// missing profile.
+type ErrProfileLookup struct {
+	ProfileID uint64
+	Cause     error
+}
+
+func (e ErrProfileLookup) Error() string {
+	return fmt.Sprintf("bmc: profile %d lookup failed: %v", e.ProfileID, e.Cause)
+}
+
+func (e ErrProfileLookup) Unwrap() error { return e.Cause }
+
 // ErrConnectionAccount indicates a write that would change or remove the
 // account a BMC profile itself connects with: the stored profile credential
 // would no longer authenticate, locking the profile out of its BMC.
