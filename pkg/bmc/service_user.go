@@ -262,9 +262,16 @@ func (s *Service) SetUserEnabled(ctx context.Context, profileID uint64, slot uin
 	}
 	defer mgr.Close()
 	if !enabled {
+		// The guard reads every account (all Redfish pages); it fails
+		// closed when the login account's slot cannot be established.
 		if err := refuseConnectionAccount(ctx, mgr, cfg, profileID, slot); err != nil {
 			return err
 		}
+	}
+	// The lookup above may have spent the caller's deadline: a request that
+	// has ended changes nothing.
+	if err := ctx.Err(); err != nil {
+		return err
 	}
 	return mgr.SetUserEnabled(ctx, slot, enabled)
 }

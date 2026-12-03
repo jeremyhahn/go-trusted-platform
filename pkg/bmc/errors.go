@@ -269,6 +269,47 @@ func (e ErrRedfishInvalidSlot) Error() string {
 	return fmt.Sprintf("bmc: invalid Redfish account slot %d", e.Slot)
 }
 
+// ErrRedfishPending is returned when a Redfish service answers an account
+// write with 202 Accepted: the change runs as a task and has not taken
+// effect yet. TaskMonitor is the Location the service gave, if any.
+type ErrRedfishPending struct {
+	Method      string
+	Path        string
+	TaskMonitor string
+}
+
+func (e ErrRedfishPending) Error() string {
+	if e.TaskMonitor == "" {
+		return fmt.Sprintf("bmc: Redfish %s %s was accepted as a task and has not completed", e.Method, e.Path)
+	}
+	return fmt.Sprintf("bmc: Redfish %s %s was accepted as a task (monitor %s) and has not completed", e.Method, e.Path, e.TaskMonitor)
+}
+
+// ErrRedfishAccountRef is returned when a Redfish service reports an
+// account or page reference that does not resolve, on the BMC's own origin,
+// to a direct member of the Accounts collection (or the collection itself
+// for a page link). No request is sent to such a reference.
+type ErrRedfishAccountRef struct {
+	Ref    string
+	Reason string
+}
+
+func (e ErrRedfishAccountRef) Error() string {
+	return fmt.Sprintf("bmc: refusing Redfish account reference %q: %s", e.Ref, e.Reason)
+}
+
+// ErrRedfishAccountChanged is returned when a Redfish account no longer is
+// what an earlier read showed (a conditional write failed with 412, or the
+// account holds another user), so the write or cleanup was not made.
+type ErrRedfishAccountChanged struct {
+	Path   string
+	Reason string
+}
+
+func (e ErrRedfishAccountChanged) Error() string {
+	return fmt.Sprintf("bmc: Redfish account %s changed: %s", e.Path, e.Reason)
+}
+
 // ErrInvalidBootDevice indicates an unrecognized boot device value.
 type ErrInvalidBootDevice struct {
 	Device string

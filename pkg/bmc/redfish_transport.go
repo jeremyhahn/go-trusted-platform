@@ -165,6 +165,12 @@ func (t *redfishTransport) applyAuth(req *http.Request) error {
 // response. Caller closes resp.Body. body may be nil. Non-2xx responses
 // are still returned (no error) so the caller can inspect the status.
 func (t *redfishTransport) doRequest(ctx context.Context, method, path string, body any) (*http.Response, error) {
+	return t.doRequestHeader(ctx, method, path, body, nil)
+}
+
+// doRequestHeader is doRequest with extra request headers (If-Match for a
+// conditional account write).
+func (t *redfishTransport) doRequestHeader(ctx context.Context, method, path string, body any, header http.Header) (*http.Response, error) {
 	var reader io.Reader
 	if body != nil {
 		buf, err := json.Marshal(body)
@@ -179,6 +185,11 @@ func (t *redfishTransport) doRequest(ctx context.Context, method, path string, b
 	}
 	if err := t.applyAuth(req); err != nil {
 		return nil, ErrRedfishRequest{Method: method, Path: path, Cause: err}
+	}
+	for k, vs := range header {
+		for _, v := range vs {
+			req.Header.Add(k, v)
+		}
 	}
 	if body != nil {
 		req.Header.Set("Content-Type", "application/json")

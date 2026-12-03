@@ -441,37 +441,71 @@ func TestRedfishUM_CreateUser_RelativeLocation(t *testing.T) {
 
 func TestPostedAccountURI(t *testing.T) {
 	const want = "/redfish/v1/AccountService/Accounts/3"
-	reqURL, err := url.Parse("https://bmc:443/redfish/v1/AccountService/Accounts")
-	if err != nil {
-		t.Fatal(err)
-	}
+	m := &redfishUserManager{transport: &redfishTransport{baseURL: "https://bmc:443"}}
 	for _, tc := range []struct {
-		name, location string
+		name, location, body string
+		status               int
+		want                 string
+		refused              bool
 	}{
-		{"relative", "Accounts/3"},
-		{"absolute path", want},
-		{"absolute URL", "https://bmc:443" + want},
-		{"no Location", ""},
+		{name: "relative", location: "Accounts/3", want: want},
+		{name: "absolute path", location: want, want: want},
+		{name: "absolute URL", location: "https://bmc:443" + want, want: want},
+		{name: "no Location", body: `{"@odata.id":"` + want + `"}`, want: want},
+		{name: "nothing", body: `{}`, want: ""},
+		{name: "other host", location: "https://evil.example" + want, refused: true},
+		{name: "scheme-relative host", location: "//evil.example" + want, refused: true},
+		{name: "user info", location: "https://x@bmc:443" + want, refused: true},
+		{name: "body other host", body: `{"@odata.id":"@evil.example/x"}`, refused: true},
+		{name: "body authority trick", body: `{"@odata.id":"//evil.example/redfish/v1/AccountService/Accounts/3"}`, refused: true},
+		{name: "outside the collection", location: "/redfish/v1/Managers/1", refused: true},
+		{name: "dot segments", location: "/redfish/v1/AccountService/Accounts/3/../../Roles/x", refused: true},
+		{name: "nested", location: want + "/Certificates", refused: true},
+		{name: "query", location: want + "?x=1", refused: true},
+		{name: "the collection", location: "/redfish/v1/AccountService/Accounts", refused: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			status := tc.status
+			if status == 0 {
+				status = http.StatusCreated
+			}
 			resp := &http.Response{
-				StatusCode: http.StatusCreated,
+				StatusCode: status,
 				Header:     http.Header{},
-				Body:       io.NopCloser(strings.NewReader(`{"@odata.id":"` + want + `"}`)),
-				Request:    &http.Request{Method: http.MethodPost, URL: reqURL},
+				Body:       io.NopCloser(strings.NewReader(tc.body)),
 			}
 			if tc.location != "" {
 				resp.Header.Set("Location", tc.location)
 			}
-			got, err := postedAccountURI(resp)
+			got, err := m.postedAccountURI(resp)
+			if tc.refused {
+				var ref ErrRedfishAccountRef
+				if !errors.As(err, &ref) {
+					t.Fatalf("postedAccountURI = %q, %v; want ErrRedfishAccountRef", got, err)
+				}
+				return
+			}
 			if err != nil {
 				t.Fatalf("postedAccountURI: %v", err)
 			}
-			if got != want {
-				t.Errorf("postedAccountURI = %q, want %q", got, want)
+			if got != tc.want {
+				t.Errorf("postedAccountURI = %q, want %q", got, tc.want)
 			}
 		})
 	}
+
+	t.Run("202 is a pending task, not the account", func(t *testing.T) {
+		resp := &http.Response{
+			StatusCode: http.StatusAccepted,
+			Header:     http.Header{"Location": []string{"/redfish/v1/TaskService/Tasks/7"}},
+			Body:       io.NopCloser(strings.NewReader("")),
+		}
+		_, err := m.postedAccountURI(resp)
+		var pending ErrRedfishPending
+		if !errors.As(err, &pending) || pending.TaskMonitor != "/redfish/v1/TaskService/Tasks/7" {
+			t.Fatalf("err = %v, want ErrRedfishPending with the task monitor", err)
+		}
+	})
 }
 
 // TestRedfishUM_CreateUser_RequestedSlotNotAssigned covers a BMC whose POST

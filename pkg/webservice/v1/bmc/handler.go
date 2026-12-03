@@ -743,6 +743,12 @@ func (h *handler) setUserEnabled(w http.ResponseWriter, r *http.Request, enabled
 		h.responseWriter.Error400(w, r, err)
 		return
 	}
+	// Profile IDs start at 1: zero is the caller's error, as gRPC answers
+	// InvalidArgument before the service runs.
+	if profileID == 0 {
+		h.responseWriter.Error400(w, r, errors.New("invalid profile ID: 0"))
+		return
+	}
 
 	slot, err := h.parseSlot(r)
 	if err != nil {
@@ -825,14 +831,6 @@ func (h *handler) writeBMCError(w http.ResponseWriter, r *http.Request, profileI
 	var slotOccupied bmcpkg.ErrSlotOccupied
 	if errors.As(err, &slotOccupied) {
 		h.responseWriter.Write(w, r, http.StatusConflict, restwire.WebServiceResponse{Code: http.StatusConflict, Error: err.Error(), Success: false})
-		return
-	}
-	// A slot the profile's BMC cannot have (IPMI slot 64) is the caller's
-	// error. Other ErrInvalidConfig fields come from the stored profile and
-	// stay a 500.
-	var badCfg bmcpkg.ErrInvalidConfig
-	if errors.As(err, &badCfg) && badCfg.Field == "slot" {
-		h.responseWriter.Error400(w, r, badCfg)
 		return
 	}
 	var connAccount bmcpkg.ErrConnectionAccount
