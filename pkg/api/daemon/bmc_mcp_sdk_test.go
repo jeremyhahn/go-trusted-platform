@@ -27,12 +27,19 @@ import (
 // the SDK's MCP adapter as a caller holding scopes.
 func connectBMCMCP(t *testing.T, server platformv1.BMCServiceServer, scopes ...string) grpc.ClientConnInterface {
 	t.Helper()
+	return connectBMCMCPTenant(t, server, bmcSDKSystemTenant, scopes...)
+}
+
+// connectBMCMCPTenant connects with a token of tenant holding scopes.
+func connectBMCMCPTenant(t *testing.T, server platformv1.BMCServiceServer, tenant string, scopes ...string) grpc.ClientConnInterface {
+	t.Helper()
 	provider := &MCPServiceProvider{}
 	provider.SetBMCServer(server)
 	config := mcp.DefaultConfig()
 	config.AuthManager = tenantMCPTokens{tokenContexts{phase35MCPToken: &platformtoken.AuthorizedContext{
-		Subject: "operator",
-		Scopes:  scopes,
+		Subject:  "operator",
+		TenantID: tenant,
+		Scopes:   scopes,
 	}}}
 	return serveMCPConfig(t, provider, config).Connection()
 }
@@ -48,4 +55,5 @@ func TestSDKMCP_BMCMethods(t *testing.T) {
 func TestSDKMCP_BMCMethodsRefuse(t *testing.T) {
 	testSDKBMCRefusesScope(t, "MCP", connectBMCMCP)
 	testSDKBMCRefusesNotFound(t, "MCP", connectBMCMCP)
+	testSDKBMCTogglesRefuseOtherTenant(t, "MCP", connectBMCMCPTenant)
 }
