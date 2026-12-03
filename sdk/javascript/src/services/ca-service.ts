@@ -183,10 +183,16 @@ export class CAService extends BaseService {
    * The server refuses every request when the daemon has no KMS.
    */
   async signCSR(request: SignCSRRequest): Promise<ApiResponse<IssueCertificateResponse>> {
-    return this.client.post<IssueCertificateResponse>(this.buildUrl('/sign-csr'), {
-      csrPem: request.csrPem,
-      validDays: request.validDays,
-    });
+    // Signing is not idempotent: a retried POST after a lost response would
+    // issue a second certificate for the same CSR.
+    return this.client.post<IssueCertificateResponse>(
+      this.buildUrl('/sign-csr'),
+      {
+        csrPem: request.csrPem,
+        validDays: request.validDays,
+      },
+      { retry: { enabled: false } }
+    );
   }
 
   /**
