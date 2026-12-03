@@ -78,11 +78,49 @@ func TestSDNService_PortStateReadFailureIsInternal(t *testing.T) {
 		return nil, ovs.ErrNotConnected
 	})
 	svc := createMCPTestSDNService(mockOVS)
+	svc.bridges["br0"] = &bridgeResource{id: "br0-uuid", name: "br0"}
 	svc.ports["p0"] = &portResource{id: "uuid-p0", name: "p0", bridgeID: "br0-uuid"}
 
 	_, err := svc.GetPort(context.Background(), &platformv1.GetPortRequest{BridgeId: "br0-uuid", PortId: "uuid-p0"})
 	require.Error(t, err)
 	assert.Equal(t, codes.Internal, status.Code(err))
+}
+
+// A cached port answers only on its own bridge: asking for it through
+// another bridge, or a bridge that does not exist, is NotFound.
+func TestSDNService_CachedPortScopedToBridge(t *testing.T) {
+	mockOVS := NewConfigurableMockOVSClient()
+	mockOVS.OnListPorts(func(ctx context.Context, bridgeName string) ([]*ovs.Port, error) {
+		return nil, nil // br0 has no such port in OVS either
+	})
+	svc := createMCPTestSDNService(mockOVS)
+	svc.bridges["br0"] = &bridgeResource{id: "br0-uuid", name: "br0"}
+	svc.bridges["br1"] = &bridgeResource{id: "br1-uuid", name: "br1"}
+	svc.ports["p1"] = &portResource{id: "uuid-p1", name: "p1", bridgeID: "br1-uuid"}
+
+	for _, bridge := range []string{"br0", "no-such-bridge"} {
+		_, err := svc.GetPort(context.Background(), &platformv1.GetPortRequest{BridgeId: bridge, PortId: "p1"})
+		assert.Equal(t, codes.NotFound, status.Code(err), bridge)
+		_, err = svc.GetPortStats(context.Background(), &platformv1.GetPortStatsRequest{BridgeId: bridge, PortId: "p1"})
+		assert.Equal(t, codes.NotFound, status.Code(err), bridge)
+	}
+	assert.Zero(t, mockOVS.GetCallCount("GetInterface"), "no read of a port outside the named bridge")
+}
+
+// A failed OVS port lookup is not absence: it is never NotFound.
+func TestSDNService_PortLookupFailureIsNotNotFound(t *testing.T) {
+	mockOVS := NewConfigurableMockOVSClient()
+	mockOVS.OnListPorts(func(ctx context.Context, bridgeName string) ([]*ovs.Port, error) {
+		return nil, ovs.ErrConnectionFailed
+	})
+	svc := createMCPTestSDNService(mockOVS)
+	svc.bridges["br0"] = &bridgeResource{id: "br0-uuid", name: "br0"}
+
+	_, err := svc.GetPort(context.Background(), &platformv1.GetPortRequest{BridgeId: "br0", PortId: "eth9"})
+	require.Error(t, err)
+	assert.Equal(t, codes.Unavailable, status.Code(err))
+	_, err = svc.GetPortStats(context.Background(), &platformv1.GetPortStatsRequest{BridgeId: "br0", PortId: "eth9"})
+	assert.Equal(t, codes.Unavailable, status.Code(err))
 }
 
 // TestSDNService_PortActionsReachPortsOnlyOVSKnows covers a port the page

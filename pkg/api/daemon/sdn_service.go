@@ -275,6 +275,24 @@ func (s *SDNService) DeleteBridge(ctx context.Context, req *platformv1.DeleteBri
 	}
 
 	client := s.getOVSClient()
+	if client == nil {
+		return nil, errOVSUnavailable
+	}
+
+	// An occupied bridge is deleted only with force (docs/sdn/cli-usage.md):
+	// deleting it would disconnect the workloads on its ports. The bridge's
+	// own internal port, named after it, does not count.
+	if !req.GetForce() {
+		ports, err := client.ListPorts(ctx, bridgeName)
+		if err != nil {
+			return nil, ovsCallError("failed to list the bridge's ports", err)
+		}
+		for _, p := range ports {
+			if p != nil && p.Name != bridgeName {
+				return nil, status.Errorf(codes.FailedPrecondition, "bridge %s still has port %s attached: delete its ports first or delete with force", bridgeName, p.Name)
+			}
+		}
+	}
 
 	// Delete the bridge via OVS without holding the lock
 	if err := client.DeleteBridge(ctx, bridgeName); err != nil {
@@ -499,7 +517,10 @@ func (s *SDNService) GetPort(ctx context.Context, req *platformv1.GetPortRequest
 		return nil, status.Error(codes.InvalidArgument, "port_id is required")
 	}
 
-	portName, found := s.resolvePortName(ctx, req.GetBridgeId(), req.GetPortId())
+	portName, found, err := s.resolvePortName(ctx, req.GetBridgeId(), req.GetPortId())
+	if err != nil {
+		return nil, err
+	}
 	if !found {
 		return nil, status.Error(codes.NotFound, "port not found")
 	}
@@ -772,11 +793,31 @@ func (s *SDNService) FlushFlows(ctx context.Context, req *platformv1.FlushFlowsR
 			return nil, status.Errorf(codes.FailedPrecondition, "bridge %s carries gateway flows (cookie %s): a flush would remove gatewayd's enforcement and forwarding rules, which it does not reinstall; stop the gateway services on this bridge first", bridgeName, fl.Cookie)
 		}
 	}
+	// Delete only what the checks above observed, by exact cookie: a
+	// wildcard delete would also remove flows another writer (gatewayd)
+	// installs between the list and the delete, under its own cookie
+	// prefix, after the ownership check passed.
+	cookies := make([]uint64, 0, len(flows))
+	seen := make(map[uint64]bool, len(flows))
+	for _, fl := range flows {
+		if fl == nil {
+			continue
+		}
+		c, ok := parseFlowCookie(fl.Cookie)
+		if !ok {
+			return nil, status.Errorf(codes.FailedPrecondition, "bridge %s carries a flow with an unreadable cookie %q: refusing to flush", bridgeName, fl.Cookie)
+		}
+		if !seen[c] {
+			seen[c] = true
+			cookies = append(cookies, c)
+		}
+	}
 	deletedCount := uint32(len(flows))
 
-	// Delete all flows via OVS
-	if err := client.DeleteAllFlows(ctx, bridgeName); err != nil {
-		return nil, status.Error(codes.Internal, fmt.Sprintf("failed to flush flows: %v", err))
+	for _, c := range cookies {
+		if err := client.DeleteFlowsByCookie(ctx, bridgeName, c, ^uint64(0)); err != nil {
+			return nil, status.Error(codes.Internal, fmt.Sprintf("failed to flush flows: %v", err))
+		}
 	}
 
 	return &platformv1.FlushFlowsResponse{
@@ -1040,7 +1081,10 @@ func (s *SDNService) GetPortStats(ctx context.Context, req *platformv1.GetPortSt
 		return nil, status.Error(codes.InvalidArgument, "port_id is required")
 	}
 
-	portName, found := s.resolvePortName(ctx, req.GetBridgeId(), req.GetPortId())
+	portName, found, err := s.resolvePortName(ctx, req.GetBridgeId(), req.GetPortId())
+	if err != nil {
+		return nil, err
+	}
 	if !found {
 		return nil, status.Error(codes.NotFound, "port not found")
 	}
@@ -1192,7 +1236,10 @@ func (s *SDNService) SetPortState(ctx context.Context, req *platformv1.SetPortSt
 		return nil, status.Error(codes.InvalidArgument, err.Error())
 	}
 
-	portName, found := s.resolvePortName(ctx, req.GetBridgeId(), req.GetPortId())
+	portName, found, err := s.resolvePortName(ctx, req.GetBridgeId(), req.GetPortId())
+	if err != nil {
+		return nil, err
+	}
 	if !found {
 		return nil, status.Error(codes.NotFound, "port not found")
 	}
@@ -1586,15 +1633,7 @@ func (s *SDNService) GetPolicy(ctx context.Context, req *platformv1.GetPolicyReq
 	defer s.mu.RUnlock()
 
 	// Find policy by ID or name
-	var foundID string
-	var foundPolicy *policyResource
-	for id, p := range s.policies {
-		if id == req.GetPolicyId() || p.name == req.GetPolicyId() {
-			foundID = id
-			foundPolicy = p
-			break
-		}
-	}
+	foundID, foundPolicy := s.findPolicyLocked(req.GetPolicyId())
 
 	if foundPolicy == nil {
 		return nil, status.Error(codes.NotFound, "policy not found")
@@ -1603,6 +1642,21 @@ func (s *SDNService) GetPolicy(ctx context.Context, req *platformv1.GetPolicyReq
 	return &platformv1.GetPolicyResponse{
 		Policy: s.policyResourceToPb(foundID, foundPolicy),
 	}, nil
+}
+
+// findPolicyLocked resolves key to a policy: the exact ID first, and a name
+// only when no policy has that ID, so a policy whose name equals another's
+// ID never shadows it. The caller holds s.mu.
+func (s *SDNService) findPolicyLocked(key string) (string, *policyResource) {
+	if p, ok := s.policies[key]; ok {
+		return key, p
+	}
+	for id, p := range s.policies {
+		if p.name == key {
+			return id, p
+		}
+	}
+	return "", nil
 }
 
 // ListPolicies lists all policies with optional filtering
@@ -1653,14 +1707,10 @@ func (s *SDNService) DeletePolicy(ctx context.Context, req *platformv1.DeletePol
 
 	// Find policy by ID or name and snapshot its data under read lock
 	s.mu.RLock()
-	var foundID string
 	var record policyResource
-	for id, p := range s.policies {
-		if id == req.GetPolicyId() || p.name == req.GetPolicyId() {
-			foundID = id
-			record = *p
-			break
-		}
+	foundID, found := s.findPolicyLocked(req.GetPolicyId())
+	if found != nil {
+		record = *found
 	}
 	s.mu.RUnlock()
 
@@ -2475,28 +2525,45 @@ func (s *SDNService) findPortName(id string) (string, platformv1.PortType, bool)
 // this process added are found in memory; ports created before this process
 // started, or outside it, are known only to OVS, so on a miss the bridge's
 // ports are listed from OVS.
-func (s *SDNService) resolvePortName(ctx context.Context, bridgeID, portID string) (string, bool) {
-	if name, _, found := s.findPortName(portID); found {
-		return name, true
+func (s *SDNService) resolvePortName(ctx context.Context, bridgeID, portID string) (string, bool, error) {
+	bridgeName, found, err := s.lookupBridgeName(ctx, bridgeID)
+	if err != nil {
+		return "", false, ovsCallError("failed to look up the bridge", err)
 	}
-	bridgeName, found := s.findBridgeName(bridgeID)
 	if !found {
-		return "", false
+		return "", false, nil
+	}
+	// A port this process added counts only on the bridge it was added to:
+	// the cache never answers for a port of another bridge.
+	if name, _, ok := s.findPortName(portID); ok {
+		s.mu.RLock()
+		res := s.ports[name]
+		s.mu.RUnlock()
+		if res != nil && res.bridgeID != "" {
+			owner, ownerFound, err := s.lookupBridgeName(ctx, res.bridgeID)
+			if err != nil {
+				return "", false, ovsCallError("failed to look up the port's bridge", err)
+			}
+			if ownerFound && owner == bridgeName {
+				return name, true, nil
+			}
+		}
 	}
 	client := s.getOVSClient()
 	if client == nil {
-		return "", false
+		return "", false, errOVSUnavailable
 	}
 	ovsPorts, err := client.ListPorts(ctx, bridgeName)
 	if err != nil {
-		return "", false
+		// A failed lookup is not absence: never answer NotFound for it.
+		return "", false, ovsCallError("failed to list the bridge's ports", err)
 	}
 	for _, p := range ovsPorts {
-		if p.UUID == portID || p.Name == portID {
-			return p.Name, true
+		if p != nil && (p.UUID == portID || p.Name == portID) {
+			return p.Name, true, nil
 		}
 	}
-	return "", false
+	return "", false, nil
 }
 
 // FindPortBridge looks up the bridge ID associated with a port by port ID or name.

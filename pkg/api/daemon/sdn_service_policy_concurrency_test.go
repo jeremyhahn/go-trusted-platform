@@ -378,7 +378,7 @@ func TestSDNService_FlushFlows_WaitsForPolicyApply(t *testing.T) {
 		waitBounded(release)
 		return nil
 	})
-	mock.OnDeleteAllFlows(func(ctx context.Context, bridgeName string) error {
+	mock.OnDeleteFlowsByCookie(func(ctx context.Context, bridgeName string, _, _ uint64) error {
 		fs.mu.Lock()
 		defer fs.mu.Unlock()
 		fs.rules = make(map[string]uint64)
@@ -419,7 +419,7 @@ func TestSDNService_FlushFlows_WaitsForPolicyApply(t *testing.T) {
 	require.NoError(t, applyErr)
 	require.Error(t, flushErr)
 	assert.Equal(t, codes.FailedPrecondition, status.Code(flushErr))
-	assert.Zero(t, mock.GetCallCount("DeleteAllFlows"))
+	assert.Zero(t, mock.GetCallCount("DeleteFlowsByCookie"))
 	assert.Len(t, fs.snapshot(), 1, "the policy's flow must stay installed")
 }
 

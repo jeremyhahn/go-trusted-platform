@@ -34,6 +34,35 @@ func newPolicyFlowsService(t *testing.T) (*SDNService, *ConfigurableMockOVSClien
 	return svc, mockClient
 }
 
+// A policy whose name equals another policy's ID never shadows it: Get and
+// Delete resolve the exact ID first, so deleting "alpha" removes the policy
+// with that ID and leaves the one named "alpha" with its rules.
+func TestSDNService_PolicyIDWinsOverNameCollision(t *testing.T) {
+	for i := 0; i < 50; i++ { // map iteration order is random
+		svc, _ := newPolicyFlowsService(t)
+		betaRules := []*platformv1.PolicyRule{{RuleId: "keep-me", Priority: 7}}
+		svc.policies = map[string]*policyResource{
+			"alpha": {id: "alpha", name: "first", policyType: "acl"},
+			"beta":  {id: "beta", name: "alpha", policyType: "acl", rules: betaRules},
+		}
+
+		got, err := svc.GetPolicy(context.Background(), &platformv1.GetPolicyRequest{PolicyId: "alpha"})
+		require.NoError(t, err)
+		require.Equal(t, "alpha", got.GetPolicy().GetId())
+
+		_, err = svc.DeletePolicy(context.Background(), &platformv1.DeletePolicyRequest{PolicyId: "alpha"})
+		require.NoError(t, err)
+		require.NotContains(t, svc.policies, "alpha")
+		require.Contains(t, svc.policies, "beta")
+		require.Equal(t, betaRules, svc.policies["beta"].rules)
+
+		// With the ID gone, the name resolves to the remaining policy.
+		got, err = svc.GetPolicy(context.Background(), &platformv1.GetPolicyRequest{PolicyId: "alpha"})
+		require.NoError(t, err)
+		require.Equal(t, "beta", got.GetPolicy().GetId())
+	}
+}
+
 func applyACLPolicy(t *testing.T, svc *SDNService) string {
 	t.Helper()
 	resp, err := svc.ApplyPolicy(context.Background(), &platformv1.ApplyPolicyRequest{Config: &platformv1.PolicyConfig{
@@ -56,12 +85,15 @@ func TestSDNServiceUnit_FlushFlowsRejectsTable(t *testing.T) {
 	require.Error(t, err)
 	assert.Equal(t, codes.InvalidArgument, status.Code(err))
 	assert.Zero(t, m.GetCallCount("ListFlows"))
-	assert.Zero(t, m.GetCallCount("DeleteAllFlows"))
+	assert.Zero(t, m.GetCallCount("DeleteFlowsByCookie"))
 
+	m.OnListFlows(func(ctx context.Context, bridgeName string) ([]*ovs.Flow, error) {
+		return []*ovs.Flow{{Cookie: "0x1"}}, nil
+	})
 	resp, err := svc.FlushFlows(context.Background(), &platformv1.FlushFlowsRequest{BridgeId: "br0", Table: platformv1.FlowTable_FLOW_TABLE_UNSPECIFIED})
 	require.NoError(t, err)
 	assert.True(t, resp.GetStatus().GetSuccess())
-	assert.Equal(t, 1, m.GetCallCount("DeleteAllFlows"))
+	assert.Equal(t, 1, m.GetCallCount("DeleteFlowsByCookie"))
 }
 
 // A flush would remove an ACTIVE policy's flows and leave it unenforced
@@ -74,7 +106,7 @@ func TestSDNService_FlushFlows_RefusesPolicyOwnedBridge(t *testing.T) {
 		fs.add(t, bridgeName, flow)
 		return nil
 	})
-	m.OnDeleteAllFlows(func(ctx context.Context, bridgeName string) error {
+	m.OnDeleteFlowsByCookie(func(ctx context.Context, bridgeName string, _, _ uint64) error {
 		fs.mu.Lock()
 		defer fs.mu.Unlock()
 		fs.rules = make(map[string]uint64)
@@ -92,7 +124,7 @@ func TestSDNService_FlushFlows_RefusesPolicyOwnedBridge(t *testing.T) {
 	require.Error(t, err)
 	assert.Equal(t, codes.FailedPrecondition, status.Code(err))
 	assert.Contains(t, err.Error(), "DeletePolicy")
-	assert.Zero(t, m.GetCallCount("DeleteAllFlows"))
+	assert.Zero(t, m.GetCallCount("DeleteFlowsByCookie"))
 	assert.Len(t, fs.snapshot(), installed, "the policy's flows must stay installed")
 
 	got, err := svc.GetPolicy(ctx, &platformv1.GetPolicyRequest{PolicyId: id})
@@ -104,7 +136,7 @@ func TestSDNService_FlushFlows_RefusesPolicyOwnedBridge(t *testing.T) {
 	resp, err := svc.FlushFlows(ctx, &platformv1.FlushFlowsRequest{BridgeId: "br0"})
 	require.NoError(t, err)
 	assert.True(t, resp.GetStatus().GetSuccess())
-	assert.Equal(t, 1, m.GetCallCount("DeleteAllFlows"))
+	assert.Zero(t, m.GetCallCount("DeleteAllFlows"))
 }
 
 // After a daemon restart s.policies is empty while OVS keeps the policy's
@@ -123,7 +155,7 @@ func TestSDNService_FlushFlows_RefusesSurvivingPolicyCookieFlows(t *testing.T) {
 	_, err := svc.FlushFlows(context.Background(), &platformv1.FlushFlowsRequest{BridgeId: "br0"})
 	require.Error(t, err)
 	assert.Equal(t, codes.FailedPrecondition, status.Code(err))
-	assert.Zero(t, m.GetCallCount("DeleteAllFlows"))
+	assert.Zero(t, m.GetCallCount("DeleteFlowsByCookie"))
 }
 
 func TestSDNService_FlushFlows_FlushesNonPolicyFlows(t *testing.T) {
@@ -138,7 +170,35 @@ func TestSDNService_FlushFlows_FlushesNonPolicyFlows(t *testing.T) {
 	resp, err := svc.FlushFlows(context.Background(), &platformv1.FlushFlowsRequest{BridgeId: "br0"})
 	require.NoError(t, err)
 	assert.Equal(t, uint32(2), resp.GetDeletedCount())
-	assert.Equal(t, 1, m.GetCallCount("DeleteAllFlows"))
+	assert.Equal(t, 2, m.GetCallCount("DeleteFlowsByCookie"), "one exact-cookie delete per observed cookie")
+}
+
+// A flush deletes only the flows it observed, by exact cookie: a gateway
+// flow installed between the list and the delete survives (no wildcard).
+func TestSDNService_FlushFlows_DeletesOnlyObservedCookies(t *testing.T) {
+	svc, m := newPolicyFlowsService(t)
+	m.OnListFlows(func(ctx context.Context, bridgeName string) ([]*ovs.Flow, error) {
+		return []*ovs.Flow{
+			{Cookie: "0x0", Table: 0},
+			{Cookie: "", Table: 1},
+			{Cookie: "0x1234", Table: 1},
+		}, nil
+	})
+	var deleted []uint64
+	m.OnDeleteFlowsByCookie(func(ctx context.Context, bridgeName string, cookie, mask uint64) error {
+		assert.Equal(t, ^uint64(0), mask, "every delete matches one exact cookie")
+		deleted = append(deleted, cookie)
+		return nil
+	})
+
+	resp, err := svc.FlushFlows(context.Background(), &platformv1.FlushFlowsRequest{BridgeId: "br0"})
+	require.NoError(t, err)
+	assert.Equal(t, uint32(3), resp.GetDeletedCount())
+	assert.ElementsMatch(t, []uint64{0, 0x1234}, deleted)
+	assert.Zero(t, m.GetCallCount("DeleteAllFlows"), "no wildcard delete that would reach flows installed after the check")
+	for _, c := range deleted {
+		assert.NotEqual(t, gatewayFlowCookieOwner, c&(uint64(0xFFFF)<<48))
+	}
 }
 
 // A bridge shared with gatewayd carries its pipeline, firewall and NAT flows
@@ -167,7 +227,7 @@ func TestSDNService_FlushFlows_RefusesGatewayOwnedFlows(t *testing.T) {
 			require.Error(t, err)
 			assert.Equal(t, codes.FailedPrecondition, status.Code(err))
 			assert.Contains(t, status.Convert(err).Message(), "gateway")
-			assert.Zero(t, m.GetCallCount("DeleteAllFlows"))
+			assert.Zero(t, m.GetCallCount("DeleteFlowsByCookie"))
 		})
 	}
 }
@@ -193,7 +253,7 @@ func TestSDNService_FlushFlows_RefusesPolicyEngineBridge(t *testing.T) {
 		require.Error(t, err)
 		assert.Equal(t, codes.FailedPrecondition, status.Code(err))
 		assert.Contains(t, status.Convert(err).Message(), "policy engine")
-		assert.Zero(t, m.GetCallCount("DeleteAllFlows"))
+		assert.Zero(t, m.GetCallCount("DeleteFlowsByCookie"))
 	})
 
 	t.Run("other bridge", func(t *testing.T) {
@@ -205,7 +265,7 @@ func TestSDNService_FlushFlows_RefusesPolicyEngineBridge(t *testing.T) {
 
 		_, err := svc.FlushFlows(context.Background(), &platformv1.FlushFlowsRequest{BridgeId: "br0"})
 		require.NoError(t, err)
-		assert.Equal(t, 1, m.GetCallCount("DeleteAllFlows"))
+		assert.Equal(t, 1, m.GetCallCount("DeleteFlowsByCookie"))
 	})
 }
 

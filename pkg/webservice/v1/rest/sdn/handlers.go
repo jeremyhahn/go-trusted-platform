@@ -140,7 +140,8 @@ func (h *SDNHandlers) DeleteBridge(w http.ResponseWriter, r *http.Request) {
 	if !h.ensureAvailable(w, r) {
 		return
 	}
-	req := &platformv1.DeleteBridgeRequest{Id: mux.Vars(r)["name"]}
+	// ?force=true deletes a bridge that still has ports attached.
+	req := &platformv1.DeleteBridgeRequest{Id: mux.Vars(r)["name"], Force: r.URL.Query().Get("force") == "true"}
 	resp, err := h.sdnService.DeleteBridge(r.Context(), req)
 	h.reply(w, r, resp, err)
 }

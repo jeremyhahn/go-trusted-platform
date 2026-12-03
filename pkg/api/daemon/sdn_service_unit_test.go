@@ -228,6 +228,42 @@ func TestSDNServiceUnit_DeleteBridge_Success(t *testing.T) {
 	assert.Equal(t, 1, mockClient.GetCallCount("DeleteBridge"))
 }
 
+// An occupied bridge is refused without force and deleted with it; the
+// bridge's own internal port does not count as an attachment.
+func TestSDNServiceUnit_DeleteBridge_OccupiedNeedsForce(t *testing.T) {
+	mockClient := NewConfigurableMockOVSClient()
+	mockClient.OnListPorts(func(ctx context.Context, bridgeName string) ([]*ovs.Port, error) {
+		return []*ovs.Port{{Name: "br0"}, {Name: "vnet0"}}, nil
+	})
+	svc := newTestSDNService(mockClient)
+	svc.bridges["br0"] = &bridgeResource{id: "uuid-br0", name: "br0"}
+
+	_, err := svc.DeleteBridge(context.Background(), &platformv1.DeleteBridgeRequest{Id: "br0"})
+	require.Error(t, err)
+	assert.Equal(t, codes.FailedPrecondition, status.Code(err))
+	assert.Contains(t, err.Error(), "vnet0")
+	assert.Zero(t, mockClient.GetCallCount("DeleteBridge"))
+	assert.Contains(t, svc.bridges, "br0")
+
+	resp, err := svc.DeleteBridge(context.Background(), &platformv1.DeleteBridgeRequest{Id: "br0", Force: true})
+	require.NoError(t, err)
+	assert.True(t, resp.GetStatus().GetSuccess())
+	assert.Equal(t, 1, mockClient.GetCallCount("DeleteBridge"))
+}
+
+func TestSDNServiceUnit_DeleteBridge_OnlyInternalPort(t *testing.T) {
+	mockClient := NewConfigurableMockOVSClient()
+	mockClient.OnListPorts(func(ctx context.Context, bridgeName string) ([]*ovs.Port, error) {
+		return []*ovs.Port{{Name: "br0"}}, nil
+	})
+	svc := newTestSDNService(mockClient)
+	svc.bridges["br0"] = &bridgeResource{id: "uuid-br0", name: "br0"}
+
+	_, err := svc.DeleteBridge(context.Background(), &platformv1.DeleteBridgeRequest{Id: "br0"})
+	require.NoError(t, err)
+	assert.Equal(t, 1, mockClient.GetCallCount("DeleteBridge"))
+}
+
 func TestSDNServiceUnit_DeleteBridge_ByUUID(t *testing.T) {
 	mockClient := NewConfigurableMockOVSClient()
 	svc := newTestSDNService(mockClient)
@@ -1233,7 +1269,7 @@ func TestSDNServiceUnit_FlushFlows_Success(t *testing.T) {
 	mockClient.OnListFlows(func(ctx context.Context, bridgeName string) ([]*ovs.Flow, error) {
 		return []*ovs.Flow{{}, {}, {}}, nil // 3 flows
 	})
-	mockClient.OnDeleteAllFlows(func(ctx context.Context, bridgeName string) error {
+	mockClient.OnDeleteFlowsByCookie(func(ctx context.Context, bridgeName string, _, _ uint64) error {
 		return nil
 	})
 
@@ -1274,7 +1310,7 @@ func TestSDNServiceUnit_FlushFlows_DeleteError(t *testing.T) {
 	mockClient.OnListFlows(func(ctx context.Context, bridgeName string) ([]*ovs.Flow, error) {
 		return []*ovs.Flow{{}}, nil
 	})
-	mockClient.OnDeleteAllFlows(func(ctx context.Context, bridgeName string) error {
+	mockClient.OnDeleteFlowsByCookie(func(ctx context.Context, bridgeName string, _, _ uint64) error {
 		return errors.New("delete failed")
 	})
 
