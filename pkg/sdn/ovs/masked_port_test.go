@@ -98,6 +98,31 @@ func TestParseMatchString_MaskedTransportPortsRefused(t *testing.T) {
 	}
 }
 
+// An unprefixed exact port stays decimal with leading zeros: 0100 is port
+// 100 (not octal 64) and 0080 is port 80 (not an invalid octal literal).
+func TestParseMatchString_LeadingZeroPortsAreDecimal(t *testing.T) {
+	cases := []struct {
+		token string
+		want  uint16
+	}{
+		{"tp_dst=0100", 100},
+		{"tp_dst=0080", 80},
+		{"tp_src=010", 10},
+		{"tp_dst=0x0100", 0x100},
+	}
+	for _, tc := range cases {
+		t.Run(tc.token, func(t *testing.T) {
+			m := openflow.NewMatch()
+			require.NoError(t, parseMatchString(m, "dl_type=0x0800,nw_proto=6,"+tc.token))
+			fields := transportPortFields(m)
+			require.Len(t, fields, 1)
+			require.GreaterOrEqual(t, len(fields[0].Value), 2)
+			assert.Equal(t, tc.want, uint16(fields[0].Value[0])<<8|uint16(fields[0].Value[1]))
+			assert.False(t, fields[0].HasMask, "an exact port carries no mask")
+		})
+	}
+}
+
 func TestFormatMatchString_MaskedTransportPortsRoundTrip(t *testing.T) {
 	for _, tc := range maskedTransportPortCases {
 		t.Run(tc.match, func(t *testing.T) {

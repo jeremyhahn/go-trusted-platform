@@ -936,12 +936,37 @@ func parseValueMask(spec string, bits int) (uint64, uint64, error) {
 	return value, mask, nil
 }
 
+// parsePortValueMask parses a tp_src/tp_dst VALUE[/MASK]. An unprefixed
+// number is decimal, as before masks were supported (0100 is port 100, not
+// octal 64); only an explicit 0x prefix selects hexadecimal.
+func parsePortValueMask(spec string) (uint64, uint64, error) {
+	parse := func(s string) (uint64, error) {
+		if strings.HasPrefix(s, "0x") || strings.HasPrefix(s, "0X") {
+			return strconv.ParseUint(s[2:], 16, 16)
+		}
+		return strconv.ParseUint(s, 10, 16)
+	}
+	valueStr, maskStr, masked := strings.Cut(spec, "/")
+	value, err := parse(valueStr)
+	if err != nil {
+		return 0, 0, err
+	}
+	if !masked {
+		return value, 0xffff, nil
+	}
+	mask, err := parse(maskStr)
+	if err != nil {
+		return 0, 0, err
+	}
+	return value, mask, nil
+}
+
 // addTransportPortMatch adds a tp_src or tp_dst match (key) to match. The
 // value is a port, or value/mask in any base (tp_dst=0x0400/0xfc00, as OVS
 // takes them); the field is UDP's when ipProto is 17 and TCP's otherwise. A
 // zero mask, or a value with bits outside its mask, is refused.
 func addTransportPortMatch(match *openflow.Match, key, value string, ipProto uint8) error {
-	port, mask, err := parseValueMask(value, 16)
+	port, mask, err := parsePortValueMask(value)
 	if err != nil || mask == 0 || port&^mask != 0 {
 		return &MessageError{Msg: fmt.Sprintf("invalid %s: %s", key, value)}
 	}
