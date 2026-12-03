@@ -468,7 +468,9 @@ func (a *QuicBaaSIAMAdapter) UpdatePolicy(ctx context.Context, tenantID, policyN
 	}
 	p, err := a.client.Policy().Update(ctx, tenantID, policyName, sdkReq)
 	if err != nil {
-		return nil, err
+		// The pinned embedded transport does not dispatch policy update:
+		// refuse it as 501, never 500.
+		return nil, upstreamUnimplemented("policy update", err)
 	}
 	return decodePolicy(tenantID, p), nil
 }
