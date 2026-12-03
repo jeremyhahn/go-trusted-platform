@@ -536,14 +536,19 @@ test.describe('Compute, real server', () => {
         let snapId: string | undefined;
         let deleted = false;
         try {
-          if (vmId) {
-            const snap = await sdk.compute.createSnapshot({ vmId, config: { name: snapName } });
-            snapId = snap.data?.snapshot?.id;
-          }
-          test.skip(
-            !snapId,
-            'no snapshot could be created (no compute backend with a running VM); restore and delete are covered by compute/snapshots/page.test.tsx',
-          );
+          // Only a verified unsupported configuration skips: seedOutcome
+          // returns off for a not-configured service, an absent runtime or an
+          // op the server does not offer, and fails the case on any other
+          // refusal or on a success without an id.
+          test.skip(!vmId, 'compute is not configured on this server (verified by the VM seed)');
+          const vmState = async () => String((await sdk.compute.getVM(vmId as string)).data?.vm?.state ?? '');
+          await expect
+            .poll(vmState, { timeout: 30_000, message: 'the seeded VM must run before a snapshot' })
+            .toBe('VM_STATE_RUNNING');
+          const snap = await sdk.compute.createSnapshot({ vmId: vmId as string, config: { name: snapName } });
+          const seeded = await seedOutcome(sdk, 'POST /api/v1/compute/vms/{id}/snapshots', snap, snap.data?.snapshot?.id);
+          snapId = seededId(seeded) ?? undefined;
+          test.skip(!snapId, 'VM snapshots are not offered by this server (verified by the snapshot seed)');
           await open(adminPage, sdk, '/compute/snapshots', '/api/v1/compute/vms');
           await expect(adminPage.getByText(snapName)).toBeVisible();
           const a = await snapshotAction(adminPage, snapName, op.kind, op.method, snapId as string);
