@@ -159,27 +159,43 @@ export default function CAInfoPage() {
 
   const [certPem, setCertPem] = React.useState("");
   const [verifying, setVerifying] = React.useState(false);
-  const [verdict, setVerdict] = React.useState<VerifyCertificateResponse | undefined>();
-  const [verifyError, setVerifyError] = React.useState<string | undefined>();
+  // Each result is tied to the PEM it was submitted for: editing the PEM
+  // drops it, and an answer for an earlier request (by id) is discarded.
+  const [result, setResult] = React.useState<
+    { pem: string; verdict?: VerifyCertificateResponse; error?: string } | undefined
+  >();
+  const requestId = React.useRef(0);
+  const shown = result && result.pem === certPem ? result : undefined;
+  const verdict = shown?.verdict;
+  const verifyError = shown?.error;
+
+  const handlePemChange = (value: string) => {
+    requestId.current += 1;
+    setCertPem(value);
+    setResult(undefined);
+    setVerifying(false);
+  };
 
   const handleVerify = async () => {
     if (!certPem.trim()) {
       toast({ title: "No certificate", description: "Paste a PEM certificate first.", variant: "destructive" });
       return;
     }
+    const id = ++requestId.current;
+    const pem = certPem;
     setVerifying(true);
-    setVerdict(undefined);
-    setVerifyError(undefined);
+    setResult(undefined);
+    let next: { pem: string; verdict?: VerifyCertificateResponse; error?: string };
     try {
-      const res = (await ca.verifyCertificate({ certificatePem: pemToWire(certPem), verifyRevocation: true })) as SdkAnswer<VerifyCertificateResponse>;
+      const res = (await ca.verifyCertificate({ certificatePem: pemToWire(pem), verifyRevocation: true })) as SdkAnswer<VerifyCertificateResponse>;
       const msg = answerError(res);
-      if (msg) setVerifyError(msg);
-      else setVerdict(res.data);
+      next = msg ? { pem, error: msg } : { pem, verdict: res.data };
     } catch (err) {
-      setVerifyError(errorText(err));
-    } finally {
-      setVerifying(false);
+      next = { pem, error: errorText(err) };
     }
+    if (id !== requestId.current) return;
+    setResult(next);
+    setVerifying(false);
   };
 
   return (
@@ -274,7 +290,7 @@ export default function CAInfoPage() {
               className="min-h-[120px] font-mono text-xs"
               placeholder="-----BEGIN CERTIFICATE-----"
               value={certPem}
-              onChange={(e) => setCertPem(e.target.value)}
+              onChange={(e) => handlePemChange(e.target.value)}
             />
           </div>
           <div>
