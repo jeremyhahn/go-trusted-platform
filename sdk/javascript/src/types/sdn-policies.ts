@@ -22,11 +22,30 @@ export interface PolicyRuleMatch {
   sourcePort?: number;
   destinationPort?: number;
   protocol?: string;
-  direction?: string;
-  interface?: string;
   vlanId?: number;
-  dscp?: number;
-  application?: string;
+}
+
+/**
+ * Match fields the daemon's policy flows do not enforce. A rule naming one
+ * would match more traffic than asked, so the SDK and the daemon refuse it.
+ */
+export const UNENFORCED_POLICY_MATCH_FIELDS = ['direction', 'interface', 'dscp', 'application'] as const;
+
+/**
+ * Returns `match.<field>` for the first rule of config naming a match field
+ * no policy flow enforces, else undefined.
+ */
+export function unenforcedPolicyMatchField(config: PolicyConfig | undefined): string | undefined {
+  for (const rule of config?.rules ?? []) {
+    const match = (rule.match ?? {}) as Record<string, unknown>;
+    for (const field of UNENFORCED_POLICY_MATCH_FIELDS) {
+      const value = match[field];
+      if (value !== undefined && value !== null && value !== '' && value !== 0) {
+        return `match.${field}`;
+      }
+    }
+  }
+  return undefined;
 }
 
 /** Every sdn.proto PolicyRuleAction name, in enum order. */

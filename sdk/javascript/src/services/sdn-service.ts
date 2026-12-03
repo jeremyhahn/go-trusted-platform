@@ -57,7 +57,28 @@ import type {
   ListPoliciesRequest,
   ListPoliciesResponse,
   DeletePolicyResponse,
+  PolicyConfig,
 } from '../types/sdn-policies.js';
+import { unenforcedPolicyMatchField } from '../types/sdn-policies.js';
+
+/**
+ * Thrown before any request when a policy rule names a match field the
+ * daemon's policy flows do not enforce (direction, interface, DSCP or
+ * application): the rule would match more traffic than asked.
+ */
+export class UnenforcedPolicyMatchError extends Error {
+  constructor(readonly field: string) {
+    super(`${field} is not enforced by SDN policy flows; leave it empty`);
+    this.name = 'UnenforcedPolicyMatchError';
+  }
+}
+
+function refuseUnenforcedMatch(config: PolicyConfig | undefined): void {
+  const field = unenforcedPolicyMatchField(config);
+  if (field) {
+    throw new UnenforcedPolicyMatchError(field);
+  }
+}
 
 /**
  * Builds the query parameters of an SDN list request under the proto field
@@ -441,6 +462,7 @@ export class SDNService extends BaseService {
    * Apply a policy: POST /api/v1/sdn/policies.
    */
   async applyPolicy(request: ApplyPolicyRequest): Promise<ApiResponse<ApplyPolicyResponse>> {
+    refuseUnenforcedMatch(request.config);
     return this.client.post<ApplyPolicyResponse>(this.buildUrl('/policies'), request);
   }
 
@@ -449,6 +471,7 @@ export class SDNService extends BaseService {
    * ID that is already taken with 409 instead of replacing that policy.
    */
   async createPolicy(request: CreatePolicyRequest): Promise<ApiResponse<CreatePolicyResponse>> {
+    refuseUnenforcedMatch(request.config);
     return this.client.post<CreatePolicyResponse>(this.buildUrl('/policies/create'), request);
   }
 

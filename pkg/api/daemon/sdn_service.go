@@ -1473,6 +1473,9 @@ func (s *SDNService) applyPolicy(ctx context.Context, policyID string, config *p
 	// rule's, else the policy's) the wire encoding would truncate, before
 	// any lock or switch change (#2234).
 	for _, rule := range config.GetRules() {
+		if err := unenforcedPolicyMatch(rule.GetMatch()); err != nil {
+			return nil, status.Errorf(codes.InvalidArgument, "rule %q: %v", rule.GetRuleId(), err)
+		}
 		priority := rule.GetPriority()
 		if priority == 0 {
 			priority = config.GetPriority()
@@ -1880,9 +1883,31 @@ func (s *SDNService) policyRuleToFlowMod(rule *platformv1.PolicyRule, policyPrio
 // under tcp or udp; icmp is pinned to IPv4 and icmpv6 to IPv6, so the codec
 // refuses an address of the other family. Protocol 0 is refused: ip_proto 0
 // means unset in FlowMatch, so it would encode no nw_proto term.
+// unenforcedPolicyMatch returns an ErrUnencodableFlow naming the first match
+// field no policy flow encodes: direction, interface, DSCP or application.
+// A rule naming one was installed without it and matched more traffic than
+// asked, so it is refused instead.
+func unenforcedPolicyMatch(match *platformv1.PolicyRuleMatch) error {
+	const reason = "policy flows do not enforce this field; leave it empty"
+	switch {
+	case match.GetDirection() != "":
+		return ErrUnencodableFlow{Field: "match.direction", Reason: reason}
+	case match.GetInterface() != "":
+		return ErrUnencodableFlow{Field: "match.interface", Reason: reason}
+	case match.GetDscp() != 0:
+		return ErrUnencodableFlow{Field: "match.dscp", Reason: reason}
+	case match.GetApplication() != "":
+		return ErrUnencodableFlow{Field: "match.application", Reason: reason}
+	}
+	return nil
+}
+
 func policyRuleFlowMatch(match *platformv1.PolicyRuleMatch) (*platformv1.FlowMatch, error) {
 	if match == nil {
 		return nil, nil
+	}
+	if err := unenforcedPolicyMatch(match); err != nil {
+		return nil, err
 	}
 	flowMatch := &platformv1.FlowMatch{
 		IpSrc:  match.GetSourceIp(),
