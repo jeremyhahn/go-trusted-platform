@@ -267,6 +267,13 @@ func (h *Handlers) RevokeInvitation(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	req.InvitationId = id
+	// The revoker is the verified session's user, as CreateInvitation takes
+	// its inviter from it: the browser and the JS SDK send no revoker_id, and
+	// the service refuses a zero revoker. A body value never outranks the
+	// session; without a session the body's revoker_id stands.
+	if userID := resolveUserID(r); userID != 0 {
+		req.RevokerId = userID
+	}
 	resp, err := h.server.RevokeInvitation(r.Context(), req)
 	if err != nil {
 		protorest.WriteError(w, r, h.respWriter, err)
