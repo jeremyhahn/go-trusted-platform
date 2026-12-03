@@ -283,20 +283,20 @@ test.describe('Invitations management, real server', () => {
     // gap: should handle API error when fetching invitations: an injected 500 on GET /api/v1/invitations; the real server answers a signed-in owner's list
 
     test('should handle API error when creating invitation', async ({ adminPage, sdk }) => {
-      // A second invitation for an email that already has one pending: the
-      // server's own refusal, if it refuses it.
-      const inv = await seed(sdk);
+      // The signed-in owner's own email is already registered in the tenant:
+      // InvitationService.create refuses it (ErrEmailAlreadyRegistered), and
+      // the page must show the server's refusal and create nothing.
+      const email = String((await sessionClaims(adminPage.context())).email ?? '');
+      expect(email, 'the session JWT carries the owner email').not.toBe('');
+      const before = (await serverInvitations(sdk)).filter((i) => i.email === email);
       await openOwner(adminPage);
-      const created = await createThroughPage(adminPage, inv.email);
-      const onServer = (await serverInvitations(sdk)).filter((i) => i.email === inv.email);
-      if (!created.res.ok()) {
-        expect(created.body).not.toBeNull();
-        await expect(adminPage.getByText(createRefusal(created.body), { exact: true })).toBeVisible();
-        expect(onServer).toHaveLength(1);
-      } else {
-        // The server accepts a duplicate pending invitation: no create refusal is reachable from this form.
-        expect(onServer).toHaveLength(2);
-      }
+      const created = await createThroughPage(adminPage, email);
+      expect(created.res.ok(), 'an invitation for a registered tenant user must be refused').toBe(false);
+      expect(created.res.status()).toBeGreaterThanOrEqual(400);
+      expect(created.body).not.toBeNull();
+      await expect(adminPage.getByText(createRefusal(created.body), { exact: true })).toBeVisible();
+      const after = (await serverInvitations(sdk)).filter((i) => i.email === email);
+      expect(after).toHaveLength(before.length);
     });
 
     test('should handle API error when revoking invitation', async ({ adminPage, sdk }) => {

@@ -196,7 +196,7 @@ test.describe('IAM API credentials, real server', () => {
       const clientId = await seedApp(sdk, tenant, name);
       await openTokens(adminPage, tenant);
       adminPage.once('dialog', (d) => void d.accept());
-      const rotated = adminPage.waitForResponse((r) => isAppsCall(r, tenant, 'POST', `/${clientId}/rotate-secret`));
+      const rotated = adminPage.waitForResponse((r) => isAppsCall(r, tenant, 'POST', `/${clientId}/rotate`));
       await rowAction(adminPage, name, 'Rotate Secret');
       const answer = await rotated;
       expect(answer.ok()).toBe(true);

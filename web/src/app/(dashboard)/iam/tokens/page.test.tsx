@@ -41,7 +41,7 @@ function routes() {
       name: 'fresh',
       grant_types: ['client_credentials'],
     }),
-    [`POST ${APPS}/app-1/rotate-secret`]: ok({ client_id: 'app-1', name: 'demo', client_secret: 'secret-rotated' }),
+    [`POST ${APPS}/app-1/rotate`]: ok({ client_id: 'app-1', name: 'demo', client_secret: 'secret-rotated' }),
   };
 }
 
@@ -89,7 +89,7 @@ describe('API credentials page', () => {
     });
 
     await waitFor(() =>
-      expect(sent.some((r) => r.method === 'POST' && r.path === `${APPS}/app-1/rotate-secret`)).toBe(true),
+      expect(sent.some((r) => r.method === 'POST' && r.path === `${APPS}/app-1/rotate`)).toBe(true),
     );
     const dialog = await credentialsDialog();
     expect(within(dialog).getByText('secret-rotated')).toBeTruthy();
