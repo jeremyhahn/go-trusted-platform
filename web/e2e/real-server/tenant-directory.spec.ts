@@ -190,14 +190,17 @@ test.describe('Tenant directory (real server)', () => {
       const createRes = responseOf(adminPage, 'POST', '/api/v1/tenants');
       await adminPage.getByRole('button', { name: 'Create tenant', exact: true }).click();
       const created = await createRes;
-      if (created.status() === 403) {
-        // CreateTenant is the system tenant's: the refusal is shown.
+      if (tenant.id !== SYSTEM_TENANT_ID) {
+        // CreateTenant is the system tenant's: any other tenant gets exactly
+        // a 403 (a 500 or 503 is a failure), and the refusal is shown.
+        expect(created.status(), 'CreateTenant for a non-system tenant').toBe(403);
         await expect(adminPage.getByRole('alert').filter({ hasText: /\S/ })).toBeVisible();
-        test.skip(true, "CreateTenant is the system tenant's: the session got 403");
+        // The rest of the lifecycle needs a system-tenant session, which the
+        // harness does not mint yet.
+        test.skip(true, 'create-through-delete needs a system-tenant fixture');
         return;
       }
-      // Any other refusal (a 500, a 503) is a failure, not a skip.
-      expect(created.ok(), `CreateTenant answered ${created.status()}`).toBeTruthy();
+      expect(created.ok(), `CreateTenant for the system tenant answered ${created.status()}`).toBeTruthy();
       const { tenant: made } = unwrapPayload<{ tenant?: TenantRecord }>(await created.json());
       createdId = made?.id;
       expect(createdId).toBeTruthy();
@@ -258,7 +261,7 @@ test.describe('Tenant directory (real server)', () => {
     }
   });
 
-  test('pages GET /api/v1/tenants with limit and offset', async ({ adminPage, sdk }) => {
+  test('pages GET /api/v1/tenants with limit and offset', async ({ adminPage, sdk, tenant }) => {
     const caps = await listCapabilities(sdk);
     const createCap = capabilityOf(caps, CREATE_OP);
     const listCap = capabilityOf(caps, LIST_OP);
@@ -271,12 +274,12 @@ test.describe('Tenant directory (real server)', () => {
     try {
       // A throwaway tenant so the directory has at least two tenants.
       const created = await adminPage.request.post('/api/v1/tenants', { data: { name: `e2e-page-${Date.now()}` } });
-      if (created.status() === 403) {
-        test.skip(true, "CreateTenant is the system tenant's: the session got 403");
+      if (tenant.id !== SYSTEM_TENANT_ID) {
+        expect(created.status(), 'CreateTenant for a non-system tenant').toBe(403);
+        test.skip(true, 'paging needs a system-tenant fixture to create a second tenant');
         return;
       }
-      // Any other refusal (a 500, a 503) is a failure, not a skip.
-      expect(created.ok(), `CreateTenant answered ${created.status()}`).toBeTruthy();
+      expect(created.ok(), `CreateTenant for the system tenant answered ${created.status()}`).toBeTruthy();
       createdId = unwrapPayload<{ tenant?: TenantRecord }>(await created.json()).tenant?.id;
       expect(createdId).toBeTruthy();
 

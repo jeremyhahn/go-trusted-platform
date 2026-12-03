@@ -15,6 +15,8 @@ const CHECK_OP = 'POST /api/v1/tenants/{id}/quota-check';
 
 const QUOTAS_PATH = /^\/api\/v1\/tenants\/[^/]+\/quotas$/;
 const CHECK_PATH = /^\/api\/v1\/tenants\/[^/]+\/quota-check$/;
+/** page.route matches the whole URL, so it takes a glob, not the path regexp. */
+const CHECK_ROUTE = '**/api/v1/tenants/*/quota-check';
 
 interface Capability {
   op: string;
@@ -131,22 +133,45 @@ test.describe('Tenant quotas (real server)', () => {
     const res = await post;
     expect(res.request().postDataJSON()).toEqual({ resource: 'vms', amount: 1 });
 
+    // A check the server enables must answer: a refusal here is a failure,
+    // not a rendered error (refusals have their own test below).
+    expect(res.ok(), `quota-check answered ${res.status()}`).toBeTruthy();
     const result = adminPage.getByTestId('tenant-quota-check-result');
-    const body = await res.json();
-    if (!res.ok()) {
-      const message = (body as { error?: { message?: string }; message?: string }).error?.message
-        ?? (body as { message?: string }).message;
-      await expect(result).not.toHaveText('');
-      if (message) {
-        await expect(result).toContainText(message);
-      }
-      return;
-    }
-    const answer = unwrapPayload<QuotaCheckAnswer>(body);
+    const answer = unwrapPayload<QuotaCheckAnswer>(await res.json());
     if (answer.available) {
       await expect(result).toContainText('Available');
     } else {
       await expect(result).toContainText(answer.message || 'Not available');
+    }
+  });
+
+  test('Check quota shows the server refusal of an unknown resource', async ({ adminPage, sdk }) => {
+    const cap = capabilityOf(await listCapabilities(sdk), CHECK_OP);
+    await openQuotas(adminPage);
+    if (!cap.enabled) {
+      await withheld(adminPage, 'Check quota', cap);
+      test.skip(true, cap.reason ?? 'the server does not enable POST /api/v1/tenants/{id}/quota-check');
+      return;
+    }
+
+    // The page only offers known resources, so the request is rewritten on
+    // its way out; the answer is the real server's, not a mock.
+    await adminPage.route(CHECK_ROUTE, (route) =>
+      route.continue({ postData: JSON.stringify({ resource: 'not-a-resource', amount: 1 }) }),
+    );
+    try {
+      await adminPage.getByLabel('Amount').fill('1');
+      const post = waitForApi(adminPage, 'POST', CHECK_PATH);
+      await adminPage.getByRole('button', { name: 'Check quota', exact: true }).click();
+      const res = await post;
+      expect(res.ok(), 'an unknown resource must be refused').toBeFalsy();
+      expect(res.status()).toBe(400);
+
+      const result = adminPage.getByTestId('tenant-quota-check-result');
+      await expect(result.getByRole('alert')).toContainText('invalid resource type');
+      await expect(result).not.toContainText('Available');
+    } finally {
+      await adminPage.unroute(CHECK_ROUTE);
     }
   });
 });
