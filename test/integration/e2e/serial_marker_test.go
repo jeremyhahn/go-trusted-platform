@@ -104,6 +104,20 @@ func TestWaitForSerialMarker_FailsWhenLogNeverWritten(t *testing.T) {
 	require.ErrorIs(t, err, errSerialMarkerNotSeen)
 }
 
+// A marker left in the serial log by an earlier boot must not verify the
+// current one: the log is discarded before each VM starts.
+func TestDiscardStaleSerialLog_EarlierBootMarkerDoesNotCount(t *testing.T) {
+	logPath := filepath.Join(t.TempDir(), "serial.log")
+	require.NoError(t, os.WriteFile(logPath, []byte("boot 1\nservices ready\n"), 0o600))
+
+	require.NoError(t, discardStaleSerialLog(logPath))
+	err := waitForSerialMarker(context.Background(), logPath, "services ready", 50*time.Millisecond, 10*time.Millisecond)
+	require.ErrorIs(t, err, errSerialMarkerNotSeen)
+
+	// No log yet (first run) is not an error.
+	require.NoError(t, discardStaleSerialLog(logPath))
+}
+
 func TestWaitForSerialMarker_RefusesEmptyMarker(t *testing.T) {
 	logPath := filepath.Join(t.TempDir(), "serial.log")
 	require.NoError(t, os.WriteFile(logPath, []byte("anything\n"), 0o600))

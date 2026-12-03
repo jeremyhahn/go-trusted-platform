@@ -276,7 +276,10 @@ func testServerProvisioning(ctx context.Context, t *testing.T, infra *TestInfras
 		infra.Logger.Info("Server will install from ISO", "iso", infra.Config.ServerISO)
 	}
 
-	// Start server VM
+	// Start server VM on a fresh serial log: a marker an earlier boot wrote
+	// must not verify this one.
+	serverLog := filepath.Join(infra.Config.ServerWorkDir, "serial.log")
+	require.NoError(t, discardStaleSerialLog(serverLog))
 	infra.Logger.Info("Starting server VM", "mode", bootMode)
 	err := infra.ServerVM.Start(ctx, string(bootMode))
 	require.NoError(t, err, "Failed to start server VM")
@@ -287,7 +290,6 @@ func testServerProvisioning(ctx context.Context, t *testing.T, infra *TestInfras
 	// The phase passes only on evidence (#374): the server ISO's boot marker
 	// in the server's serial log within the budget. A budget that merely
 	// elapses verifies nothing, so a missing marker fails the phase.
-	serverLog := filepath.Join(infra.Config.ServerWorkDir, "serial.log")
 	err = waitForSerialMarker(ctx, serverLog, infra.Config.ServerBootMarker,
 		serverBootBudget, serialMarkerPollInterval)
 	require.NoError(t, err, "server boot not verified")
@@ -307,44 +309,13 @@ func testClientProvisioning(ctx context.Context, t *testing.T, infra *TestInfras
 	err := infra.PolicyEngine.SetPortState(infra.ClientTapName, policy.PortStateProvisioning)
 	require.NoError(t, err, "Failed to set client port to provisioning state")
 
-	// Apply provisioning network policy
-	provPolicy := &policy.PortPolicy{
-		TenantID: "test-tenant",
-		VLAN:     infra.Config.ProvisioningNetwork.VLAN,
-		ACLs: []policy.ACLRule{
-			{
-				Priority: 100,
-				Match: policy.FlowMatch{
-					IPProto: 6,   // TCP
-					TCPDst:  443, // HTTPS for ACME
-				},
-				Action: policy.FlowAction{
-					Type: policy.FlowActionAllow,
-				},
-				Description: "Allow HTTPS for ACME enrollment",
-			},
-			{
-				Priority: 90,
-				Match: policy.FlowMatch{
-					IPProto: 17, // UDP
-					UDPDst:  53, // DNS
-				},
-				Action: policy.FlowAction{
-					Type: policy.FlowActionAllow,
-				},
-				Description: "Allow DNS queries",
-			},
-		},
-		IssuedAt:  time.Now(),
-		ExpiresAt: time.Now().Add(24 * time.Hour),
-	}
-
-	err = infra.PolicyEngine.ApplyPolicy(infra.ClientTapName, provPolicy)
-	require.NoError(t, err, "Failed to apply provisioning policy")
-
-	infra.Logger.Info("Provisioning policy applied",
-		"vlan", infra.Config.ProvisioningNetwork.VLAN,
-		"acls", len(provPolicy.ACLs))
+	// The port stays in provisioning, on the provisioning bridge, until the
+	// enrollment marker is seen. Applying a policy here would authorize the
+	// port (Engine.ApplyPolicy ends in authorized), and authorized cannot
+	// move to enrolled; the production policy is applied in phase 4.
+	infra.Logger.Info("Client port held in provisioning until enrollment",
+		"bridge", infra.Config.ProvisioningNetwork.Bridge,
+		"vlan", infra.Config.ProvisioningNetwork.VLAN)
 
 	// Determine boot mode
 	bootMode := qemu.BootModeBoot
@@ -353,7 +324,10 @@ func testClientProvisioning(ctx context.Context, t *testing.T, infra *TestInfras
 		infra.Logger.Info("Client will install from ISO", "iso", infra.Config.ClientISO)
 	}
 
-	// Start client VM
+	// Start client VM on a fresh serial log: a marker an earlier boot wrote
+	// must not verify this enrollment.
+	clientLog := filepath.Join(infra.Config.ClientWorkDir, "serial.log")
+	require.NoError(t, discardStaleSerialLog(clientLog))
 	infra.Logger.Info("Starting client VM", "mode", bootMode)
 	err = infra.ClientVM.Start(ctx, string(bootMode))
 	require.NoError(t, err, "Failed to start client VM")
@@ -364,7 +338,6 @@ func testClientProvisioning(ctx context.Context, t *testing.T, infra *TestInfras
 	// The phase passes only on evidence (#374): the client ISO's enrollment
 	// marker in the client's serial log within the budget. The port moves to
 	// enrolled only after the marker is seen, never on an elapsed budget.
-	clientLog := filepath.Join(infra.Config.ClientWorkDir, "serial.log")
 	err = waitForSerialMarker(ctx, clientLog, infra.Config.ClientEnrollMarker,
 		clientEnrollBudget, serialMarkerPollInterval)
 	require.NoError(t, err, "client enrollment not verified")
@@ -624,6 +597,16 @@ func waitForSerialMarker(ctx context.Context, logPath, marker string, budget, in
 		return fmt.Errorf("%w: %q in %s after %s: %v", errSerialMarkerNotSeen, marker, logPath, budget, lastErr)
 	}
 	return fmt.Errorf("%w: %q in %s after %s", errSerialMarkerNotSeen, marker, logPath, budget)
+}
+
+// discardStaleSerialLog removes the serial log an earlier boot left behind, so
+// waitForSerialMarker only sees what the VM about to start writes. A missing
+// log is not an error.
+func discardStaleSerialLog(logPath string) error {
+	if err := os.Remove(logPath); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return fmt.Errorf("discard stale serial log %s: %w", logPath, err)
+	}
+	return nil
 }
 
 // Helper function to verify network connectivity (for use with real VMs)
