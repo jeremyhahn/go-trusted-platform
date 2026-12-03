@@ -476,3 +476,17 @@ type ErrVLANNotInPlan struct {
 func (e ErrVLANNotInPlan) Error() string {
 	return fmt.Sprintf("pxe: VLAN %d is not a zone of the network plan", e.VLAN)
 }
+
+// ErrNetworkEnforcementRequired is returned when a device would be moved
+// to a state that is a network isolation (quarantined, failed, authorized)
+// on a service with no VLAN integration to enforce it: the state is not
+// recorded, so no caller is told the port is isolated when it is not.
+type ErrNetworkEnforcementRequired struct {
+	DeviceID string
+	State    string
+}
+
+// Error implements the error interface.
+func (e ErrNetworkEnforcementRequired) Error() string {
+	return fmt.Sprintf("pxe: device %s cannot be %s: no VLAN integration is configured to enforce it", e.DeviceID, e.State)
+}

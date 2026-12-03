@@ -16,6 +16,7 @@ package pxe
 import (
 	"context"
 	"net"
+	"sort"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -210,50 +211,50 @@ func (sm *StateManager) GetByMAC(mac net.HardwareAddr) (*DeviceInfo, error) {
 // List returns devices matching the provided filter.
 // If filter is nil, all devices are returned.
 func (sm *StateManager) List(filter *DeviceFilter) []*DeviceInfo {
-	var results []*DeviceInfo
-	offset := 0
-	count := 0
-
+	// sync.Map.Range has no stable order between calls, so the matching
+	// devices are collected and sorted by ID before the page bounds are
+	// applied: adjacent pages of an unchanged inventory cover each device
+	// exactly once.
+	var matched []*DeviceInfo
 	sm.devices.Range(func(key, value interface{}) bool {
-		entry := value.(*deviceEntry)
-		device := entry.device
-
-		// Apply filter if provided
-		if filter != nil {
-			if !filter.Matches(device) {
-				return true // Continue iteration
-			}
-
-			// Handle offset
-			if filter.Offset > 0 && offset < filter.Offset {
-				offset++
-				return true
-			}
-
-			// Handle limit
-			if filter.Limit > 0 && count >= filter.Limit {
-				return false // Stop iteration
-			}
+		device := value.(*deviceEntry).device
+		if filter != nil && !filter.Matches(device) {
+			return true
 		}
-
-		results = append(results, copyDeviceInfo(device))
-		count++
+		matched = append(matched, device)
 		return true
 	})
+	sort.Slice(matched, func(i, j int) bool { return matched[i].ID < matched[j].ID })
 
+	if filter != nil && filter.Offset > 0 {
+		if filter.Offset >= len(matched) {
+			matched = nil
+		} else {
+			matched = matched[filter.Offset:]
+		}
+	}
+	if filter != nil && filter.Limit > 0 && len(matched) > filter.Limit {
+		matched = matched[:filter.Limit]
+	}
+
+	var results []*DeviceInfo
+	for _, device := range matched {
+		results = append(results, copyDeviceInfo(device))
+	}
 	return results
 }
 
 // Transition changes a device's state and emits an event.
 // Returns an error if the device is not found or the transition is invalid.
 func (sm *StateManager) Transition(deviceID string, newState ProvisioningState, reason string) error {
-	return sm.TransitionWith(deviceID, newState, reason, nil)
+	return sm.transitionWithVLAN(deviceID, newState, reason, nil)
 }
 
-// TransitionWith is Transition with apply run on the updated device in the
-// same compare-and-swap as the state change, so fields that describe the new
-// state (CurrentVLAN) are committed only when the transition is.
-func (sm *StateManager) TransitionWith(deviceID string, newState ProvisioningState, reason string, apply func(*DeviceInfo)) error {
+// transitionWithVLAN is Transition that, when vlan is set, records it as the
+// device's CurrentVLAN in the same compare-and-swap as the state change, so
+// the VLAN the switch now enforces is committed only when the transition is.
+// It changes nothing else on the device.
+func (sm *StateManager) transitionWithVLAN(deviceID string, newState ProvisioningState, reason string, vlan *uint16) error {
 	if deviceID == "" {
 		return ErrDeviceNotFound{DeviceID: deviceID}
 	}
@@ -296,8 +297,8 @@ func (sm *StateManager) TransitionWith(deviceID string, newState ProvisioningSta
 		updatedDevice.StateReason = reason
 		updatedDevice.UpdatedAt = now
 		updatedDevice.StateChangedAt = now
-		if apply != nil {
-			apply(updatedDevice)
+		if vlan != nil {
+			updatedDevice.CurrentVLAN = *vlan
 		}
 
 		// Record the transition on the device in the same swap as the
@@ -417,10 +418,28 @@ func (sm *StateManager) emitEvent(event *ProvisioningEvent) {
 	copy(handlers, sm.handlers)
 	sm.handlersMu.RUnlock()
 
+	// Each handler gets its own deep copy: event is the record stored in the
+	// device's history, and a handler annotating its copy must not change
+	// what GetEvents returns or race with a reader of the history.
 	ctx := context.Background()
 	for _, handler := range handlers {
-		go handler.OnEvent(ctx, event)
+		go handler.OnEvent(ctx, copyEvent(event))
 	}
+}
+
+// copyEvent returns a deep copy of event, Details included.
+func copyEvent(event *ProvisioningEvent) *ProvisioningEvent {
+	if event == nil {
+		return nil
+	}
+	eventCopy := *event
+	if event.Details != nil {
+		eventCopy.Details = make(map[string]string, len(event.Details))
+		for k, v := range event.Details {
+			eventCopy.Details[k] = v
+		}
+	}
+	return &eventCopy
 }
 
 // Count returns the total number of devices being tracked.
@@ -531,16 +550,7 @@ func copyDeviceInfo(src *DeviceInfo) *DeviceInfo {
 	if len(src.Events) > 0 {
 		dst.Events = make([]*ProvisioningEvent, len(src.Events))
 		for i, event := range src.Events {
-			if event != nil {
-				eventCopy := *event
-				if event.Details != nil {
-					eventCopy.Details = make(map[string]string, len(event.Details))
-					for k, v := range event.Details {
-						eventCopy.Details[k] = v
-					}
-				}
-				dst.Events[i] = &eventCopy
-			}
+			dst.Events[i] = copyEvent(event)
 		}
 	}
 

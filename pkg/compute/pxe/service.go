@@ -83,19 +83,62 @@ type service struct {
 	lifecycle sync.Mutex
 	mu        sync.RWMutex
 
-	// deviceOps holds one *sync.Mutex per device ID. Every operation that
-	// changes a device holds it from its state check through flow
-	// application to the state commit, so two operations on one device
-	// cannot interleave their flows and their recorded state.
-	deviceOps sync.Map
+	// deviceOps holds one lock per device ID. Every operation that changes
+	// a device, registration included, holds it from its state check
+	// through flow application to the state commit, so two operations on
+	// one device cannot interleave their flows and their recorded state.
+	deviceOps deviceLocks
+}
+
+// deviceLocks is a registry of per-device mutexes. An entry lives only
+// while a holder or a waiter uses it: the last to leave removes it, so
+// device churn and lookups of unknown IDs leave nothing behind.
+type deviceLocks struct {
+	mu    sync.Mutex
+	locks map[string]*deviceLock
+}
+
+type deviceLock struct {
+	mu   sync.Mutex
+	refs int
+}
+
+// lock takes the lock of id and returns its release.
+func (l *deviceLocks) lock(id string) func() {
+	l.mu.Lock()
+	if l.locks == nil {
+		l.locks = make(map[string]*deviceLock)
+	}
+	entry, ok := l.locks[id]
+	if !ok {
+		entry = &deviceLock{}
+		l.locks[id] = entry
+	}
+	entry.refs++
+	l.mu.Unlock()
+
+	entry.mu.Lock()
+	return func() {
+		entry.mu.Unlock()
+		l.mu.Lock()
+		entry.refs--
+		if entry.refs == 0 {
+			delete(l.locks, id)
+		}
+		l.mu.Unlock()
+	}
+}
+
+// len reports how many device IDs hold a lock entry.
+func (l *deviceLocks) len() int {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return len(l.locks)
 }
 
 // lockDevice takes the device's operation lock and returns its unlock.
 func (s *service) lockDevice(deviceID string) func() {
-	v, _ := s.deviceOps.LoadOrStore(deviceID, &sync.Mutex{})
-	mu := v.(*sync.Mutex)
-	mu.Lock()
-	return mu.Unlock
+	return s.deviceOps.lock(deviceID)
 }
 
 // ipxeRun is one run of an iPXE server, from Start until it exits.
@@ -385,6 +428,14 @@ func (s *service) RegisterDevice(ctx context.Context, macAddress, portID string)
 		}
 	}
 
+	// The device ID is derived from the MAC, so this lock is held by every
+	// registration and every change of this MAC's device: from the
+	// duplicate check through the quarantine flows to publication, no
+	// remove or second registration can interleave.
+	deviceID := generateDeviceID(mac)
+	unlock := s.lockDevice(deviceID)
+	defer unlock()
+
 	existing, err := s.stateManager.GetByMAC(mac)
 	if err == nil && existing != nil {
 		return nil, ErrDeviceAlreadyExists{
@@ -394,7 +445,6 @@ func (s *service) RegisterDevice(ctx context.Context, macAddress, portID string)
 	}
 
 	now := time.Now()
-	deviceID := generateDeviceID(mac)
 
 	device := &DeviceInfo{
 		ID:             deviceID,
@@ -424,30 +474,25 @@ func (s *service) RegisterDevice(ctx context.Context, macAddress, portID string)
 	}
 	device.Events = append(device.Events, event)
 
-	if err := s.stateManager.Register(device); err != nil {
-		return nil, ErrProvisioningFailed{
-			DeviceID: deviceID,
-			Reason:   "failed to register device",
-			Cause:    err,
-		}
-	}
-
+	// A device the switch never quarantined must not be reported as
+	// registered in quarantine: the flows are applied before the device
+	// is published, so a failure publishes nothing and rolls back nothing.
 	if s.vlanManager != nil {
-		// A device the switch never quarantined must not be reported as
-		// registered in quarantine: remove it and fail the registration.
 		if vlanErr := s.vlanManager.ApplyQuarantineFlows(ctx, portID, mac); vlanErr != nil {
-			if unregErr := s.stateManager.Unregister(deviceID); unregErr != nil {
-				s.logger.Warn("Failed to remove device after quarantine failure",
-					"device_id", deviceID,
-					"error", unregErr.Error(),
-				)
-			}
 			return nil, ErrVLANTransitionFailed{
 				DeviceID: deviceID,
 				ToVLAN:   s.config.QuarantineVLAN,
 				Reason:   "failed to apply quarantine VLAN on registration",
 				Cause:    vlanErr,
 			}
+		}
+	}
+
+	if err := s.stateManager.Register(device); err != nil {
+		return nil, ErrProvisioningFailed{
+			DeviceID: deviceID,
+			Reason:   "failed to register device",
+			Cause:    err,
 		}
 	}
 
@@ -568,13 +613,21 @@ func (s *service) UpdateDeviceState(ctx context.Context, deviceID string, state 
 		}
 	}
 
-	if state == StateAuthorized {
+	// Transitions with checks of their own are reserved for the operation
+	// that makes them: authorized needs a target VLAN, enrolled a
+	// certificate serial, and the way back to discovered (from quarantined
+	// or failed) is a retry, bounded by MaxRetries and counted.
+	if reserved, ok := reservedStateOperations[state]; ok {
 		return ErrInvalidStateTransition{
 			DeviceID:  deviceID,
 			FromState: string(device.State),
 			ToState:   string(state),
-			Reason:    "authorized needs a target VLAN: use AuthorizeDevice",
+			Reason:    string(state) + " is set only by " + reserved,
 		}
+	}
+
+	if err := s.requireEnforcement(deviceID, state); err != nil {
+		return err
 	}
 
 	// The network must enforce the new state before it is recorded: a
@@ -590,14 +643,14 @@ func (s *service) UpdateDeviceState(ctx context.Context, deviceID string, state 
 	// Record the VLAN the flows just put the port on, as QuarantineDevice
 	// does, so get and list --vlan report where the device really is; it
 	// is committed with the state, never without it.
-	var setVLAN func(*DeviceInfo)
+	var setVLAN *uint16
 	if s.vlanManager != nil {
 		if vlan, ok := s.vlanForState(state); ok {
-			setVLAN = func(d *DeviceInfo) { d.CurrentVLAN = vlan }
+			setVLAN = &vlan
 		}
 	}
 
-	if err := s.stateManager.TransitionWith(deviceID, state, reason, setVLAN); err != nil {
+	if err := s.stateManager.transitionWithVLAN(deviceID, state, reason, setVLAN); err != nil {
 		return ErrProvisioningFailed{
 			DeviceID: deviceID,
 			Reason:   "failed to transition device state",
@@ -697,6 +750,10 @@ func (s *service) AuthorizeDevice(ctx context.Context, deviceID string, targetVL
 		}
 	}
 
+	if err := s.requireEnforcement(deviceID, StateAuthorized); err != nil {
+		return err
+	}
+
 	oldVLAN := device.CurrentVLAN
 
 	updateErr := s.stateManager.UpdateDevice(deviceID, func(d *DeviceInfo) error {
@@ -724,11 +781,7 @@ func (s *service) AuthorizeDevice(ctx context.Context, deviceID string, targetVL
 
 	}
 
-	var setVLAN func(*DeviceInfo)
-	if s.vlanManager != nil {
-		setVLAN = func(d *DeviceInfo) { d.CurrentVLAN = targetVLAN }
-	}
-	if err := s.stateManager.TransitionWith(deviceID, StateAuthorized, "device authorized for production", setVLAN); err != nil {
+	if err := s.stateManager.transitionWithVLAN(deviceID, StateAuthorized, "device authorized for production", &targetVLAN); err != nil {
 		return ErrProvisioningFailed{
 			DeviceID: deviceID,
 			Reason:   "failed to transition to authorized state",
@@ -767,6 +820,10 @@ func (s *service) QuarantineDevice(ctx context.Context, deviceID string, reason 
 		}
 	}
 
+	if err := s.requireEnforcement(deviceID, StateQuarantined); err != nil {
+		return err
+	}
+
 	oldVLAN := device.CurrentVLAN
 
 	if s.vlanManager != nil {
@@ -782,12 +839,8 @@ func (s *service) QuarantineDevice(ctx context.Context, deviceID string, reason 
 
 	}
 
-	var setVLAN func(*DeviceInfo)
-	if s.vlanManager != nil {
-		quarantineVLAN := s.config.QuarantineVLAN
-		setVLAN = func(d *DeviceInfo) { d.CurrentVLAN = quarantineVLAN }
-	}
-	if err := s.stateManager.TransitionWith(deviceID, StateQuarantined, reason, setVLAN); err != nil {
+	quarantineVLAN := s.config.QuarantineVLAN
+	if err := s.stateManager.transitionWithVLAN(deviceID, StateQuarantined, reason, &quarantineVLAN); err != nil {
 		return ErrProvisioningFailed{
 			DeviceID: deviceID,
 			Reason:   "failed to transition to quarantined state",
@@ -934,6 +987,32 @@ func (s *service) applyVLANForState(ctx context.Context, device *DeviceInfo, sta
 	default:
 		return nil
 	}
+}
+
+// reservedStateOperations names the states UpdateDeviceState refuses to
+// set, with the operation that sets each one after its own checks.
+var reservedStateOperations = map[ProvisioningState]string{
+	StateAuthorized: "AuthorizeDevice (it needs a target VLAN)",
+	StateEnrolled:   "SetDeviceEnrolled (it records the certificate serial)",
+	StateDiscovered: "RetryDevice (it checks and counts MaxRetries)",
+}
+
+// isolationStates are the states whose meaning is a network isolation the
+// switch must enforce: recording one without a VLAN integration would
+// report an isolation nothing applied.
+var isolationStates = map[ProvisioningState]bool{
+	StateQuarantined: true,
+	StateFailed:      true,
+	StateAuthorized:  true,
+}
+
+// requireEnforcement refuses a move to an isolation state when the service
+// has no VLAN integration to enforce it.
+func (s *service) requireEnforcement(deviceID string, state ProvisioningState) error {
+	if s.vlanManager != nil || !isolationStates[state] {
+		return nil
+	}
+	return ErrNetworkEnforcementRequired{DeviceID: deviceID, State: string(state)}
 }
 
 // vlanForState returns the VLAN applyVLANForState puts a device's port on

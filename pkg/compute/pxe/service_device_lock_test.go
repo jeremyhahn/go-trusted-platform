@@ -104,14 +104,15 @@ func TestStateManager_TransitionWithCommitsOnlyWithTheState(t *testing.T) {
 	device, err := svc.RegisterDevice(context.Background(), "00:11:22:33:44:66", "port-2")
 	require.NoError(t, err)
 	before := device.CurrentVLAN
+	vlan := uint16(4000)
 
-	err = sm.TransitionWith(device.ID, StateEnrolled, "skip ahead", func(d *DeviceInfo) { d.CurrentVLAN = 4000 })
+	err = sm.transitionWithVLAN(device.ID, StateEnrolled, "skip ahead", &vlan)
 	require.Error(t, err)
 	got, err := sm.Get(device.ID)
 	require.NoError(t, err)
 	require.Equal(t, before, got.CurrentVLAN)
 
-	require.NoError(t, sm.TransitionWith(device.ID, StateBooting, "boot", func(d *DeviceInfo) { d.CurrentVLAN = 4000 }))
+	require.NoError(t, sm.transitionWithVLAN(device.ID, StateBooting, "boot", &vlan))
 	got, err = sm.Get(device.ID)
 	require.NoError(t, err)
 	require.Equal(t, StateBooting, got.State)
