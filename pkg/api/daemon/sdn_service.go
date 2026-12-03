@@ -2561,22 +2561,9 @@ func (s *SDNService) resolvePortName(ctx context.Context, bridgeID, portID strin
 	if !found {
 		return "", false, nil
 	}
-	// A port this process added counts only on the bridge it was added to:
-	// the cache never answers for a port of another bridge.
-	if name, _, ok := s.findPortName(portID); ok {
-		s.mu.RLock()
-		res := s.ports[name]
-		s.mu.RUnlock()
-		if res != nil && res.bridgeID != "" {
-			owner, ownerFound, err := s.lookupBridgeName(ctx, res.bridgeID)
-			if err != nil {
-				return "", false, ovsCallError("failed to look up the port's bridge", err)
-			}
-			if ownerFound && owner == bridgeName {
-				return name, true, nil
-			}
-		}
-	}
+	// The port cache never answers on its own: a port removed or re-created
+	// outside this process would still be there. The live bridge decides,
+	// by the port's UUID or its name.
 	client := s.getOVSClient()
 	if client == nil {
 		return "", false, errOVSUnavailable

@@ -107,6 +107,31 @@ func TestSDNService_CachedPortScopedToBridge(t *testing.T) {
 	assert.Zero(t, mockOVS.GetCallCount("GetInterface"), "no read of a port outside the named bridge")
 }
 
+// A cached port is answered only when the live bridge still carries a port
+// with its UUID: a port removed (or re-created under a new UUID) outside this
+// process is NotFound by its old UUID, and never read.
+func TestSDNService_CachedPortCheckedLiveByUUID(t *testing.T) {
+	live := []*ovs.Port{}
+	mockOVS := NewConfigurableMockOVSClient()
+	mockOVS.OnListPorts(func(ctx context.Context, bridgeName string) ([]*ovs.Port, error) {
+		return live, nil
+	})
+	svc := createMCPTestSDNService(mockOVS)
+	svc.bridges["br0"] = &bridgeResource{id: "br0-uuid", name: "br0"}
+	svc.ports["p0"] = &portResource{id: "uuid-p0", name: "p0", bridgeID: "br0-uuid"}
+
+	_, err := svc.GetPortStats(context.Background(), &platformv1.GetPortStatsRequest{BridgeId: "br0", PortId: "p0"})
+	assert.Equal(t, codes.NotFound, status.Code(err), "port gone from the live bridge")
+
+	live = []*ovs.Port{{UUID: "uuid-p0-new", Name: "p0"}}
+	_, err = svc.GetPortStats(context.Background(), &platformv1.GetPortStatsRequest{BridgeId: "br0", PortId: "uuid-p0"})
+	assert.Equal(t, codes.NotFound, status.Code(err), "stale UUID of a re-created port")
+	assert.Zero(t, mockOVS.GetCallCount("GetInterface"), "no read of a port the live bridge lacks")
+
+	_, err = svc.GetPortStats(context.Background(), &platformv1.GetPortStatsRequest{BridgeId: "br0", PortId: "p0"})
+	assert.NotEqual(t, codes.NotFound, status.Code(err), "live port found by name")
+}
+
 // A failed OVS port lookup is not absence: it is never NotFound.
 func TestSDNService_PortLookupFailureIsNotNotFound(t *testing.T) {
 	mockOVS := NewConfigurableMockOVSClient()
