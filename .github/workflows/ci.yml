@@ -2414,6 +2414,16 @@ jobs:
             if [ -n "${!v:-}" ]; then printf '%s=%s\n' "$v" "${!v}" >> "$RUNNER_TEMP/gomodauth.env"; fi
           done
 
+      # CI audit item 3: on a GitHub-hosted runner every build is cold (the
+      # apt, modules, tools and warm-cache layers rebuild each run), so the
+      # lease step's build imports and exports the BuildKit layer cache in the
+      # GitHub Actions cache (type=gha). That backend reads ACTIONS_CACHE_URL
+      # and ACTIONS_RUNTIME_TOKEN, which a run step does not see; this action
+      # exports them. A self-hosted runner keeps its builder's own cache.
+      - name: Expose the Actions cache to BuildKit
+        if: github.server_url == 'https://github.com' && runner.environment == 'github-hosted'
+        uses: crazy-max/ghaction-github-runtime@04d248b84655b509d8c44dc1d6f990c879747487 # v4.0.0
+
       # ci-standard.md §9: an image the daemon already holds under this
       # content tag is reused; a missing one is built once. The image stays
       # on the daemon for the legs; no teardown removes it, and the reaper
@@ -2424,6 +2434,12 @@ jobs:
       # asks, so a build that left no image here fails this step.
       - name: Lease the integration image
         id: build
+        env:
+          # CI audit item 3: docker-build-it's BuildKit cache specs (Makefile
+          # IT_CACHE_FROM / IT_CACHE_TO), on GitHub-hosted runners only; empty
+          # elsewhere, so the build is unchanged there.
+          IT_CACHE_FROM: ${{ github.server_url == 'https://github.com' && runner.environment == 'github-hosted' && 'type=gha,scope=it-image' || '' }}
+          IT_CACHE_TO: ${{ github.server_url == 'https://github.com' && runner.environment == 'github-hosted' && 'type=gha,scope=it-image,mode=max' || '' }}
         run: |
           lease="go-trusted-platform-ci-lease-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT-$(od -An -N4 -tx1 /dev/urandom | tr -d ' \n')"
           image_lock() {
@@ -2468,7 +2484,7 @@ jobs:
             if [ -n "${DEVCACHE_GOPROXY:-}" ] && curl -s -o /dev/null --max-time 5 "$DEVCACHE_GOPROXY/"; then
               bp="GO_BUILD_PROXY=$DEVCACHE_GOPROXY|https://proxy.golang.org"
             fi
-            make docker-build-it ${bp:+"$bp"} MODULE_ENV_FILE="$RUNNER_TEMP/gomodauth.env" IT_IMAGE="$IT_IMAGE" BUILDX_CLIENT_LOAD=1
+            make docker-build-it ${bp:+"$bp"} MODULE_ENV_FILE="$RUNNER_TEMP/gomodauth.env" IT_IMAGE="$IT_IMAGE" BUILDX_CLIENT_LOAD=1 IT_CACHE_FROM="$IT_CACHE_FROM" IT_CACHE_TO="$IT_CACHE_TO"
             image_lock go-trusted-platform-ci-image-lock 600 || exit 1
             if ! take_lease; then
               echo "::error::the build finished but $IT_IMAGE is not on the daemon this job uses (context $(docker context show), DOCKER_HOST=${DOCKER_HOST:-unset}); builder $BUILDX_BUILDER:"
@@ -2600,7 +2616,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        leg: [1, 2, 3, 4, 5]
+        leg: [1, 2, 3, 4, 5, 6, 7]
     # Backstop above the 20-minute target, for a leg that hangs. A leg whose
     # daemon lacks the image also downloads and `docker load`s the 3.2 GB
     # artifact: about 9.5 min at the 5.7 MB/s of #1299 (run 72198) plus the
