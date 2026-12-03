@@ -153,7 +153,10 @@ change through a `DeviceStore` (`Put`, `Delete`, `List`):
   JSON) and calls `Load` before `Initialize`. A restarted daemon finds every
   device in the state it was in, with its retry count, event history and
   IDevID binding, so a completion report or a quarantine still has its
-  target. A record that does not decode is logged and skipped.
+  target. A record that does not decode fails the load, so the backend
+  does not start: a skipped record would leave its MAC unindexed and a new
+  registration of that MAC would overwrite it under the same key
+  (`TestPXEDeviceStore_List_UndecodableRecordFails`).
 - The store runs only over the embedded datastore. An enabled PXE backend
   over a remote (REST) quicbaas transport is refused at start with
   `pxe.ErrInvalidConfiguration` on `quicbaas.transport`
@@ -172,6 +175,9 @@ change through a `DeviceStore` (`Put`, `Delete`, `List`):
   `UpdateDeviceState` store the state with the VLAN they enforced, and
   `RetryDevice` stores the retry count, the cleared IDevID fingerprint and
   `discovered` together, so a failed write never consumes a retry.
+  `SetDeviceEnrolled` stores the certificate serial with `enrolled`, so a
+  failed write leaves no serial on an enrolling record
+  (`TestService_SetDeviceEnrolled_FailedWriteStoresNoSerial`).
 - Network enforcement happens before the write. If the write then fails,
   `AuthorizeDevice` restores the device's previous flows, and so does
   `UpdateDeviceState` for a move to any state but quarantined or failed:
@@ -189,7 +195,15 @@ change through a `DeviceStore` (`Put`, `Delete`, `List`):
   `TestService_UpdateDeviceState_FailedRestrictiveWriteKeepsQuarantineFlows`).
   Until it is repeated, `RetryDevice` is refused before it writes, so it
   never spends an attempt the pending quarantine would stop from booting
-  (`TestService_RetryDevice_PendingQuarantineKeepsRetry`).
+  (`TestService_RetryDevice_PendingQuarantineKeepsRetry`). The quarantine
+  intent `QuarantineDevice` stores first is durable, so a restarted service
+  refuses that retry too, failed devices included
+  (`TestService_RetryDevice_PendingQuarantineKeepsRetry_AfterRestart`).
+- `AuthorizeDevice` stores an authorization intent (with the target VLAN)
+  before it opens the production VLAN. If the daemon exits before the
+  authorized write, `Start` finds the intent on a record that is not
+  authorized and restores the flows that record enforces before it takes
+  requests (`TestService_ReconcilePendingAuthorizations_RestoresFlows`).
 - An enabled PXE backend needs the quicbaas datastore: with no device store
   the daemon refuses to start it (`pxeGRPCServiceWithStore` returns an error
   for a nil store) rather than keep devices in memory only.
