@@ -339,6 +339,8 @@ export function createSelectColumn<TData>(): ColumnDef<TData> {
       <Checkbox
         checked={row.getIsSelected()}
         onCheckedChange={(value) => row.toggleSelected(!!value)}
+        // Selecting a row is not opening it: keep the click off onRowClick.
+        onClick={(e) => e.stopPropagation()}
         aria-label="Select row"
       />
     ),
