@@ -2,7 +2,7 @@
 
 /**
  * SDNPoliciesPage lists the SDN policies (SDNService ListPolicies) and
- * applies, reads and deletes one (ApplyPolicy, GetPolicy, DeletePolicy), each
+ * creates, reads and deletes one (CreatePolicy, GetPolicy, DeletePolicy), each
  * control behind the capability gate of its /api/v1/sdn/policies route.
  */
 

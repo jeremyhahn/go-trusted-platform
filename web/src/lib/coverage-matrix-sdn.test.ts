@@ -37,7 +37,22 @@ describe('coverage matrix: SDNService bridge and port rows (#2064)', () => {
   }
 
   it('counts the SDNService rows in the summary', () => {
-    expect(lines.filter((l) => l === '| SDNService | 29 | 24 | 0 | 4 | 1 | 0 |')).toHaveLength(1);
+    expect(lines.filter((l) => l === '| SDNService | 30 | 24 | 4 | 1 | 1 | 0 |')).toHaveLength(1);
+  });
+
+  it('credits the policies page with CreatePolicy, not ApplyPolicy', () => {
+    const create =
+      '| `SDNService.CreatePolicy` | `POST /policies/create` | `(dashboard)/networking/policies/page.tsx` | - | `real-server/sdn-policies.spec.ts` | covered |';
+    expect(lines.filter((l) => l === create)).toHaveLength(1);
+    expect(lines.filter((l) => l === '| `SDNService.ApplyPolicy` | `POST /policies` | - | - | - | missing |')).toHaveLength(1);
+  });
+
+  it('lists the zone operations on the zones page', () => {
+    for (const op of ['CreateNetworkZone', 'UpdateNetworkZone', 'DeleteNetworkZone', 'ListNetworkZones']) {
+      const row = lines.filter((l) => l.startsWith(`| \`SDNService.${op}\` |`));
+      expect(row, op).toHaveLength(1);
+      expect(row[0], op).toContain('`(dashboard)/networking/zones/page.tsx` | - | - | partial |');
+    }
   });
 
   it('names files that exist', () => {
