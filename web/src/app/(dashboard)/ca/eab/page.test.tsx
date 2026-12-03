@@ -731,6 +731,168 @@ describe('EABCredentialsPage', () => {
     expect((screen.getByRole('button', { name: 'Mark used' }) as HTMLButtonElement).disabled).toBe(false);
   });
 
+  // Holds the write on credential 5 and the View of credential 6 apart, so the
+  // write can answer first and the View after it.
+  function holdWriteAndViewSix(writeSuffix: string, extra: Record<string, Answer>): {
+    releaseWrite: () => void;
+    releaseView: () => void;
+  } {
+    const six = { ...credential, id: 6, keyId: 'kid-six' };
+    stubControlPlane(
+      routes({
+        [LIST_PATH]: ok({ credentials: [credential, six], pagination: { page: 1, pageSize: 50, totalItems: 2, totalPages: 1 } }),
+        'GET /api/v1/eab/credentials/5': ok({ credential }),
+        'GET /api/v1/eab/credentials/6': ok({ credential: six }),
+        ...extra,
+      }),
+    );
+    let releaseWrite!: () => void;
+    const heldWrite = new Promise<void>((resolve) => {
+      releaseWrite = resolve;
+    });
+    let releaseView!: () => void;
+    const heldView = new Promise<void>((resolve) => {
+      releaseView = resolve;
+    });
+    const answer = globalThis.fetch;
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = input instanceof Request ? input.url : String(input);
+        const verb = (init?.method ?? (input instanceof Request ? input.method : 'GET')).toUpperCase();
+        const path = new URL(url, 'http://localhost').pathname;
+        if (verb === 'POST' && path.endsWith(writeSuffix)) await heldWrite;
+        if (verb === 'GET' && path.endsWith('/credentials/6')) await heldView;
+        return answer(input, init);
+      }),
+    );
+    return { releaseWrite, releaseView };
+  }
+
+  it('opens another credential whose View answers after a Revoke of the open one completed', async () => {
+    vi.spyOn(window, 'confirm').mockReturnValue(true);
+    const { releaseWrite, releaseView } = holdWriteAndViewSix('/credentials/5/revoke', {
+      'POST /api/v1/eab/credentials/5/revoke': ok({ status: { success: true, message: 'revoked' } }),
+    });
+    renderPage();
+
+    await screen.findByText('kid-six');
+    await waitEnabled('View kid-five');
+    await click('View kid-five');
+    await waitFor(() => expect(screen.getByTestId('eab-detail').textContent).toContain('kid-five'));
+    await waitEnabled('Revoke kid-five');
+    await click('Revoke kid-five');
+    await click('View kid-six');
+
+    await releaseLate(releaseWrite);
+    await screen.findByText(/^Credential revoked/);
+    await releaseLate(releaseView);
+    await waitFor(() => expect(screen.getByTestId('eab-detail').textContent).toContain('kid-six'));
+    expect(screen.getByTestId('eab-detail').textContent).toContain('ACTIVE');
+  });
+
+  it('opens another credential whose View answers after a Mark used of the open one completed', async () => {
+    vi.spyOn(window, 'confirm').mockReturnValue(true);
+    const { releaseWrite, releaseView } = holdWriteAndViewSix('/credentials/5/used', {
+      'POST /api/v1/eab/credentials/5/used': ok({ status: { success: true, message: 'used' } }),
+    });
+    renderPage();
+
+    await screen.findByText('kid-six');
+    await waitEnabled('View kid-five');
+    await click('View kid-five');
+    await waitFor(() => expect(screen.getByTestId('eab-detail').textContent).toContain('kid-five'));
+    await waitFor(() =>
+      expect((screen.getByRole('button', { name: 'Mark used' }) as HTMLButtonElement).disabled).toBe(false),
+    );
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: 'Mark used' }));
+    });
+    await click('View kid-six');
+
+    await releaseLate(releaseWrite);
+    await screen.findByText(/^Credential marked used/);
+    await releaseLate(releaseView);
+    await waitFor(() => expect(screen.getByTestId('eab-detail').textContent).toContain('kid-six'));
+    expect(screen.getByTestId('eab-detail').textContent).toContain('ACTIVE');
+  });
+
+  it('clears the verdict when the key ID or HMAC key is edited after validation', async () => {
+    stubControlPlane(
+      routes({
+        'POST /api/v1/eab/credentials/validate': ok({
+          valid: true,
+          credential,
+          errorMessage: '',
+          timestamp: '2026-11-29T00:00:00Z',
+        }),
+      }),
+    );
+    renderPage();
+
+    const form = await screen.findByTestId('eab-validate');
+    const keyId = within(form).getByLabelText('Key ID');
+    const hmac = within(form).getByLabelText('HMAC key');
+    fireEvent.change(keyId, { target: { value: 'kid-five' } });
+    fireEvent.change(hmac, { target: { value: 'c2VjcmV0' } });
+    await waitEnabled('Validate');
+    await click('Validate');
+    expect((await screen.findByTestId('eab-validate-result')).textContent).toBe('Valid');
+
+    fireEvent.change(hmac, { target: { value: 'b3RoZXI' } });
+    expect(screen.queryByTestId('eab-validate-result')).toBeNull();
+    // Putting the validated pair back does not bring the old verdict back.
+    fireEvent.change(hmac, { target: { value: 'c2VjcmV0' } });
+    expect(screen.queryByTestId('eab-validate-result')).toBeNull();
+
+    await waitEnabled('Validate');
+    await click('Validate');
+    expect((await screen.findByTestId('eab-validate-result')).textContent).toBe('Valid');
+    fireEvent.change(keyId, { target: { value: 'kid-six' } });
+    expect(screen.queryByTestId('eab-validate-result')).toBeNull();
+  });
+
+  it('drops a validation answer for a pair edited while the request was pending', async () => {
+    stubControlPlane(
+      routes({
+        'POST /api/v1/eab/credentials/validate': ok({
+          valid: true,
+          credential,
+          errorMessage: '',
+          timestamp: '2026-11-29T00:00:00Z',
+        }),
+      }),
+    );
+    let release!: () => void;
+    const held = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const answer = globalThis.fetch;
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = input instanceof Request ? input.url : String(input);
+        if (new URL(url, 'http://localhost').pathname.endsWith('/credentials/validate')) await held;
+        return answer(input, init);
+      }),
+    );
+    renderPage();
+
+    const form = await screen.findByTestId('eab-validate');
+    const hmac = within(form).getByLabelText('HMAC key');
+    fireEvent.change(within(form).getByLabelText('Key ID'), { target: { value: 'kid-five' } });
+    fireEvent.change(hmac, { target: { value: 'c2VjcmV0' } });
+    await waitEnabled('Validate');
+    await click('Validate');
+    fireEvent.change(hmac, { target: { value: 'b3RoZXI' } });
+
+    await releaseLate(release);
+    expect(screen.queryByTestId('eab-validate-result')).toBeNull();
+    // Even back on the submitted pair, an answer dropped while edited stays dropped.
+    fireEvent.change(hmac, { target: { value: 'c2VjcmV0' } });
+    expect(screen.queryByTestId('eab-validate-result')).toBeNull();
+  });
+
   // Answers the first GET /eab/credentials/5 at once and holds the second until
   // released; returns the release and the stub that records every request.
   function holdSecondView(extra: Record<string, Answer>): { release: () => void; calls: string[] } {
