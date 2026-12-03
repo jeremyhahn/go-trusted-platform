@@ -254,7 +254,7 @@ Issue #1666, slice 1 of the UI epic #1665. One row per gRPC operation (`Service.
 | `EABService.GetCredentialQRCode` | `GET /credentials/{id:[0-9]+}/qrcode` | `(dashboard)/ca/eab/page.tsx` | - | `real-server/eab.spec.ts` | covered |
 | `EABService.GetEnrollmentURL` | `GET /credentials/{id:[0-9]+}/url` | `(dashboard)/ca/eab/page.tsx` | - | `real-server/eab.spec.ts` | covered |
 | `EABService.MarkCredentialUsed` | `POST /credentials/{id:[0-9]+}/used` | - | - | - | not-UI: ACME account binding marks it |
-| `EABService.CleanupExpiredCredentials` | `POST /credentials/cleanup` | `(dashboard)/ca/eab/page.tsx` | - | `real-server/eab.spec.ts` | covered |
+| `EABService.CleanupExpiredCredentials` | `POST /credentials/cleanup` | - | - | - | missing |
 
 ## FIDO2Service (`fido2.proto`)
 

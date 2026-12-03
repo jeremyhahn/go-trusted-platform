@@ -65,8 +65,8 @@ function formatDate(value?: string): string {
   return date.toLocaleDateString("en-US", { month: "short", day: "numeric", year: "numeric" });
 }
 
-// The tools card: GetCredentialByKeyID, ValidateCredential and
-// CleanupExpiredCredentials through the SDK client (#2050).
+// The tools card: GetCredentialByKeyID and ValidateCredential through the
+// SDK client (#2050). CleanupExpiredCredentials has no control yet.
 function EABTools() {
   const client = usePlatformClient();
   const [keyId, setKeyId] = React.useState("");
