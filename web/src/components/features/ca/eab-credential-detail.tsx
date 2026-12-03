@@ -73,27 +73,34 @@ export function EABCredentialDetail({ id }: EABCredentialDetailProps) {
   const [revealing, setRevealing] = React.useState(false);
   // The QR code and the enrolment URL carry the credential's secret: they are
   // fetched only when the operator asks to reveal them, never on load.
-  const live = React.useRef(true);
+  // generation changes whenever the shown credential changes or the view
+  // unmounts. Each load and reveal captures it and writes its result only
+  // while it is unchanged, so a reply for one credential never lands under
+  // another one shown after it.
+  const generation = React.useRef(0);
 
   React.useEffect(() => {
-    live.current = true;
+    const gen = ++generation.current;
     setState({ loading: true });
     setRevealing(false);
     (async () => {
       try {
         const cred = await client.eab.get(id);
         const credential = unwrapEAB(cred, "read the credential").credential as unknown as EABCredentialWire;
-        if (live.current) setState({ loading: false, credential });
+        if (generation.current === gen) setState({ loading: false, credential });
       } catch (err) {
-        if (live.current) setState({ loading: false, error: err instanceof Error ? err.message : String(err) });
+        if (generation.current === gen)
+          setState({ loading: false, error: err instanceof Error ? err.message : String(err) });
       }
     })();
     return () => {
-      live.current = false;
+      generation.current++;
     };
   }, [client, id]);
 
   const reveal = React.useCallback(async () => {
+    const gen = generation.current;
+    const current = () => generation.current === gen;
     setRevealing(true);
     try {
       const [qr, url] = await Promise.all([client.eab.getQRCode(id), client.eab.getEnrollmentURL(id)]);
@@ -104,11 +111,11 @@ export function EABCredentialDetail({ id }: EABCredentialDetailProps) {
       } catch (err) {
         next.error = err instanceof Error ? err.message : String(err);
       }
-      if (live.current) setState((prev) => ({ ...prev, ...next }));
+      if (current()) setState((prev) => ({ ...prev, ...next }));
     } catch (err) {
-      if (live.current) setState((prev) => ({ ...prev, error: err instanceof Error ? err.message : String(err) }));
+      if (current()) setState((prev) => ({ ...prev, error: err instanceof Error ? err.message : String(err) }));
     } finally {
-      if (live.current) setRevealing(false);
+      if (current()) setRevealing(false);
     }
   }, [client, id]);
 

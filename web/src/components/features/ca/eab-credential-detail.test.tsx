@@ -71,6 +71,45 @@ describe('EABCredentialDetail', () => {
     expect(paths).toContain('/api/v1/eab/credentials/1795456021769983013/url');
   });
 
+  it('drops a reveal that finishes after another credential is shown', async () => {
+    const other = '1795456021769983099';
+    stubControlPlane({
+      ...answers(),
+      [`GET /api/v1/eab/credentials/${other}`]: ok({
+        credential: { id: other, keyId: 'kid-other', profileId: '1', tenantId: 'tenant-a', status: 'EAB_CREDENTIAL_STATUS_ACTIVE' },
+      }),
+    });
+    // Hold the first credential's QR reply until the view shows the other one.
+    const inner = globalThis.fetch;
+    let release: () => void = () => {};
+    const held = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = new URL(input instanceof Request ? input.url : String(input));
+        if (url.pathname === '/api/v1/eab/credentials/1795456021769983013/qrcode') await held;
+        return inner(input, init);
+      })
+    );
+
+    const view = render(withControlPlane(<EABCredentialDetail id="1795456021769983013" />));
+    let detail = within(await screen.findByTestId('eab-credential-detail'));
+    fireEvent.click(await detail.findByRole('button', { name: 'Reveal enrolment secret' }));
+
+    view.rerender(withControlPlane(<EABCredentialDetail id={other} />));
+    detail = within(await screen.findByTestId('eab-credential-detail'));
+    expect(await detail.findByText('kid-other')).toBeTruthy();
+
+    release();
+    await new Promise((resolve) => setTimeout(resolve, 20));
+
+    expect(detail.queryByRole('img')).toBeNull();
+    expect(detail.queryByText('https://acme.example/enroll?kid=kid-seven')).toBeNull();
+    expect(detail.getByRole('button', { name: 'Reveal enrolment secret' })).toBeTruthy();
+  });
+
   it('shows a refused read', async () => {
     stubControlPlane({
       ...answers(),
