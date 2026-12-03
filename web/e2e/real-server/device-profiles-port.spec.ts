@@ -312,7 +312,14 @@ test.describe('Device profiles, real server', () => {
       await expect(admitted).toBeVisible();
       await expect(r.getByText('quarantine (VLAN 300)')).toBeVisible();
       await expect(provisioning.locator('..')).toContainText('enrollment');
-      await expect(admitted.locator('..')).toContainText('post-enrollment');
+      // The post-enrollment selector defaults to 'trusted'
+      // (DEFAULT_POST_ENROLLMENT_NETWORK), not 'admitted': the admitted phase
+      // carries the role only when the server answers it as the selector.
+      if ((stored?.post_enrollment_network ?? 'trusted') === 'admitted') {
+        await expect(admitted.locator('..')).toContainText('post-enrollment');
+      } else {
+        await expect(admitted.locator('..')).not.toContainText('post-enrollment');
+      }
     });
 
     test('should render a phase key outside the three defaults', async ({ adminPage, sdk }) => {

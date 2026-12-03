@@ -193,7 +193,11 @@ test.describe('IAM applications, real server', () => {
       // The static export serves the detail route as /__placeholder__/; the
       // console reaches a real app the way attest-cert-record.spec.ts does.
       await page.goto('/iam/apps/__placeholder__/');
-      await expect(page.getByText(/error loading application/i)).toBeVisible();
+      // app-detail-client.tsx shows "Loading application…" while the read of
+      // the placeholder id is open and "Error loading application" once the
+      // server refuses it; either means the shell rendered.
+      await expect(page.getByText(/(error )?loading application/i).first()).toBeVisible();
+      await page.waitForLoadState('networkidle');
       await page.evaluate((id) => window.history.pushState(null, '', `/iam/apps/${id}/`), clientId);
       await expect(page.getByText(name, { exact: true })).toBeVisible();
       await expect(page.getByText('https://app.example.com/view', { exact: true })).toBeVisible();
