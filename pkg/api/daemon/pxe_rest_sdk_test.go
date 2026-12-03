@@ -42,13 +42,15 @@ import (
 )
 
 // scopedPlatformToken is the platform-token validator for a caller holding
-// scopes: whatever token it presents resolves to them.
+// scopes in the system tenant: whatever token it presents resolves to them.
 type scopedPlatformToken struct {
 	scopes []string
 }
 
 func (v scopedPlatformToken) Validate(context.Context, string, string, string, string) (*platformtoken.AuthorizedContext, error) {
-	return &platformtoken.AuthorizedContext{Subject: "pxe-operator", Scopes: v.scopes}, nil
+	// The operator is a system-tenant caller: main's caller check reads the
+	// tenant from the token, and the PXE RPCs admit the system tenant only.
+	return &platformtoken.AuthorizedContext{Subject: "pxe-operator", TenantID: pxeSDKSystemTenant, Scopes: v.scopes}, nil
 }
 
 // connectPXEREST serves the PXE webservice as the daemon mounts it — the
