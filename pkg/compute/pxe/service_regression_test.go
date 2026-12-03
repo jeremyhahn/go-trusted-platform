@@ -149,7 +149,7 @@ func TestService_ListAdjacentPagesCoverEveryDeviceOnce(t *testing.T) {
 	const total = 23
 	want := map[string]bool{}
 	for i := 0; i < total; i++ {
-		d, err := svc.RegisterDevice(ctx, fmt.Sprintf("02:00:00:01:00:%02x", i), "port-1")
+		d, err := svc.RegisterDevice(ctx, fmt.Sprintf("02:00:00:01:00:%02x", i), fmt.Sprintf("port-%d", i))
 		require.NoError(t, err)
 		want[d.ID] = true
 	}
