@@ -1,4 +1,5 @@
 # ci-template: v1.77 toolchain image cache on ghcr.io + v1.76 ci:full Integration by changed paths, preflight on ubuntu-latest + v1.75 + v1.73 draft skip under the merge queue + v1.70 held gate under the merge queue only + v1.69 needs-owner the only hold label + v1.68 queue label replaces the pool label + v1.67 held PR runs, merge-queue gate and queue runner label + v1.66 balanced preflight label fix and merge_group placement + v1.65 balanced preflight + v1.64 merge queue and hosted default + v1.63 main-only runner labels + v1.62 pool overflow + v1.61 main push group per commit + v1.60 runner selection + v1.35.1 + v1.42 hermetic gate + v1.51 reviewed + v1.52 fork check + v1.53 main group, gate and vars mask + v1.53 LAN mask script + v1.60 runner-selection events (customized)
+# v1.75 adopted: the template self-tests run in the handbook's Docs Gate, not in preflight.
 # v1.77 (2026-12-02, owner order 21:45Z via the Tenant Agent at 21:51Z): the
 # toolchain image cache on github.com, with no new credential. The new
 # workflow toolchain-image.yml (v1, ships beside this file) runs on a push to
@@ -1133,18 +1134,6 @@ jobs:
           echo "integration paths: $integration_paths"
           echo "integration_paths=$integration_paths" >> "$GITHUB_OUTPUT"
 
-      # ci-template v1.53 (ruling 1124): the LAN mask script, its step before
-      # the first build step of every job that builds, and the registry reads
-      # (testdata/ci-mask-lan-tests.py), and no job output that carries a
-      # registry address (testdata/job-output-handoff-tests.py), both run
-      # against this repository's copy.
-      - name: The CI template's LAN mask tests
-        if: ${{ steps.guard.outputs.verdict != 'held' }}   # v1.67
-        run: python3 -I testdata/ci-mask-lan-tests.py
-      - name: The CI template's job output handoff tests
-        if: ${{ steps.guard.outputs.verdict != 'held' }}   # v1.67
-        run: python3 -I testdata/job-output-handoff-tests.py .github/workflows/ci.yml
-
       - name: No direct go-objstore import outside the storage seam
         if: ${{ steps.guard.outputs.verdict != 'held' }}   # v1.67
         run: |
@@ -1159,39 +1148,6 @@ jobs:
             echo "$hits"; exit 1
           fi
           echo "OK: no go-objstore import outside the storage seam"
-      # code-review v5.14.1 adoption: the suites the handbook's docs-ci runs
-      # at 6d217fc, v5.12.10 to v5.13.0 and v5.14.1 (v5.12.10 and v5.12.13
-      # load code-review-v5130-tests.py, v5.12.17 loads v5.12.14's). Not
-      # here: code-review-v5140-tests.py, which the handbook's CI does not
-      # run. v5.14.4 and v5.14.5 adoption: their own suites as well (the
-      # handbook's docs-ci runs them at a2d7cf9). v5.14.7 and v5.14.8
-      # adoption: the v5.14.6 and v5.14.7 suites as well.
-      - name: The code-review template's v5.12.10 to v5.13.0 and v5.14.1 to v5.14.8 tests
-        if: ${{ steps.guard.outputs.verdict != 'held' }}   # v1.67
-        run: |
-          python3 -I testdata/code-review-v51210-tests.py .github/workflows/code-review.yml
-          python3 -I testdata/code-review-v51211-tests.py .github/workflows/code-review.yml
-          python3 -I testdata/code-review-v51212-tests.py .github/workflows/code-review.yml
-          python3 -I testdata/code-review-v51213-tests.py .github/workflows/code-review.yml
-          python3 -I testdata/code-review-v51214-tests.py .github/workflows/code-review.yml
-          python3 -I testdata/code-review-v51215-tests.py .github/workflows/code-review.yml
-          python3 -I testdata/code-review-v51216-tests.py .github/workflows/code-review.yml
-          python3 -I testdata/code-review-v51217-tests.py .github/workflows/code-review.yml
-          python3 -I testdata/code-review-v51218-tests.py .github/workflows/code-review.yml
-          python3 -I testdata/code-review-v5130-tests.py .github/workflows/code-review.yml
-          python3 -I testdata/code-review-v5141-tests.py .github/workflows/code-review.yml
-          python3 -I testdata/code-review-v5142-tests.py .github/workflows/code-review.yml
-          python3 -I testdata/code-review-v5143-tests.py .github/workflows/code-review.yml
-          python3 -I testdata/code-review-v5144-tests.py .github/workflows/code-review.yml
-          python3 -I testdata/code-review-v5145-tests.py .github/workflows/code-review.yml
-          python3 -I testdata/code-review-v5146-tests.py .github/workflows/code-review.yml
-          python3 -I testdata/code-review-v5147-tests.py .github/workflows/code-review.yml
-      # ci-template v1.69 and v1.70 adoption: the hold step, the guard and CI
-      # Gate's held step run under bash (testdata/hold-tests.py), with
-      # automerge v13.7's restart of a held run.
-      - name: The CI template's held-run tests
-        if: ${{ steps.guard.outputs.verdict != 'held' }}   # v1.67
-        run: python3 -I testdata/hold-tests.py .github/workflows/ci.yml .github/workflows/automerge.yml
 
   # v1.30 (fix 1, parallel jobs; fix 5, gosec on the PR tier): the
   # lint-class stages, moved from the image job, in a job of their own that
