@@ -72,7 +72,12 @@ func newRealService(t *testing.T, last computepxe.ProvisioningState) (computepxe
 	}
 	cfg.BridgeName = "br-test"
 	// An unstarted iPXE server: the test drives the state table, never boots.
-	svc := computepxe.NewService(computepxe.WithIPXEServer(&ipxe.Server{}))
+	// The noop VLAN integration enforces the isolation states (authorized,
+	// quarantined, failed), which the service refuses to record unenforced.
+	svc := computepxe.NewService(
+		computepxe.WithIPXEServer(&ipxe.Server{}),
+		computepxe.WithVLANIntegration(computepxe.NewNoopVLANIntegration(plan)),
+	)
 	if err := svc.Initialize(ctx, cfg); err != nil {
 		t.Fatalf("initialize: %v", err)
 	}
@@ -84,7 +89,15 @@ func newRealService(t *testing.T, last computepxe.ProvisioningState) (computepxe
 		computepxe.StateBooting, computepxe.StateInstalling, computepxe.StateInstallComplete,
 		computepxe.StateEnrolling, computepxe.StateEnrolled,
 	} {
-		if err := svc.UpdateDeviceState(ctx, dev.ID, s, string(s)); err != nil {
+		// enrolled is reserved to SetDeviceEnrolled, which records the
+		// certificate serial; set-state refuses it.
+		var err error
+		if s == computepxe.StateEnrolled {
+			err = svc.SetDeviceEnrolled(ctx, dev.ID, "0a1b2c")
+		} else {
+			err = svc.UpdateDeviceState(ctx, dev.ID, s, string(s))
+		}
+		if err != nil {
 			t.Fatalf("to %s: %v", s, err)
 		}
 		if s == last {
@@ -115,7 +128,7 @@ func runReal(t *testing.T, svc computepxe.Service, args ...string) (string, erro
 func TestAuthorize_EnrolledDevice_RealService(t *testing.T) {
 	svc, id := newRealService(t, computepxe.StateEnrolled)
 
-	out, err := runReal(t, svc, "authorize", id, "--target-vlan", "20")
+	out, err := runReal(t, svc, "authorize", id, "--target-vlan", "406")
 	if err != nil {
 		t.Fatalf("authorize: %v\n%s", err, out)
 	}
@@ -126,8 +139,8 @@ func TestAuthorize_EnrolledDevice_RealService(t *testing.T) {
 	if dev.State != computepxe.StateAuthorized {
 		t.Errorf("state = %s, want authorized", dev.State)
 	}
-	if dev.TargetVLAN != 20 {
-		t.Errorf("target VLAN = %d, want 20", dev.TargetVLAN)
+	if dev.TargetVLAN != 406 {
+		t.Errorf("target VLAN = %d, want 406 (the env-4 plan's control-plane VLAN)", dev.TargetVLAN)
 	}
 	if !strings.Contains(out, "authorized") {
 		t.Errorf("output does not show the new state:\n%s", out)
@@ -139,7 +152,7 @@ func TestAuthorize_EnrolledDevice_RealService(t *testing.T) {
 func TestAuthorize_NotEnrolledDevice_RealServiceRefuses(t *testing.T) {
 	svc, id := newRealService(t, computepxe.StateEnrolling)
 
-	_, err := runReal(t, svc, "authorize", id, "--target-vlan", "20")
+	_, err := runReal(t, svc, "authorize", id, "--target-vlan", "406")
 	var rpcErr *ErrRPCFailed
 	if !errors.As(err, &rpcErr) {
 		t.Fatalf("err = %v, want *ErrRPCFailed", err)
@@ -187,7 +200,7 @@ func TestAuthorize_AuthorizingDevice_WriteOnlyCredential(t *testing.T) {
 	}
 	client := writeOnlyClient{&serverClient{srv: daemon.NewPXEGRPCService(logging.DefaultLogger(), svc)}}
 
-	out, err := runRealWith(t, client, "authorize", id, "--target-vlan", "20")
+	out, err := runRealWith(t, client, "authorize", id, "--target-vlan", "406")
 	if err != nil {
 		t.Fatalf("authorize: %v\n%s", err, out)
 	}
@@ -198,8 +211,8 @@ func TestAuthorize_AuthorizingDevice_WriteOnlyCredential(t *testing.T) {
 	if dev.State != computepxe.StateAuthorized {
 		t.Errorf("state = %s, want authorized", dev.State)
 	}
-	if dev.TargetVLAN != 20 {
-		t.Errorf("target VLAN = %d, want 20", dev.TargetVLAN)
+	if dev.TargetVLAN != 406 {
+		t.Errorf("target VLAN = %d, want 406 (the env-4 plan's control-plane VLAN)", dev.TargetVLAN)
 	}
 }
 
@@ -210,7 +223,7 @@ func TestAuthorize_EnrolledDevice_WriteOnlyCredential(t *testing.T) {
 	svc, id := newRealService(t, computepxe.StateEnrolled)
 	client := writeOnlyClient{&serverClient{srv: daemon.NewPXEGRPCService(logging.DefaultLogger(), svc)}}
 
-	out, err := runRealWith(t, client, "authorize", id, "--target-vlan", "20")
+	out, err := runRealWith(t, client, "authorize", id, "--target-vlan", "406")
 	if err != nil {
 		t.Fatalf("authorize: %v\n%s", err, out)
 	}
@@ -221,8 +234,8 @@ func TestAuthorize_EnrolledDevice_WriteOnlyCredential(t *testing.T) {
 	if dev.State != computepxe.StateAuthorized {
 		t.Errorf("state = %s, want authorized", dev.State)
 	}
-	if dev.TargetVLAN != 20 {
-		t.Errorf("target VLAN = %d, want 20", dev.TargetVLAN)
+	if dev.TargetVLAN != 406 {
+		t.Errorf("target VLAN = %d, want 406 (the env-4 plan's control-plane VLAN)", dev.TargetVLAN)
 	}
 }
 
@@ -237,7 +250,7 @@ func TestAuthorize_NotEnrolledDevice_WriteOnlyCredentialRefuses(t *testing.T) {
 	id := fresh.ID
 	client := writeOnlyClient{&serverClient{srv: daemon.NewPXEGRPCService(logging.DefaultLogger(), svc)}}
 
-	out, err := runRealWith(t, client, "authorize", id, "--target-vlan", "20")
+	out, err := runRealWith(t, client, "authorize", id, "--target-vlan", "406")
 	if err == nil {
 		t.Fatalf("authorize of a discovered device succeeded:\n%s", out)
 	}
