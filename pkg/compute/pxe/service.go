@@ -470,6 +470,19 @@ func (s *service) RegisterDevice(ctx context.Context, macAddress, portID string)
 		}
 	}
 
+	// Claim the port: VLAN moves act on the whole port, so a second
+	// record on it would change the first device's network access. The
+	// port lock makes the check and the registration one step.
+	if portID != "" {
+		unlockPort := s.lockDevice("port:" + portID)
+		defer unlockPort()
+		for _, held := range s.stateManager.List(nil) {
+			if held.PortID == portID {
+				return nil, ErrPortInUse{PortID: portID, DeviceID: held.ID}
+			}
+		}
+	}
+
 	now := time.Now()
 	deviceID := generateDeviceID(mac)
 
@@ -685,6 +698,18 @@ func (s *service) updateDeviceStateLocked(ctx context.Context, deviceID string, 
 			FromState: string(device.State),
 			ToState:   string(StateAuthorized),
 			Reason:    "authorizing a device needs a target VLAN; use AuthorizeDevice",
+		}
+	}
+
+	// A new attempt clears the previous IDevID binding and counts against
+	// MaxRetries, which only RetryDevice does: the previous attempt's
+	// certificate must never satisfy the next attempt's webhook check.
+	if state == StateDiscovered {
+		return ErrInvalidStateTransition{
+			DeviceID:  deviceID,
+			FromState: string(device.State),
+			ToState:   string(StateDiscovered),
+			Reason:    "a new provisioning attempt starts only through RetryDevice",
 		}
 	}
 

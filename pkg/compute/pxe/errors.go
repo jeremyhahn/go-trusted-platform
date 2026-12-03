@@ -114,6 +114,18 @@ func (e ErrDeviceAlreadyExists) Error() string {
 	return msg
 }
 
+// ErrPortInUse is returned when a device is registered on a switch port
+// another registered device already holds: the VLAN moves act on the whole
+// port, so one port carries one device record until that record is removed.
+type ErrPortInUse struct {
+	PortID   string
+	DeviceID string
+}
+
+func (e ErrPortInUse) Error() string {
+	return fmt.Sprintf("pxe: port %q is held by device %q; remove that device before registering another on the port", e.PortID, e.DeviceID)
+}
+
 // ErrInvalidMACAddress indicates an invalid MAC address format.
 type ErrInvalidMACAddress struct {
 	MACAddress string

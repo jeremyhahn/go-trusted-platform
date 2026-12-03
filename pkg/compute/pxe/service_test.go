@@ -16,7 +16,9 @@ package pxe
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -266,6 +268,54 @@ func TestService_RegisterDevice_Duplicate(t *testing.T) {
 
 	var existsErr ErrDeviceAlreadyExists
 	assert.True(t, errors.As(err, &existsErr))
+}
+
+// One switch port carries one device record: a second MAC on an occupied
+// port is refused (the first device keeps its state and VLAN), and the port
+// is free again once the holder is removed.
+func TestService_RegisterDevice_PortHeldByAnotherDevice(t *testing.T) {
+	svc, _ := initializeTestService(t)
+	ctx := context.Background()
+
+	first, err := svc.RegisterDevice(ctx, "00:11:22:33:44:55", "port-1")
+	require.NoError(t, err)
+	require.NoError(t, svc.UpdateDeviceState(ctx, first.ID, StateBooting, "booting"))
+
+	_, err = svc.RegisterDevice(ctx, "00:11:22:33:44:66", "port-1")
+	var inUse ErrPortInUse
+	require.ErrorAs(t, err, &inUse)
+	assert.Equal(t, first.ID, inUse.DeviceID)
+
+	held, err := svc.GetDevice(ctx, first.ID)
+	require.NoError(t, err)
+	assert.Equal(t, StateBooting, held.State)
+	_, err = svc.GetDeviceByMAC(ctx, "00:11:22:33:44:66")
+	assert.Error(t, err, "the refused MAC has no record")
+
+	require.NoError(t, svc.RemoveDevice(ctx, first.ID))
+	_, err = svc.RegisterDevice(ctx, "00:11:22:33:44:66", "port-1")
+	require.NoError(t, err)
+}
+
+// Concurrent registrations of different MACs on one port: exactly one wins.
+func TestService_RegisterDevice_PortClaimIsAtomic(t *testing.T) {
+	svc, _ := initializeTestService(t)
+	ctx := context.Background()
+
+	const n = 8
+	var wg sync.WaitGroup
+	var ok atomic.Int32
+	for i := 0; i < n; i++ {
+		wg.Add(1)
+		go func(i int) {
+			defer wg.Done()
+			if _, err := svc.RegisterDevice(ctx, fmt.Sprintf("00:11:22:33:44:%02x", i), "port-9"); err == nil {
+				ok.Add(1)
+			}
+		}(i)
+	}
+	wg.Wait()
+	assert.Equal(t, int32(1), ok.Load())
 }
 
 func TestService_GetDevice_NotInitialized(t *testing.T) {
@@ -891,6 +941,39 @@ func TestService_RetryDevice_Valid(t *testing.T) {
 	assert.NoError(t, err)
 	assert.Equal(t, StateDiscovered, retrieved.State)
 	assert.Equal(t, 1, retrieved.RetryCount)
+}
+
+// The generic state update cannot start a new attempt: Failed or
+// Quarantined to Discovered goes only through RetryDevice, which clears the
+// recorded IDevID fingerprint and counts the retry.
+func TestService_UpdateDeviceState_DiscoveredOnlyThroughRetry(t *testing.T) {
+	for _, from := range []ProvisioningState{StateFailed, StateQuarantined} {
+		t.Run(string(from), func(t *testing.T) {
+			svc, cfg := initializeTestService(t)
+			cfg.MaxRetries = DefaultMaxRetries
+			ctx := context.Background()
+
+			device, err := svc.RegisterDevice(ctx, "00:11:22:33:44:55", "port-1")
+			require.NoError(t, err)
+			require.NoError(t, svc.RecordIDevIDFingerprint(ctx, device.ID, strings.Repeat("ab", 32)))
+			require.NoError(t, svc.UpdateDeviceState(ctx, device.ID, from, "test"))
+
+			err = svc.UpdateDeviceState(ctx, device.ID, StateDiscovered, "sneak")
+			var transErr ErrInvalidStateTransition
+			require.ErrorAs(t, err, &transErr)
+
+			got, err := svc.GetDevice(ctx, device.ID)
+			require.NoError(t, err)
+			assert.Equal(t, from, got.State)
+			assert.Equal(t, 0, got.RetryCount)
+
+			require.NoError(t, svc.RetryDevice(ctx, device.ID))
+			got, err = svc.GetDevice(ctx, device.ID)
+			require.NoError(t, err)
+			assert.Equal(t, StateDiscovered, got.State)
+			assert.Empty(t, got.IDevIDFingerprint)
+		})
+	}
 }
 
 // TestService_RetryDevice_ReEnrolmentRecordsTheNewIDevID: a retry is a new
