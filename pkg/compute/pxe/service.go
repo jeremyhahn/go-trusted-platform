@@ -1341,6 +1341,13 @@ func (s *service) RetryDevice(ctx context.Context, deviceID string) error {
 		}
 	}
 
+	// A quarantine whose flows are enforced but whose write failed would
+	// refuse the next discovered-to-booting move, so a retry committed now
+	// would spend an attempt that cannot start: refuse it before the write.
+	if err := s.refuseIfQuarantinePending(ctx, device, StateDiscovered); err != nil {
+		return err
+	}
+
 	// Counter, fingerprint reset and transition in one record write, so
 	// a failed write never consumes a retry that did not start.
 	reason := fmt.Sprintf("retry initiated (attempt %d)", device.RetryCount+1)
