@@ -855,11 +855,12 @@ func (m *ZoneFlowManager) compilePortMatrixFlows(portID string, z zone.Zone) []z
 		return nil
 	}
 	return zoneflows.CompileMatrixRulesForPort(zoneflows.MatrixRuleConfig{
-		Matrix:         m.matrix,
-		Zones:          m.zones,
-		NetworksByZone: sdn.NetworkSummaries(m.plan),
-		Terminal:       m.terminal,
-		ReturnCTZone:   m.returnCTZone,
+		Matrix:          m.matrix,
+		Zones:           m.zones,
+		NetworksByZone:  sdn.NetworkSummaries(m.plan),
+		Terminal:        m.terminal,
+		ReturnCTZone:    m.returnCTZone,
+		TemplateServers: m.generators.TemplateServers(),
 	}, portID, z)
 }
 
@@ -871,10 +872,11 @@ func (m *ZoneFlowManager) compileMatrixFlows() []zoneflows.FlowRule {
 	}
 
 	return zoneflows.CompileMatrixRules(zoneflows.MatrixRuleConfig{
-		Matrix:         m.matrix,
-		Zones:          m.zones,
-		NetworksByZone: sdn.NetworkSummaries(m.plan),
-		Terminal:       m.terminal,
-		ReturnCTZone:   m.returnCTZone,
+		Matrix:          m.matrix,
+		Zones:           m.zones,
+		NetworksByZone:  sdn.NetworkSummaries(m.plan),
+		Terminal:        m.terminal,
+		ReturnCTZone:    m.returnCTZone,
+		TemplateServers: m.generators.TemplateServers(),
 	})
 }

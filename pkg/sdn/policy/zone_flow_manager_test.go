@@ -3,12 +3,15 @@ package policy
 import (
 	"context"
 	"errors"
+	"net"
+	"net/netip"
 	"slices"
 	"strconv"
 	"strings"
 	"sync"
 	"testing"
 
+	"github.com/jeremyhahn/go-trusted-platform/pkg/sdn"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/sdn/ovs"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/sdn/policy/zoneflows"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/sdn/zone"
@@ -658,6 +661,39 @@ func TestZoneFlowManager_ReturnCTZoneReachesTemplatesAndMatrix(t *testing.T) {
 		}
 	}
 	require.Positive(t, bridgeGates, "the bridge matrix tracks no service-scoped pair")
+}
+
+// TestZoneFlowManager_TemplateServersReachMatrix: a provisioning DNS server
+// in the hypervisor zone, which the default matrix denies toward
+// provisioning, gets reply tracking from that zone in both matrix
+// compilations, keyed on the server's address (#2541, Codex P1 round 11).
+func TestZoneFlowManager_TemplateServersReachMatrix(t *testing.T) {
+	zones := zone.Defaults()
+	_, m := newPartialInstallZFMWith(t, ZoneFlowManagerConfig{
+		Matrix:       zone.CompileMatrix(zones),
+		Zones:        zones,
+		ReturnCTZone: 7,
+	})
+	hv, ok := sdn.NetworkSummaries(m.plan)[zone.ZoneHypervisor]
+	require.True(t, ok, "the plan has no hypervisor network")
+	server := net.IP(netip.MustParsePrefix(hv.Subnet).Addr().Next().Next().AsSlice())
+	src := "nw_src=" + server.String()
+
+	count := func(rules []zoneflows.FlowRule) int {
+		n := 0
+		for _, r := range rules {
+			if strings.Contains(r.Match, src) {
+				require.Contains(t, r.Match, "ct_state=", "untracked rule keyed on the server: %+v", r)
+				n++
+			}
+		}
+		return n
+	}
+	require.Zero(t, count(m.compileMatrixFlows()), "no server configured yet")
+
+	m.AllowProvisioningServers(nil, []net.IP{server})
+	require.Positive(t, count(m.compileMatrixFlows()), "the bridge matrix tracks no reply of the provisioning DNS server")
+	require.Positive(t, count(m.compilePortMatrixFlows("tap0", zone.ZoneHypervisor)), "the per-port matrix tracks no reply of the provisioning DNS server")
 }
 
 // TestZoneFlowManager_ApplyZoneFlows_VLANFailureRestoresRules: the move

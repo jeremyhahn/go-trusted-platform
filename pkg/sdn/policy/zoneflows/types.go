@@ -258,6 +258,16 @@ type MatrixRuleConfig struct {
 	// zone. CompileStatefulMatrixRules ignores it: it takes a zone per
 	// source zone.
 	ReturnCTZone uint16
+
+	// TemplateServers maps a zone to the server addresses its template
+	// permits, and commits in ReturnCTZone, above the matrix denies: the
+	// provisioning boot, DNS, ACME and package repository servers, the
+	// quarantine DNS server (GeneratorSet.TemplateServers). A server inside
+	// another zone's subnet answers from that zone, so CompileMatrixRules
+	// tracks the replies from that address to the template zone above the
+	// pair's deny, as it does a service-scoped reverse pair (#1694). Only
+	// replies pass: a connection the server opens still meets the deny.
+	TemplateServers map[zone.Zone][]net.IP
 }
 
 // Terminal is the action a platformd allow rule terminates in.

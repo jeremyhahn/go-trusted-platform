@@ -171,6 +171,42 @@ func (gs *GeneratorSet) ProvisioningBootServers() []net.IP {
 	return append([]net.IP(nil), gs.cfg.Provisioning.BootServerIPs...)
 }
 
+// TemplateServers returns, per template zone, the server addresses whose
+// permits commit their connections (permitAction), for
+// MatrixRuleConfig.TemplateServers: the provisioning boot, DNS, ACME and
+// package repository servers and the quarantine DNS server. Without a
+// return conntrack zone the permits commit nothing, so it returns nil.
+func (gs *GeneratorSet) TemplateServers() map[zone.Zone][]net.IP {
+	if gs.cfg.ReturnCTZone == 0 {
+		return nil
+	}
+	out := make(map[zone.Zone][]net.IP, 2)
+	add := func(z zone.Zone, ips ...net.IP) {
+		for _, ip := range ips {
+			if ip == nil {
+				continue
+			}
+			dup := false
+			for _, have := range out[z] {
+				if have.Equal(ip) {
+					dup = true
+					break
+				}
+			}
+			if !dup {
+				out[z] = append(out[z], ip)
+			}
+		}
+	}
+	p := gs.cfg.Provisioning
+	add(zone.ZoneProvisioning, p.BootServerIPs...)
+	add(zone.ZoneProvisioning, p.DNSServerIPs...)
+	add(zone.ZoneProvisioning, p.ACMEServerIPs...)
+	add(zone.ZoneProvisioning, p.PackageRepoIPs...)
+	add(zone.ZoneQuarantine, gs.cfg.Quarantine.DNSServerIP)
+	return out
+}
+
 // SetProvisioningServers replaces the ACME (TCP 443) and DNS (port 53)
 // server addresses the provisioning template opens; nil addresses are
 // skipped, and an empty list leaves that service closed (fail closed). It is
@@ -303,6 +339,13 @@ func compileMatrix(cfg MatrixRuleConfig, onlyFrom zone.Zone, ingress func(Networ
 					// and only new connections reach it (#1694).
 					if reverseScoped {
 						flows = append(flows, matrixCTRules(in, dst, cfg.ReturnCTZone)...)
+					} else {
+						// The destination's template permits requests
+						// to a server in this zone and commits them:
+						// track the replies from that server alone.
+						for _, src := range templateServersIn(cfg, to.Name, fromNet, f) {
+							flows = append(flows, matrixCTRules(in, dst+","+src, cfg.ReturnCTZone)...)
+						}
 					}
 					flows = append(flows, deny)
 					continue
@@ -376,6 +419,36 @@ func serviceScoped(f family, v zone.Verdict) bool {
 		}
 	}
 	return true
+}
+
+// templateServersIn returns the source-address matches, in family f, of the
+// servers template zone to permits (MatrixRuleConfig.TemplateServers) that
+// lie inside the network from, whose ingress their replies arrive on.
+func templateServersIn(cfg MatrixRuleConfig, to zone.Zone, from NetworkSummary, f family) []string {
+	servers := cfg.TemplateServers[to]
+	if len(servers) == 0 {
+		return nil
+	}
+	subnet, ok := from.subnetFor(f)
+	if !ok {
+		return nil
+	}
+	_, ipnet, err := net.ParseCIDR(subnet)
+	if err != nil {
+		return nil
+	}
+	src := "nw_src="
+	if f.name == ipv6.name {
+		src = "ipv6_src="
+	}
+	var out []string
+	for _, ip := range servers {
+		if familyOf(ip).name != f.name || !ipnet.Contains(ip) {
+			continue
+		}
+		out = append(out, src+ip.String())
+	}
+	return out
 }
 
 // matrixCTRules sends a tracked pair's untracked IP traffic through

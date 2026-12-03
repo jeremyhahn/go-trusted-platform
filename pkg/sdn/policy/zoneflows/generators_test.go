@@ -390,7 +390,7 @@ func winner(rules []zoneflows.FlowRule, pkt map[string]string) (zoneflows.FlowRu
 		if v, ok := f["tp_dst"]; ok && !tpDstMatches(v, pkt["tp_dst"]) {
 			fits = false
 		}
-		for _, k := range []string{"nw_dst", "ipv6_dst"} {
+		for _, k := range []string{"nw_dst", "ipv6_dst", "nw_src", "ipv6_src"} {
 			if v, ok := f[k]; ok && !dstContains(v, pkt[k]) {
 				fits = false
 			}
@@ -523,6 +523,88 @@ func TestCompileMatrixRules_ServiceScopedRepliesPass(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// TestCompileMatrixRules_TemplateServerRepliesPass: a boot, DNS or ACME
+// server the provisioning template permits that sits in another zone (here
+// hypervisor, with the pair denied both ways) answers through that zone's
+// matrix deny: the template commits the request, and the matrix tracks the
+// replies from that server alone (#2541, Codex P1 round 11). A connection
+// the server opens, and a reply from any other host of the zone, still drop.
+func TestCompileMatrixRules_TemplateServerRepliesPass(t *testing.T) {
+	commit := "ct(commit,zone=7),normal"
+	gate := "ct(table=0,zone=7)"
+	zones := []zone.ZoneConfig{
+		{Name: zone.ZoneProvisioning, Isolate: true},
+		{Name: zone.ZoneHypervisor, Isolate: true},
+	}
+	nets := map[zone.Zone]zoneflows.NetworkSummary{
+		zone.ZoneProvisioning: {VLAN: 201, Subnet: "192.0.2.0/24", Subnet6: "2001:db8:1::/64"},
+		zone.ZoneHypervisor:   {VLAN: 300, Subnet: "10.4.8.0/24", Subnet6: "2001:db8:8::/64"},
+	}
+	gs := zoneflows.NewGeneratorSet(zoneflows.ZoneFlowConfig{ReturnCTZone: 7})
+	gs.AddProvisioningBootHTTPPorts(8080)
+	gs.SetProvisioningBootServers(net.ParseIP("10.4.8.5"), net.ParseIP("2001:db8:8::5"))
+	gs.SetProvisioningServers([]net.IP{net.ParseIP("10.4.8.5")}, []net.IP{net.ParseIP("2001:db8:8::53")})
+	matrix := zoneflows.CompileMatrixRules(zoneflows.MatrixRuleConfig{
+		Matrix:          zone.CompileMatrix(zones),
+		Zones:           zones,
+		NetworksByZone:  nets,
+		ReturnCTZone:    7,
+		TemplateServers: gs.TemplateServers(),
+	})
+	template := gs.Generate("5", zone.ZoneProvisioning, zoneflows.Tagged(201))
+
+	pkt := func(vlan, ct, proto, src, dst, port string) map[string]string {
+		p := map[string]string{"dl_vlan": vlan, "nw_proto": proto, "tp_dst": port, "ct_state": ct}
+		if strings.Contains(dst, ":") {
+			p["dl_type"], p["ipv6_src"], p["ipv6_dst"] = "0x86dd", src, dst
+		} else {
+			p["dl_type"], p["nw_src"], p["nw_dst"] = "0x0800", src, dst
+		}
+		return p
+	}
+	for _, ex := range []struct {
+		name, server, other, client, proto, port string
+	}{
+		{"tftp", "10.4.8.5", "10.4.8.6", "192.0.2.10", "17", "69"},
+		{"boot http", "10.4.8.5", "10.4.8.6", "192.0.2.10", "6", "8080"},
+		{"acme", "10.4.8.5", "10.4.8.6", "192.0.2.10", "6", "443"},
+		{"tftp v6", "2001:db8:8::5", "2001:db8:8::6", "2001:db8:1::10", "17", "69"},
+		{"dns v6", "2001:db8:8::53", "2001:db8:8::6", "2001:db8:1::10", "17", "53"},
+	} {
+		// The request, at the provisioning port, is the template's.
+		w, ok := winner(template, pkt("201", "", ex.proto, ex.client, ex.server, ex.port))
+		if !ok || w.Actions != commit {
+			t.Errorf("%s request: winner %q (%s), want %s", ex.name, w.Match, w.Actions, commit)
+		}
+		for _, step := range []struct {
+			name string
+			pkt  map[string]string
+			want string
+		}{
+			{"reply before conntrack", pkt("300", "", ex.proto, ex.server, ex.client, "40000"), gate},
+			{"reply", pkt("300", "+est+rpl+trk", ex.proto, ex.server, ex.client, "40000"), "normal"},
+			{"related ICMP error", pkt("300", "+rel+rpl+trk", ex.proto, ex.server, ex.client, "40000"), "normal"},
+			{"invalid", pkt("300", "+inv+trk", ex.proto, ex.server, ex.client, "40000"), "drop"},
+			{"server opens a connection", pkt("300", "+new+trk", ex.proto, ex.server, ex.client, "22"), "drop"},
+			{"another host's reply", pkt("300", "+est+rpl+trk", ex.proto, ex.other, ex.client, "40000"), "drop"},
+		} {
+			w, ok := winner(matrix, step.pkt)
+			if !ok || w.Actions != step.want {
+				t.Errorf("%s %s: winner %q (%s, priority %d), want %s",
+					ex.name, step.name, w.Match, w.Actions, w.Priority, step.want)
+			}
+		}
+	}
+
+	// No return conntrack zone: the template commits nothing, so the
+	// matrix tracks nothing for its servers.
+	plain := zoneflows.NewGeneratorSet(zoneflows.ZoneFlowConfig{})
+	plain.SetProvisioningBootServers(net.ParseIP("10.4.8.5"))
+	if got := plain.TemplateServers(); got != nil {
+		t.Errorf("TemplateServers without a return zone = %v, want nil", got)
 	}
 }
 
