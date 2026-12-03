@@ -244,17 +244,17 @@ Issue #1666, slice 1 of the UI epic #1665. One row per gRPC operation (`Service.
 
 | Operation | REST | Web page | platformctl | Playwright spec | Status |
 |---|---|---|---|---|---|
-| `EABService.CreateCredential` | `POST /credentials` | - | - | - | missing |
-| `EABService.GetCredential` | `GET /credentials/{id:[0-9]+}` | - | - | - | missing |
-| `EABService.GetCredentialByKeyID` | `GET /credentials/key/{key}` | - | - | - | missing |
-| `EABService.ListCredentials` | `GET /credentials` | - | - | - | missing |
-| `EABService.RevokeCredential` | `POST /credentials/{id:[0-9]+}/revoke` | - | - | - | missing |
-| `EABService.ValidateCredential` | `POST /credentials/validate` | - | - | - | missing |
-| `EABService.DeleteCredential` | `DELETE /credentials/{id:[0-9]+}` | - | - | - | missing |
-| `EABService.GetCredentialQRCode` | `GET /credentials/{id:[0-9]+}/qrcode` | - | - | - | missing |
-| `EABService.GetEnrollmentURL` | `GET /credentials/{id:[0-9]+}/url` | - | - | - | missing |
-| `EABService.MarkCredentialUsed` | `POST /credentials/{id:[0-9]+}/used` | - | - | - | missing |
-| `EABService.CleanupExpiredCredentials` | `POST /credentials/cleanup` | - | - | - | missing |
+| `EABService.CreateCredential` | `POST /credentials` | `(dashboard)/ca/eab/page.tsx` | - | `real-server/eab.spec.ts` | covered |
+| `EABService.GetCredential` | `GET /credentials/{id:[0-9]+}` | `(dashboard)/ca/eab/page.tsx` | - | `real-server/eab.spec.ts` | covered |
+| `EABService.GetCredentialByKeyID` | `GET /credentials/key/{key}` | `(dashboard)/ca/eab/page.tsx` | - | `real-server/eab.spec.ts` | covered |
+| `EABService.ListCredentials` | `GET /credentials` | `(dashboard)/ca/eab/page.tsx` | - | `real-server/eab.spec.ts` | covered |
+| `EABService.RevokeCredential` | `POST /credentials/{id:[0-9]+}/revoke` | `(dashboard)/ca/eab/page.tsx` | - | `real-server/eab.spec.ts` | covered |
+| `EABService.ValidateCredential` | `POST /credentials/validate` | `(dashboard)/ca/eab/page.tsx` | - | `real-server/eab.spec.ts` | covered |
+| `EABService.DeleteCredential` | `DELETE /credentials/{id:[0-9]+}` | `(dashboard)/ca/eab/page.tsx` | - | `real-server/eab.spec.ts` | covered |
+| `EABService.GetCredentialQRCode` | `GET /credentials/{id:[0-9]+}/qrcode` | `(dashboard)/ca/eab/page.tsx` | - | `real-server/eab.spec.ts` | covered |
+| `EABService.GetEnrollmentURL` | `GET /credentials/{id:[0-9]+}/url` | `(dashboard)/ca/eab/page.tsx` | - | `real-server/eab.spec.ts` | covered |
+| `EABService.MarkCredentialUsed` | `POST /credentials/{id:[0-9]+}/used` | `(dashboard)/ca/eab/page.tsx` | - | `real-server/eab.spec.ts` | covered |
+| `EABService.CleanupExpiredCredentials` | `POST /credentials/cleanup` | `(dashboard)/ca/eab/page.tsx` | - | `real-server/eab.spec.ts` | covered |
 
 ## FIDO2Service (`fido2.proto`)
 
@@ -741,7 +741,7 @@ Issue #1666, slice 1 of the UI epic #1665. One row per gRPC operation (`Service.
 | ConfigDeliveryService | 7 | 3 | 0 | 0 | 4 | 0 |
 | PlatformDaemon | 19 | 15 | 0 | 0 | 4 | 0 |
 | DeviceService | 32 | 21 | 5 | 3 | 3 | 0 |
-| EABService | 11 | 0 | 0 | 11 | 0 | 0 |
+| EABService | 11 | 11 | 0 | 0 | 0 | 0 |
 | FIDO2Service | 5 | 0 | 0 | 0 | 5 | 0 |
 | GatewayService | 29 | 7 | 6 | 16 | 0 | 0 |
 | PlatformIAMService | 41 | 23 | 8 | 7 | 0 | 3 |
@@ -766,7 +766,7 @@ Issue #1666, slice 1 of the UI epic #1665. One row per gRPC operation (`Service.
 | TPMService | 31 | 23 | 7 | 1 | 0 | 0 |
 | VPNService | 8 | 8 | 0 | 0 | 0 | 0 |
 | VTPMService | 23 | 13 | 9 | 0 | 1 | 0 |
-| **Total** | **529** | **281** | **43** | **118** | **53** | **34** |
+| **Total** | **529** | **292** | **43** | **107** | **53** | **34** |
 
 ## Proposed slices
 
@@ -784,7 +784,7 @@ Each slice builds the missing pages and the missing specs for at most 15 operati
 10. **PlatformDaemon: Status, Liveness, Readiness, Shutdown, Version, Config…**: 14 operations (8 missing, 6 partial): GetStatus, Liveness, Readiness, Shutdown, GetVersion, GetConfig, UpdateConfig, ReloadConfig, StartService, StopService, RestartService, ListServices, GetServiceStatus, ListEntityTypes.
 11. **DeviceService (1/2): Device, DeviceBySerial, Profile, ProfileByMACAddress, ProfileBySerial, MatchingProfile…**: 14 operations, now covered or not-UI (#2048): UpdateDevice, CountDevices and FindDeviceBySerial by `real-server/devices.spec.ts`; AttestDevice and RecordAttestationCertificate by `real-server/device-attestation.spec.ts`; ActivateDevice by `real-server/device-activate.spec.ts`; UpdateProfile, CountProfiles, FindProfileByMACAddress, FindProfileBySerial and FindMatchingProfile by `real-server/device-profiles.spec.ts`; GetProfile, BootCertificate and BootDelivery are not-UI machine-facing routes. FindConfigForDevice, AssignProfileToDevice and UnassignProfileFromDevice stay with slice 12.
 12. **DeviceService (2/2): Template, ProfileFromTemplate, ConfigForDevice, ProfileToDevice, ProfileFromDevice**: 8 operations (3 missing, 5 partial): CreateTemplate, GetTemplate, UpdateTemplate, DeleteTemplate, CreateProfileFromTemplate, FindConfigForDevice, AssignProfileToDevice, UnassignProfileFromDevice.
-13. **EABService: Credential, CredentialByKeyID, CredentialQRCode, EnrollmentURL, CredentialUsed, ExpiredCredential**: 11 operations (11 missing, 0 partial): CreateCredential, GetCredential, ListCredentials, RevokeCredential, ValidateCredential, DeleteCredential, GetCredentialByKeyID, GetCredentialQRCode, GetEnrollmentURL, MarkCredentialUsed, CleanupExpiredCredentials.
+13. **EABService: Credential, CredentialByKeyID, CredentialQRCode, EnrollmentURL, CredentialUsed, ExpiredCredential**: 0 operations left: #2050 slice 1 covered CreateCredential, GetCredential, ListCredentials, RevokeCredential and DeleteCredential, slice 2 covered GetCredentialByKeyID, ValidateCredential, GetCredentialQRCode and GetEnrollmentURL (`(dashboard)/ca/eab/page.tsx`, `real-server/eab.spec.ts`), and slice 3 covered MarkCredentialUsed and CleanupExpiredCredentials (`(dashboard)/ca/eab/page.tsx`, `real-server/eab.spec.ts`).
 14. **GatewayService (1/2): GatewayMode, GatewaySnapshot, GatewayAdmittedVTEP, BGPPeer, Prefix, IPAMPool…**: 15 operations (12 missing, 3 partial): SetGatewayMode, GetGatewaySnapshot, ListGatewaySnapshots, GetGatewayAdmittedVTEP, ListGatewayAdmittedVTEPs, ListBGPPeers, AnnouncePrefix, WithdrawPrefix, CreateIPAMPool, GetIPAMPool, UpdateIPAMPool, DeleteIPAMPool, AllocateIP, ReleaseIP, ListAllocations.
 15. **GatewayService (2/2): VIP, VIPBackend, LBStatus, NAT64Status, PerfFlow, PerfDatapath…**: 10 operations (10 missing, 0 partial): AddVIP, RemoveVIP, GetVIP, ListVIPs, SetVIPBackends, GetLBStatus, GetNAT64Status, GetPerfFlows, GetPerfDatapath, GetPerfConntrack.
 16. **PlatformIAMService (1/2): Group, GroupMember, Permission, Token, Tenant**: 8 operations (5 missing, 3 partial): CreateGroup, GetGroup, UpdateGroup, CreateToken, RevokeToken, VerifyToken, GetTenant, UpdateTenant. Reclassified by #2053 (6 operations): CreateTenant, ListTenants and DeleteTenant are covered by (dashboard)/iam/tenants/page.tsx; AddGroupMember, RemoveGroupMember and CheckPermission have their controls in (dashboard)/iam/groups/[id]/group-detail-client.tsx and (dashboard)/iam/permissions/page.tsx but are blocked: integration on the embedded backend; all six are visited by real-server/iam-groups-members.spec.ts.
