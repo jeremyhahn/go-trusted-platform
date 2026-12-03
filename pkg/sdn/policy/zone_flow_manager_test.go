@@ -610,6 +610,56 @@ func portRules(c *partialInstallController) []zoneflows.FlowRule {
 	return out
 }
 
+// TestZoneFlowManager_ReturnCTZoneReachesTemplatesAndMatrix covers the
+// manager's one conntrack zone (Codex P1, #2541): ZoneFlowManagerConfig's
+// ReturnCTZone reaches the default generator set's template return path and
+// both matrix compilations (per-port and whole-bridge), so no conntrack
+// action falls back to the datapath's zone 0.
+func TestZoneFlowManager_ReturnCTZoneReachesTemplatesAndMatrix(t *testing.T) {
+	zones := zone.Defaults()
+	for i := range zones {
+		if zones[i].Name == zone.ZoneHypervisor {
+			zones[i].AllowTo = append(zones[i].AllowTo,
+				zone.ZonePath{Zone: zone.ZoneStorage, Services: []string{"dns"}})
+		}
+	}
+	const ctZone = 7
+	ctrl, m := newPartialInstallZFMWith(t, ZoneFlowManagerConfig{
+		Matrix:       zone.CompileMatrix(zones),
+		Zones:        zones,
+		ReturnCTZone: ctZone,
+	})
+	ctx := context.Background()
+	require.NoError(t, m.ApplyZoneFlows(ctx, "tap0", zone.ZoneProvisioning))
+	templateGates := 0
+	for _, r := range portRules(ctrl) {
+		if strings.HasPrefix(r.Actions, "ct(") {
+			require.Contains(t, r.Actions, "zone=7", "template conntrack action outside the zone: %+v", r)
+			templateGates++
+		}
+	}
+	require.Positive(t, templateGates, "the provisioning template has no conntrack return path")
+
+	require.NoError(t, m.ApplyZoneFlows(ctx, "tap0", zone.ZoneHypervisor))
+	matrixGates := 0
+	for _, r := range portRules(ctrl) {
+		if strings.Contains(r.Actions, "ct(") {
+			require.Contains(t, r.Actions, "zone=7", "matrix conntrack action outside the zone: %+v", r)
+			matrixGates++
+		}
+	}
+	require.Positive(t, matrixGates, "the per-port matrix tracks no service-scoped pair")
+
+	bridgeGates := 0
+	for _, r := range m.compileMatrixFlows() {
+		if strings.Contains(r.Actions, "ct(") {
+			require.Contains(t, r.Actions, "zone=7", "bridge matrix conntrack action outside the zone: %+v", r)
+			bridgeGates++
+		}
+	}
+	require.Positive(t, bridgeGates, "the bridge matrix tracks no service-scoped pair")
+}
+
 // TestZoneFlowManager_ApplyZoneFlows_VLANFailureRestoresRules: the move
 // deletes the port's rules, then SetPortVLAN fails. The previous zone's
 // rules come back, or, when OVSDB stays down, the port is blocked; it is

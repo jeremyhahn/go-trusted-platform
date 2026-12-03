@@ -18,6 +18,7 @@ import (
 	"net"
 	"net/netip"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -66,9 +67,11 @@ func TestSharedZoneFlowManagerCarriesTheZoneMatrix(t *testing.T) {
 		if shared {
 			zfm, err = newSharedZoneFlowManager(cfg)
 		} else {
+			cfg.ReturnCTZone = zoneflows.PlatformReturnCTZone
 			cfg.GeneratorSet = zoneflows.NewGeneratorSet(zoneflows.ZoneFlowConfig{
-				BridgeName: cfg.BridgeName,
-				Quarantine: zoneflows.QuarantineConfig{DNSServerIP: net.IP(netplan.HostServices4.AsSlice())},
+				BridgeName:   cfg.BridgeName,
+				ReturnCTZone: zoneflows.PlatformReturnCTZone,
+				Quarantine:   zoneflows.QuarantineConfig{DNSServerIP: net.IP(netplan.HostServices4.AsSlice())},
 			})
 			zfm, err = policy.NewZoneFlowManager(cfg)
 		}
@@ -350,4 +353,123 @@ func TestSharedZoneFlowManagerProvisioningFollowsPXEConfig(t *testing.T) {
 			require.Equal(t, []string{"nw_dst=" + netplan.HostServices4.String()}, got["nw_proto=17,tp_dst=53"])
 		}
 	})
+}
+
+// TestSharedZoneFlowManagerSharesOneConntrackZone covers a complete
+// provisioning exchange through the shared manager with its production
+// configuration (Codex P1, #2541): a provisioning device's request to a
+// boot server in the control-plane zone passes the template permit, which
+// must commit the connection in the zone the matrix's return rules look it
+// up in, so the server's reply passes the control-plane→provisioning
+// destination deny as established instead of dropping as a new connection.
+func TestSharedZoneFlowManagerSharesOneConntrackZone(t *testing.T) {
+	zones := zone.Defaults()
+	for i := range zones {
+		if zones[i].Name != zone.ZoneControlPlane {
+			continue
+		}
+		zones[i].AllowTo = slices.DeleteFunc(zones[i].AllowTo, func(p zone.ZonePath) bool {
+			return p.Zone == zone.ZoneProvisioning
+		})
+		zones[i].AllowTo = append(zones[i].AllowTo,
+			zone.ZonePath{Zone: zone.ZoneProvisioning, Services: []string{"dns"}})
+	}
+	plan, err := netplan.New(netplan.Environment{ID: 4}, zones)
+	require.NoError(t, err)
+	prov, ok := plan.Zone(zone.ZoneProvisioning)
+	require.True(t, ok)
+	cp, ok := plan.Zone(zone.ZoneControlPlane)
+	require.True(t, ok)
+	bootServer := cp.Gateway
+
+	rec := &recordingOVSPort{}
+	zfm, err := newSharedZoneFlowManagerWithPXE(policy.ZoneFlowManagerConfig{
+		BridgeName:     "br-fabric",
+		FlowController: rec,
+		PortController: rec,
+		Plan:           plan,
+		Zones:          zones,
+	}, &pxe.ServiceConfig{IPXEConfig: &ipxe.ServerConfig{BindHost: bootServer.String(), HTTPPort: 8080}})
+	require.NoError(t, err)
+	ctx := context.Background()
+	require.NoError(t, zfm.ApplyZoneFlows(ctx, "tap-prov", zone.ZoneProvisioning))
+	require.NoError(t, zfm.ApplyZoneFlows(ctx, "tap-cp", zone.ZoneControlPlane))
+
+	wantZone := "zone=" + strconv.Itoa(int(zoneflows.PlatformReturnCTZone))
+	var requestCommits, replyGates, replyEstablished, replyDeny int
+	provDst := "nw_dst=" + prov.Subnet4.String()
+	for _, r := range rec.rules {
+		// Every conntrack action, template or matrix, is in the one zone.
+		if strings.Contains(r.Actions, "ct(") {
+			require.Contains(t, r.Actions, wantZone, "conntrack action outside the shared zone: %+v", r)
+		}
+		fields := strings.Split(r.Match, ",")
+		// The request: provisioning to the boot server's HTTP port.
+		if slices.Contains(fields, "nw_dst="+bootServer.String()) && slices.Contains(fields, "tp_dst=8080") &&
+			slices.Contains(fields, "dl_type=0x0800") && r.Actions != "drop" {
+			require.Equal(t, "ct(commit,"+wantZone+"),normal", r.Actions,
+				"boot permit does not commit its connection: %+v", r)
+			requestCommits++
+		}
+		// The reply: control-plane to the provisioning subnet.
+		if !slices.Contains(fields, provDst) {
+			continue
+		}
+		switch {
+		case slices.Contains(fields, "ct_state=-trk"):
+			require.Equal(t, "ct(table=0,"+wantZone+")", r.Actions)
+			replyGates++
+		case slices.Contains(fields, "ct_state=+est+trk") && r.Actions == "normal":
+			replyEstablished++
+		case r.Actions == "drop" && r.Priority == 200 && !strings.Contains(r.Match, "tp_dst="):
+			replyDeny++
+		}
+	}
+	require.Positive(t, requestCommits, "no provisioning permit to the boot server")
+	require.Positive(t, replyGates, "replies to provisioning are not sent through conntrack")
+	require.Positive(t, replyEstablished, "established replies to provisioning are not forwarded")
+	require.Positive(t, replyDeny, "control-plane to provisioning has no destination deny")
+}
+
+// TestSharedZoneFlowManagerFollowsThePlanPXEConfig covers the production
+// wiring of the PXE settings (Codex P1, #2541): initSDNPolicy builds its
+// manager through newSharedZoneFlowManager, which hands the allowlist the
+// PXE service configuration derived from the network plan, not nil.
+func TestSharedZoneFlowManagerFollowsThePlanPXEConfig(t *testing.T) {
+	zones := zone.Defaults()
+	plan, err := netplan.New(netplan.Environment{ID: 4}, zones)
+	require.NoError(t, err)
+
+	require.Nil(t, platformPXEServiceConfig(nil))
+	effective := platformPXEServiceConfig(plan)
+	require.NotNil(t, effective)
+	require.NotNil(t, effective.IPXEConfig)
+	want, err := pxe.NewServiceConfig(plan)
+	require.NoError(t, err)
+	require.Equal(t, want.IPXEConfig.HTTPPort, effective.IPXEConfig.HTTPPort)
+	require.Equal(t, want.IPXEConfig.BindHost, effective.IPXEConfig.BindHost)
+	require.Equal(t, want.ProvisioningVLAN, effective.ProvisioningVLAN)
+
+	rules := func(build func(policy.ZoneFlowManagerConfig) (*policy.ZoneFlowManager, error)) []string {
+		rec := &recordingOVSPort{}
+		zfm, err := build(policy.ZoneFlowManagerConfig{
+			BridgeName:     "br-fabric",
+			FlowController: rec,
+			PortController: rec,
+			Plan:           plan,
+			Zones:          zones,
+		})
+		require.NoError(t, err)
+		require.NoError(t, zfm.ApplyZoneFlows(context.Background(), "tap0", zone.ZoneProvisioning))
+		out := make([]string, 0, len(rec.rules))
+		for _, r := range rec.rules {
+			out = append(out, strconv.Itoa(r.Priority)+" "+r.Match+" "+r.Actions)
+		}
+		return out
+	}
+	production := rules(newSharedZoneFlowManager)
+	withPlanPXE := rules(func(cfg policy.ZoneFlowManagerConfig) (*policy.ZoneFlowManager, error) {
+		return newSharedZoneFlowManagerWithPXE(cfg, want)
+	})
+	require.Equal(t, withPlanPXE, production)
 }

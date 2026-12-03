@@ -286,7 +286,26 @@ func initSDNPolicy(a *app.App, slogger *slog.Logger) *sdnPolicyComponents {
 // manager with the zero matrix denies every inter-zone pair on every port
 // it moves (#1896 F48).
 func newSharedZoneFlowManager(cfg policy.ZoneFlowManagerConfig) (*policy.ZoneFlowManager, error) {
-	return newSharedZoneFlowManagerWithPXE(cfg, nil)
+	return newSharedZoneFlowManagerWithPXE(cfg, platformPXEServiceConfig(cfg.Plan))
+}
+
+// platformPXEServiceConfig is the effective PXE service configuration
+// platformd's provisioning enforcement follows: the one the PXE service
+// derives from the network plan (pxe.NewServiceConfig), whose iPXE server
+// configuration names the boot bind host and HTTP port and whose ACME and
+// DNS server lists name the provisioning servers. platformd's own
+// configuration carries no PXE section, so the plan is the only source. It
+// is nil without a plan holding provisioning and quarantine zones, when the
+// allowlist keeps its defaults.
+func platformPXEServiceConfig(plan *netplan.Plan) *pxe.ServiceConfig {
+	if plan == nil {
+		return nil
+	}
+	cfg, err := pxe.NewServiceConfig(plan)
+	if err != nil {
+		return nil
+	}
+	return cfg
 }
 
 // newSharedZoneFlowManagerWithPXE is newSharedZoneFlowManager with the
@@ -297,10 +316,17 @@ func newSharedZoneFlowManagerWithPXE(cfg policy.ZoneFlowManagerConfig, pxeCfg *p
 	ownGenerators := cfg.GeneratorSet == nil
 	if ownGenerators {
 		// Quarantined nodes resolve through the per-VRF host-services address only.
+		// Templates and matrix share one conntrack zone: a template
+		// permit commits the connection the matrix's return rules pass
+		// the replies of (#2541).
+		if cfg.ReturnCTZone == 0 {
+			cfg.ReturnCTZone = zoneflows.PlatformReturnCTZone
+		}
 		cfg.GeneratorSet = zoneflows.NewGeneratorSet(zoneflows.ZoneFlowConfig{
-			BridgeName: cfg.BridgeName,
-			Terminal:   cfg.Terminal,
-			Quarantine: zoneflows.QuarantineConfig{DNSServerIP: net.IP(netplan.HostServices4.AsSlice())},
+			BridgeName:   cfg.BridgeName,
+			Terminal:     cfg.Terminal,
+			ReturnCTZone: cfg.ReturnCTZone,
+			Quarantine:   zoneflows.QuarantineConfig{DNSServerIP: net.IP(netplan.HostServices4.AsSlice())},
 		})
 	}
 	cfg.Matrix = zone.CompileMatrix(cfg.Zones)

@@ -59,6 +59,14 @@ type FlowRule struct {
 // The provisioning server address lists are allowlists: an empty list opens
 // no allowance (fail closed), the same rule as the boot ports, because a
 // destination-unrestricted allow would outrank the inter-zone denies.
+// PlatformReturnCTZone is the conntrack zone platformd's shared zone flow
+// manager gives both its templates and its matrix (ZoneFlowConfig and
+// MatrixRuleConfig ReturnCTZone), so a template permit commits a connection
+// in the zone the matrix's return rules look it up in (#2541). It sits at
+// the top of the 16-bit zone space, away from the low zones the gateway's
+// NAT and load-balancer services are configured with.
+const PlatformReturnCTZone uint16 = 65000
+
 type ZoneFlowConfig struct {
 	// BridgeName is the OVS bridge that receives the flows.
 	BridgeName string

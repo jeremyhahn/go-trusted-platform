@@ -60,6 +60,14 @@ type ZoneFlowManagerConfig struct {
 	// Zones is the full resolved zone list, required for CompileMatrixRules.
 	Zones []zone.ZoneConfig
 
+	// ReturnCTZone is the conntrack zone the matrix rules track
+	// service-scoped pairs in (zoneflows.MatrixRuleConfig.ReturnCTZone),
+	// on the whole-bridge and the per-port matrix alike. It applies to the
+	// default GeneratorSet as well; a caller supplying its own GeneratorSet
+	// gives that set the same zone, so a template permit's commit and the
+	// matrix's established/related return rules see one connection (#2541).
+	ReturnCTZone uint16
+
 	// Logger is the structured logger; uses slog.Default() when nil.
 	Logger *slog.Logger
 }
@@ -80,6 +88,7 @@ type ZoneFlowManager struct {
 	terminal       zoneflows.Terminal
 	matrix         zone.Matrix
 	zones          []zone.ZoneConfig
+	returnCTZone   uint16                    // conntrack zone of the matrix's service-scoped pairs
 	portZoneMap    map[string]zone.Zone      // portID → current zone (access ports)
 	portClassMap   map[string]zone.PortClass // portID → current class (trunk ports)
 	portVLANMap    map[string]uint16         // portID → access or native VLAN
@@ -111,8 +120,9 @@ func NewZoneFlowManager(cfg ZoneFlowManagerConfig) (*ZoneFlowManager, error) {
 	generators := cfg.GeneratorSet
 	if generators == nil {
 		generators = zoneflows.NewGeneratorSet(zoneflows.ZoneFlowConfig{
-			BridgeName: cfg.BridgeName,
-			Terminal:   cfg.Terminal,
+			BridgeName:   cfg.BridgeName,
+			Terminal:     cfg.Terminal,
+			ReturnCTZone: cfg.ReturnCTZone,
 		})
 	}
 
@@ -126,6 +136,7 @@ func NewZoneFlowManager(cfg ZoneFlowManagerConfig) (*ZoneFlowManager, error) {
 		terminal:       cfg.Terminal,
 		matrix:         cfg.Matrix,
 		zones:          cfg.Zones,
+		returnCTZone:   cfg.ReturnCTZone,
 		portZoneMap:    make(map[string]zone.Zone),
 		portClassMap:   make(map[string]zone.PortClass),
 		portVLANMap:    make(map[string]uint16),
@@ -774,6 +785,7 @@ func (m *ZoneFlowManager) compilePortMatrixFlows(portID string, z zone.Zone) []z
 		Zones:          m.zones,
 		NetworksByZone: sdn.NetworkSummaries(m.plan),
 		Terminal:       m.terminal,
+		ReturnCTZone:   m.returnCTZone,
 	}, portID, z)
 }
 
@@ -789,5 +801,6 @@ func (m *ZoneFlowManager) compileMatrixFlows() []zoneflows.FlowRule {
 		Zones:          m.zones,
 		NetworksByZone: sdn.NetworkSummaries(m.plan),
 		Terminal:       m.terminal,
+		ReturnCTZone:   m.returnCTZone,
 	})
 }
