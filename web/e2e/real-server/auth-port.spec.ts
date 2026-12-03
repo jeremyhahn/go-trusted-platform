@@ -1,4 +1,6 @@
 import { test, expect } from './fixtures';
+import { SoftAuthenticator } from './fixtures/soft-authenticator';
+import { runAttestation } from './global-setup';
 
 /**
  * Authentication cases from the mocked auth.spec.ts that the harness's
@@ -38,6 +40,28 @@ test.describe('Invitation link on the auth page, extra cases', () => {
 
     await page.click('text=Already have an account? Log In');
     await expect(page.locator('h2')).toContainText('Login');
+  });
+
+  test('refuses an unknown invitation at registration and signs nobody in', async ({ page, context }) => {
+    // The soft authenticator answers the ceremony: had the server accepted
+    // the invitation, registration would finish and set the session cookie.
+    await new SoftAuthenticator(runAttestation()).install(page);
+    await page.goto('/auth/webauthn?invitation=e2e-unknown-invitation&tenant_name=Test%20Team');
+    await expect(page.locator('h2')).toContainText('Join Workspace');
+
+    await page.getByPlaceholder('Enter your email').fill(`e2e-inv-refused-${Date.now()}@example.com`);
+    const begin = page.waitForResponse(
+      (r) => r.url().includes('/api/v1/webauthn/registration/begin') && r.request().method() === 'POST',
+    );
+    await page.getByRole('button', { name: /register/i }).click();
+    const res = await begin;
+    // An unknown token is ErrInvitationNotFound: validateInvitation answers 404.
+    expect(res.status(), `registration/begin answered ${res.status()}`).toBe(404);
+
+    await expect(page.getByText('Unable to start registration. Please try again.')).toBeVisible();
+    await expect(page.locator('h2')).toContainText('Join Workspace');
+    await expect(page).not.toHaveURL(/\/dashboard/);
+    expect((await context.cookies()).find((c) => c.name === 'jwt')).toBeUndefined();
   });
 });
 
