@@ -1,5 +1,7 @@
-import { cleanup, render, screen } from '@testing-library/react';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { act, cleanup, render, renderHook, screen } from '@testing-library/react';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+
+import { dismissToast, useToast } from '@/hooks/use-toast';
 
 import { ok, stubControlPlane, withControlPlane, type Answer } from '@/test/control-plane-fetch';
 import VMsPage from './page';
@@ -15,6 +17,22 @@ vi.mock('next/navigation', () => ({
   useRouter: () => ({ push: vi.fn(), back: vi.fn(), replace: vi.fn() }),
   useSearchParams: () => new URLSearchParams(),
 }));
+
+// use-toast keeps its toasts in module state for five seconds, past a test's
+// cleanup(): dismiss every one before each case, so a case only ever sees the
+// toast its own refused request raised.
+function dismissAllToasts() {
+  const { result, unmount } = renderHook(() => useToast());
+  act(() => {
+    for (const t of result.current.toasts) dismissToast(t.id);
+  });
+  expect(result.current.toasts).toHaveLength(0);
+  unmount();
+}
+
+beforeEach(() => {
+  dismissAllToasts();
+});
 
 afterEach(() => {
   cleanup();
@@ -36,11 +54,12 @@ function render503Or(answer: Answer) {
   render(withControlPlane(<VMsPage />));
 }
 
-async function expectOutageToast() {
+async function expectOutageToast(message: string) {
   // The SDK retries a 503 three times with backoff (1 s, 2 s, 4 s) before it
   // hands the refusal to the page.
   const toast = await screen.findByTestId('toast', {}, { timeout: 15000 });
-  expect(toast.textContent).toContain('Failed to fetch VMs');
+  expect(screen.getAllByTestId('toast')).toHaveLength(1);
+  expect(toast.textContent).toContain(`Failed to fetch VMs: ${message}`);
   expect(toast.getAttribute('data-variant')).toBe('destructive');
   expect(screen.queryByText(UNAVAILABLE)).toBeNull();
 }
@@ -63,7 +82,7 @@ describe('VMsPage service-state classification', () => {
 
   it('toasts a transient 503 without the discriminator instead of hiding it as unconfigured', async () => {
     render503Or({ status: 503, body: { error: 'compute backend temporarily unavailable' } });
-    await expectOutageToast();
+    await expectOutageToast('compute backend temporarily unavailable');
   }, 20000);
 
   it('toasts a 500 that carries SERVICE_NOT_CONFIGURED: only a 503 is the unconfigured state', async () => {
@@ -77,7 +96,7 @@ describe('VMsPage service-state classification', () => {
         service: 'compute',
       },
     });
-    await expectOutageToast();
+    await expectOutageToast('compute service not configured');
   }, 20000);
 
   it('toasts a 503 whose prose reads like the unconfigured answer but carries no reason', async () => {
@@ -89,6 +108,6 @@ describe('VMsPage service-state classification', () => {
         error: 'compute service not configured by daemon — REST surface is dark',
       },
     });
-    await expectOutageToast();
+    await expectOutageToast('compute service not configured by daemon — REST surface is dark');
   }, 20000);
 });
