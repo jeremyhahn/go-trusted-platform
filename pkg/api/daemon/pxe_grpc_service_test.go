@@ -2557,9 +2557,9 @@ func TestDaemon_ForceStopReleasesAStuckGracefulPXEClose(t *testing.T) {
 	// The lock the graceful stop held is free for ForceStop's own teardown.
 	locked := make(chan struct{})
 	go func() {
+		defer close(locked)
 		d.mu.Lock()
-		d.mu.Unlock()
-		close(locked)
+		defer d.mu.Unlock()
 	}()
 	select {
 	case <-locked:
