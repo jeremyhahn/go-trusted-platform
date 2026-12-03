@@ -1,6 +1,7 @@
 package sdn
 
 import (
+	"context"
 	"net/http"
 	"net/url"
 	"strconv"
@@ -55,7 +56,20 @@ func (h *SDNHandlers) DeletePolicy(w http.ResponseWriter, r *http.Request) {
 	if !h.ensureAvailable(w, r) {
 		return
 	}
-	req := &platformv1.DeletePolicyRequest{PolicyId: pathVars(r)["id"]}
+	id := pathVars(r)["id"]
+	if exact, ok := h.sdnService.(PolicyByIDDeleter); ok {
+		resp, err := exact.DeletePolicyByID(r.Context(), id)
+		h.reply(w, r, resp, err)
+		return
+	}
+	req := &platformv1.DeletePolicyRequest{PolicyId: id}
 	resp, err := h.sdnService.DeletePolicy(r.Context(), req)
 	h.reply(w, r, resp, err)
+}
+
+// PolicyByIDDeleter is the exact-ID policy delete a service may offer:
+// DELETE /policies/{id} names an ID, so it must never remove a policy whose
+// name happens to equal a missing ID (DeletePolicy's name fallback).
+type PolicyByIDDeleter interface {
+	DeletePolicyByID(ctx context.Context, id string) (*platformv1.DeletePolicyResponse, error)
 }

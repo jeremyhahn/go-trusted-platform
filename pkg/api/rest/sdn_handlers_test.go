@@ -286,6 +286,38 @@ func TestSDNHandlers_CreatePolicyConflictIs409(t *testing.T) {
 	assert.Equal(t, "CreatePolicy", svc.rpc)
 }
 
+// exactDeleteSDN offers the exact-ID policy delete.
+type exactDeleteSDN struct {
+	recordingSDN
+	id string
+}
+
+func (s *exactDeleteSDN) DeletePolicyByID(_ context.Context, id string) (*platformv1.DeletePolicyResponse, error) {
+	s.id = id
+	return &platformv1.DeletePolicyResponse{}, s.record("DeletePolicyByID", &platformv1.DeletePolicyRequest{PolicyId: id})
+}
+
+// DELETE /policies/{id} names an ID: a service with the exact-ID delete gets
+// it, never the ID-or-name DeletePolicy that could remove a policy named
+// after a missing ID.
+func TestSDNHandlers_DeletePolicyUsesExactID(t *testing.T) {
+	t.Parallel()
+	svc := &exactDeleteSDN{}
+	router := mux.NewRouter()
+	NewSDNHandlers(svc, slog.Default()).RegisterRoutes(router)
+
+	rec := sdnServe(router, http.MethodDelete, "/api/v1/sdn/policies/p-9", "")
+	assert.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	assert.Equal(t, "DeletePolicyByID", svc.rpc)
+	assert.Equal(t, "p-9", svc.id)
+
+	svc = &exactDeleteSDN{recordingSDN: recordingSDN{err: status.Error(codes.NotFound, "policy not found")}}
+	router = mux.NewRouter()
+	NewSDNHandlers(svc, slog.Default()).RegisterRoutes(router)
+	rec = sdnServe(router, http.MethodDelete, "/api/v1/sdn/policies/p-9", "")
+	assert.Equal(t, http.StatusNotFound, rec.Code, rec.Body.String())
+}
+
 func TestSDNHandlers_RefusesWhatTheBindingCannotDecode(t *testing.T) {
 	t.Parallel()
 	cases := []struct {
