@@ -833,6 +833,22 @@ func TestSDNServiceUnit_SetPortState_IngressPolicingErrors(t *testing.T) {
 	}
 }
 
+// A port whose admin_state update matched no Interface row (a bond has no
+// interface of its own name) is refused, never reported as set.
+func TestSDNServiceUnit_SetPortState_BondNotUpdatedRefused(t *testing.T) {
+	mockClient := NewConfigurableMockOVSClient()
+	mockClient.OnSetPortState(func(context.Context, string, ovs.PortState) error {
+		return ovs.ErrInterfaceNotFound
+	})
+	svc := newSetPortStateTestService(mockClient)
+
+	_, err := svc.SetPortState(context.Background(), &platformv1.SetPortStateRequest{
+		BridgeId: "br0", PortId: "port0", AdminState: "down",
+	})
+	assert.Equal(t, codes.FailedPrecondition, status.Code(err))
+	assert.Contains(t, status.Convert(err).Message(), "no interface")
+}
+
 func TestSDNServiceUnit_SetPortState_AppliesEgressShaping(t *testing.T) {
 	mockClient := NewConfigurableMockOVSClient()
 	svc := newSetPortStateTestService(mockClient)

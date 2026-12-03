@@ -364,9 +364,14 @@ func (c *Client) SetPortState(ctx context.Context, portName string, state PortSt
 		},
 	)
 
-	_, err = c.Transact(ctx, updateOp)
+	results, err := c.Transact(ctx, updateOp)
 	if err != nil {
 		return &WrappedError{Msg: "failed to set interface state", Err: err}
+	}
+	// A port with no Interface of its own name (a bond) matches no row: the
+	// update did nothing, so it is not reported as done.
+	if len(results) == 0 || results[0].Count == nil || *results[0].Count == 0 {
+		return ErrInterfaceNotFound
 	}
 
 	return nil

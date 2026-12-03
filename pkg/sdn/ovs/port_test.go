@@ -421,6 +421,16 @@ func TestClient_SetPortState(t *testing.T) {
 		require.Error(t, err)
 		assert.ErrorIs(t, err, ErrPortNotFound)
 	})
+
+	// A bond is a Port whose interfaces are its members: no Interface row
+	// carries the bond's name, so the admin_state update matches nothing and
+	// must not be reported as done.
+	t.Run("bond with no interface of its own name is not reported set", func(t *testing.T) {
+		_, err := client.AddBond(ctx, "br-port-test", "bond-state", []string{"eth-m1", "eth-m2"}, "active-backup", "off")
+		require.NoError(t, err)
+		err = client.SetPortState(ctx, "bond-state", PortStateDown)
+		assert.ErrorIs(t, err, ErrInterfaceNotFound)
+	})
 }
 
 func TestClient_SetIngressPolicing(t *testing.T) {

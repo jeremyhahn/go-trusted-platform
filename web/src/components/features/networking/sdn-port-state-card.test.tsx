@@ -60,6 +60,18 @@ describe('SDNPortStateCard read', () => {
     });
   });
 
+  it('shows an unspecified port as unknown, never as up', async () => {
+    stubControlPlane({ [`GET ${STATE}`]: storedPort('PORT_STATUS_UNSPECIFIED') });
+    renderCard();
+    await waitFor(() => {
+      expect(screen.getByTestId('sdn-port-status').textContent).toBe('UNKNOWN');
+    });
+    const select = screen.getByLabelText('Admin state') as HTMLSelectElement;
+    expect(select.value).toBe('');
+    expect(select.disabled).toBe(false);
+    expect((screen.getByRole('button', { name: 'Apply' }) as HTMLButtonElement).disabled).toBe(true);
+  });
+
   it('re-reads on Refresh', async () => {
     const sent = stubControlPlane({ [`GET ${STATE}`]: storedPort('PORT_STATUS_UP') });
     renderCard();
@@ -82,6 +94,7 @@ describe('SDNPortStateCard read', () => {
     expect(portStatusLabel('PORT_STATUS_BLOCKED')).toBe('BLOCKED');
     expect(portStatusLabel(undefined)).toBe('UNKNOWN');
     expect(portStatusLabel('')).toBe('UNKNOWN');
+    expect(portStatusLabel('PORT_STATUS_UNSPECIFIED')).toBe('UNKNOWN');
     expect(parseRate(' ')).toBeUndefined();
     expect(parseRate('2000')).toBe(2000);
     expect(Number.isNaN(parseRate('-1'))).toBe(true);
