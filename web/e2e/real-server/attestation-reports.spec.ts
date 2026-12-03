@@ -203,7 +203,14 @@ test.describe('Fleet table attestation column (#428), real server', () => {
           // every device as never collected.
           await expect(row.getByText('Reporting not configured')).toBeVisible();
           await expect(row.getByTestId('fleet-never-collected')).toHaveCount(0);
+        } else if (!res.ok()) {
+          // A failed lookup proves nothing about the collector: the table
+          // says the reports are unavailable, never "Never collected".
+          await expect(row.getByText('Reports unavailable')).toBeVisible();
+          await expect(row.getByTestId('fleet-never-collected')).toHaveCount(0);
+          await expect(row.getByTestId('fleet-report')).toHaveCount(0);
         } else if (!reported.has(ids[i])) {
+          // Absence is inferred only from a successful list.
           await expect(row.getByTestId('fleet-never-collected')).toContainText('Never collected');
           await expect(row.getByTestId('fleet-report')).toHaveCount(0);
         } else {

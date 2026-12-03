@@ -20,4 +20,14 @@ assert.ok(!/sdk\.device\.getDevice\(/.test(cert.replace(/async function readDevi
 assert.ok(cert.includes('expect(res.success, '), 'readDevice requires a successful read');
 assert.ok(cert.includes('expect(String(device.id)).toBe(id)'), 'readDevice requires the seeded device id');
 
+// Codex round 13 P1 on #2509: only a successful report list proves a device
+// was never collected; a failed lookup shows "Reports unavailable".
+const reports = read('attestation-reports.spec.ts');
+const neverAt = reports.indexOf("toContainText('Never collected')");
+const failedAt = reports.indexOf('} else if (!res.ok()) {');
+assert.ok(failedAt >= 0, 'the fleet case branches on a failed report list');
+assert.ok(failedAt < neverAt, 'the failed-list branch comes before the never-collected one');
+assert.ok(reports.slice(failedAt, neverAt).includes("getByText('Reports unavailable')"),
+  'a failed report list shows Reports unavailable');
+
 console.log('attestation-port.check: ok');
