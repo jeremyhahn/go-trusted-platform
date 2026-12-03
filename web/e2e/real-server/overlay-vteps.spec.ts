@@ -326,11 +326,17 @@ test.describe('Overlay VTEPs (real server)', () => {
     adminPage.on('request', (req) => {
       if (req.method() === 'DELETE') sent.push(new URL(req.url()).pathname);
     });
-    await adminPage.goto(PAGE);
+    // The branch follows the server's capability answer, not the button's
+    // first render: useCapabilities reports enabled=false while it loads.
+    const [capsRes] = await Promise.all([ownGet(adminPage, '/api/v1/capabilities'), adminPage.goto(PAGE)]);
+    expect(capsRes.ok(), `capabilities answered ${capsRes.status()}`).toBeTruthy();
+    const { capabilities = [] } = unwrapPayload<{
+      capabilities?: Array<{ op: string; enabled: boolean }>;
+    }>(await capsRes.json());
+    const enabled = capabilities.find((c) => c.op === 'DELETE /api/v1/overlay/macs')?.enabled === true;
     const form = adminPage.getByTestId('overlay-forget-mac');
     const button = form.getByRole('button', { name: 'Forget MAC', exact: true });
-    await expect(button).toHaveAttribute('data-capability-enabled', /^(true|false)$/);
-    const enabled = (await button.getAttribute('data-capability-enabled')) === 'true';
+    await expect(button).toHaveAttribute('data-capability-enabled', String(enabled));
 
     if (!enabled) {
       await expect(button).toBeDisabled();
