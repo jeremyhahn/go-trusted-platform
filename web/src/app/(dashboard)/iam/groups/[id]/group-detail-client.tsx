@@ -80,13 +80,15 @@ export default function GroupDetailClient() {
   );
 
   const [newMember, setNewMember] = useState('');
-  // Set only when the server answers 501/503 to a membership change: the
-  // backend has no Group AddMember/RemoveMember on this deployment (#949).
-  const [membersUnavailable, setMembersUnavailable] = useState<string | undefined>(undefined);
-  const memberError = (title: string) => (err: unknown) => {
+  // Set only when the server answers 501/503 to that membership change: the
+  // backend lacks Group AddMember or RemoveMember on this deployment (#949).
+  // Each op is held off on its own answer; one missing op leaves the other.
+  const [addUnavailable, setAddUnavailable] = useState<string | undefined>(undefined);
+  const [removeUnavailable, setRemoveUnavailable] = useState<string | undefined>(undefined);
+  const memberError = (title: string, setUnavailable: (r: string) => void) => (err: unknown) => {
     const reason = backendUnavailableReason(err);
     if (reason) {
-      setMembersUnavailable(reason);
+      setUnavailable(reason);
       return;
     }
     toast({
@@ -109,7 +111,7 @@ export default function GroupDetailClient() {
         setNewMember('');
         void refetch();
       },
-      onError: memberError('Failed to add member'),
+      onError: memberError('Failed to add member', setAddUnavailable),
     },
   );
 
@@ -125,7 +127,7 @@ export default function GroupDetailClient() {
         toast({ title: 'Member removed', variant: 'success' });
         void refetch();
       },
-      onError: memberError('Failed to remove member'),
+      onError: memberError('Failed to remove member', setRemoveUnavailable),
     },
   );
 
@@ -224,7 +226,7 @@ export default function GroupDetailClient() {
                     <span className="font-mono text-xs">{m}</span>
                     <Gated
                       op="DELETE /api/v1/iam/tenants/{tenant}/groups/{id}/members/{user}"
-                      unavailableReason={membersUnavailable}
+                      unavailableReason={removeUnavailable}
                     >
                       <Button
                         variant="ghost"
@@ -245,9 +247,14 @@ export default function GroupDetailClient() {
             ) : (
               <p className="text-sm text-muted-foreground">No members</p>
             )}
-            {membersUnavailable && (
-              <p data-testid="iam-group-members-unavailable" className="text-sm text-muted-foreground mt-2">
-                {membersUnavailable}
+            {removeUnavailable && (
+              <p data-testid="iam-group-remove-unavailable" className="text-sm text-muted-foreground mt-2">
+                {removeUnavailable}
+              </p>
+            )}
+            {addUnavailable && (
+              <p data-testid="iam-group-add-unavailable" className="text-sm text-muted-foreground mt-2">
+                {addUnavailable}
               </p>
             )}
             <form
@@ -255,7 +262,7 @@ export default function GroupDetailClient() {
               onSubmit={(e) => {
                 e.preventDefault();
                 const userId = newMember.trim();
-                if (!userId || membersUnavailable) return;
+                if (!userId || addUnavailable) return;
                 addMemberMutation.mutate(userId);
               }}
             >
@@ -265,11 +272,11 @@ export default function GroupDetailClient() {
                 value={newMember}
                 onChange={(e) => setNewMember(e.target.value)}
                 className="max-w-xs"
-                disabled={!!membersUnavailable}
+                disabled={!!addUnavailable}
               />
               <Gated
                 op="POST /api/v1/iam/tenants/{tenant}/groups/{id}/members/{user}"
-                unavailableReason={membersUnavailable}
+                unavailableReason={addUnavailable}
               >
                 <Button
                   type="submit"

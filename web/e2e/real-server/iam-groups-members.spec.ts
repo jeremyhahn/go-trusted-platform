@@ -114,9 +114,9 @@ test.describe('IAM group members, permission check and tenants against the real 
       await add.click();
 
       // The server either adds the member, or answers 501/503 for a backend
-      // without Group AddMember: then both controls show its reason.
+      // without Group AddMember: then Add member shows its reason.
       const listed = adminPage.getByText(memberId, { exact: true });
-      const unavailable = adminPage.getByTestId('iam-group-members-unavailable');
+      const unavailable = adminPage.getByTestId('iam-group-add-unavailable');
       await expect(listed.or(unavailable)).toBeVisible();
       if (await unavailable.isVisible()) {
         await expect(add).toHaveAttribute('data-integration-gap', 'true');
@@ -131,8 +131,9 @@ test.describe('IAM group members, permission check and tenants against the real 
       await expect(remove).toHaveAttribute('data-capability-enabled', 'true');
       await remove.click();
       const empty = adminPage.getByText('No members', { exact: true });
-      await expect(empty.or(unavailable)).toBeVisible();
-      if (await unavailable.isVisible()) {
+      const removeUnavailable = adminPage.getByTestId('iam-group-remove-unavailable');
+      await expect(empty.or(removeUnavailable)).toBeVisible();
+      if (await removeUnavailable.isVisible()) {
         await expect(remove).toHaveAttribute('data-integration-gap', 'true');
         await expect(remove).toBeDisabled();
         return;
@@ -199,11 +200,20 @@ test.describe('IAM group members, permission check and tenants against the real 
     }
 
     const id = `e2e-t-${Date.now().toString(36)}`;
+    // Pages through the whole listing: a CI server with many tenants would
+    // put the new one past the first page (Codex round 16).
     const listed = async (): Promise<boolean> => {
-      const res = await systemRequest.get('/api/v1/iam/tenants');
-      expect(res.status(), 'the system session lists tenants').toBe(200);
-      const tenants = tenantsOf(await res.json());
-      return Array.isArray(tenants) && tenants.some((t) => (t as { id?: string } | null)?.id === id);
+      const limit = 100;
+      for (let offset = 0; offset < 100 * limit; offset += limit) {
+        const res = await systemRequest.get(`/api/v1/iam/tenants?limit=${limit}&offset=${offset}`);
+        expect(res.status(), 'the system session lists tenants').toBe(200);
+        const tenants = tenantsOf(await res.json());
+        expect(Array.isArray(tenants), 'the tenant list answers an array').toBe(true);
+        const page = tenants as unknown[];
+        if (page.some((t) => (t as { id?: string } | null)?.id === id)) return true;
+        if (page.length < limit) return false;
+      }
+      throw new Error('the tenant listing did not end within 100 pages');
     };
 
     await systemPage.goto('/iam/tenants');
@@ -236,9 +246,10 @@ test.describe('IAM group members, permission check and tenants against the real 
       await expect(table).not.toContainText(id);
       expect(await listed(), `the API no longer lists ${id} after delete`).toBe(false);
     } finally {
-      if (await listed()) {
-        await systemRequest.delete(`/api/v1/iam/tenants/${encodeURIComponent(id)}`);
-      }
+      // Clean up by ID, not by the listing: a delete of an already deleted
+      // tenant answers 404, anything else must succeed.
+      const res = await systemRequest.delete(`/api/v1/iam/tenants/${encodeURIComponent(id)}`);
+      expect([200, 204, 404], `cleanup delete ${id}: HTTP ${res.status()}`).toContain(res.status());
     }
   });
 
