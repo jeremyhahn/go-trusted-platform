@@ -190,16 +190,11 @@ test.describe('IAM applications, real server', () => {
       await page.getByRole('menuitem', { name: /view/i }).click();
       await expect(page).toHaveURL(new RegExp(`/iam/apps/${escapeRe(clientId)}`));
 
-      // The static export serves the detail route as /__placeholder__/; the
-      // console reaches a real app the way attest-cert-record.spec.ts does.
-      await page.goto('/iam/apps/__placeholder__/');
-      // The placeholder resolves to no id, so the server's answer to that read
-      // is not an app error; app-detail-client.tsx draws "Back to
-      // Applications" in both its error and its loaded states, so that button
-      // is what says the shell rendered.
+      // The page reached by clicking View must itself show the seeded app: the
+      // static export pre-renders one placeholder detail page, the server
+      // serves it for every real id and app-detail-client.tsx resolves the id
+      // from the URL. A blank page or a 404 at the right URL fails here.
       await expect(page.getByRole('button', { name: /back to applications/i })).toBeVisible();
-      await page.waitForLoadState('networkidle');
-      await page.evaluate((id) => window.history.pushState(null, '', `/iam/apps/${id}/`), clientId);
       await expect(page.getByText(name, { exact: true })).toBeVisible();
       await expect(page.getByText('https://app.example.com/view', { exact: true })).toBeVisible();
     });
