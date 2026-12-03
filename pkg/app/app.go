@@ -370,17 +370,27 @@ type App struct {
 	// PXEConfig is the optional `pxe:` section (#1694), off by default;
 	// serve hands it to the daemon, which builds the PXE backend only when
 	// it is enabled.
-	PXEConfig     *pxe.DaemonConfig             `yaml:"pxe,omitempty" json:"pxe,omitempty" mapstructure:"pxe"`
-	ComputeConfig *compute.OrchestratorConfig   `yaml:"compute,omitempty" json:"compute,omitempty" mapstructure:"compute"`
-	SwitchConfigs []switchmgmt.Config           `yaml:"switches,omitempty" json:"switches,omitempty" mapstructure:"switches"`
-	PublicIPv4    net.IP                        `yaml:"-" json:"-" mapstructure:"-"`
-	PublicIPv6    net.IP                        `yaml:"-" json:"-" mapstructure:"-"`
-	PrivateIPv4   net.IP                        `yaml:"-" json:"-" mapstructure:"-"`
-	PrivateIPv6   net.IP                        `yaml:"-" json:"-" mapstructure:"-"`
-	Random        io.Reader                     `yaml:"-" json:"-" mapstructure:"-"`
-	TenantID      string                        `yaml:"tenant-id" json:"tenant_id" mapstructure:"tenant-id"`
-	ShutdownChan  chan bool                     `yaml:"-" json:"-" mapstructure:"-"`
-	TPM           xkmssdk.TrustedPlatformModule `yaml:"-" json:"-" mapstructure:"-"`
+	PXEConfig     *pxe.DaemonConfig           `yaml:"pxe,omitempty" json:"pxe,omitempty" mapstructure:"pxe"`
+	ComputeConfig *compute.OrchestratorConfig `yaml:"compute,omitempty" json:"compute,omitempty" mapstructure:"compute"`
+	SwitchConfigs []switchmgmt.Config         `yaml:"switches,omitempty" json:"switches,omitempty" mapstructure:"switches"`
+	// ConfiguredPublicIPv4 is the node's public IPv4 address from the
+	// public-ipv4 key; it wins over the opt-in lookup (#2572).
+	ConfiguredPublicIPv4 string `yaml:"public-ipv4,omitempty" json:"public_ipv4,omitempty" mapstructure:"public-ipv4"`
+	// ConfiguredPublicIPv6 is the node's public IPv6 address from the
+	// public-ipv6 key; it wins over the opt-in lookup (#2572).
+	ConfiguredPublicIPv6 string `yaml:"public-ipv6,omitempty" json:"public_ipv6,omitempty" mapstructure:"public-ipv6"`
+	// PublicIPLookup opts in to asking an outside service for the public
+	// address of each family left unconfigured. Off by default: a default
+	// start sends no such request (ruling 378 (a), #2572).
+	PublicIPLookup bool                          `yaml:"public-ip-lookup" json:"public_ip_lookup" mapstructure:"public-ip-lookup"`
+	PublicIPv4     net.IP                        `yaml:"-" json:"-" mapstructure:"-"`
+	PublicIPv6     net.IP                        `yaml:"-" json:"-" mapstructure:"-"`
+	PrivateIPv4    net.IP                        `yaml:"-" json:"-" mapstructure:"-"`
+	PrivateIPv6    net.IP                        `yaml:"-" json:"-" mapstructure:"-"`
+	Random         io.Reader                     `yaml:"-" json:"-" mapstructure:"-"`
+	TenantID       string                        `yaml:"tenant-id" json:"tenant_id" mapstructure:"tenant-id"`
+	ShutdownChan   chan bool                     `yaml:"-" json:"-" mapstructure:"-"`
+	TPM            xkmssdk.TrustedPlatformModule `yaml:"-" json:"-" mapstructure:"-"`
 	// enrollDevice replaces ACMEClient.EnrollDevice in EnrollIdentity; nil
 	// in production.
 	enrollDevice deviceEnrollFunc
@@ -802,15 +812,44 @@ func (app *App) parsePrivateAndPublicIPs() error {
 	app.PrivateIPv4 = util.PreferredIPv4()
 	app.PrivateIPv6 = util.PreferredIPv6()
 
-	publicIPv4, publicPv6, err := parsePublicIPs(app.Environment)
-	if err != nil {
-		// Public IP lookup failure is non-fatal - platform can work without it
-		// This commonly happens in air-gapped, NAT, or firewalled environments
-		app.Logger.Warn("Failed to detect public IP addresses (non-fatal)", "error", err)
-		// Leave public IPs as nil - zone generation will omit records that require public IP
-	} else {
-		app.PublicIPv4 = publicIPv4
-		app.PublicIPv6 = publicPv6
+	// Public addresses come from configuration first (ruling 378 (a), #2572).
+	if v := app.ConfiguredPublicIPv4; v != "" {
+		ip := net.ParseIP(v)
+		if ip == nil || ip.To4() == nil {
+			return &MessageError{Msg: fmt.Sprintf("public-ipv4: %q is not an IPv4 address", v)}
+		}
+		app.PublicIPv4 = ip.To4()
+	}
+	if v := app.ConfiguredPublicIPv6; v != "" {
+		ip := net.ParseIP(v)
+		if ip == nil || ip.To4() != nil {
+			return &MessageError{Msg: fmt.Sprintf("public-ipv6: %q is not an IPv6 address", v)}
+		}
+		app.PublicIPv6 = ip
+	}
+
+	wantV4, wantV6 := app.PublicIPv4 == nil, app.PublicIPv6 == nil
+	switch {
+	case !wantV4 && !wantV6:
+		// Both configured: nothing to look up.
+	case !app.PublicIPLookup:
+		app.Logger.Debug("public address lookup off",
+			slog.Bool("public-ip-lookup", false))
+	default:
+		publicIPv4, publicIPv6, err := parsePublicIPs(wantV4, wantV6)
+		if err != nil {
+			// Public IP lookup failure is non-fatal - platform can work without it
+			// This commonly happens in air-gapped, NAT, or firewalled environments
+			app.Logger.Warn("Failed to detect public IP addresses (non-fatal)", "error", err)
+			// Leave public IPs as nil - zone generation will omit records that require public IP
+		} else {
+			if wantV4 {
+				app.PublicIPv4 = publicIPv4
+			}
+			if wantV6 {
+				app.PublicIPv6 = publicIPv6
+			}
+		}
 	}
 
 	publicIPv4Str := "<none>"
@@ -1172,10 +1211,10 @@ func (app *App) newDNSService() (*dns.Service, error) {
 	if app.DNSConfig.PrivateIPv6 == "" {
 		app.DNSConfig.PrivateIPv6 = app.PrivateIPv6.String()
 	}
-	if app.DNSConfig.PublicIPv4 == "" {
+	if app.DNSConfig.PublicIPv4 == "" && app.PublicIPv4 != nil {
 		app.DNSConfig.PublicIPv4 = app.PublicIPv4.String()
 	}
-	if app.DNSConfig.PublicIPv6 == "" {
+	if app.DNSConfig.PublicIPv6 == "" && app.PublicIPv6 != nil {
 		app.DNSConfig.PublicIPv6 = app.PublicIPv6.String()
 	}
 
@@ -1247,10 +1286,10 @@ func (app *App) StartDNS() error {
 	if app.DNSConfig.PrivateIPv6 == "" {
 		app.DNSConfig.PrivateIPv6 = app.PrivateIPv6.String()
 	}
-	if app.DNSConfig.PublicIPv4 == "" {
+	if app.DNSConfig.PublicIPv4 == "" && app.PublicIPv4 != nil {
 		app.DNSConfig.PublicIPv4 = app.PublicIPv4.String()
 	}
-	if app.DNSConfig.PublicIPv6 == "" {
+	if app.DNSConfig.PublicIPv6 == "" && app.PublicIPv6 != nil {
 		app.DNSConfig.PublicIPv6 = app.PublicIPv6.String()
 	}
 	// Inject the shared QuicBaaS factory to avoid creating a duplicate
@@ -4523,7 +4562,12 @@ func TestConfigWithStorage(storage objectstorage.Client) (*App, error) {
 	return app, nil
 }
 
-func parsePublicIPs(_ Environment) (net.IP, net.IP, error) {
+func parsePublicIPs(wantV4, wantV6 bool) (net.IP, net.IP, error) {
+	// One deadline bounds both requests, so startup never waits on the
+	// network longer than publicIPLookupTimeout (main CI run 46351504105).
+	ctx, cancel := context.WithTimeout(context.Background(), publicIPLookupTimeout)
+	defer cancel()
+
 	// Configure HTTP client with transport settings optimized for NAT environments
 	transport := &http.Transport{
 		// Disable HTTP keep-alive to avoid connection reuse issues through NAT
@@ -4532,40 +4576,55 @@ func parsePublicIPs(_ Environment) (net.IP, net.IP, error) {
 		MaxIdleConns:        0,
 		MaxIdleConnsPerHost: 0,
 	}
-	client := &http.Client{
-		Transport: transport,
-		Timeout:   30 * time.Second,
-	}
+	defer transport.CloseIdleConnections()
+	client := &http.Client{Transport: transport}
 
-	ipv4Resp, err := client.Get("https://api.ipify.org?format=json")
-	if err != nil {
-		return nil, nil, err
+	var ipv4, ipv6 net.IP
+	var err error
+	if wantV4 {
+		ipv4, err = lookupPublicIP(ctx, client, publicIPv4URL)
+		if err != nil {
+			return nil, nil, err
+		}
 	}
-	defer ipv4Resp.Body.Close()
-
-	var ipv4Data struct {
-		IP string `json:"ip"`
+	if wantV6 {
+		ipv6, err = lookupPublicIP(ctx, client, publicIPv6URL)
+		if err != nil {
+			return nil, nil, err
+		}
 	}
-	if err := json.NewDecoder(ipv4Resp.Body).Decode(&ipv4Data); err != nil {
-		return nil, nil, err
-	}
-	ipv4 := net.ParseIP(ipv4Data.IP)
-
-	ipv6Resp, err := client.Get("https://api64.ipify.org?format=json")
-	if err != nil {
-		return nil, nil, err
-	}
-	defer ipv6Resp.Body.Close()
-
-	var ipv6Data struct {
-		IP string `json:"ip"`
-	}
-	if err := json.NewDecoder(ipv6Resp.Body).Decode(&ipv6Data); err != nil {
-		return nil, nil, err
-	}
-	ipv6 := net.ParseIP(ipv6Data.IP)
-
 	return ipv4, ipv6, nil
+}
+
+// publicIPv4URL and publicIPv6URL are the public IP lookup endpoints;
+// variables so tests can point them at a local server.
+var (
+	publicIPv4URL = "https://api.ipify.org?format=json"
+	publicIPv6URL = "https://api64.ipify.org?format=json"
+)
+
+// publicIPLookupTimeout bounds the whole public IP lookup (both requests).
+var publicIPLookupTimeout = 5 * time.Second
+
+// lookupPublicIP fetches one {"ip": "..."} answer from url under ctx.
+func lookupPublicIP(ctx context.Context, client *http.Client, url string) (net.IP, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
+	if err != nil {
+		return nil, err
+	}
+	resp, err := client.Do(req)
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+
+	var data struct {
+		IP string `json:"ip"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&data); err != nil {
+		return nil, err
+	}
+	return net.ParseIP(data.IP), nil
 }
 
 // DNSResolverForService returns a net.Resolver using the service-level override

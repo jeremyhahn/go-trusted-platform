@@ -36,6 +36,10 @@ import { useCompute, useMutation, useToast, type MutationError } from '@/hooks';
 import { vmStatus } from '@/lib/compute-state';
 import { isServiceNotConfigured } from 'trusted-platform-sdk';
 import { ServiceUnavailableState } from '@/components/features/platform';
+import { useCapabilities } from '@/hooks/use-capabilities';
+
+const GET_VM_OP = 'GET /api/v1/compute/vms/{id}';
+const LIST_SNAPSHOTS_OP = 'GET /api/v1/compute/vms/{id}/snapshots';
 
 const statusColors = {
   running: 'bg-green-500/10 text-green-500 border-green-500/20',
@@ -61,6 +65,11 @@ export default function VMDetailPage() {
   const [actionLoading, setActionLoading] = useState(false);
   const compute = useCompute();
   const { toast } = useToast();
+  const { loading: capsLoading, capability } = useCapabilities();
+  const getCap = capability(GET_VM_OP);
+  const snapshotsCap = capability(LIST_SNAPSHOTS_OP);
+  const canGetVM = !capsLoading && getCap.enabled;
+  const canListSnapshots = !capsLoading && snapshotsCap.enabled;
 
   const loadErrorText = (err: unknown): string => {
     if (typeof err === 'string') return err;
@@ -87,6 +96,8 @@ export default function VMDetailPage() {
       setLoadError('No VM ID in the address');
       return;
     }
+    // The server does not offer GetVM: no read, the page shows the reason.
+    if (!canGetVM) return;
     vmReadInFlight.current = true;
     try {
       const response = await compute.getVM(vmId);
@@ -115,7 +126,7 @@ export default function VMDetailPage() {
   };
 
   const fetchSnapshots = async () => {
-    if (!vmId) return;
+    if (!vmId || !canListSnapshots) return;
     try {
       const response = await compute.listSnapshots(vmId);
       if (response.success === false) {
@@ -132,14 +143,15 @@ export default function VMDetailPage() {
   useEffect(() => {
     fetchVM();
     fetchSnapshots();
-    if (!vmId) return;
+    // No poll before the capabilities arrive, nor when GetVM is off.
+    if (!vmId || !canGetVM) return;
     // A poll tick never stacks a read on one still in flight (the SDK retries
     // a 503 for 7 s), so a not-configured answer ends every read at once.
     pollRef.current = setInterval(() => {
       if (!vmReadInFlight.current) fetchVM();
     }, 5000);
     return stopPolling;
-  }, [vmId]);
+  }, [vmId, canGetVM, canListSnapshots]);
 
   const startVMMutation = useMutation(
     (vmId: string) => compute.startVM(vmId),
@@ -298,6 +310,10 @@ export default function VMDetailPage() {
   };
 
   const handleDelete = () => {
+    const name = vm?.config?.name || vmId;
+    if (!window.confirm(`Delete VM "${name}"? This cannot be undone.`)) {
+      return;
+    }
     setActionLoading(true);
     deleteVMMutation.mutate(vmId);
   };
@@ -319,6 +335,30 @@ export default function VMDetailPage() {
           service="Compute"
           description="The compute service is not configured on this node. In this topology, VMs and containers run on compute nodes; this node does not host workloads."
         />
+      </div>
+    );
+  }
+
+  if (!capsLoading && !getCap.enabled) {
+    return (
+      <div className="space-y-6">
+        <div className="flex items-center gap-4">
+          <Button variant="ghost" size="icon" onClick={() => router.back()}>
+            <ArrowLeft className="h-4 w-4" />
+          </Button>
+          <div>
+            <h1 className="text-3xl font-bold">{vmId}</h1>
+            <p className="text-muted-foreground mt-1">Virtual Machine Details</p>
+          </div>
+        </div>
+        <Card data-testid="vm-detail-off">
+          <CardHeader>
+            <CardTitle>Reading VMs is not enabled on this server</CardTitle>
+          </CardHeader>
+          <CardContent>
+            <p className="text-sm text-muted-foreground">{getCap.reason}</p>
+          </CardContent>
+        </Card>
       </div>
     );
   }
@@ -403,16 +443,15 @@ export default function VMDetailPage() {
               <VMMigrateButton
                 vmId={vmId}
                 disabled={actionLoading}
-                // GetVM sets config.tpm only for a vTPM guest and protojson
-                // omits enabled:false, so a loaded config whose tpm is absent,
-                // null or {} is a guest without a vTPM. Fail closed when the
-                // config itself is missing: an unknown TPM state counts as a
-                // vTPM, which the server refuses to migrate
+                // The server's VM projection (instanceToVMProto in
+                // pkg/api/daemon/compute_grpc_service.go) sets config.tpm only
+                // for a guest with a vTPM, so an absent tpm is a guest without
+                // one; the server still refuses a vTPM guest
                 // (ErrMigrationVTPMUnsupported).
                 unsupportedReason={
-                  vm.config && vm.config.tpm?.enabled !== true
-                    ? undefined
-                    : 'Live migration of a guest with a vTPM is not supported'
+                  vm.config?.tpm?.enabled === true
+                    ? 'Live migration of a guest with a vTPM is not supported'
+                    : undefined
                 }
                 onMigrated={() => {
                   // MigrateVM removed the source instance: leave its page.
@@ -528,7 +567,11 @@ export default function VMDetailPage() {
           <CardTitle>Snapshots</CardTitle>
         </CardHeader>
         <CardContent>
-          {snapshotsError ? (
+          {!capsLoading && !snapshotsCap.enabled ? (
+            <p className="text-center text-muted-foreground py-8" data-testid="vm-snapshots-off">
+              Listing snapshots is not enabled on this server: {snapshotsCap.reason}
+            </p>
+          ) : snapshotsError ? (
             <p className="text-center text-muted-foreground py-8" data-testid="vm-snapshots-error">
               Could not list snapshots: {snapshotsError}
             </p>

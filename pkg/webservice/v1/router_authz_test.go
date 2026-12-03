@@ -1505,6 +1505,7 @@ var networkProbes = []struct {
 	{"sdn authenticate port", http.MethodPost, "/api/v1/sdn/bridges/br0/ports/p1/auth"},
 	{"sdn revoke port auth", http.MethodDelete, "/api/v1/sdn/bridges/br0/ports/p1/auth"},
 	{"sdn delete policy", http.MethodDelete, "/api/v1/sdn/policies/p1"},
+	{"sdn create policy", http.MethodPost, "/api/v1/sdn/policies/create"},
 	{"sdn delete vlan", http.MethodDelete, "/api/v1/sdn/vlans/100"},
 	{"switch list ports", http.MethodGet, "/api/v1/switches/sw1/ports"},
 	{"switch get port status", http.MethodGet, "/api/v1/switches/sw1/ports/1"},
@@ -1536,6 +1537,7 @@ func TestNetworkRoutes_AreRegisteredAndGated(t *testing.T) {
 	for _, want := range []string{
 		"DELETE /api/v1/sdn/bridges/{name}",
 		"DELETE /api/v1/sdn/policies/{id}",
+		"POST /api/v1/sdn/policies/create",
 		"DELETE /api/v1/sdn/vlans/{vlan_id}",
 		"POST /api/v1/sdn/bridges/{name}/ports/{port}/auth",
 		"DELETE /api/v1/sdn/bridges/{name}/ports/{port}/auth",

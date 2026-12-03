@@ -271,3 +271,51 @@ func TestCapabilities_BMCProvisionUnwiredIsNotConfigured(t *testing.T) {
 	require.True(t, found, "the virtual media route is missing from the capabilities")
 	require.True(t, media.Enabled, "virtual media must stay enabled when only provisioning is unwired")
 }
+
+// Every proxy route answers 403 through requireScope unless the auth
+// middleware checks scopes (the platform token middleware), so without a
+// scope authorizer the capabilities listing must not offer them.
+func TestCapabilities_ProxyRoutesWithoutAScopeAuthorizerAreNotConfigured(t *testing.T) {
+	const base = "/api/v1/proxy"
+	ops := []string{
+		"GET " + base + "/routes",
+		"POST " + base + "/routes",
+		"GET " + base + "/routes/{id}",
+		"PUT " + base + "/routes/{id}",
+		"DELETE " + base + "/routes/{id}",
+		"GET " + base + "/pools",
+		"POST " + base + "/pools",
+		"GET " + base + "/pools/{id}",
+		"PUT " + base + "/pools/{id}",
+		"DELETE " + base + "/pools/{id}",
+		"GET " + base + "/config",
+		"GET " + base + "/status",
+		"POST " + base + "/reload",
+		"GET " + base + "/zone-matrix",
+	}
+
+	t.Run("role-only auth", func(t *testing.T) {
+		router := newGatedTestRouter(t, &testHandlerRegistry{
+			tokenHandler: &sessionAuth{roles: []string{common.ROLE_ADMIN}, tenantID: "system"},
+		})
+		caps := getCapabilities(t, router)
+		for _, op := range ops {
+			c, found := caps[op]
+			require.Truef(t, found, "%s is missing from the capabilities", op)
+			require.Falsef(t, c.Enabled, "%s is listed enabled although every caller gets 403", op)
+			require.Equalf(t, CapabilityReasonNotConfigured+"platform-token", c.Reason, "%s reason", op)
+		}
+	})
+
+	t.Run("scope authorizer", func(t *testing.T) {
+		router := newGatedTestRouter(t, &testHandlerRegistry{
+			tokenHandler: &allScopesSessionAuth{sessionAuth{roles: []string{common.ROLE_ADMIN}, tenantID: "system"}},
+		})
+		caps := getCapabilities(t, router)
+		for _, op := range ops {
+			c, found := caps[op]
+			require.Truef(t, found, "%s is missing from the capabilities", op)
+			require.Truef(t, c.Enabled, "%s must be enabled under a scope authorizer (reason %q)", op, c.Reason)
+		}
+	})
+}

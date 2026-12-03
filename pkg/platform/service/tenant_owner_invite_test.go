@@ -197,8 +197,7 @@ func TestRegisterInvitedUser_MirrorFailureLeavesInvitationPending(t *testing.T) 
 	require.ErrorAs(t, err, &mirrorErr)
 	assert.Equal(t, "tenant-a", mirrorErr.TenantID)
 
-	// The saved user is kept for a retry (#2081 Codex round 19).
-	userService.AssertNotCalled(t, "Delete", mock.Anything, mock.Anything)
+	userService.AssertCalled(t, "Delete", mock.Anything, mock.AnythingOfType("uint64"))
 	invitationService.AssertNotCalled(t, "Accept", mock.Anything, mock.Anything, mock.Anything)
 }
 
@@ -750,47 +749,64 @@ func (c *cancelingIAMMirror) MirrorInvitedUser(
 // canceled during a failed IAM mirror must still delete the saved user, on a
 // bounded context the cancel does not reach. An Accept failure rolls nothing
 // back (TestRegisterInvitedUser_AcceptFailureKeepsTheSavedUser) (#2362).
-func TestRegisterInvitedUser_ACanceledMirrorKeepsTheSavedUser(t *testing.T) {
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-	invitation, err := entities.NewInvitation(
-		"tenant-a", "member@example.test", "viewer", 999, 7*24*time.Hour, time.Now())
-	require.NoError(t, err)
-	mirror := &cancelingIAMMirror{cancel: cancel}
-	mirror.failFor = map[string]error{invitation.Email: context.Canceled}
+func TestRegisterInvitedUser_RollbackOutlivesACanceledRequest(t *testing.T) {
+	cases := []struct {
+		name      string
+		mirrorErr error
+	}{
+		{"mirror failed", context.Canceled},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			invitation, err := entities.NewInvitation(
+				"tenant-a", "member@example.test", "viewer", 999, 7*24*time.Hour, time.Now())
+			require.NoError(t, err)
+			mirror := &cancelingIAMMirror{cancel: cancel}
+			if tc.mirrorErr != nil {
+				mirror.failFor = map[string]error{invitation.Email: tc.mirrorErr}
+			}
 
-	userService := new(MockUserServicer)
-	invitationService := new(MockInvitationServicer)
-	tenantManager := new(MockTenantManager)
-	svc := NewTenantUserService(&TenantUserServiceConfig{
-		Logger:            logging.DefaultLogger(),
-		UserService:       userService,
-		InvitationService: invitationService,
-		TenantManager:     tenantManager,
-		TokenIssuer:       new(MockTokenIssuer),
-		IAMMirror:         mirror,
-	})
-	userService.On("GetByEmail", mock.Anything, invitation.Email).
-		Return(nil, ErrUserNotFound{Email: invitation.Email})
-	invitationService.On("GetByToken", mock.Anything, invitation.Token).Return(invitation, nil)
-	tenantManager.On("GetTenant", mock.Anything, "tenant-a").
-		Return(&tenant.TenantEntity{ID: "tenant-a", Name: "tenant-a"}, nil)
-	userService.On("Save", mock.Anything, mock.AnythingOfType("*entities.User")).Return(nil)
-	userService.On("Delete", mock.Anything, mock.AnythingOfType("uint64")).Return(nil)
-	user := newTestUser(invitation.Email)
-	userService.On("Get", mock.Anything, user.ID).Return(user, nil)
+			userService := new(MockUserServicer)
+			invitationService := new(MockInvitationServicer)
+			tenantManager := new(MockTenantManager)
+			svc := NewTenantUserService(&TenantUserServiceConfig{
+				Logger:            logging.DefaultLogger(),
+				UserService:       userService,
+				InvitationService: invitationService,
+				TenantManager:     tenantManager,
+				TokenIssuer:       new(MockTokenIssuer),
+				IAMMirror:         mirror,
+			})
+			userService.On("GetByEmail", mock.Anything, invitation.Email).
+				Return(nil, ErrUserNotFound{Email: invitation.Email})
+			invitationService.On("GetByToken", mock.Anything, invitation.Token).Return(invitation, nil)
+			tenantManager.On("GetTenant", mock.Anything, "tenant-a").
+				Return(&tenant.TenantEntity{ID: "tenant-a", Name: "tenant-a"}, nil)
+			userService.On("Save", mock.Anything, mock.AnythingOfType("*entities.User")).Return(nil)
+			invitationService.On("Accept", mock.Anything, invitation.Token, mock.AnythingOfType("uint64")).
+				Return(context.Canceled)
+			deleteCtxErr := errors.New("Delete not called")
+			var deleteHasDeadline bool
+			userService.On("Delete", mock.Anything, mock.AnythingOfType("uint64")).
+				Run(func(args mock.Arguments) {
+					dctx := args.Get(0).(context.Context)
+					deleteCtxErr = dctx.Err()
+					_, deleteHasDeadline = dctx.Deadline()
+				}).Return(nil)
+			user := newTestUser(invitation.Email)
+			userService.On("Get", mock.Anything, user.ID).Return(user, nil)
 
-	result, err := svc.RegisterInvitedUser(ctx, user, invitation.Token)
+			result, err := svc.RegisterInvitedUser(ctx, user, invitation.Token)
 
-	// A mirror failure, canceled request or not, keeps the saved user and
-	// the pending invitation for a retry: nothing is rolled back (#2081
-	// Codex round 19).
-	assert.Nil(t, result)
-	var mirrorFailed ErrIAMMirrorFailed
-	require.ErrorAs(t, err, &mirrorFailed)
-	userService.AssertNotCalled(t, "Delete", mock.Anything, mock.Anything)
-	invitationService.AssertNotCalled(t, "Accept", mock.Anything, mock.Anything, mock.Anything)
-	assert.Equal(t, entities.InvitationStatusPending, invitation.Status)
+			assert.Nil(t, result)
+			require.Error(t, err)
+			assert.NoError(t, deleteCtxErr,
+				"the saved user is deleted on a context the request's cancel does not reach")
+			assert.True(t, deleteHasDeadline, "the rollback context is bounded")
+		})
+	}
 }
 
 // TestRegisterNewUser_RefusedWhileARedemptionOfTheEmailRuns: the

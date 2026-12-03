@@ -260,14 +260,18 @@ declare -A TARGET_OWN_DAEMON=(
 # ALL_TARGETS order, so tpm stays last on its daemon, and compute after them on
 # a restarted one. The legs are balanced by CI's measured job times
 # (docs/test/integration.md, "Legs"); iso and sdn, the two longest, are apart,
-# and iso-vm, the iso suite's VM tests, runs in leg 4, the shortest measured,
-# apart from both.
+# and iso-vm, the iso suite's VM tests, runs in leg 4, apart from both.
+# There are seven legs (CI audit item 4): the old leg 5 (piv to compute) took
+# 13.7 to 21.3 min, so vtpm, tpm and compute have their own leg 6, and iso,
+# the longest single suite, has leg 7 to itself.
 INTEGRATION_LEGS=(
-    "acme authenticode ca iso"
+    "acme authenticode ca"
     "ceremony cli container sdn"
     "daemon device dns sdn-stress pxe"
     "helpers ipxe installer e2e root attestation fido2 iam iso-vm kms luks ntp objectstorage"
-    "piv provision proxy registry secrets tenant vpn vtpm tpm compute"
+    "piv provision proxy registry secrets tenant vpn"
+    "vtpm tpm compute"
+    "iso"
 )
 
 RUN_TARGET="all"

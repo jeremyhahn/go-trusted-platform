@@ -19,8 +19,8 @@ vi.mock('next/navigation', () => ({
 // The migrate dialog has its own tests; here it is a button that reports a
 // finished migration, so the page's handling of the moved VM is under test.
 vi.mock('@/components/features/compute/vm-migrate-dialog', () => ({
-  VMMigrateButton: ({ onMigrated, unsupportedReason }: { onMigrated: () => void; unsupportedReason?: string }) => (
-    <button type="button" onClick={onMigrated} data-unsupported={unsupportedReason ?? ''}>
+  VMMigrateButton: ({ onMigrated }: { onMigrated: () => void }) => (
+    <button type="button" onClick={onMigrated}>
       Migrate
     </button>
   ),
@@ -38,7 +38,9 @@ const START_OP = 'POST /api/v1/compute/vms/{id}/start';
 const STOP_OP = 'POST /api/v1/compute/vms/{id}/stop';
 const REBOOT_OP = 'POST /api/v1/compute/vms/{id}/reboot';
 const DELETE_OP = 'DELETE /api/v1/compute/vms/{id}';
-const COMPUTE_OPS = [SUSPEND_OP, RESUME_OP, START_OP, STOP_OP, REBOOT_OP, DELETE_OP] as const;
+const GET_OP = 'GET /api/v1/compute/vms/{id}';
+const SNAPSHOTS_OP = 'GET /api/v1/compute/vms/{id}/snapshots';
+const COMPUTE_OPS = [GET_OP, SNAPSHOTS_OP, SUSPEND_OP, RESUME_OP, START_OP, STOP_OP, REBOOT_OP, DELETE_OP] as const;
 
 // The server's capabilities listing: every compute op enabled except those in off.
 function caps(off: string[] = []): Answer {
@@ -76,14 +78,25 @@ function storedVM(state: string): Answer {
 
 async function renderPage() {
   render(withControlPlane(<VMDetailPage />));
-  await screen.findByRole('heading', { level: 1, name: 'web-1' });
+  await screen.findByRole('heading', { level: 1, name: 'web-1' }, WAIT);
+}
+
+// Bounded waits: well inside the 10 s testTimeout (vitest.config.ts) on a loaded runner.
+const WAIT = { timeout: 5000 };
+
+// ready waits until the page has rendered the named control and the
+// capability gate has enabled it (the gate holds it disabled until the
+// capabilities listing arrives).
+async function ready(name: string): Promise<HTMLButtonElement> {
+  const el = (await screen.findByRole('button', { name }, WAIT)) as HTMLButtonElement;
+  await waitFor(() => {
+    expect((screen.getByRole('button', { name }) as HTMLButtonElement).disabled).toBe(false);
+  }, WAIT);
+  return el;
 }
 
 async function click(name: string) {
-  // The gate holds the control disabled until the capabilities listing arrives.
-  await waitFor(() => {
-    expect((screen.getByRole('button', { name }) as HTMLButtonElement).disabled).toBe(false);
-  });
+  await ready(name);
   await act(async () => {
     fireEvent.click(screen.getByRole('button', { name }));
   });
@@ -98,6 +111,9 @@ describe('VMDetailPage Suspend / Resume', () => {
     };
     const sent = stubControlPlane(routes);
     await renderPage();
+    // Wait for the loaded running VM's Suspend control before the stored
+    // state changes, so a re-read cannot swap it for Resume first.
+    await ready('Suspend');
 
     // The control plane records the transition; the re-read returns it.
     routes[VM_PATH] = storedVM('VM_STATE_PAUSED');
@@ -346,6 +362,64 @@ describe('VMDetailPage loads the SDK VM', () => {
   });
 });
 
+describe('VMDetailPage read gates', () => {
+  const reads = (sent: { method: string; path: string }[], path: string) =>
+    sent.filter((r) => r.method === 'GET' && r.path === path).length;
+
+  it('sends no GetVM read, shows the reason and does not poll when GetVM is off', async () => {
+    const sent = stubControlPlane({ ...sdkRoutes(), 'GET /api/v1/capabilities': caps([GET_OP]) });
+    render(withControlPlane(<VMDetailPage />));
+
+    await screen.findByText('not-configured: compute');
+    expect(document.querySelector('.animate-spin')).toBeNull();
+    expect(screen.queryByTestId('vm-detail-error')).toBeNull();
+    await act(async () => {
+      await new Promise((r) => setTimeout(r, 5500));
+    });
+    expect(reads(sent, '/api/v1/compute/vms/vm-1')).toBe(0);
+  }, 15000);
+
+  it('sends no ListSnapshots read and shows the reason when ListSnapshots is off', async () => {
+    const sent = stubControlPlane({ ...sdkRoutes(), 'GET /api/v1/capabilities': caps([SNAPSHOTS_OP]) });
+    await renderSDKPage();
+
+    expect(await screen.findByTestId('vm-snapshots-off')).toBeDefined();
+    expect(screen.getByTestId('vm-snapshots-off').textContent).toContain('not-configured: compute');
+    expect(screen.queryByRole('link', { name: 'before-upgrade' })).toBeNull();
+    expect(reads(sent, '/api/v1/compute/vms/vm-1/snapshots')).toBe(0);
+  });
+});
+
+describe('VMDetailPage Delete confirm', () => {
+  const deleted = (sent: { method: string; path: string }[]) =>
+    sent.some((r) => r.method === 'DELETE' && r.path === '/api/v1/compute/vms/vm-1');
+
+  it.each([
+    [false, false],
+    [true, true],
+  ])('confirm answering %s sends DELETE: %s', async (answer, sends) => {
+    const confirm = vi.fn((message?: string) => (message === undefined ? answer : answer));
+    vi.stubGlobal('confirm', confirm);
+    const sent = stubControlPlane({
+      'GET /api/v1/capabilities': caps(),
+      [VM_PATH]: storedVM('VM_STATE_STOPPED'),
+      'DELETE /api/v1/compute/vms/vm-1': ok({}),
+    });
+    await renderPage();
+
+    await click('Delete');
+
+    expect(confirm).toHaveBeenCalledTimes(1);
+    expect(String(confirm.mock.calls[0]?.[0] ?? '')).toContain('web-1');
+    if (sends) {
+      await waitFor(() => expect(deleted(sent)).toBe(true));
+    } else {
+      await new Promise((r) => setTimeout(r, 50));
+      expect(deleted(sent)).toBe(false);
+    }
+  });
+});
+
 describe('VMDetailPage after a migration', () => {
   it('leaves for the VM list once the source VM is gone', async () => {
     push.mockClear();
@@ -363,50 +437,5 @@ describe('VMDetailPage after a migration', () => {
     });
 
     await waitFor(() => expect(push).toHaveBeenCalledWith('/compute/vms'));
-  });
-});
-
-// GetVM's real shapes (instanceToVMProto sets Config.Tpm only for a vTPM guest,
-// and protojson omits enabled:false): a loaded config without an enabled TPM
-// is a guest without a vTPM; a missing config stays fail-closed.
-function vmWithConfig(config: Record<string, unknown> | undefined): Answer {
-  const vm: Record<string, unknown> = {
-    id: 'vm-1',
-    name: 'web-1',
-    state: 'VM_STATE_RUNNING',
-    createdAt: '2026-11-01T00:00:00Z',
-  };
-  if (config !== undefined) vm.config = config;
-  return ok({ vm });
-}
-
-async function migrateUnsupported(config: Record<string, unknown> | undefined): Promise<string | null> {
-  stubControlPlane({ 'GET /api/v1/capabilities': caps(), [VM_PATH]: vmWithConfig(config) });
-  render(withControlPlane(<VMDetailPage />));
-  const button = await screen.findByRole('button', { name: 'Migrate' });
-  return button.getAttribute('data-unsupported');
-}
-
-const VTPM_REASON = 'Live migration of a guest with a vTPM is not supported';
-
-describe('VMDetailPage migrate button and the vTPM', () => {
-  it('offers migration for a config with no tpm key', async () => {
-    expect(await migrateUnsupported({ name: 'web-1' })).toBe('');
-  });
-
-  it('offers migration for a config with tpm null', async () => {
-    expect(await migrateUnsupported({ name: 'web-1', tpm: null })).toBe('');
-  });
-
-  it('offers migration for a config with an empty tpm (enabled:false omitted)', async () => {
-    expect(await migrateUnsupported({ name: 'web-1', tpm: {} })).toBe('');
-  });
-
-  it('refuses migration for a guest with an enabled vTPM', async () => {
-    expect(await migrateUnsupported({ name: 'web-1', tpm: { enabled: true } })).toBe(VTPM_REASON);
-  });
-
-  it('fails closed when the VM has no config', async () => {
-    expect(await migrateUnsupported(undefined)).toBe(VTPM_REASON);
   });
 });

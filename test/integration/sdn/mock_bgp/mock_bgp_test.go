@@ -23,6 +23,8 @@ import (
 	"os"
 	"testing"
 	"time"
+
+	api "github.com/osrg/gobgp/v4/api"
 )
 
 func newTestLogger() *slog.Logger {
@@ -599,6 +601,73 @@ func TestMockBGPPeerStartStop(t *testing.T) {
 
 	if peer.IsStarted() {
 		t.Error("peer should not be started")
+	}
+}
+
+// TestMockBGPPeerStopDuringEvents stops the peer while table and peer events
+// are still being delivered, as the GoBGP watch callback can do. A send on an
+// event channel that Stop has closed panics; the peer must drop the event.
+func TestMockBGPPeerStopDuringEvents(t *testing.T) {
+	config := &MockBGPPeerConfig{
+		ASN:        65001,
+		RouterID:   "1.1.1.1",
+		ListenAddr: ":10182",
+	}
+
+	peer, err := NewMockBGPPeer(config, newTestLogger())
+	if err != nil {
+		t.Fatalf("failed to create peer: %v", err)
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+
+	if err := peer.Start(ctx); err != nil {
+		t.Fatalf("failed to start peer: %v", err)
+	}
+
+	family := &api.Family{Afi: api.Family_AFI_IP, Safi: api.Family_SAFI_UNICAST}
+	tableEvent := &api.WatchEventResponse_TableEvent{
+		Paths: []*api.Path{
+			{Family: family},
+			{Family: family, IsWithdraw: true},
+		},
+	}
+	states := []api.PeerState_SessionState{
+		api.PeerState_SESSION_STATE_ESTABLISHED,
+		api.PeerState_SESSION_STATE_IDLE,
+	}
+
+	stopped := make(chan struct{})
+	done := make(chan any, 1)
+	go func() {
+		defer func() { done <- recover() }()
+		for i := 0; ; i++ {
+			peer.handleTableEvent(tableEvent)
+			peer.handlePeerEvent(&api.WatchEventResponse_PeerEvent{
+				Peer: &api.Peer{
+					Conf:  &api.PeerConf{NeighborAddress: "192.0.2.2", PeerAsn: 65002},
+					State: &api.PeerState{SessionState: states[i%2]},
+				},
+			})
+			select {
+			case <-stopped:
+				// Keep delivering a few events after Stop returned.
+				if i%64 == 63 {
+					return
+				}
+			default:
+			}
+		}
+	}()
+
+	if err := peer.Stop(ctx); err != nil {
+		t.Fatalf("failed to stop peer: %v", err)
+	}
+	close(stopped)
+
+	if r := <-done; r != nil {
+		t.Fatalf("event delivery after Stop panicked: %v", r)
 	}
 }
 

@@ -1238,17 +1238,50 @@ func (s *SDNService) SetPortState(ctx context.Context, req *platformv1.SetPortSt
 // colliding ID: with no record, a reapply after a restart is refused too.
 // The whole call runs under policyMu.
 func (s *SDNService) ApplyPolicy(ctx context.Context, req *platformv1.ApplyPolicyRequest) (*platformv1.ApplyPolicyResponse, error) {
-	if req.GetConfig() == nil {
+	policy, err := s.applyPolicy(ctx, req.GetPolicyId(), req.GetConfig(), false)
+	if err != nil {
+		return nil, err
+	}
+	return &platformv1.ApplyPolicyResponse{
+		Status: &platformv1.Status{
+			Success: true,
+			Message: "policy applied successfully",
+		},
+		Policy: policy,
+	}, nil
+}
+
+// CreatePolicy creates a policy only when its ID has no record: unlike
+// ApplyPolicy it never replaces one, and answers AlreadyExists, before any
+// switch change, when the requested ID is taken. The check and the record
+// write happen under the one policyMu hold ApplyPolicy and DeletePolicy
+// take, so concurrent creates of one ID give exactly one success (#2533).
+func (s *SDNService) CreatePolicy(ctx context.Context, req *platformv1.CreatePolicyRequest) (*platformv1.CreatePolicyResponse, error) {
+	policy, err := s.applyPolicy(ctx, req.GetPolicyId(), req.GetConfig(), true)
+	if err != nil {
+		return nil, err
+	}
+	return &platformv1.CreatePolicyResponse{
+		Status: &platformv1.Status{
+			Success: true,
+			Message: "policy created successfully",
+		},
+		Policy: policy,
+	}, nil
+}
+
+// applyPolicy is the body of ApplyPolicy and CreatePolicy. With createOnly
+// set, a policy ID that already has a record is refused with AlreadyExists.
+func (s *SDNService) applyPolicy(ctx context.Context, policyID string, config *platformv1.PolicyConfig, createOnly bool) (*platformv1.Policy, error) {
+	if config == nil {
 		return nil, status.Error(codes.InvalidArgument, "config is required")
 	}
 
-	config := req.GetConfig()
 	if config.GetName() == "" {
 		return nil, status.Error(codes.InvalidArgument, "policy name is required")
 	}
 
 	// Determine policy ID
-	policyID := req.GetPolicyId()
 	if policyID == "" {
 		// Random, not a timestamp: two policies applied within the clock's
 		// resolution would otherwise share an ID (#284).
@@ -1280,6 +1313,10 @@ func (s *SDNService) ApplyPolicy(ctx context.Context, req *platformv1.ApplyPolic
 	s.mu.RLock()
 	var prior *policyResource
 	if p, ok := s.policies[policyID]; ok {
+		if createOnly {
+			s.mu.RUnlock()
+			return nil, status.Errorf(codes.AlreadyExists, "policy %q already exists", policyID)
+		}
 		snapshot := *p
 		prior = &snapshot
 	}
@@ -1463,15 +1500,7 @@ func (s *SDNService) ApplyPolicy(ctx context.Context, req *platformv1.ApplyPolic
 		}
 	}
 
-	policy := s.storePolicy(policyID, policyType, config, bridgeNames, policyStatus, flowIDs, nil)
-
-	return &platformv1.ApplyPolicyResponse{
-		Status: &platformv1.Status{
-			Success: true,
-			Message: "policy applied successfully",
-		},
-		Policy: policy,
-	}, nil
+	return s.storePolicy(policyID, policyType, config, bridgeNames, policyStatus, flowIDs, nil), nil
 }
 
 // GetPolicy retrieves a policy by ID

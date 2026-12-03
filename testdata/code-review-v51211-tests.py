@@ -1,4 +1,3 @@
-#!/usr/bin/env python3
 """code-review-v51211-tests.py -- the regression tests for code-review.yml
 v5.12.11 (Tenant Agent ruling 1079; Codex's two P1s on go-trusted-platform
 #2227, and three gate hardenings from that repository's copy).
@@ -27,8 +26,8 @@ method. Nothing reaches the network.
      completed read; past the bound the step fails (exit 5, ::error::) with
      no re-run; a newer run that reviews the head itself is left to its own
      gate at once; an API error in the poll is a warning, exit 0.
-  H. THE HOLD: the live PR's needs-owner or needs-coordinator fails an
-     approved head; a live PR that answers no label list fails closed; the
+  H. THE HOLD: the live PR's needs-owner fails an approved head (v5.14.4:
+     needs-coordinator and do-not-finish hold nothing); a live PR that answers no label list fails closed; the
      gate never reads the event payload's labels.
   G. get_all: a failed page (HTTP 500) or a page that is not a list fails
      the gate, on the reviews (GitHub) and the files (Gitea), never passes
@@ -54,6 +53,17 @@ import tempfile
 
 HERE = pathlib.Path(__file__).resolve().parent
 WORKFLOW = pathlib.Path(sys.argv[1]) if len(sys.argv) > 1 else HERE.parent / "code-review.yml"
+_ENV = WORKFLOW.read_text()
+NON_CODE = re.search(r"\n  NON_CODE_PATHS: '([^']*)'\n", _ENV).group(1)
+# v5.14.7: the paths never read as no-code, which the code step and the gates read with NON_CODE_PATHS.
+REVIEWED_ENV = {k: re.search(r"\n  " + k + r": '([^']*)'\n", _ENV).group(1) for k in ("REVIEWED_PATHS", "CONFIG_ONLY_EXCLUDE")}
+ROW_BRANCH = re.search(r"\n  ROW_BRANCH: '([^']*)'\n", _ENV).group(1)
+TRUSTED_AUTHORS = re.search(r"\n  TRUSTED_AUTHORS: '([^']*)'\n", _ENV).group(1)
+TRUSTED_PR = re.search(r"\n  TRUSTED_PR: '([^']*)'\n", _ENV).group(1)
+# v5.14.2: the review attempt reader (CODEX_ATTEMPT_JQ) that the handoff, the
+# gates and the queue job run; "" in a workflow before v5.14.2.
+_AJ = re.search(r"\n  CODEX_ATTEMPT_JQ: \|\n((?:    [^\n]*\n|\n)+?)(?=  \S|\S)", _ENV)
+ATTEMPT_JQ = "".join(l[4:] + "\n" for l in _AJ.group(1).split("\n")) if _AJ else ""
 FAILS = []
 HEAD = "a" * 40
 BASE = "b" * 40
@@ -159,11 +169,11 @@ def run(script, routes, run_id="77", forge="github", **env_over):
         (bin_dir / "curl").chmod(0o755)
         log = tmp / "requests.log"
         log.write_text("")
-        env = {"PATH": f"{bin_dir}:/usr/bin:/bin", "HOME": str(tmp), "FAKE_LOG": str(log),
+        env = {"PATH": f"{bin_dir}:/usr/bin:/bin", "HOME": str(tmp), "FAKE_LOG": str(log), "CODEX_ATTEMPT_JQ": ATTEMPT_JQ,
                "FAKE_STATE": str(tmp / "state"), "FAKE_ROUTES": json.dumps(routes),
                "FAKE_BASE": API, "FORGE": forge, "REVIEWER": REVIEWER, "REPO_API": API, "PR_NUM": "7",
                "EVENT_SHA": HEAD, "BASE_SHA": BASE, "BASE_REF": "main", "GITHUB_RUN_ID": run_id,
-               "GH_API_TOKEN": FAKE_API_CRED, "NO_REVIEW_PATHS": NO_REVIEW, "DOCS_PATHS": DOCS,
+               "GH_API_TOKEN": FAKE_API_CRED, "NON_CODE_PATHS": NON_CODE, **REVIEWED_ENV, "ROW_BRANCH": ROW_BRANCH, "HEAD_REF": "row/1-x", "TRUSTED_AUTHORS": TRUSTED_AUTHORS, "TRUSTED_PR": TRUSTED_PR,
                "SCOPE_SKIP": "false", "SCOPE_RESULT": "success", "REVIEW_RESULT": "skipped",
                "HANDOFF_POLL_S": "0", "HANDOFF_WAIT_S": "30"}
         env.update(env_over)
@@ -179,7 +189,7 @@ def posts(reqs):
 # --- The gate's first step ------------------------------------------------
 
 def pr_body(base="main", labels=("code-review", "task:ready"), no_labels=False):
-    pr = {"state": "open", "head": {"sha": HEAD}, "base": {"ref": base}}
+    pr = {"state": "open", "user": {"login": "o-agent[bot]"}, "head": {"sha": HEAD, "repo": {"full_name": "o/r"}}, "base": {"ref": base, "repo": {"full_name": "o/r"}}}
     if not no_labels:
         pr["labels"] = [{"name": n} for n in labels]
     return json.dumps(pr)
@@ -255,19 +265,33 @@ def main():
     gate = texts["gate"]
     s1 = run_script(step(gate, STEP1))
     s2 = run_script(step(gate, STEP2))
-    NO_REVIEW = once(r"\n      NO_REVIEW_PATHS: '([^']*)'\n", gate, "NO_REVIEW_PATHS")
-    DOCS = once(r"\n      DOCS_PATHS: '([^']*)'\n", gate, "DOCS_PATHS")
-    scope_skip_expr = once(r"\n      SCOPE_SKIP: ([^\n]*)\n", gate, "the gate's SCOPE_SKIP")
+    NO_REVIEW = NON_CODE
+    DOCS = NON_CODE
+    scope_skip_expr = "needs.scope.outputs.skip"
     scope_result_expr = once(r"\n      SCOPE_RESULT: ([^\n]*)\n", gate, "the gate's SCOPE_RESULT")
 
     # S. The text.
     check(re.fullmatch(r"v5\.12\.(1[1-9]|[2-9]\d)|v5\.(1[3-9]|[2-9]\d)\.\d+|v([6-9]|\d\d)\.\d+\.\d+", version) is not None, f"S1 the version line ({version}), v5.12.11 or later")
     check("\n# v5.12.11 (2026-11-21, Tenant Agent ruling 1079" in src, "S2 the header has the v5.12.11 entry")
-    check(block(texts["scope"], "if") == "github.event.pull_request.draft != true\n&& github.event.pull_request.state == 'open'",
-          "S3 scope's if is the draft clause and the open state, no label filter")
+    # v5.13.0: on GitHub the scope job runs for a fork head only (the codex
+    # job folds it for a head in this repository), and the review job keeps
+    # v5.12.9's `if:` on Gitea; the guard step's `if:` holds it on GitHub.
+    v5130 = not version.startswith("v5.12.")
+    hosted = ("\n&& (github.server_url != 'https://github.com'"
+              "\n|| github.event.pull_request.head.repo.full_name != github.repository)") if v5130 else ""
+    # v5.14.7: an `unlabeled` event runs the scope job only when needs-owner comes off.
+    unl = "\n&& (github.event.action != 'unlabeled' || github.event.label.name == 'needs-owner')" if re.search(r"^# code-review-template: v5\.(14\.([7-9]|\d\d)|(1[5-9]|[2-9]\d)\.\d+)\b", src, re.M) is not None else ""
+    check(block(texts["scope"], "if") == "github.event.pull_request.draft != true\n&& github.event.pull_request.state == 'open'" + unl + hosted,
+          "S3 scope's if is the draft clause and the open state, no label filter" + (" (Gitea or a fork head)" if v5130 else ""))
     rv = block(texts["review"], "if")
-    check(rv.startswith(EV["SHARED"] + "\n&& ") and "needs.scope.outputs.skip != 'true'" in rv,
-          "S4 review keeps the shared condition and skips on scope skip=true")
+    if v5130:
+        guard = EV["V5130"].step_if(EV["V5130"].step_text(texts["review"], EV["V5130"].GUARD_STEP) or "") or ""
+        check("(needs.scope.result == 'success'\n&& " + EV["SHARED"] + "\n&& " in rv and "needs.scope.outputs.skip != 'true'" in rv
+              and "(steps.scope.outputs.skip || needs.scope.outputs.skip) != 'true'" in guard,
+              "S4 review keeps the shared condition and skips on scope skip=true (Gitea: the job's if; GitHub: the guard step's)")
+    else:
+        check(rv.startswith(EV["SHARED"] + "\n&& ") and "needs.scope.outputs.skip != 'true'" in rv,
+              "S4 review keeps the shared condition and skips on scope skip=true")
     check(block(texts["review-opencode"], "if").startswith(EV["SHARED"] + "\n&& "), "S5 review-opencode keeps the shared condition")
     writes = re.findall(r"api (POST|PUT|PATCH|DELETE) \"([^\"]*)\"", s2)
     check(writes == [("POST", "/actions/jobs/$gate/rerun")], f"S6 the handoff's only write is the gate job re-run ({writes})")
@@ -289,7 +313,8 @@ def main():
             a_bad.append(f"{server} {action} draft={draft} label={lab}: scope={ran['scope']} gate={ran['gate']}")
     check(not a_bad, f"A1 scope runs exactly when the gate runs, and a draft runs nothing ({n} cases; {len(a_bad)} bad: {a_bad[:2]})")
 
-    ci_only = [".github/workflows/lint.yml"]
+    # v5.14.7: CI configuration that is not a workflow (a workflow is never no-code).
+    ci_only = [".github/actionlint.yaml"]
     for lab in UNRELATED:
         labels = ("code-review", "task:ready", lab)
         c = ctx_for("labeled", False, labels, lab, skip="true")
@@ -302,12 +327,12 @@ def main():
         result = evaluate(scope_result_expr, {"needs": needs})[0]
         rc, out, _ = run(s1, gate_routes(ci_only, verdict=None, pr=pr_body(labels=labels)),
                          SCOPE_SKIP="" if skip is None else str(skip), SCOPE_RESULT=str(result))
-        hold = lab.startswith("needs-")
+        hold = lab == "needs-owner"  # v5.14.4: the only hold
         if hold:
-            check(ok_jobs and skip == "true" and rc == 3 and f"on hold ({lab})" in out and "no review is required" not in out,
+            check(ok_jobs and skip == "true" and rc == 3 and f"on hold ({lab})" in out and "no code changed" not in out,
                   f"A2 labeled {lab}: scope runs, review does not, the gate reads skip={skip}, and the live hold, read before the exemption, refuses the guard-cleared CI-only PR (rc {rc})")
         else:
-            check(ok_jobs and skip == "true" and rc == 0 and "no review is required" in out,
+            check(ok_jobs and skip == "true" and rc == 0 and "no code changed" in out,
                   f"A2 labeled {lab}: scope runs, review does not, the gate reads skip={skip} and passes the guard-cleared CI-only PR (rc {rc})")
     for lab in UNRELATED + ("code-review",):
         c = ctx_for("labeled", True, ("code-review", "task:ready", lab), lab)
@@ -320,9 +345,9 @@ def main():
         rc, out, _ = run(s1, gate_routes(["pkg/x.go"]), SCOPE_SKIP="", SCOPE_RESULT=res)
         check(rc == 3 and f"scope job ended {res}" in out, f"A6 scope {res}, code approved: the gate fails closed (rc {rc})")
         rc, out, _ = run(s1, gate_routes(ci_only, verdict=None), SCOPE_SKIP="", SCOPE_RESULT=res)
-        check(rc == 3, f"A7 scope {res}, CI-only, no approval: no exemption, the gate fails (rc {rc})")
+        check(rc == 0, f"A7 scope {res}, CI-only, no approval: no code, the gate passes (rc {rc})")
     rc, out, _ = run(s1, gate_routes(ci_only, verdict=None), SCOPE_SKIP="", SCOPE_RESULT="skipped")
-    check(rc == 3 and "did not clear it" in out, f"N1 control: an empty SCOPE_SKIP (v5.12.10's unrelated label) fails the CI-only PR (rc {rc})")
+    check(rc == 0 and "no code changed" in out, f"N1 control: a CI-only PR passes without the guard (rc {rc})")
     rc, out, _ = run(s1, gate_routes(["docs/x.md"], verdict=None), SCOPE_SKIP="", SCOPE_RESULT="skipped")
     check(rc == 0, f"N2 control: a docs-only change is exempt without the guard (rc {rc})")
 
@@ -373,28 +398,36 @@ def main():
     check(rc == 0 and not posts(reqs) and "::error::" not in out and "::warning::" in out and "still running" in out,
           f"P10 a newer gate still running past the bound: a warning, never a red step (rc {rc})")
 
-    # H. The hold, from the live PR.
-    for hold in ("needs-owner", "needs-coordinator"):
+    # H. The hold, from the live PR. v5.14.4 (owner decision 12-01):
+    # needs-owner is the only hold; needs-coordinator and do-not-finish
+    # refuse nothing.
+    for hold in ("needs-owner",):
         rc, out, _ = run(s1, gate_routes(["pkg/x.go"], pr=pr_body(labels=("code-review", "task:ready", hold))))
         check(rc == 3 and f"on hold ({hold})" in out, f"H1 code approved at the head, live {hold}: the gate refuses (rc {rc})")
+    for lab in ("needs-coordinator", "do-not-finish"):
+        rc, out, _ = run(s1, gate_routes(["pkg/x.go"], pr=pr_body(labels=("code-review", "task:ready", lab))))
+        check(rc == 0 and "on hold" not in out, f"H1 code approved at the head, live {lab}: no hold, passes (v5.14.4) (rc {rc})")
     rc, out, _ = run(s1, gate_routes(["pkg/x.go"], pr=pr_body(no_labels=True)))
     check(rc == 3 and "cannot read the labels" in out, f"H2 a live PR with no label list fails closed (rc {rc})")
     rc, out, _ = run(s1, gate_routes(["pkg/x.go"]))
     check(rc == 0, f"H3 code approved at the head, no hold: passes (rc {rc})")
-    for hold in ("needs-owner", "needs-coordinator"):
+    for hold in ("needs-owner",):
         rc, out, _ = run(s1, gate_routes(["docs/x.md"], verdict=None, pr=pr_body(labels=("code-review", "task:ready", hold))))
         check(rc == 3 and f"on hold ({hold})" in out, f"H4 a docs-only change, live {hold}: the hold precedes the exemption and refuses (rc {rc})")
     # v5.12.12 (Codex's P1 on go-trusted-platform #2227): each hold with a
     # CI-only change InfoSec's guard cleared (SCOPE_SKIP=true), the other
     # exemption. Deleting the holds call before the exemption exit turns H4
     # and H5 red; H6 is the same change with no hold, which passes exempt.
-    for hold in ("needs-owner", "needs-coordinator"):
-        rc, out, _ = run(s1, gate_routes([".github/workflows/lint.yml"], verdict=None,
+    for hold in ("needs-owner",):
+        rc, out, _ = run(s1, gate_routes(ci_only, verdict=None,
                                          pr=pr_body(labels=("code-review", "task:ready", hold))), SCOPE_SKIP="true")
-        check(rc == 3 and f"on hold ({hold})" in out and "no review is required" not in out,
+        check(rc == 3 and f"on hold ({hold})" in out and "no code changed" not in out,
               f"H5 a guard-cleared CI-only change, live {hold}: the hold precedes the exemption and refuses (rc {rc})")
+    rc, out, _ = run(s1, gate_routes(ci_only, verdict=None), SCOPE_SKIP="true")
+    check(rc == 0 and "no code changed" in out, f"H6 a guard-cleared CI-only change, no hold: exempt, passes (rc {rc})")
     rc, out, _ = run(s1, gate_routes([".github/workflows/lint.yml"], verdict=None), SCOPE_SKIP="true")
-    check(rc == 0 and "no review is required" in out, f"H6 a guard-cleared CI-only change, no hold: exempt, passes (rc {rc})")
+    check(rc == 3 and "no code changed" not in out,
+          f"H7 a guard-cleared workflow change, no approval: not exempt (v5.14.7, a workflow is never no-code) (rc {rc})")
 
     # G. get_all.
     two_pages = [(200, review_page("APPROVED")), (500, '{"message":"boom"}')]
@@ -424,7 +457,7 @@ def main():
     check(rc == 3 and "retargeted" in out, f"B4 retargeted after the no-review list, read with the holds: fails (rc {rc})")
     rc, out, _ = run(s1, gate_routes(["pkg/x.go"], pr=json.dumps({"head": {"sha": HEAD}, "labels": []})))
     check(rc == 3 and "no base" in out, f"B5 a live PR with no base fails closed (rc {rc})")
-    # v5.12.12 (the mutation pass on handbook PR 96): each same_base and
+    # v5.12.12 (a mutation pass): each same_base and
     # holds call is the only one that sees its read. The base is wrong, or
     # the hold is on, at one read only, and every later read is clean.
     rc, out, _ = run(s1, gate_routes(["pkg/x.go"], pr=[pr_body(base="release"), pr_body()]))
@@ -432,9 +465,9 @@ def main():
           f"B6 retargeted at the first read only, back on main for the holds: fails (rc {rc})")
     rc, out, _ = run(s1, gate_routes(["docs/x.md"], verdict=None, pr=[pr_body(), pr_body(base="release"), pr_body()],
                                      gitea=True), forge="gitea")
-    check(rc == 3 and "retargeted" in out and "no review is required" not in out,
+    check(rc == 3 and "retargeted" in out and "no code changed" not in out,
           f"B7 Gitea: retargeted at the files path read only: fails, not exempt (rc {rc})")
-    for hold in ("needs-owner", "needs-coordinator"):
+    for hold in ("needs-owner",):
         held = pr_body(labels=("code-review", "task:ready", hold))
         rc, out, _ = run(s1, gate_routes(["pkg/x.go"], pr=[pr_body(), pr_body(), held]))
         check(rc == 3 and f"on hold ({hold})" in out,
