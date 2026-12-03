@@ -1171,20 +1171,43 @@ func TestCAHandlers_VerifyCertificate_WithTrustedRoots(t *testing.T) {
 func TestCAHandlers_VerifyCertificate_TrustedRootEncodings(t *testing.T) {
 	ca := newMockCAService()
 	_, router := setupCAHandlers(ca)
-	certPEM := string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: ca.rootCert.Raw}))
+	// A leaf from a CA the platform does not know: only the caller's root
+	// can make it verify.
+	extRoot := adapterCRLIssue(t, "External Root", 101, nil, true)
+	extLeaf := adapterCRLIssue(t, "external.example.com", 102, extRoot, false)
+	leafPEM := string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: extLeaf.cert.Raw}))
+	rootPEM := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: extRoot.cert.Raw})
 
-	post := func(roots [][]byte) *httptest.ResponseRecorder {
+	post := func(roots [][]byte) (*httptest.ResponseRecorder, CAVerifyCertificateResponse) {
 		t.Helper()
-		body, _ := json.Marshal(CertificateVerifyRequest{CertificatePEM: certPEM, TrustedRoots: roots})
+		body, _ := json.Marshal(CertificateVerifyRequest{CertificatePEM: leafPEM, TrustedRoots: roots})
 		req, _ := http.NewRequest(http.MethodPost, "/api/v1/ca/certificates/verify", bytes.NewReader(body))
 		req.Header.Set("Content-Type", "application/json")
 		rr := httptest.NewRecorder()
 		router.ServeHTTP(rr, req)
-		return rr
+		var resp CAVerifyCertificateResponse
+		if rr.Code == http.StatusOK {
+			require.NoError(t, json.Unmarshal(rr.Body.Bytes(), &resp))
+		}
+		return rr, resp
 	}
 
-	assert.Equal(t, http.StatusOK, post([][]byte{[]byte(certPEM)}).Code, "PEM root")
-	assert.Equal(t, http.StatusBadRequest, post([][]byte{[]byte("not a certificate")}).Code, "malformed root")
+	rr, resp := post(nil)
+	require.Equal(t, http.StatusOK, rr.Code, "no root")
+	assert.False(t, resp.Valid, "external leaf without its root must not verify")
+
+	rr, resp = post([][]byte{rootPEM})
+	require.Equal(t, http.StatusOK, rr.Code, "PEM root")
+	assert.True(t, resp.Valid, "external leaf verifies against the supplied PEM root: %s", rr.Body.String())
+
+	rr, resp = post([][]byte{extRoot.cert.Raw})
+	require.Equal(t, http.StatusOK, rr.Code, "DER root")
+	assert.True(t, resp.Valid, "external leaf verifies against the supplied DER root: %s", rr.Body.String())
+
+	rr, _ = post([][]byte{[]byte("not a certificate")})
+	assert.Equal(t, http.StatusBadRequest, rr.Code, "malformed root")
+	rr, _ = post([][]byte{[]byte(leafPEM)})
+	assert.Equal(t, http.StatusBadRequest, rr.Code, "end-entity certificate as root")
 }
 
 // TestCAHandlers_VerifyCertificate_AcceptsClientAndCodeSigningLeaves checks
