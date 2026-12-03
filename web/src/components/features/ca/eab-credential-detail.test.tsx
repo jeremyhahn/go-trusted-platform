@@ -1,4 +1,4 @@
-import { cleanup, render, screen, within } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen, within } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { ok, refused, stubControlPlane, withControlPlane } from '@/test/control-plane-fetch';
@@ -39,19 +39,34 @@ describe('EABCredentialDetail', () => {
     vi.unstubAllGlobals();
   });
 
-  it('EABCredentialDetail reads the credential, its QR code and enrolment URL', async () => {
+  it('EABCredentialDetail reads only the credential on load', async () => {
     const sent = stubControlPlane(answers());
     render(withControlPlane(<EABCredentialDetail id="1795456021769983013" />));
 
     const detail = within(await screen.findByTestId('eab-credential-detail'));
     expect(await detail.findByText('kid-seven')).toBeTruthy();
     expect(detail.getByText('Active')).toBeTruthy();
+    expect(detail.queryByRole('img')).toBeNull();
+    expect(detail.queryByText(/Enrolment URL/)).toBeNull();
+
+    const paths = sent.filter((r) => r.method === 'GET').map((r) => r.path);
+    expect(paths).toContain('/api/v1/eab/credentials/1795456021769983013');
+    expect(paths).not.toContain('/api/v1/eab/credentials/1795456021769983013/qrcode');
+    expect(paths).not.toContain('/api/v1/eab/credentials/1795456021769983013/url');
+  });
+
+  it('EABCredentialDetail fetches the QR code and enrolment URL only on reveal', async () => {
+    const sent = stubControlPlane(answers());
+    render(withControlPlane(<EABCredentialDetail id="1795456021769983013" />));
+
+    const detail = within(await screen.findByTestId('eab-credential-detail'));
+    fireEvent.click(await detail.findByRole('button', { name: 'Reveal enrolment secret' }));
+
     const img = (await detail.findByRole('img', { name: 'QR code for kid-seven' })) as HTMLImageElement;
     expect(img.getAttribute('src')).toBe(`data:image/png;base64,${QR}`);
     expect(await detail.findByText('https://acme.example/enroll?kid=kid-seven')).toBeTruthy();
 
     const paths = sent.filter((r) => r.method === 'GET').map((r) => r.path);
-    expect(paths).toContain('/api/v1/eab/credentials/1795456021769983013');
     expect(paths).toContain('/api/v1/eab/credentials/1795456021769983013/qrcode');
     expect(paths).toContain('/api/v1/eab/credentials/1795456021769983013/url');
   });

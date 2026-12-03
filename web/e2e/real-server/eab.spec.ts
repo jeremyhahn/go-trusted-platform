@@ -66,6 +66,9 @@ test.describe('EAB credentials', () => {
     await details.click();
     const detail = adminPage.getByTestId('eab-credential-detail');
     await expect(detail).toBeVisible();
+    // The enrolment secret is fetched only on the explicit reveal.
+    await expect(detail.getByRole('img')).toHaveCount(0);
+    await detail.getByRole('button', { name: 'Reveal enrolment secret' }).click();
     await expect(detail.getByRole('img', { name: `QR code for ${seeded.keyId}` })).toBeVisible();
     await expect(detail.getByText('Enrolment URL:')).toBeVisible();
 

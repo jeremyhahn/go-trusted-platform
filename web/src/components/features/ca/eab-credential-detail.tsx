@@ -10,6 +10,7 @@
 
 import * as React from "react";
 import { Badge } from "@/components/ui/badge";
+import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
 import { usePlatformClient } from "@/hooks";
 
@@ -69,33 +70,46 @@ export interface EABCredentialDetailProps {
 export function EABCredentialDetail({ id }: EABCredentialDetailProps) {
   const client = usePlatformClient();
   const [state, setState] = React.useState<DetailState>({ loading: true });
+  const [revealing, setRevealing] = React.useState(false);
+  // The QR code and the enrolment URL carry the credential's secret: they are
+  // fetched only when the operator asks to reveal them, never on load.
+  const live = React.useRef(true);
 
   React.useEffect(() => {
-    let live = true;
+    live.current = true;
     setState({ loading: true });
+    setRevealing(false);
     (async () => {
       try {
-        const [cred, qr, url] = await Promise.all([
-          client.eab.get(id),
-          client.eab.getQRCode(id),
-          client.eab.getEnrollmentURL(id),
-        ]);
+        const cred = await client.eab.get(id);
         const credential = unwrapEAB(cred, "read the credential").credential as unknown as EABCredentialWire;
-        const next: DetailState = { loading: false, credential };
-        try {
-          next.qr = unwrapEAB(qr, "read the QR code");
-          next.url = unwrapEAB(url, "read the enrolment URL");
-        } catch (err) {
-          next.error = err instanceof Error ? err.message : String(err);
-        }
-        if (live) setState(next);
+        if (live.current) setState({ loading: false, credential });
       } catch (err) {
-        if (live) setState({ loading: false, error: err instanceof Error ? err.message : String(err) });
+        if (live.current) setState({ loading: false, error: err instanceof Error ? err.message : String(err) });
       }
     })();
     return () => {
-      live = false;
+      live.current = false;
     };
+  }, [client, id]);
+
+  const reveal = React.useCallback(async () => {
+    setRevealing(true);
+    try {
+      const [qr, url] = await Promise.all([client.eab.getQRCode(id), client.eab.getEnrollmentURL(id)]);
+      const next: Pick<DetailState, "qr" | "url" | "error"> = { error: undefined };
+      try {
+        next.qr = unwrapEAB(qr, "read the QR code");
+        next.url = unwrapEAB(url, "read the enrolment URL");
+      } catch (err) {
+        next.error = err instanceof Error ? err.message : String(err);
+      }
+      if (live.current) setState((prev) => ({ ...prev, ...next }));
+    } catch (err) {
+      if (live.current) setState((prev) => ({ ...prev, error: err instanceof Error ? err.message : String(err) }));
+    } finally {
+      if (live.current) setRevealing(false);
+    }
   }, [client, id]);
 
   if (state.loading) {
@@ -103,6 +117,7 @@ export function EABCredentialDetail({ id }: EABCredentialDetailProps) {
   }
 
   const c = state.credential;
+  const revealed = Boolean(state.qr || state.url);
   return (
     <div data-testid="eab-credential-detail" className="space-y-3">
       {state.error && (
@@ -127,6 +142,11 @@ export function EABCredentialDetail({ id }: EABCredentialDetailProps) {
           <dt className="text-muted-foreground">Expires</dt>
           <dd>{c.expiresAt || "-"}</dd>
         </dl>
+      )}
+      {c && !revealed && (
+        <Button type="button" variant="outline" size="sm" onClick={reveal} disabled={revealing}>
+          {revealing ? "Revealing..." : "Reveal enrolment secret"}
+        </Button>
       )}
       {c && state.qr && (
         // eslint-disable-next-line @next/next/no-img-element
