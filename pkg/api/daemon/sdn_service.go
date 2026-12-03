@@ -130,6 +130,12 @@ func WithOVSClient(client ovs.ClientInterface) SDNServiceOption {
 	}
 }
 
+// unoccupiedBridgeDeleter is the OVS client's one-step delete of a bridge
+// that carries no port but its own internal one (ovs.Client implements it).
+type unoccupiedBridgeDeleter interface {
+	DeleteBridgeIfUnoccupied(ctx context.Context, name string) error
+}
+
 // WithPolicyEngineBridge names the bridge the SDN policy engine
 // (pkg/sdn/policy) enforces on. Its port admission and zone matrix rules
 // carry cookie zero, so FlushFlows refuses that bridge outright.
@@ -282,20 +288,32 @@ func (s *SDNService) DeleteBridge(ctx context.Context, req *platformv1.DeleteBri
 	// An occupied bridge is deleted only with force (docs/sdn/cli-usage.md):
 	// deleting it would disconnect the workloads on its ports. The bridge's
 	// own internal port, named after it, does not count.
-	if !req.GetForce() {
-		ports, err := client.ListPorts(ctx, bridgeName)
-		if err != nil {
-			return nil, ovsCallError("failed to list the bridge's ports", err)
+	// The OVS client makes the check and the delete one transaction (a wait
+	// on the bridge's port set) and counts an unreadable port as attached,
+	// so neither a port attached after the check nor a failed port read
+	// lets the delete through. A client without that step is checked here.
+	var deleteErr error
+	if guarded, ok := client.(unoccupiedBridgeDeleter); ok && !req.GetForce() {
+		deleteErr = guarded.DeleteBridgeIfUnoccupied(ctx, bridgeName)
+		if errors.Is(deleteErr, ovs.ErrBridgeOccupied) {
+			return nil, status.Errorf(codes.FailedPrecondition, "bridge %s: %v: delete its ports first or delete with force", bridgeName, deleteErr)
 		}
-		for _, p := range ports {
-			if p != nil && p.Name != bridgeName {
-				return nil, status.Errorf(codes.FailedPrecondition, "bridge %s still has port %s attached: delete its ports first or delete with force", bridgeName, p.Name)
+	} else {
+		if !req.GetForce() {
+			ports, err := client.ListPorts(ctx, bridgeName)
+			if err != nil {
+				return nil, ovsCallError("failed to list the bridge's ports", err)
+			}
+			for _, p := range ports {
+				if p != nil && p.Name != bridgeName {
+					return nil, status.Errorf(codes.FailedPrecondition, "bridge %s still has port %s attached: delete its ports first or delete with force", bridgeName, p.Name)
+				}
 			}
 		}
+		// Delete the bridge via OVS without holding the lock
+		deleteErr = client.DeleteBridge(ctx, bridgeName)
 	}
-
-	// Delete the bridge via OVS without holding the lock
-	if err := client.DeleteBridge(ctx, bridgeName); err != nil {
+	if err := deleteErr; err != nil {
 		return nil, status.Error(codes.Internal, fmt.Sprintf("failed to delete bridge: %v", err))
 	}
 
