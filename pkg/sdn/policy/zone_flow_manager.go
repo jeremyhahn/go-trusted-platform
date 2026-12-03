@@ -384,6 +384,12 @@ func (m *ZoneFlowManager) failMove(ctx context.Context, portID, ofPort string, c
 	if rbErr := m.rollbackZoneMove(ctx, portID, ofPort, batch); rbErr != nil {
 		return errors.Join(installErr, rbErr)
 	}
+	// The earlier rules are back: lift the move guard so the restored port
+	// forwards again. If the release fails the port stays dropped (fail
+	// closed) and the caller sees why.
+	if err := m.releaseMoveGuard(ofPort); err != nil {
+		return errors.Join(installErr, err)
+	}
 	return installErr
 }
 

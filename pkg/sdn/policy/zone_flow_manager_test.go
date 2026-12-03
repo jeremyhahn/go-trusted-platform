@@ -273,6 +273,11 @@ func (c *partialInstallController) SetPortTrunk(_ context.Context, portName stri
 func (c *partialInstallController) InstallFlows(bridge string, rules []zoneflows.FlowRule) error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	// The zone-move guard goes in without spending a pass or a failure.
+	if len(rules) == 1 && rules[0].Cookie == ZoneMoveCookie {
+		c.live = append(c.live, rules[0])
+		return nil
+	}
 	if c.passInstalls > 0 && len(rules) > 0 {
 		c.passInstalls--
 		c.live = append(c.live, rules...)
@@ -292,8 +297,12 @@ func (c *partialInstallController) InstallFlows(bridge string, rules []zoneflows
 func (c *partialInstallController) DeleteFlow(_ string, match string) error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	guardDelete := strings.Contains(match, "cookie="+ZoneMoveCookie)
 	kept := c.live[:0]
 	for _, r := range c.live {
+		if guardDelete && r.Cookie == ZoneMoveCookie && strings.HasSuffix(match, ","+r.Match) {
+			continue
+		}
 		if r.Match != match {
 			kept = append(kept, r)
 		}

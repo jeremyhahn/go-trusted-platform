@@ -43,6 +43,10 @@ func provisioningPermit(rules []zoneflows.FlowRule, fragments ...string) (zonefl
 func maxDropPriority(rules []zoneflows.FlowRule) int {
 	max := -1
 	for _, r := range rules {
+		// The zone-move guard is removed once the move completes.
+		if r.Cookie == ZoneMoveCookie {
+			continue
+		}
 		if r.Actions == "drop" && r.Priority > max {
 			max = r.Priority
 		}

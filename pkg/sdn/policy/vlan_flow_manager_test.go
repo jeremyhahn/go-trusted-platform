@@ -76,6 +76,12 @@ func (c *zoneTestController) InstallFlow(bridge string, priority int, match, act
 }
 
 func (c *zoneTestController) InstallFlows(bridge string, rules []zoneflows.FlowRule) error {
+	// The zone-move guard is transient (removed by cookie once the move
+	// completes); TestApplyZoneFlows_HoldsDropDuringMove covers it, so this
+	// fake neither records nor fails it.
+	if len(rules) == 1 && rules[0].Cookie == ZoneMoveCookie {
+		return nil
+	}
 	c.mu.Lock()
 	c.installBatches = append(c.installBatches, len(rules))
 	c.mu.Unlock()
