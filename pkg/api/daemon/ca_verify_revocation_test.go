@@ -7,10 +7,12 @@ import (
 	"crypto/rand"
 	"crypto/x509"
 	"crypto/x509/pkix"
+	"encoding/json"
 	"encoding/pem"
 	"testing"
 
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/client/objectstorage"
+	xkmssdk "github.com/jeremyhahn/go-quicbaas/sdk/go/xkms"
 	xkmsBackendPkg "github.com/jeremyhahn/go-quicbaas/sdk/go/xkms/backend"
 	quicbaasca "github.com/jeremyhahn/go-quicbaas/sdk/go/xkms/ca"
 	xkmsCertStorePkg "github.com/jeremyhahn/go-quicbaas/sdk/go/xkms/certstore"
@@ -18,7 +20,6 @@ import (
 	"github.com/jeremyhahn/go-trusted-platform/pkg/logging"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/store/object"
 	platformv1 "github.com/jeremyhahn/go-trusted-platform/sdk/go/gen"
-	xkmssdk "github.com/jeremyhahn/go-xkms/sdk/go"
 )
 
 type (
@@ -32,6 +33,18 @@ type (
 // object stores live in storage under platformDir, through the daemon's
 // app.CAStoreFactory. Calling it twice over the same storage reloads the CA
 // a restarted daemon would load.
+// filled allocates the pointee of like and fills it from JSON. The go-quicbaas
+// SDK does not re-export the KeyConfig ECC settings type by name, so the type
+// is inferred from the field.
+func filled[T any](t *testing.T, _ *T, js string) *T {
+	t.Helper()
+	v := new(T)
+	if err := json.Unmarshal([]byte(js), v); err != nil {
+		t.Fatalf("filled: %v", err)
+	}
+	return v
+}
+
 func newStoredRootCA(t *testing.T, storage objectStorageClient, keys, keyCerts xkmsStorage, platformDir string) quicbaasca.CACertificateAuthority {
 	t.Helper()
 	factory := app.NewCAStoreFactory(&app.App{Logger: logging.DefaultLogger(), PlatformDir: platformDir}, platformDir, storage, nil, nil)
@@ -43,7 +56,7 @@ func newStoredRootCA(t *testing.T, storage objectStorageClient, keys, keyCerts x
 				KeyAlgorithm:       "ECDSA",
 				Hash:               "SHA-256",
 				SignatureAlgorithm: "ECDSA-SHA256",
-				ECCConfig:          &xkmssdk.KeyECCConfig{Curve: "P-256"},
+				ECCConfig:          filled(t, xkmssdk.KeyConfig{}.ECCConfig, `{"Curve":"P-256"}`),
 			}},
 			KeystoreType: xkmssdk.StoreSoftware,
 			IsRoot:       true,
