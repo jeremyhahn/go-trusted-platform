@@ -672,8 +672,10 @@ func TestZoneFlowManager_ApplyZoneFlows_VLANFailureRestoresRules(t *testing.T) {
 		before := portDropRules(ctrl)
 		require.NotEmpty(t, before)
 
+		// A move into a production zone is restored; a failed quarantine
+		// move blocks instead (TestQuarantineMoveFailure_KeepsPortBlocked).
 		ctrl.failVLANAt = ctrl.vlanCalls + 1
-		err := m.ApplyZoneFlows(ctx, "tap0", zone.ZoneQuarantine)
+		err := m.ApplyZoneFlows(ctx, "tap0", zone.ZoneControlPlane)
 		require.Error(t, err)
 		require.NotErrorIs(t, err, ErrPortStateUnknown)
 

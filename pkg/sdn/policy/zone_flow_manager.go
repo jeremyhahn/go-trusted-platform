@@ -196,7 +196,7 @@ func (m *ZoneFlowManager) ApplyZoneFlows(ctx context.Context, portID string, z z
 	// unmatched traffic never reaches NORMAL forwarding (#1896 Codex).
 	if err := m.portController.SetPortVLAN(ctx, portID, int64(vlanID)); err != nil {
 		setErr := &WrappedError{Msg: "zone flow manager: set port VLAN", Err: err}
-		if rbErr := m.rollbackZoneMove(ctx, portID, ofPort, nil); rbErr != nil {
+		if rbErr := m.rollbackZoneMove(ctx, portID, ofPort, z, nil); rbErr != nil {
 			return errors.Join(setErr, rbErr)
 		}
 		return setErr
@@ -222,7 +222,7 @@ func (m *ZoneFlowManager) ApplyZoneFlows(ctx context.Context, portID string, z z
 		// already on the new VLAN: roll both back so the port is never on
 		// the new zone's VLAN while the manager records the old zone
 		// (fail closed, #1896 Codex r2).
-		return m.failMove(ctx, portID, ofPort, err, templateFlows)
+		return m.failMove(ctx, portID, ofPort, z, err, templateFlows)
 	}
 
 	// Install inter-zone matrix rules as a single batch when matrix and
@@ -246,7 +246,7 @@ func (m *ZoneFlowManager) ApplyZoneFlows(ctx context.Context, portID string, z z
 		// The matrix's inter-zone denies outrank the zone template's
 		// catch-all: without them the port is not isolated. Fail the
 		// apply and roll back (fail closed, #1896 Codex).
-		return m.failMove(ctx, portID, ofPort, err, templateFlows, portMatrix)
+		return m.failMove(ctx, portID, ofPort, z, err, templateFlows, portMatrix)
 	}
 
 	if err := m.releasePort(ctx, portID, ofPort); err != nil {
@@ -282,12 +282,28 @@ var ErrPortStateUnknown = errors.New("sdn/policy: zone move failed and could not
 // When any step fails it blocks the port with a drop-all, records the port
 // as quarantined, forgets its VLAN and returns ErrPortStateUnknown. Callers
 // hold m.mu.
-func (m *ZoneFlowManager) rollbackZoneMove(ctx context.Context, portID, ofPort string, batch []zoneflows.FlowRule) error {
+func (m *ZoneFlowManager) rollbackZoneMove(ctx context.Context, portID, ofPort string, target zone.Zone, batch []zoneflows.FlowRule) error {
 	var errs []error
 	for _, f := range batch {
 		if err := m.flowController.DeleteFlow(m.bridgeName, f.Match); err != nil {
 			errs = append(errs, &WrappedError{Msg: "zone flow manager: delete flow of the failed batch", Err: err})
 		}
+	}
+
+	// A failed move into the quarantine zone never restores the earlier
+	// placement: the device is being quarantined (it failed attestation,
+	// or was revoked), and restoring its production rules would give it
+	// its access back (docs/SPEC.md: quarantine, remediate or disconnect).
+	// The port keeps its hold (admin-down) and gets the block drop.
+	if target != "" && m.isQuarantineZone(target) {
+		m.logger.Error("quarantine move failed; port stays held and blocked",
+			slog.String("port_id", portID),
+			slog.String("zone", string(target)),
+			complianceAttr(complianceSC7, complianceAC4))
+		if errs = m.installPortBlock(portID, ofPort, errs); len(errs) > 0 {
+			return errors.Join(append([]error{ErrPortStateUnknown}, errs...)...)
+		}
+		return nil
 	}
 
 	// A trunk (gateway, hypervisor) gets its class back: allowed VLANs,
@@ -394,33 +410,41 @@ func (m *ZoneFlowManager) releasePort(ctx context.Context, portID, ofPort string
 // other rule (fail closed) and is recorded as quarantined. The next
 // apply's DeleteFlowsByPort removes the drop-all. Callers hold m.mu.
 func (m *ZoneFlowManager) blockPort(portID, ofPort string, errs []error) error {
+	errs = m.installPortBlock(portID, ofPort, errs)
+	joined := errors.Join(append([]error{ErrPortStateUnknown}, errs...)...)
+	m.logger.Error("zone move rollback failed; port state unknown, recorded as quarantined",
+		slog.String("port_id", portID),
+		slog.String("error", joined.Error()),
+		complianceAttr(complianceSC7, complianceAC4))
+	return joined
+}
+
+// installPortBlock installs the top-priority drop for the port and records
+// it as quarantined with no class or VLAN. It returns errs with any block
+// install failure appended.
+func (m *ZoneFlowManager) installPortBlock(portID, ofPort string, errs []error) []error {
 	// A failed install may still have left the drop (or the hold) in place.
 	m.droppedPorts[portID] = true
 	if err := m.flowController.InstallFlows(m.bridgeName, []zoneflows.FlowRule{portBlockRule(ofPort)}); err != nil {
 		errs = append(errs, &WrappedError{Msg: "zone flow manager: block port after failed rollback", Err: err})
 	}
-
 	m.portZoneMap[portID] = zone.ZoneQuarantine
 	delete(m.portClassMap, portID)
 	delete(m.portVLANMap, portID)
-	m.logger.Error("zone move rollback failed; port state unknown, recorded as quarantined",
-		slog.String("port_id", portID),
-		slog.String("error", errors.Join(errs...).Error()),
-		complianceAttr(complianceSC7, complianceAC4))
-	return errors.Join(append([]error{ErrPortStateUnknown}, errs...)...)
+	return errs
 }
 
 // failMove answers a move whose flow install failed with cause: it rolls
 // the port back to its previous placement, deleting the given batches'
 // port rules, and returns ErrFlowInstallFailed joined with any rollback
 // error. Callers hold m.mu.
-func (m *ZoneFlowManager) failMove(ctx context.Context, portID, ofPort string, cause error, batches ...[]zoneflows.FlowRule) error {
+func (m *ZoneFlowManager) failMove(ctx context.Context, portID, ofPort string, target zone.Zone, cause error, batches ...[]zoneflows.FlowRule) error {
 	var batch []zoneflows.FlowRule
 	for _, b := range batches {
 		batch = append(batch, b...)
 	}
 	installErr := &SentinelCauseError{Sentinel: ErrFlowInstallFailed, Cause: cause}
-	if rbErr := m.rollbackZoneMove(ctx, portID, ofPort, batch); rbErr != nil {
+	if rbErr := m.rollbackZoneMove(ctx, portID, ofPort, target, batch); rbErr != nil {
 		return errors.Join(installErr, rbErr)
 	}
 	return installErr
@@ -634,18 +658,24 @@ func (m *ZoneFlowManager) RemoveFlows(portID string) error {
 // generated in_port matches and DeleteFlowsByPort need; OVSDB calls and the
 // manager's maps keep the name.
 func (m *ZoneFlowManager) openFlowPort(ctx context.Context, portID string) (string, error) {
-	// OpenFlow port numbers are per bridge: a port on another bridge may
-	// share a number with one on ours, so check membership first.
-	if checker, ok := m.portController.(PortBridgeChecker); ok {
-		on, err := checker.PortOnBridge(ctx, m.bridgeName, portID)
+	return resolveOpenFlowPort(ctx, m.portController, m.bridgeName, portID)
+}
+
+// resolveOpenFlowPort returns the OpenFlow port number of portID on bridge,
+// as the decimal string the OpenFlow encoder accepts for in_port. OpenFlow
+// port numbers are per bridge: a port on another bridge may share a number
+// with one on ours, so membership is checked first when the controller can.
+func resolveOpenFlowPort(ctx context.Context, pc OVSPortController, bridge, portID string) (string, error) {
+	if checker, ok := pc.(PortBridgeChecker); ok {
+		on, err := checker.PortOnBridge(ctx, bridge, portID)
 		if err != nil {
-			return "", ErrPortNotOnBridge{Port: portID, Bridge: m.bridgeName, Cause: err}
+			return "", ErrPortNotOnBridge{Port: portID, Bridge: bridge, Cause: err}
 		}
 		if !on {
-			return "", ErrPortNotOnBridge{Port: portID, Bridge: m.bridgeName}
+			return "", ErrPortNotOnBridge{Port: portID, Bridge: bridge}
 		}
 	}
-	n, err := m.portController.GetOFPort(ctx, portID)
+	n, err := pc.GetOFPort(ctx, portID)
 	if err != nil {
 		return "", ErrNoOpenFlowPort{Port: portID, Cause: err}
 	}
@@ -744,7 +774,7 @@ func (m *ZoneFlowManager) ApplyPortClassFlows(ctx context.Context, portID string
 	// placement and rules, or blocks the port (fail closed, #1896 Codex).
 	if err := m.portController.SetPortTrunk(ctx, portID, pc.Allowed, pc.Native); err != nil {
 		setErr := &WrappedError{Msg: "zone flow manager: set port trunk", Err: err}
-		if rbErr := m.rollbackZoneMove(ctx, portID, ofPort, nil); rbErr != nil {
+		if rbErr := m.rollbackZoneMove(ctx, portID, ofPort, "", nil); rbErr != nil {
 			return errors.Join(setErr, rbErr)
 		}
 		return setErr
@@ -756,7 +786,7 @@ func (m *ZoneFlowManager) ApplyPortClassFlows(ctx context.Context, portID string
 			slog.String("port_id", portID),
 			slog.String("port_class", string(c)),
 			slog.String("error", err.Error()))
-		return m.failMove(ctx, portID, ofPort, err, templateFlows)
+		return m.failMove(ctx, portID, ofPort, "", err, templateFlows)
 	}
 
 	portMatrix := m.compilePortMatrixFlows(ofPort, nativeZone)
@@ -766,7 +796,7 @@ func (m *ZoneFlowManager) ApplyPortClassFlows(ctx context.Context, portID string
 			slog.String("port_id", portID),
 			slog.String("port_class", string(c)),
 			slog.String("error", err.Error()))
-		return m.failMove(ctx, portID, ofPort, err, templateFlows, portMatrix)
+		return m.failMove(ctx, portID, ofPort, "", err, templateFlows, portMatrix)
 	}
 
 	if err := m.releasePort(ctx, portID, ofPort); err != nil {
@@ -794,6 +824,15 @@ func (m *ZoneFlowManager) resolveVLAN(z zone.Zone) (uint16, error) {
 		return 0, zoneflows.ErrUnresolvableNetwork{Zone: z}
 	}
 	return n.VLAN, nil
+}
+
+// isQuarantineZone reports whether z is the zone carrying the quarantine
+// lifecycle role (the built-in quarantine zone when no zone config names one).
+func (m *ZoneFlowManager) isQuarantineZone(z zone.Zone) bool {
+	if q, err := zone.ZoneForRole(m.zones, zone.LifecycleRoleQuarantine); err == nil {
+		return z == q
+	}
+	return z == zone.ZoneQuarantine
 }
 
 // compilePortMatrixFlows returns the matrix rules for zone z's traffic that
