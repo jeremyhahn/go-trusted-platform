@@ -6,6 +6,8 @@ import (
 	"crypto/x509"
 	"log/slog"
 	"net/http"
+
+	bmcwebsvc "github.com/jeremyhahn/go-trusted-platform/pkg/webservice/v1/bmc"
 	"net/http/httptest"
 	"sort"
 	"strconv"
@@ -36,7 +38,7 @@ func (v bmcGuardTokenValidator) AuthorizeToken(ctx context.Context, token, requi
 }
 
 // bmcRESTReachedHandler is what serveBMCREST answers when the request got
-// past the guard: the route-table fake panics on any handler call.
+// past the guard: bmcRESTRecorder answered it.
 const bmcRESTReachedHandler = "handler"
 
 // bmcRESTAdminRoutes are the BMC routes that need bmc:admin, with their
@@ -68,6 +70,46 @@ func (r bmcRESTRoute) admin() bool {
 
 // bmcRESTRouter mounts the BMC route table on a daemon REST server behind
 // guard and returns its router with every BMC route it walks.
+// bmcRESTReachedStatus is the status every bmcRESTRecorder handler writes:
+// only a request the guard let through can carry it, and a panic anywhere
+// (guard or router) fails the test instead of passing as "reached".
+const bmcRESTReachedStatus = http.StatusTeapot
+
+// bmcRESTRecorder answers every BMC REST route with bmcRESTReachedStatus.
+type bmcRESTRecorder struct{ bmcwebsvc.RestHandler }
+
+func bmcRESTReach(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(bmcRESTReachedStatus) }
+
+func (bmcRESTRecorder) PowerAction(w http.ResponseWriter, r *http.Request)   { bmcRESTReach(w, r) }
+func (bmcRESTRecorder) PowerStatus(w http.ResponseWriter, r *http.Request)   { bmcRESTReach(w, r) }
+func (bmcRESTRecorder) SetBootDevice(w http.ResponseWriter, r *http.Request) { bmcRESTReach(w, r) }
+func (bmcRESTRecorder) GetBootDevice(w http.ResponseWriter, r *http.Request) { bmcRESTReach(w, r) }
+func (bmcRESTRecorder) MountISO(w http.ResponseWriter, r *http.Request)      { bmcRESTReach(w, r) }
+func (bmcRESTRecorder) UnmountISO(w http.ResponseWriter, r *http.Request)    { bmcRESTReach(w, r) }
+func (bmcRESTRecorder) VirtualMediaStatus(w http.ResponseWriter, r *http.Request) {
+	bmcRESTReach(w, r)
+}
+func (bmcRESTRecorder) GetSensors(w http.ResponseWriter, r *http.Request)      { bmcRESTReach(w, r) }
+func (bmcRESTRecorder) GetSystemInfo(w http.ResponseWriter, r *http.Request)   { bmcRESTReach(w, r) }
+func (bmcRESTRecorder) Provision(w http.ResponseWriter, r *http.Request)       { bmcRESTReach(w, r) }
+func (bmcRESTRecorder) ProvisionStatus(w http.ResponseWriter, r *http.Request) { bmcRESTReach(w, r) }
+func (bmcRESTRecorder) ProvisioningConfigured() bool                           { return true }
+func (bmcRESTRecorder) GetWebCertificate(w http.ResponseWriter, r *http.Request) {
+	bmcRESTReach(w, r)
+}
+func (bmcRESTRecorder) ReplaceWebCertificate(w http.ResponseWriter, r *http.Request) {
+	bmcRESTReach(w, r)
+}
+func (bmcRESTRecorder) ListUsers(w http.ResponseWriter, r *http.Request)        { bmcRESTReach(w, r) }
+func (bmcRESTRecorder) CreateUser(w http.ResponseWriter, r *http.Request)       { bmcRESTReach(w, r) }
+func (bmcRESTRecorder) DeleteUser(w http.ResponseWriter, r *http.Request)       { bmcRESTReach(w, r) }
+func (bmcRESTRecorder) SetUserPassword(w http.ResponseWriter, r *http.Request)  { bmcRESTReach(w, r) }
+func (bmcRESTRecorder) EnableUser(w http.ResponseWriter, r *http.Request)       { bmcRESTReach(w, r) }
+func (bmcRESTRecorder) DisableUser(w http.ResponseWriter, r *http.Request)      { bmcRESTReach(w, r) }
+func (bmcRESTRecorder) SetUserPrivilege(w http.ResponseWriter, r *http.Request) { bmcRESTReach(w, r) }
+func (bmcRESTRecorder) EnrollBMC(w http.ResponseWriter, r *http.Request)        { bmcRESTReach(w, r) }
+func (bmcRESTRecorder) RestoreBMC(w http.ResponseWriter, r *http.Request)       { bmcRESTReach(w, r) }
+
 func bmcRESTRouter(t *testing.T, guard *restapi.ScopeGuard) (http.Handler, []bmcRESTRoute) {
 	t.Helper()
 
@@ -77,7 +119,7 @@ func bmcRESTRouter(t *testing.T, guard *restapi.ScopeGuard) (http.Handler, []bmc
 	require.NoError(t, err)
 	s, err := NewRESTServer(cfg, svc, slog.Default())
 	require.NoError(t, err)
-	s.SetBMCHandler(routeTableBMC{}, guard)
+	s.SetBMCHandler(bmcRESTRecorder{}, guard)
 
 	var routes []bmcRESTRoute
 	for _, route := range testutil.WalkRoutes(t, s.Router()) {
@@ -91,12 +133,7 @@ func bmcRESTRouter(t *testing.T, guard *restapi.ScopeGuard) (http.Handler, []bmc
 
 // serveBMCREST sends one request for route and answers bmcRESTReachedHandler
 // when it reached the handler, or the status code the guard answered.
-func serveBMCREST(router http.Handler, route bmcRESTRoute, prepare func(*http.Request)) (answer string) {
-	defer func() {
-		if recover() != nil {
-			answer = bmcRESTReachedHandler
-		}
-	}()
+func serveBMCREST(router http.Handler, route bmcRESTRoute, prepare func(*http.Request)) string {
 	var body *strings.Reader
 	if route.method == http.MethodPost && strings.HasSuffix(route.template, "/power") {
 		// powerActionRoute decodes the action before the guard runs.
@@ -110,6 +147,9 @@ func serveBMCREST(router http.Handler, route bmcRESTRoute, prepare func(*http.Re
 	}
 	recorder := httptest.NewRecorder()
 	router.ServeHTTP(recorder, req)
+	if recorder.Code == bmcRESTReachedStatus {
+		return bmcRESTReachedHandler
+	}
 	return strconv.Itoa(recorder.Code)
 }
 

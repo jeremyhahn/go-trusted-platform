@@ -28,6 +28,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/jeremyhahn/go-trusted-platform/pkg/memguard"
 )
@@ -53,6 +54,11 @@ type fakeBMC struct {
 	// beforePatch runs (under the lock) when a PATCH arrives, before its
 	// If-Match is checked: a concurrent change between read and write.
 	beforePatch func(f *fakeBMC, slot uint8)
+	// taskLocation, when set, is the Location of a patchStatus answer.
+	taskLocation string
+	// task, when set, answers GETs of the task monitor; otherwise 404.
+	task      func(w http.ResponseWriter, r *http.Request)
+	taskPolls int
 }
 
 type recordedReq struct {
@@ -74,6 +80,17 @@ func newFakeBMC(t *testing.T) *fakeBMC {
 	mux := http.NewServeMux()
 	mux.HandleFunc("/redfish/v1/AccountService/Accounts", bmc.handleCollection)
 	mux.HandleFunc("/redfish/v1/AccountService/Accounts/", bmc.handleAccount)
+	mux.HandleFunc("/redfish/v1/TaskService/Tasks/", func(w http.ResponseWriter, r *http.Request) {
+		bmc.mu.Lock()
+		bmc.taskPolls++
+		task := bmc.task
+		bmc.mu.Unlock()
+		if task == nil {
+			http.NotFound(w, r)
+			return
+		}
+		task(w, r)
+	})
 	bmc.server = httptest.NewTLSServer(mux)
 	return bmc
 }
@@ -186,7 +203,11 @@ func (f *fakeBMC) handleAccount(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if f.patchStatus != 0 {
-			w.Header().Set("Location", "/redfish/v1/TaskService/Tasks/1")
+			loc := "/redfish/v1/TaskService/Tasks/1"
+			if f.taskLocation != "" {
+				loc = f.taskLocation
+			}
+			w.Header().Set("Location", loc)
 			w.WriteHeader(f.patchStatus)
 			return
 		}
@@ -742,25 +763,135 @@ func TestRedfishUM_AccountWrites_Accepted202(t *testing.T) {
 	ctx := context.Background()
 	pwd := memguard.NewMemoryEnclave([]byte("n3w-pass"))
 	defer pwd.Destroy()
-	writes := map[string]func() error{
-		"disable":   func() error { return um.SetUserEnabled(ctx, 2, false) },
-		"enable":    func() error { return um.SetUserEnabled(ctx, 2, true) },
-		"password":  func() error { return um.SetUserPassword(ctx, 2, pwd) },
-		"privilege": func() error { return um.SetUserPrivilege(ctx, 2, 0, PrivilegeUser) },
+	// Password and privilege writes keep their behaviour: a 202 is accepted.
+	if err := um.SetUserPassword(ctx, 2, pwd); err != nil {
+		t.Errorf("password: err = %v, want nil", err)
 	}
-	for name, write := range writes {
-		var pending ErrRedfishPending
-		err := write()
-		if !errors.As(err, &pending) {
-			t.Errorf("%s: err = %v, want ErrRedfishPending", name, err)
-			continue
+	if err := um.SetUserPrivilege(ctx, 2, 0, PrivilegeUser); err != nil {
+		t.Errorf("privilege: err = %v, want nil", err)
+	}
+	// A toggle follows the task monitor; a monitor that cannot be read is
+	// an error, never a silent success.
+	for name, enabled := range map[string]bool{"disable": false, "enable": true} {
+		if err := um.SetUserEnabled(ctx, 2, enabled); err == nil || errors.As(err, new(ErrRedfishPending)) {
+			t.Errorf("%s: err = %v, want the monitor read failure", name, err)
 		}
-		if pending.TaskMonitor != "/redfish/v1/TaskService/Tasks/1" {
-			t.Errorf("%s: TaskMonitor = %q", name, pending.TaskMonitor)
-		}
+	}
+	if bmc.taskPolls != 2 {
+		t.Errorf("task monitor polled %d times, want 2", bmc.taskPolls)
 	}
 	if !bmc.accounts[2].Enabled || bmc.accounts[2].RoleID != "Operator" {
 		t.Errorf("account changed by a pending write: %+v", bmc.accounts[2])
+	}
+}
+
+// fastTaskPoll shortens the task poll interval for a test.
+func fastTaskPoll(t *testing.T) {
+	t.Helper()
+	interval := redfishTaskPollInterval
+	redfishTaskPollInterval = 5 * time.Millisecond
+	t.Cleanup(func() { redfishTaskPollInterval = interval })
+}
+
+// TestRedfishUM_ToggleTaskMonitor: a toggle the service runs as a task
+// reports how the task ended.
+func TestRedfishUM_ToggleTaskMonitor(t *testing.T) {
+	fastTaskPoll(t)
+	cases := []struct {
+		name    string
+		replies []string // task bodies; "" answers 202 (still running)
+		wantErr bool
+	}{
+		{"completed", []string{`{"TaskState":"Completed","TaskStatus":"OK"}`}, false},
+		{"running then completed", []string{"", `{"TaskState":"Running"}`, `{"TaskState":"Completed","TaskStatus":"OK"}`}, false},
+		{"completed critical", []string{`{"TaskState":"Completed","TaskStatus":"Critical"}`}, true},
+		{"exception", []string{`{"TaskState":"Exception","TaskStatus":"Critical"}`}, true},
+		{"killed", []string{`{"TaskState":"Killed"}`}, true},
+		{"operation response", []string{`{}`}, false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			bmc := newFakeBMC(t)
+			defer bmc.close()
+			bmc.patchStatus = http.StatusAccepted
+			n := 0
+			bmc.task = func(w http.ResponseWriter, r *http.Request) {
+				reply := tc.replies[len(tc.replies)-1]
+				if n < len(tc.replies) {
+					reply = tc.replies[n]
+				}
+				n++
+				if reply == "" {
+					w.WriteHeader(http.StatusAccepted)
+					return
+				}
+				w.Header().Set("Content-Type", "application/json")
+				_, _ = w.Write([]byte(reply))
+			}
+			um, _ := NewRedfishUserManager(bmc.cfg(), nil)
+			defer um.Close()
+			err := um.SetUserEnabled(context.Background(), 2, false)
+			var failed ErrRedfishTaskFailed
+			if tc.wantErr != errors.As(err, &failed) {
+				t.Fatalf("err = %v, want task failure %v", err, tc.wantErr)
+			}
+			if !tc.wantErr && err != nil {
+				t.Fatalf("err = %v, want nil", err)
+			}
+			if n != len(tc.replies) {
+				t.Fatalf("monitor polled %d times, want %d", n, len(tc.replies))
+			}
+		})
+	}
+}
+
+// TestRedfishUM_ToggleTaskDeadline: a task still running when the caller's
+// deadline passes is reported pending (outcome unknown), not as a failure.
+func TestRedfishUM_ToggleTaskDeadline(t *testing.T) {
+	fastTaskPoll(t)
+	bmc := newFakeBMC(t)
+	defer bmc.close()
+	bmc.patchStatus = http.StatusAccepted
+	bmc.task = func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(http.StatusAccepted) }
+	um, _ := NewRedfishUserManager(bmc.cfg(), nil)
+	defer um.Close()
+	ctx, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
+	defer cancel()
+	err := um.SetUserEnabled(ctx, 2, false)
+	var pending ErrRedfishPending
+	if !errors.As(err, &pending) {
+		t.Fatalf("err = %v, want ErrRedfishPending", err)
+	}
+	if pending.TaskMonitor != "/redfish/v1/TaskService/Tasks/1" {
+		t.Fatalf("TaskMonitor = %q", pending.TaskMonitor)
+	}
+}
+
+// TestRedfishUM_ToggleTaskOtherOrigin: a task monitor on another origin is
+// never followed, so credentials are not sent to it.
+func TestRedfishUM_ToggleTaskOtherOrigin(t *testing.T) {
+	for _, loc := range []string{
+		"https://evil.example/redfish/v1/TaskService/Tasks/1",
+		"//evil.example/redfish/v1/TaskService/Tasks/1",
+		"http://user@127.0.0.1/redfish/v1/TaskService/Tasks/1",
+	} {
+		t.Run(loc, func(t *testing.T) {
+			bmc := newFakeBMC(t)
+			defer bmc.close()
+			bmc.patchStatus = http.StatusAccepted
+			bmc.taskLocation = loc
+			bmc.task = func(w http.ResponseWriter, r *http.Request) { _, _ = w.Write([]byte(`{}`)) }
+			um, _ := NewRedfishUserManager(bmc.cfg(), nil)
+			defer um.Close()
+			err := um.SetUserEnabled(context.Background(), 2, false)
+			var reqErr ErrRedfishRequest
+			if !errors.As(err, &reqErr) {
+				t.Fatalf("err = %v, want ErrRedfishRequest", err)
+			}
+			if bmc.taskPolls != 0 {
+				t.Fatalf("monitor polled %d times, want 0", bmc.taskPolls)
+			}
+		})
 	}
 }
 

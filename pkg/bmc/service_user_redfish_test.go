@@ -74,26 +74,47 @@ func TestServiceRedfishUser_SetUserEnabledPatchesAccount(t *testing.T) {
 	svc := newRedfishUserService(t, bmc.cfg())
 	ctx := userTestCtx(t)
 
-	if err := svc.SetUserEnabled(ctx, redfishUserProfileID, 1, false); err != nil {
+	if err := svc.SetUserEnabled(ctx, redfishUserProfileID, 2, false); err != nil {
 		t.Fatalf("SetUserEnabled(false): %v", err)
 	}
-	if bmc.accounts[1].Enabled {
-		t.Error("account 1 should be disabled")
+	if bmc.accounts[2].Enabled {
+		t.Error("account 2 should be disabled")
 	}
-	if err := svc.SetUserEnabled(ctx, redfishUserProfileID, 1, true); err != nil {
+	if err := svc.SetUserEnabled(ctx, redfishUserProfileID, 2, true); err != nil {
 		t.Fatalf("SetUserEnabled(true): %v", err)
 	}
-	if !bmc.accounts[1].Enabled {
-		t.Error("account 1 should be enabled again")
+	if !bmc.accounts[2].Enabled {
+		t.Error("account 2 should be enabled again")
 	}
 	paths := patchedPaths(bmc)
 	if len(paths) != 2 {
 		t.Fatalf("PATCH requests = %d (%v), want 2", len(paths), paths)
 	}
 	for _, p := range paths {
-		if p != "/redfish/v1/AccountService/Accounts/1" {
-			t.Errorf("PATCH path = %q, want Accounts/1", p)
+		if p != "/redfish/v1/AccountService/Accounts/2" {
+			t.Errorf("PATCH path = %q, want Accounts/2", p)
 		}
+	}
+}
+
+// TestServiceRedfishUser_LoginCaseInsensitive: the profile logs in as
+// "admin" and account 1 is "ADMIN"; firmware may accept either, so the
+// disable is refused as the connection account and nothing is patched.
+func TestServiceRedfishUser_LoginCaseInsensitive(t *testing.T) {
+	bmc := newFakeBMC(t)
+	defer bmc.close()
+	svc := newRedfishUserService(t, bmc.cfg())
+
+	err := svc.SetUserEnabled(userTestCtx(t), redfishUserProfileID, 1, false)
+	var ca ErrConnectionAccount
+	if !errors.As(err, &ca) {
+		t.Fatalf("SetUserEnabled(slot 1, false) = %v, want ErrConnectionAccount", err)
+	}
+	if n := patchCount(bmc); n != 0 {
+		t.Errorf("PATCH requests = %d, want 0", n)
+	}
+	if !bmc.accounts[1].Enabled {
+		t.Error("connection account must stay enabled")
 	}
 }
 
@@ -127,10 +148,10 @@ func TestServiceRedfishUser_SetUserEnabledReleasesConnections(t *testing.T) {
 	ctx := userTestCtx(t)
 
 	for i := 0; i < 3; i++ {
-		if err := svc.SetUserEnabled(ctx, redfishUserProfileID, 1, false); err != nil {
+		if err := svc.SetUserEnabled(ctx, redfishUserProfileID, 2, false); err != nil {
 			t.Fatalf("SetUserEnabled(false) #%d: %v", i, err)
 		}
-		if err := svc.SetUserEnabled(ctx, redfishUserProfileID, 1, true); err != nil {
+		if err := svc.SetUserEnabled(ctx, redfishUserProfileID, 2, true); err != nil {
 			t.Fatalf("SetUserEnabled(true) #%d: %v", i, err)
 		}
 	}
@@ -184,41 +205,49 @@ func TestServiceRedfishUser_DisableConnectionAccountRefused(t *testing.T) {
 	}
 }
 
-func TestServiceRedfishUser_AnonymousProfileUnlistedSlotRefused(t *testing.T) {
+func TestServiceRedfishUser_AnonymousProfileNoPatch(t *testing.T) {
 	bmc := newFakeBMC(t)
 	defer bmc.close()
 	cfg := bmc.cfg()
 	cfg.Username = ""
 	svc := newRedfishUserService(t, cfg)
 
-	err := svc.SetUserEnabled(userTestCtx(t), redfishUserProfileID, 5, false)
+	// Slot 5 does not exist: the read of the account fails and nothing is
+	// patched.
+	if err := svc.SetUserEnabled(userTestCtx(t), redfishUserProfileID, 5, false); err == nil {
+		t.Fatal("SetUserEnabled(slot 5, false) = nil, want the account read failure")
+	}
+	// An account with no UserName may be the login: refused.
+	bmc.accounts[2].Username = ""
+	err := svc.SetUserEnabled(userTestCtx(t), redfishUserProfileID, 2, false)
 	var ca ErrConnectionAccount
 	if !errors.As(err, &ca) {
-		t.Fatalf("SetUserEnabled(slot 5, false) = %v, want ErrConnectionAccount", err)
+		t.Fatalf("SetUserEnabled(slot 2, false) = %v, want ErrConnectionAccount", err)
 	}
 	if n := patchCount(bmc); n != 0 {
 		t.Errorf("PATCH requests = %d, want 0", n)
 	}
 }
 
-func TestServiceRedfishUser_DisableListFailureNoPatch(t *testing.T) {
+func TestServiceRedfishUser_DisableSkipsAccountCollection(t *testing.T) {
 	bmc := newFakeBMC(t)
 	defer bmc.close()
 	bmc.listFails = true
 	svc := newRedfishUserService(t, bmc.cfg())
 
-	err := svc.SetUserEnabled(userTestCtx(t), redfishUserProfileID, 1, false)
-	if err == nil {
-		t.Fatal("SetUserEnabled with a failing ListUsers should return an error")
+	// A Redfish disable checks the target account itself and never walks
+	// the account collection, so a failing collection does not matter.
+	if err := svc.SetUserEnabled(userTestCtx(t), redfishUserProfileID, 2, false); err != nil {
+		t.Fatalf("SetUserEnabled(slot 2, false): %v", err)
 	}
-	var ca ErrConnectionAccount
-	if errors.As(err, &ca) {
-		t.Errorf("error = %v, want the ListUsers failure, not ErrConnectionAccount", err)
+	if bmc.accounts[2].Enabled {
+		t.Error("account 2 should be disabled")
 	}
-	if n := patchCount(bmc); n != 0 {
-		t.Errorf("PATCH requests = %d, want 0", n)
-	}
-	if !bmc.accounts[1].Enabled {
-		t.Error("account 1 must stay enabled")
+	bmc.mu.Lock()
+	defer bmc.mu.Unlock()
+	for _, r := range bmc.requests {
+		if r.path == "/redfish/v1/AccountService/Accounts" {
+			t.Errorf("account collection read: %s %s", r.method, r.path)
+		}
 	}
 }
