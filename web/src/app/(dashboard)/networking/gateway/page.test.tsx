@@ -52,7 +52,8 @@ vi.mock("@/components/features/networking/gateway-mode-card", () => ({
     <div data-testid="gateway-mode-card">{initialModes.join(",")}</div>
   ),
 }));
-// The BGP cards read through the SDK client; page.bgp-cards.test.tsx covers their mount.
+// The page renders main's inline BGP UI, not these cards (their own tests
+// cover them); the mocks keep an accidental mount from reaching the SDK.
 vi.mock("@/components/features/networking/bgp-peers-card", () => ({ BGPPeersCard: () => null }));
 vi.mock("@/components/features/networking/bgp-prefixes-card", () => ({
   BGPPrefixesCard: () => <button type="button">Announce</button>,

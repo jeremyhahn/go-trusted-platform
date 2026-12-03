@@ -112,7 +112,8 @@ describe('APIGatewayPage BGP peers and IP allocations', () => {
     const sent = stubControlPlane(routes());
     renderPage();
 
-    fireEvent.change(screen.getByLabelText('Prefix (CIDR)'), { target: { value: '203.0.113.0/24' } });
+    // The page holds its local controls until the first status answer.
+    fireEvent.change(await screen.findByLabelText('Prefix (CIDR)'), { target: { value: '203.0.113.0/24' } });
     fireEvent.change(screen.getByLabelText('Next hop (optional)'), { target: { value: '192.0.2.1' } });
     await waitEnabled('Announce prefix');
     const before = sent.filter((r) => r.method === 'GET' && r.path === '/api/v1/gateway/bgp/prefixes').length;
@@ -301,7 +302,8 @@ describe('APIGatewayPage BGP peers and IP allocations', () => {
     stubControlPlane(routes(OPS));
     renderPage();
 
-    fireEvent.change(screen.getByLabelText('Prefix (CIDR)'), { target: { value: '203.0.113.0/24' } });
+    // The page holds its local controls until the first status answer.
+    fireEvent.change(await screen.findByLabelText('Prefix (CIDR)'), { target: { value: '203.0.113.0/24' } });
     for (const name of ['Announce prefix', 'Withdraw 198.51.100.0/24', 'Allocate IP']) {
       await waitFor(() => {
         const button = screen.getByRole('button', { name }) as HTMLButtonElement;
