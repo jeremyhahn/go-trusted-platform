@@ -371,7 +371,7 @@ func TestRedfishUM_CreateUser(t *testing.T) {
 	pwd := memguard.NewMemoryEnclave([]byte("welcome1"))
 	defer pwd.Destroy()
 
-	_, err := um.CreateUser(context.Background(), User{
+	err := um.CreateUser(context.Background(), User{
 		Slot:      3,
 		Username:  "newbie",
 		Enabled:   true,
@@ -401,7 +401,7 @@ func TestRedfishUM_CreateUser_RelativeLocation(t *testing.T) {
 	pwd := memguard.NewMemoryEnclave([]byte("welcome1"))
 	defer pwd.Destroy()
 
-	_, err := um.CreateUser(context.Background(), User{
+	err := um.CreateUser(context.Background(), User{
 		Slot:      3,
 		Username:  "newbie",
 		Enabled:   true,
@@ -486,7 +486,7 @@ func TestRedfishUM_CreateUser_RequestedSlotNotAssigned(t *testing.T) {
 	pwd := memguard.NewMemoryEnclave([]byte("welcome1"))
 	defer pwd.Destroy()
 
-	_, err := um.CreateUser(context.Background(), User{
+	err := um.CreateUser(context.Background(), User{
 		Slot:      5,
 		Username:  "newbie",
 		Enabled:   true,
@@ -518,7 +518,7 @@ func TestRedfishUM_CreateUser_VerifyReadFailsRollsBack(t *testing.T) {
 	pwd := memguard.NewMemoryEnclave([]byte("welcome1"))
 	defer pwd.Destroy()
 
-	_, err := um.CreateUser(context.Background(), User{
+	err := um.CreateUser(context.Background(), User{
 		Slot:      3,
 		Username:  "newbie",
 		Enabled:   true,
@@ -555,7 +555,7 @@ func TestRedfishUM_CreateUser_NoURIAbsentAccountRefused(t *testing.T) {
 	pwd := memguard.NewMemoryEnclave([]byte("welcome1"))
 	defer pwd.Destroy()
 
-	_, err := um.CreateUser(context.Background(), User{
+	err := um.CreateUser(context.Background(), User{
 		Slot:      3,
 		Username:  "newbie",
 		Enabled:   true,
@@ -579,7 +579,7 @@ func TestRedfishUM_CreateUser_NoURILookupFailsLeavesNoEnabledAccount(t *testing.
 	pwd := memguard.NewMemoryEnclave([]byte("welcome1"))
 	defer pwd.Destroy()
 
-	_, err := um.CreateUser(context.Background(), User{
+	err := um.CreateUser(context.Background(), User{
 		Slot:      3,
 		Username:  "newbie",
 		Enabled:   true,
@@ -607,7 +607,7 @@ func TestRedfishUM_CreateUser_PostsDisabledThenEnables(t *testing.T) {
 	pwd := memguard.NewMemoryEnclave([]byte("welcome1"))
 	defer pwd.Destroy()
 
-	if _, err := um.CreateUser(context.Background(), User{
+	if err := um.CreateUser(context.Background(), User{
 		Slot:      3,
 		Username:  "newbie",
 		Enabled:   true,
@@ -668,7 +668,7 @@ func TestRedfishUM_CreateUser_NoURICanceledLookupCleansUp(t *testing.T) {
 	pwd := memguard.NewMemoryEnclave([]byte("welcome1"))
 	defer pwd.Destroy()
 
-	_, err := um.CreateUser(ctx, User{
+	err := um.CreateUser(ctx, User{
 		Slot:      5,
 		Username:  "newbie",
 		Enabled:   true,
@@ -708,7 +708,7 @@ func TestRedfishUM_CreateUser_FillsEmptyFixedSlot(t *testing.T) {
 	pwd := memguard.NewMemoryEnclave([]byte("welcome1"))
 	defer pwd.Destroy()
 
-	_, err := um.CreateUser(context.Background(), User{
+	err := um.CreateUser(context.Background(), User{
 		Slot:      5,
 		Username:  "newbie",
 		Enabled:   true,
@@ -756,7 +756,7 @@ func TestRedfishUM_CreateUser_SlotZeroAutoAssigns(t *testing.T) {
 			pwd := memguard.NewMemoryEnclave([]byte("welcome1"))
 			defer pwd.Destroy()
 
-			_, err := um.CreateUser(context.Background(), User{
+			err := um.CreateUser(context.Background(), User{
 				Username:  "newbie",
 				Enabled:   true,
 				Privilege: PrivilegeOperator,
@@ -792,7 +792,7 @@ func TestRedfishUM_CreateUser_Validation(t *testing.T) {
 	defer um.Close()
 
 	// Empty password.
-	_, err := um.CreateUser(context.Background(), User{Username: "x", Privilege: PrivilegeUser}, nil)
+	err := um.CreateUser(context.Background(), User{Username: "x", Privilege: PrivilegeUser}, nil)
 	if err == nil {
 		t.Error("expected error for nil password")
 	}
@@ -800,13 +800,13 @@ func TestRedfishUM_CreateUser_Validation(t *testing.T) {
 	// Long username.
 	pwd := memguard.NewMemoryEnclave([]byte("p"))
 	defer pwd.Destroy()
-	_, err = um.CreateUser(context.Background(), User{Username: strings.Repeat("a", 17), Privilege: PrivilegeUser}, pwd)
+	err = um.CreateUser(context.Background(), User{Username: strings.Repeat("a", 17), Privilege: PrivilegeUser}, pwd)
 	if err == nil {
 		t.Error("expected error for long username")
 	}
 
 	// Invalid privilege.
-	_, err = um.CreateUser(context.Background(), User{Username: "x", Privilege: Privilege(0xFF)}, pwd)
+	err = um.CreateUser(context.Background(), User{Username: "x", Privilege: Privilege(0xFF)}, pwd)
 	if err == nil {
 		t.Error("expected error for invalid privilege")
 	}

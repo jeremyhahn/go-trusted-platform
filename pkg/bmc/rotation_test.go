@@ -37,8 +37,8 @@ type fakeUM struct {
 }
 
 func (f *fakeUM) ListUsers(context.Context) ([]User, error) { return nil, nil }
-func (f *fakeUM) CreateUser(_ context.Context, u User, _ *memguard.MemoryEnclave) (uint8, error) {
-	return u.Slot, nil
+func (f *fakeUM) CreateUser(context.Context, User, *memguard.MemoryEnclave) error {
+	return nil
 }
 func (f *fakeUM) DeleteUser(context.Context, uint8) error { return nil }
 func (f *fakeUM) SetUserPrivilege(context.Context, uint8, uint8, Privilege) error {

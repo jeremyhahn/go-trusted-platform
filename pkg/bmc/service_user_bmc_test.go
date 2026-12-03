@@ -85,7 +85,7 @@ func TestService_UserMethods_Simulator(t *testing.T) {
 		t.Parallel()
 		svc := newSimUserService(t)
 		operator := bmc.User{Slot: 3, Username: "operator1", Enabled: true, Privilege: bmc.PrivilegeOperator}
-		if _, err := svc.CreateUser(ctx, 1, operator, "s3cret-pass"); err != nil {
+		if err := svc.CreateUser(ctx, 1, operator, "s3cret-pass"); err != nil {
 			t.Fatalf("CreateUser: %v", err)
 		}
 		got, ok := userInSlot(t, svc, 3)
@@ -160,7 +160,7 @@ func TestService_UserMethods_Simulator(t *testing.T) {
 	t.Run("SetUserPrivilege", func(t *testing.T) {
 		t.Parallel()
 		svc := newSimUserService(t)
-		if _, err := svc.CreateUser(ctx, 1, bmc.User{Slot: 3, Username: "operator1", Enabled: true, Privilege: bmc.PrivilegeUser}, "s3cret-pass"); err != nil {
+		if err := svc.CreateUser(ctx, 1, bmc.User{Slot: 3, Username: "operator1", Enabled: true, Privilege: bmc.PrivilegeUser}, "s3cret-pass"); err != nil {
 			t.Fatalf("CreateUser: %v", err)
 		}
 		if err := svc.SetUserPrivilege(ctx, 1, 3, 1, bmc.PrivilegeOperator); err != nil {
@@ -228,7 +228,7 @@ func TestService_UserMethods_Simulator(t *testing.T) {
 	t.Run("DeleteUser", func(t *testing.T) {
 		t.Parallel()
 		svc := newSimUserService(t)
-		if _, err := svc.CreateUser(ctx, 1, bmc.User{Slot: 4, Username: "temp", Privilege: bmc.PrivilegeUser}, ""); err != nil {
+		if err := svc.CreateUser(ctx, 1, bmc.User{Slot: 4, Username: "temp", Privilege: bmc.PrivilegeUser}, ""); err != nil {
 			t.Fatalf("CreateUser: %v", err)
 		}
 		if err := svc.DeleteUser(ctx, 1, 4); err != nil {
@@ -502,7 +502,7 @@ func TestService_AnonymousConnectionAccount_Refused_Simulator(t *testing.T) {
 		t.Parallel()
 		svc := newSimAnonymousUserService(t)
 		u := bmc.User{Slot: 3, Username: "operator1", Enabled: true, Privilege: bmc.PrivilegeUser}
-		if _, err := svc.CreateUser(ctx, 1, u, "s3cret-pass"); err != nil {
+		if err := svc.CreateUser(ctx, 1, u, "s3cret-pass"); err != nil {
 			t.Fatalf("CreateUser slot 3: %v", err)
 		}
 		if err := svc.SetUserPassword(ctx, 1, 3, "n3w-secret-pass"); err != nil {
@@ -514,8 +514,7 @@ func TestService_AnonymousConnectionAccount_Refused_Simulator(t *testing.T) {
 		t.Parallel()
 		svc := newSimAnonymousUserService(t)
 		u := bmc.User{Slot: 1, Username: "intruder", Enabled: true, Privilege: bmc.PrivilegeUser}
-		_, err := svc.CreateUser(ctx, 1, u, "s3cret-pass")
-		assertRefused(t, err)
+		assertRefused(t, svc.CreateUser(ctx, 1, u, "s3cret-pass"))
 	})
 }
 
@@ -540,7 +539,7 @@ func TestService_CreateUser_SlotOccupied_Simulator(t *testing.T) {
 	t.Run("Occupied", func(t *testing.T) {
 		t.Parallel()
 		svc := newSimUserService(t)
-		_, err := svc.CreateUser(ctx, 1, bmc.User{Slot: 1, Username: "intruder", Enabled: true, Privilege: bmc.PrivilegeUser}, "s3cret-pass")
+		err := svc.CreateUser(ctx, 1, bmc.User{Slot: 1, Username: "intruder", Enabled: true, Privilege: bmc.PrivilegeUser}, "s3cret-pass")
 		assertOccupied(t, err, 1)
 		if got, ok := userInSlot(t, svc, 1); !ok || got.Username != "admin" {
 			t.Errorf("slot 1 after refused create = %+v (found %v), want admin", got, ok)
@@ -559,7 +558,7 @@ func TestService_CreateUser_SlotOccupied_Simulator(t *testing.T) {
 			go func() {
 				defer wg.Done()
 				<-start
-				_, errs[i] = svc.CreateUser(ctx, 1, bmc.User{Slot: 5, Username: name, Enabled: true, Privilege: bmc.PrivilegeUser}, "s3cret-pass")
+				errs[i] = svc.CreateUser(ctx, 1, bmc.User{Slot: 5, Username: name, Enabled: true, Privilege: bmc.PrivilegeUser}, "s3cret-pass")
 			}()
 		}
 		close(start)
@@ -595,7 +594,7 @@ func TestService_CreateUser_UnknownProfiles_LocksBounded(t *testing.T) {
 
 	const maxLocks = 64
 	for id := uint64(1000); id < 2000; id++ {
-		_, err := svc.CreateUser(ctx, id, bmc.User{Slot: 5, Username: "ghost", Enabled: true, Privilege: bmc.PrivilegeUser}, "s3cret-pass")
+		err := svc.CreateUser(ctx, id, bmc.User{Slot: 5, Username: "ghost", Enabled: true, Privilege: bmc.PrivilegeUser}, "s3cret-pass")
 		var notFound bmc.ErrProfileNotFound
 		if !errors.As(err, &notFound) {
 			t.Fatalf("CreateUser(profile %d) err = %v, want ErrProfileNotFound", id, err)

@@ -603,7 +603,7 @@ func runStandaloneUserCreate(cmd *cobra.Command, standalone *standaloneBMCFlags,
 			Channel:   uint8(flags.channel),
 		}
 
-		if _, err := mgr.CreateUser(ctx, user, pw); err != nil {
+		if err := mgr.CreateUser(ctx, user, pw); err != nil {
 			return err
 		}
 

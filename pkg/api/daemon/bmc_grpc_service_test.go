@@ -74,11 +74,9 @@ type fakeBMCService struct {
 	getCertInfoErr error
 	replaceCertErr error
 
-	listUsers     []bmc.User
-	listUsersErr  error
-	createUserErr error
-	// assignSlot is the slot the fake BMC gives a slot-0 create.
-	assignSlot     uint8
+	listUsers      []bmc.User
+	listUsersErr   error
+	createUserErr  error
 	deleteUserErr  error
 	setPasswordErr error
 	setPrivErr     error
@@ -219,18 +217,12 @@ func (f *fakeBMCService) ListUsers(ctx context.Context, profileID uint64) ([]bmc
 	return f.listUsers, f.listUsersErr
 }
 
-func (f *fakeBMCService) CreateUser(ctx context.Context, profileID uint64, user bmc.User, password string) (uint8, error) {
+func (f *fakeBMCService) CreateUser(ctx context.Context, profileID uint64, user bmc.User, password string) error {
 	f.record(profileID, func(c *bmcCalls) {
 		c.lastCreatedUser = user
 		c.lastPassword = password
 	})
-	if f.createUserErr != nil {
-		return 0, f.createUserErr
-	}
-	if user.Slot == 0 {
-		return f.assignSlot, nil
-	}
-	return user.Slot, nil
+	return f.createUserErr
 }
 
 func (f *fakeBMCService) DeleteUser(ctx context.Context, profileID uint64, slot uint8) error {

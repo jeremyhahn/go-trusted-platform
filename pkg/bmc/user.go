@@ -110,7 +110,7 @@ type UserManager interface {
 	// responsible for choosing an unused slot (typically by inspecting
 	// ListUsers first). password may be nil for a name-only entry, but
 	// most BMCs reject empty-password users.
-	CreateUser(ctx context.Context, u User, password *memguard.MemoryEnclave) (uint8, error)
+	CreateUser(ctx context.Context, u User, password *memguard.MemoryEnclave) error
 
 	// SetUserPassword changes the password of an existing user slot; it
 	// does not change whether the account is enabled.
