@@ -7,7 +7,7 @@
  * sits in the capability gate on its POST op (#2067).
  */
 
-import { useCallback, useEffect, useState } from 'react';
+import { useState } from 'react';
 
 import { Gated } from '@/components/features/capabilities/gated';
 import { Button } from '@/components/ui/button';
@@ -20,7 +20,7 @@ import {
   DialogHeader,
   DialogTitle,
 } from '@/components/ui/dialog';
-import { useTenant } from '@/hooks';
+import { useApi, useTenant } from '@/hooks';
 import { useCapabilities } from '@/hooks/use-capabilities';
 
 const STATUS_OP = 'GET /api/v1/tenants/{id}/dek';
@@ -42,52 +42,43 @@ interface Rotation {
 export function TenantDEKCard({ tenantId }: { tenantId: string }) {
   const tenant = useTenant();
   const statusCap = useCapabilities().capability(STATUS_OP);
-  const [status, setStatus] = useState<DEKStatus | null>(null);
   const [rotation, setRotation] = useState<Rotation | null>(null);
   const [confirm, setConfirm] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
-  const load = useCallback(async () => {
-    if (!statusCap.enabled) {
-      return;
-    }
-    try {
-      const res = await tenant.getDEKStatus(tenantId);
-      if (res.success) {
-        setStatus((res.data?.dekStatus ?? null) as DEKStatus | null);
-      } else {
-        setError(res.error?.message ?? 'request failed');
-      }
-    } catch (e) {
-      setError(e instanceof Error ? e.message : 'request failed');
-    }
-  }, [tenant, tenantId, statusCap.enabled]);
-
-  useEffect(() => {
-    void load();
-  }, [load]);
+  // useApi orders the reads: a status read that a newer one (the refresh
+  // after a rotation, or a new tenant) superseded is dropped when it answers.
+  const {
+    data: statusData,
+    error: statusError,
+    refetch,
+  } = useApi(() => tenant.getDEKStatus(tenantId), [tenant, tenantId], { enabled: statusCap.enabled });
+  // While a rotation is unresolved the shown version may be stale: hide it
+  // until the read issued after the rotation answers.
+  const status = busy ? null : ((statusData?.dekStatus ?? null) as DEKStatus | null);
 
   const rotate = async () => {
     setConfirm(false);
     setBusy(true);
     setError(null);
-    let succeeded = false;
     try {
-      const res = await tenant.rotateDEK({ tenantId });
-      if (res.success) {
-        succeeded = true;
-        setRotation((res.data ?? null) as Rotation | null);
-      } else {
-        setError(res.error?.message ?? 'request failed');
+      try {
+        const res = await tenant.rotateDEK({ tenantId });
+        if (res.success) {
+          setRotation((res.data ?? null) as Rotation | null);
+        } else {
+          setError(res.error?.message ?? 'request failed');
+        }
+      } catch (e) {
+        setError(e instanceof Error ? e.message : 'request failed');
       }
-    } catch (e) {
-      setError(e instanceof Error ? e.message : 'request failed');
+      // Re-read even after a failure: a lost response may hide a rotation.
+      if (statusCap.enabled) {
+        await refetch();
+      }
     } finally {
       setBusy(false);
-    }
-    if (succeeded) {
-      await load();
     }
   };
 
@@ -128,9 +119,9 @@ export function TenantDEKCard({ tenantId }: { tenantId: string }) {
           </p>
         )}
 
-        {error && (
+        {(error ?? statusError) && (
           <p role="alert" className="text-sm text-destructive">
-            {error}
+            {error ?? statusError?.message ?? 'request failed'}
           </p>
         )}
 

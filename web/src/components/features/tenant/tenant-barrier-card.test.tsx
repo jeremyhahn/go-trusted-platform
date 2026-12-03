@@ -311,6 +311,52 @@ describe('TenantBarrierCard', () => {
     expect(status.textContent).toMatch(/^Unsealed/);
   });
 
+  it('drops a status read asked before a mutation even when it answers while the mutation is pending', async () => {
+    stubControlPlane({
+      'GET /api/v1/capabilities': caps(),
+      'POST /api/v1/tenants/t1/barrier/unseal': ok({ status: { code: 0 } }),
+    });
+    const held = holdStatusReads();
+    // Hold the unseal POST too, so the first read can answer while it is pending.
+    const heldPost: (() => void)[] = [];
+    const passOn = globalThis.fetch;
+    vi.stubGlobal(
+      'fetch',
+      vi.fn((input: RequestInfo | URL, init?: RequestInit) => {
+        if ((init?.method ?? 'GET').toUpperCase() === 'POST') {
+          return new Promise<Response>((resolve) => {
+            heldPost.push(() => resolve(passOn(input, init) as unknown as Response));
+          });
+        }
+        return passOn(input, init);
+      })
+    );
+    renderCard();
+
+    await waitFor(() => expect(held).toHaveLength(1));
+    fireEvent.change(screen.getByLabelText('Unseal passphrase'), { target: { value: 'a2V5' } });
+    fireEvent.click(await enabledButton('Unseal'));
+    await waitFor(() => expect(heldPost).toHaveLength(1));
+
+    // The pre-mutation read answers mid-POST: it must not show the old state
+    // nor clear "Status unknown".
+    await answerAndSettle(held[0], barrier({ sealed: true, initialized: true }));
+    const status = screen.getByTestId('tenant-barrier-status');
+    expect(status.textContent).not.toMatch(/Sealed/);
+    expect(screen.getByTestId('tenant-barrier-status-unknown')).toBeTruthy();
+
+    // The refresh after the mutation fails: still unknown, with the retry.
+    await act(async () => {
+      heldPost[0]();
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    });
+    await waitFor(() => expect(held).toHaveLength(2));
+    await answerAndSettle(held[1], refused(503, 'status unavailable'));
+    expect(status.textContent).not.toMatch(/Sealed/);
+    expect(screen.getByTestId('tenant-barrier-status-unknown')).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'Retry status' })).toBeTruthy();
+  });
+
   it('keeps Initialize, Unseal and Seal disabled until the refresh after a mutation answers', async () => {
     stubControlPlane({
       'GET /api/v1/capabilities': caps(),

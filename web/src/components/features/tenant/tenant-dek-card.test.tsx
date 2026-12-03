@@ -1,4 +1,4 @@
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { ok, refused, stubControlPlane, withControlPlane, type Answer } from '@/test/control-plane-fetch';
@@ -95,6 +95,57 @@ describe('TenantDEKCard', () => {
     const rotated = await screen.findByTestId('tenant-dek-rotated');
     await waitFor(() => expect(rotated.textContent).toContain('version 4'));
     await waitFor(() => expect(statusReads(sent)).toBe(2));
+  });
+
+  it('drops a status read that answers after the rotation and its refresh, and hides the version while rotating', async () => {
+    stubControlPlane({
+      'GET /api/v1/capabilities': caps(),
+      'POST /api/v1/tenants/t1/dek/rotate': ok({ tenantId: 't1', oldVersion: 3, newVersion: 4 }),
+    });
+    const held: ((answer: Answer) => void)[] = [];
+    const passOn = globalThis.fetch;
+    vi.stubGlobal(
+      'fetch',
+      vi.fn((input: RequestInfo | URL, init?: RequestInit) => {
+        const url = new URL(input instanceof Request ? input.url : String(input));
+        if ((init?.method ?? 'GET').toUpperCase() === 'GET' && url.pathname === '/api/v1/tenants/t1/dek') {
+          return new Promise<Response>((resolve) => {
+            held.push((answer) =>
+              resolve(
+                new Response(JSON.stringify(answer.body), {
+                  status: answer.status,
+                  headers: { 'Content-Type': 'application/json' },
+                })
+              )
+            );
+          });
+        }
+        return passOn(input, init);
+      })
+    );
+    const version = (v: number) => ok({ dekStatus: { tenantId: 't1', version: v, algorithm: 'AES-256-GCM' } });
+    renderCard();
+
+    // Rotate while the first status read is still pending.
+    await waitFor(() => expect(held).toHaveLength(1));
+    fireEvent.click(await enabledButton('Rotate DEK'));
+    await screen.findByText('Rotate the tenant DEK?');
+    fireEvent.click(await enabledButton('Rotate'));
+    await waitFor(() => expect(held).toHaveLength(2));
+    const status = screen.getByTestId('tenant-dek-status');
+    expect(status.textContent).not.toMatch(/version/);
+
+    await act(async () => {
+      held[1](version(4));
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    });
+    await waitFor(() => expect(status.textContent).toContain('version 4'));
+    await act(async () => {
+      held[0](version(3));
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    });
+    expect(status.textContent).toContain('version 4');
+    expect(status.textContent).not.toContain('version 3');
   });
 
   it('withholds the status read and rotate the server does not offer', async () => {

@@ -84,6 +84,9 @@ function TenantBarrierCardFor({ tenantId }: { tenantId: string }) {
   const noBarrier = !!status?.isolation && !['barrier', 'volume', 'raft'].includes(status.isolation);
 
   const run = async (action: () => Promise<ActionResult>, onSuccess?: () => void) => {
+    // A status read still in flight was asked before this mutation: drop it,
+    // so it cannot restore the pre-mutation state or clear "Status unknown".
+    loadGeneration.current += 1;
     setBusy(true);
     setError(null);
     setStatus(null);

@@ -29,7 +29,7 @@ import { useToast } from '@/hooks/use-toast';
 
 interface ActionResult {
   success: boolean;
-  error?: { message?: string };
+  error?: { message?: string; status?: number };
 }
 
 interface TenantRow {
@@ -64,6 +64,16 @@ export function TenantDirectoryCard({ pageSize = 50 }: { pageSize?: number } = {
   // older page answer that lands last never replaces the page shown now.
   const loadGeneration = useRef(0);
 
+  // A 401 or 403 means this session may no longer see the directory: the
+  // rows, total and lookup read before are protected results and are dropped.
+  const dropIfUnauthorized = useCallback((status?: number) => {
+    if (status === 401 || status === 403) {
+      setRows([]);
+      setTotal(0);
+      setLookup(null);
+    }
+  }, []);
+
   const load = useCallback(async () => {
     if (!listCap.enabled) {
       return;
@@ -86,6 +96,7 @@ export function TenantDirectoryCard({ pageSize = 50 }: { pageSize?: number } = {
         setRows(page);
         setTotal(count);
       } else {
+        dropIfUnauthorized(res.error?.status);
         setError(res.error?.message ?? 'request failed');
       }
     } catch (e) {
@@ -94,7 +105,7 @@ export function TenantDirectoryCard({ pageSize = 50 }: { pageSize?: number } = {
       }
       setError(e instanceof Error ? e.message : 'request failed');
     }
-  }, [tenants, listCap.enabled, pageSize, offset]);
+  }, [tenants, listCap.enabled, pageSize, offset, dropIfUnauthorized]);
 
   useEffect(() => {
     // load sets state only after its awaited list read, never synchronously in the effect.
@@ -112,6 +123,7 @@ export function TenantDirectoryCard({ pageSize = 50 }: { pageSize?: number } = {
         succeeded = true;
         onSuccess?.();
       } else {
+        dropIfUnauthorized(res.error?.status);
         setError(res.error?.message ?? 'request failed');
       }
     } catch (e) {
