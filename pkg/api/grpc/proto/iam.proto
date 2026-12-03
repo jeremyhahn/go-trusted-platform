@@ -238,8 +238,9 @@ message IAMGroup {
   repeated string members = 5;
   google.protobuf.Timestamp created_at = 6;
   google.protobuf.Timestamp updated_at = 7;
-  // Why the members could not be listed (REST members_unavailable). Empty
-  // when members is the group's full member list.
+  // Why members is not the group's member list (REST members_unavailable):
+  // the lookup failed, or the reply (ListGroups) looks up no members. Empty
+  // only when members is the group's full member list (GetGroup, UpdateGroup).
   string members_unavailable = 8;
 }
 

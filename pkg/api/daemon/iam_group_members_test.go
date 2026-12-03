@@ -81,3 +81,42 @@ func TestIAMGRPCService_GetGroup_MembersListed(t *testing.T) {
 	assert.Equal(t, []string{"alice@acme.test"}, resp.GetGroup().GetMembers())
 	assert.Empty(t, resp.GetGroup().GetMembersUnavailable())
 }
+
+// TestIAMGRPCService_UpdateGroup_Members: UpdateGroup answers the same
+// members and members_unavailable as GetGroup, never a bare empty list.
+func TestIAMGRPCService_UpdateGroup_Members(t *testing.T) {
+	ctx := operatorContext()
+	mem := newMemIAM()
+	_, err := mem.Group().Create(ctx, "acme", &sdkiam.CreateGroupRequest{ID: "ops", Name: "Ops"})
+	require.NoError(t, err)
+	_, err = mem.User().Create(ctx, "acme", &sdkiam.CreateUserRequest{Username: "alice", Email: "alice@acme.test", Groups: []string{"ops"}})
+	require.NoError(t, err)
+
+	svc := NewIAMGRPCService(slog.Default(), mem, nil)
+	resp, err := svc.UpdateGroup(ctx, &platformv1.UpdateIAMGroupRequest{TenantId: "acme", GroupId: "ops", Name: "Ops 2"})
+	require.NoError(t, err)
+	assert.Equal(t, []string{"alice@acme.test"}, resp.GetGroup().GetMembers())
+	assert.Empty(t, resp.GetGroup().GetMembersUnavailable())
+
+	membersErr := status.Error(codes.Unimplemented, "IAM.Group/ListMembers is not served")
+	svc = NewIAMGRPCService(slog.Default(), failingMembersIAM{memIAM: mem, err: membersErr}, nil)
+	resp, err = svc.UpdateGroup(ctx, &platformv1.UpdateIAMGroupRequest{TenantId: "acme", GroupId: "ops", Name: "Ops 3"})
+	require.NoError(t, err)
+	assert.Empty(t, resp.GetGroup().GetMembers())
+	assert.NotEmpty(t, resp.GetGroup().GetMembersUnavailable())
+}
+
+// TestIAMGRPCService_ListGroups_MembersNotListed: a listing does not look
+// up members, so every group in it says so instead of reading as empty.
+func TestIAMGRPCService_ListGroups_MembersNotListed(t *testing.T) {
+	ctx := operatorContext()
+	mem := newMemIAM()
+	_, err := mem.Group().Create(ctx, "acme", &sdkiam.CreateGroupRequest{ID: "ops", Name: "Ops"})
+	require.NoError(t, err)
+	svc := NewIAMGRPCService(slog.Default(), mem, nil)
+
+	resp, err := svc.ListGroups(ctx, &platformv1.ListIAMGroupsRequest{TenantId: "acme"})
+	require.NoError(t, err)
+	require.Len(t, resp.GetGroups(), 1)
+	assert.Equal(t, IAMGroupListMembersNotListed, resp.GetGroups()[0].GetMembersUnavailable())
+}

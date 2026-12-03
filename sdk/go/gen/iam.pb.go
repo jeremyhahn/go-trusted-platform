@@ -1482,8 +1482,9 @@ type IAMGroup struct {
 	Members     []string               `protobuf:"bytes,5,rep,name=members,proto3" json:"members,omitempty"`
 	CreatedAt   *timestamppb.Timestamp `protobuf:"bytes,6,opt,name=created_at,json=createdAt,proto3" json:"created_at,omitempty"`
 	UpdatedAt   *timestamppb.Timestamp `protobuf:"bytes,7,opt,name=updated_at,json=updatedAt,proto3" json:"updated_at,omitempty"`
-	// Why the members could not be listed (REST members_unavailable). Empty
-	// when members is the group's full member list.
+	// Why members is not the group's member list (REST members_unavailable):
+	// the lookup failed, or the reply (ListGroups) looks up no members. Empty
+	// only when members is the group's full member list (GetGroup, UpdateGroup).
 	MembersUnavailable string `protobuf:"bytes,8,opt,name=members_unavailable,json=membersUnavailable,proto3" json:"members_unavailable,omitempty"`
 	unknownFields      protoimpl.UnknownFields
 	sizeCache          protoimpl.SizeCache
