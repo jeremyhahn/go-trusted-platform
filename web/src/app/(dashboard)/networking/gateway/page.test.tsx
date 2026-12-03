@@ -31,6 +31,17 @@ vi.mock("@/hooks", async (importOriginal) => ({
   useReportedGateways: () => reported.current,
 }));
 
+// This file renders without a PlatformProvider; the gated BGP peer and IP
+// allocation controls (covered in page.bgp-ipam.test.tsx) stay withheld here.
+vi.mock("@/hooks/use-capabilities", () => ({
+  useCapabilities: () => ({
+    loading: false,
+    error: undefined,
+    capability: () => ({ enabled: false, reason: "withheld in this test" }),
+    reload: () => {},
+  }),
+}));
+
 vi.mock("@/components/features/networking/gateway-snapshot-detail", () => ({
   GatewaySnapshotDetail: ({ snapshot }: { snapshot: { gateway_id: string } }) => (
     <div data-testid="snapshot-detail">{snapshot.gateway_id}</div>
@@ -98,7 +109,7 @@ describe("APIGatewayPage", () => {
     expect(toast).not.toHaveBeenCalled();
   });
 
-  it("shows only the first five prefixes and pools", async () => {
+  it("shows every announced prefix and only the first five pools", async () => {
     allOk();
     gateway.listAnnouncedPrefixes.mockResolvedValue({
       data: { prefixes: Array.from({ length: 7 }, (_, i) => ({ prefix: `203.0.113.${i * 16}/28`, nextHop: "192.0.2.9" })) },
@@ -109,7 +120,7 @@ describe("APIGatewayPage", () => {
     render(<APIGatewayPage />);
 
     expect(await screen.findByText("203.0.113.64/28")).toBeTruthy();
-    expect(screen.queryByText("203.0.113.80/28")).toBeNull();
+    expect(screen.getByText("203.0.113.96/28")).toBeTruthy();
     expect(screen.getByText("p-4")).toBeTruthy();
     expect(screen.queryByText("p-5")).toBeNull();
     expect(statValue("IPAM Pools")).toBe("6");
