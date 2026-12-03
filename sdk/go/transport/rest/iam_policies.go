@@ -2,9 +2,12 @@ package rest
 
 import (
 	"encoding/json"
+	"math"
 	"net/http"
 	"strconv"
 
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/reflect/protoreflect"
 
@@ -33,7 +36,7 @@ func init() {
 	listPolicies := tenantItemRoute(iamPoliciesPath, http.MethodGet)
 	listPolicies.queryParams = append(listPolicies.queryParams,
 		queryParam{name: "limit", field: "pagination", encode: encodePageLimit},
-		queryParam{name: "offset", field: "pagination", encode: encodePageOffset},
+		queryParam{name: "offset", field: "pagination", encode: encodePageOffset, check: checkPageOffset},
 	)
 	templatedRouteTable[platformv1.PlatformIAMService_ListPolicies_FullMethodName] = listPolicies
 	templatedRouteTable[platformv1.PlatformIAMService_GetPolicy_FullMethodName] =
@@ -76,6 +79,21 @@ func encodePageOffset(v protoreflect.Value) string {
 		return ""
 	}
 	return strconv.FormatUint((page-1)*size, 10)
+}
+
+// checkPageOffset refuses a page whose offset the server cannot represent:
+// it parses ?offset= as a signed 32-bit integer and reads an out-of-range
+// value as 0, which would answer the first page instead.
+func checkPageOffset(v protoreflect.Value) error {
+	page, size, ok := effectivePage(v)
+	if !ok || page <= 1 {
+		return nil
+	}
+	if size != 0 && page-1 > math.MaxInt32/size {
+		return status.Errorf(codes.InvalidArgument,
+			"REST adapter: page %d of size %d is past the largest offset the server takes (%d)", page, size, math.MaxInt32)
+	}
+	return nil
 }
 
 // The server's IAM list paging (pkg/webservice/v1/rest/iam getPaginationParams):

@@ -330,3 +330,38 @@ func TestIAMListPolicies_PaginationTravelsAsLimitAndOffset(t *testing.T) {
 		})
 	}
 }
+
+// A page whose offset is past the server's signed 32-bit ?offset= is
+// refused before the wire: the server would read it as 0 and answer the
+// first page.
+func TestIAMListPolicies_UnrepresentableOffsetRejectedBeforeTheWire(t *testing.T) {
+	sent := false
+	a, _ := adapterAgainst(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/health/live" {
+			w.WriteHeader(http.StatusOK)
+			return
+		}
+		sent = true
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{}`))
+	})
+	req := &platformv1.ListIAMPoliciesRequest{TenantId: "t1",
+		Pagination: &platformv1.PaginationRequest{Page: 2_147_485, PageSize: 1000}}
+	err := a.Connection().Invoke(context.Background(),
+		platformv1.PlatformIAMService_ListPolicies_FullMethodName, req, &platformv1.ListIAMPoliciesResponse{})
+	if status.Code(err) != codes.InvalidArgument {
+		t.Fatalf("err = %v, want InvalidArgument", err)
+	}
+	if sent {
+		t.Fatal("the request reached the server")
+	}
+	// The last representable page still goes out.
+	req.Pagination.Page = 2_147_484
+	if err := a.Connection().Invoke(context.Background(),
+		platformv1.PlatformIAMService_ListPolicies_FullMethodName, req, &platformv1.ListIAMPoliciesResponse{}); err != nil {
+		t.Fatalf("Invoke: %v", err)
+	}
+	if !sent {
+		t.Fatal("the in-range page did not reach the server")
+	}
+}
