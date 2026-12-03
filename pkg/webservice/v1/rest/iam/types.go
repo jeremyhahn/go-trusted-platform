@@ -237,6 +237,9 @@ type ValidatePolicyResponse struct {
 type TestPolicyRequest struct {
 	BodyTenant
 
+	// PolicyName names the policy the pinned IAM SDK evaluates the case
+	// against.
+	PolicyName string            `json:"policy_name,omitempty"`
 	SubjectID  string            `json:"subject_id"`
 	Roles      []string          `json:"roles,omitempty"`
 	Groups     []string          `json:"groups,omitempty"`

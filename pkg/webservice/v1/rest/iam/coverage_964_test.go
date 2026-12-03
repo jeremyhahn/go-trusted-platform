@@ -1052,6 +1052,26 @@ func TestCov964Adapter_TestPolicySendsOneInlineCase(t *testing.T) {
 	assert.Equal(t, map[string]interface{}{"ip": "10.0.0.1"}, tc.Context)
 }
 
+// A REST test request that names its policy reaches the SDK with that name,
+// so the pinned client evaluates it instead of refusing it.
+func TestCov964Adapter_TestPolicyCarriesPolicyName(t *testing.T) {
+	client := cov964NewClient()
+	client.policies.testRes = &iamsdk.TestPolicyResponse{Passed: 1, Results: []iamsdk.TestCaseResult{{
+		Passed: true, ActualResult: iamsdk.EffectAllow, MatchedRule: "read",
+	}}}
+
+	resp, err := NewQuicBaaSIAMAdapter(client).TestPolicy(context.Background(), "tenant-a", &TestPolicyRequest{
+		PolicyName: "read-only",
+		SubjectID:  "user-1",
+		Action:     "iam:get",
+		Resource:   "tenant/a",
+	})
+	require.NoError(t, err)
+	require.NotNil(t, client.policies.tested)
+	assert.Equal(t, "read-only", client.policies.tested.PolicyName)
+	assert.Equal(t, &TestPolicyResponse{Allowed: true, MatchedRule: "read"}, resp)
+}
+
 func TestCov964Adapter_TestPolicyResultDecides(t *testing.T) {
 	tests := []struct {
 		name string

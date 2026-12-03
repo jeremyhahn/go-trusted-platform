@@ -520,6 +520,7 @@ func (a *QuicBaaSIAMAdapter) TestPolicy(ctx context.Context, tenantID string, re
 		Groups:   req.Groups,
 	}
 	sdkReq := &iamsdk.TestPolicyRequest{
+		PolicyName: req.PolicyName,
 		TestCases: []iamsdk.TestCase{{
 			Name:     "rest-inline",
 			Subject:  subject,
