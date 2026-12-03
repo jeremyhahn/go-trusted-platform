@@ -2660,9 +2660,30 @@ func (s *SDNService) resolvePortName(ctx context.Context, bridgeID, portID strin
 		// A failed lookup is not absence: never answer NotFound for it.
 		return "", false, ovsCallError("failed to list the bridge's ports", err)
 	}
+	listed := make(map[string]bool, len(ovsPorts))
 	for _, p := range ovsPorts {
-		if p != nil && (p.UUID == portID || p.Name == portID) {
+		if p == nil {
+			continue
+		}
+		if p.UUID == portID || p.Name == portID {
 			return p.Name, true, nil
+		}
+		listed[p.UUID] = true
+	}
+	// The OVS client skips a Port row it fails to read and still answers
+	// with a nil error. Absence is only proven when every port the bridge
+	// carries was read.
+	ovsBridge, err := client.GetBridge(ctx, bridgeName)
+	if err != nil {
+		return "", false, ovsCallError("failed to look up the bridge's ports", err)
+	}
+	if ovsBridge == nil {
+		return "", false, nil
+	}
+	for _, uuid := range ovsBridge.Ports {
+		if !listed[uuid] {
+			return "", false, ovsCallError("failed to read every port on the bridge",
+				fmt.Errorf("port %s on bridge %s could not be read", uuid, bridgeName))
 		}
 	}
 	return "", false, nil
