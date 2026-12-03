@@ -272,6 +272,8 @@ func eventArms(run string) []string {
 var selectionRunsOn = map[string]string{
 	"preflight":  hostedRunner, // v1.76: poolPreflightRunsOn withdrawn
 	"lint":       selectionDocker,
+	"vet":        selectionDocker,
+	"gosec":      selectionDocker,
 	"image":      selectionDocker,
 	"build-go":   selectionDocker,
 	"lint-gates": selectionRunner,
