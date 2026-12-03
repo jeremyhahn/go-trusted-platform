@@ -44,33 +44,44 @@ export function PolicyTestCard({ policyName, test }: PolicyTestCardProps) {
   const [resource, setResource] = useState('');
   const [roles, setRoles] = useState('');
   const [pending, setPending] = useState(false);
-  const [decision, setDecision] = useState<PolicyTestDecision | null>(null);
-  const [error, setError] = useState<string | null>(null);
+  // The decision is kept with the case and policy it was given for and shown
+  // only while the form still holds them: any change, even one made while
+  // the request was pending, hides it.
+  const [outcome, setOutcome] = useState<{
+    key: string;
+    decision?: PolicyTestDecision;
+    error?: string;
+  } | null>(null);
 
   const ready = subjectId.trim() !== '' && action.trim() !== '' && resource.trim() !== '';
 
+  const testCase: PolicyTestCase = {
+    subjectId: subjectId.trim(),
+    action: action.trim(),
+    resource: resource.trim(),
+    roles: roles
+      .split(',')
+      .map((r) => r.trim())
+      .filter((r) => r !== ''),
+  };
+  const caseKey = JSON.stringify([policyName, testCase]);
+
   const onRun = async () => {
+    const key = caseKey;
     setPending(true);
-    setDecision(null);
-    setError(null);
+    setOutcome(null);
     try {
-      setDecision(
-        await test({
-          subjectId: subjectId.trim(),
-          action: action.trim(),
-          resource: resource.trim(),
-          roles: roles
-            .split(',')
-            .map((r) => r.trim())
-            .filter((r) => r !== ''),
-        }),
-      );
+      setOutcome({ key, decision: await test(testCase) });
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Unknown error');
+      setOutcome({ key, error: err instanceof Error ? err.message : 'Unknown error' });
     } finally {
       setPending(false);
     }
   };
+
+  const current = outcome !== null && outcome.key === caseKey ? outcome : null;
+  const decision = current?.decision ?? null;
+  const error = current?.error ?? null;
 
   return (
     <Card>

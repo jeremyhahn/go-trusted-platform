@@ -40,22 +40,31 @@ export function PolicyValidateCard({ specYaml, validate }: PolicyValidateCardPro
     setDraft(specYaml);
   }
   const [pending, setPending] = useState(false);
-  const [result, setResult] = useState<PolicyValidateResult | null>(null);
-  const [error, setError] = useState<string | null>(null);
+  // The verdict is kept with the YAML it was given for and shown only while
+  // the field still holds that YAML: an edit, even one made while the request
+  // was pending, hides it.
+  const [outcome, setOutcome] = useState<{
+    input: string;
+    result?: PolicyValidateResult;
+    error?: string;
+  } | null>(null);
 
   const onValidate = async () => {
+    const input = draft;
     setPending(true);
-    setResult(null);
-    setError(null);
+    setOutcome(null);
     try {
-      setResult(await validate(draft));
+      setOutcome({ input, result: await validate(input) });
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Unknown error');
+      setOutcome({ input, error: err instanceof Error ? err.message : 'Unknown error' });
     } finally {
       setPending(false);
     }
   };
 
+  const current = outcome !== null && outcome.input === draft ? outcome : null;
+  const result = current?.result ?? null;
+  const error = current?.error ?? null;
   const errors = result?.errors ?? [];
 
   return (

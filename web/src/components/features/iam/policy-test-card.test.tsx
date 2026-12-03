@@ -64,6 +64,46 @@ describe('PolicyTestCard', () => {
     expect((await screen.findByRole('status')).textContent).toBe('Test failed: server unreachable');
   });
 
+  it('hides the decision once an input changes', async () => {
+    const test = vi.fn().mockResolvedValue({ allowed: true, matchedRule: 'r1' });
+    render(<PolicyTestCard policyName="p1" test={test} />);
+    fill();
+    fireEvent.click(screen.getByRole('button', { name: 'Run test' }));
+    expect((await screen.findByRole('status')).textContent).toBe('Allowed');
+
+    fireEvent.change(screen.getByLabelText('Action'), { target: { value: 'write' } });
+
+    expect(screen.queryByRole('status')).toBeNull();
+    expect(screen.queryByText('Matched rule: r1')).toBeNull();
+  });
+
+  it('hides the decision when the policy changes', async () => {
+    const test = vi.fn().mockResolvedValue({ allowed: true });
+    const { rerender } = render(<PolicyTestCard policyName="p1" test={test} />);
+    fill();
+    fireEvent.click(screen.getByRole('button', { name: 'Run test' }));
+    expect((await screen.findByRole('status')).textContent).toBe('Allowed');
+
+    rerender(<PolicyTestCard policyName="p2" test={test} />);
+
+    expect(screen.queryByRole('status')).toBeNull();
+  });
+
+  it('never shows a decision for inputs changed while the request was pending', async () => {
+    let resolve: (v: { allowed: boolean }) => void = () => {};
+    const test = vi.fn(() => new Promise<{ allowed: boolean }>((r) => { resolve = r; }));
+    render(<PolicyTestCard policyName="p1" test={test} />);
+    fill();
+    fireEvent.click(screen.getByRole('button', { name: 'Run test' }));
+    fireEvent.change(screen.getByLabelText('Resource'), { target: { value: 'doc/2' } });
+
+    resolve({ allowed: true });
+    await waitFor(() =>
+      expect((screen.getByRole('button', { name: 'Run test' }) as HTMLButtonElement).disabled).toBe(false),
+    );
+    expect(screen.queryByRole('status')).toBeNull();
+  });
+
   it('keeps Run test off until subject, action and resource are filled', () => {
     render(<PolicyTestCard policyName="p1" test={vi.fn()} />);
 

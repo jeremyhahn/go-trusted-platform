@@ -104,6 +104,48 @@ describe('PolicyValidateCard', () => {
     await waitFor(() => expect(validate).toHaveBeenCalledWith('edited: yaml'));
   });
 
+  it('hides the verdict once the YAML is edited', async () => {
+    const validate = vi.fn().mockResolvedValue({ valid: true });
+    render(<PolicyValidateCard specYaml={spec} validate={validate} />);
+    fireEvent.click(screen.getByRole('button', { name: 'Validate' }));
+    expect(await screen.findByText('Policy is valid')).toBeTruthy();
+
+    fireEvent.change(screen.getByLabelText('Policy YAML to validate'), {
+      target: { value: 'edited: yaml' },
+    });
+
+    expect(screen.queryByText('Policy is valid')).toBeNull();
+  });
+
+  it('never shows a verdict for YAML edited while the request was pending', async () => {
+    let resolve: (v: { valid: boolean }) => void = () => {};
+    const validate = vi.fn(() => new Promise<{ valid: boolean }>((r) => { resolve = r; }));
+    render(<PolicyValidateCard specYaml={spec} validate={validate} />);
+    fireEvent.click(screen.getByRole('button', { name: 'Validate' }));
+    fireEvent.change(screen.getByLabelText('Policy YAML to validate'), {
+      target: { value: 'edited: yaml' },
+    });
+
+    resolve({ valid: true });
+    await waitFor(() =>
+      expect((screen.getByRole('button', { name: 'Validate' }) as HTMLButtonElement).disabled).toBe(false),
+    );
+    expect(screen.queryByText('Policy is valid')).toBeNull();
+  });
+
+  it('hides a failure once the YAML is edited', async () => {
+    const validate = vi.fn().mockRejectedValue(new Error('server unreachable'));
+    render(<PolicyValidateCard specYaml={spec} validate={validate} />);
+    fireEvent.click(screen.getByRole('button', { name: 'Validate' }));
+    expect(await screen.findByText(/server unreachable/)).toBeTruthy();
+
+    fireEvent.change(screen.getByLabelText('Policy YAML to validate'), {
+      target: { value: 'edited: yaml' },
+    });
+
+    expect(screen.queryByText(/server unreachable/)).toBeNull();
+  });
+
   it('gives no missing-spec reason when there is a spec', () => {
     render(<PolicyValidateCard specYaml={spec} validate={vi.fn()} />);
 
