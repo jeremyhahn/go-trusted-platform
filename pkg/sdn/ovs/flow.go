@@ -708,6 +708,19 @@ func parseMatchString(match *openflow.Match, matchStr string) error {
 			}
 			match.AddField(openflow.OFPXMCOpenflowBasic, openflow.OFPXMTOFBVlanVid, raw, mask)
 
+		case "dl_vlan_pcp", "vlan_pcp":
+			// An exact VLAN_PCP, as GetFlowStats renders the PCP of a
+			// vlan_tci match. Its OXM prerequisite is a VLAN_VID known to
+			// be tagged, so it must follow one.
+			pcp, err := strconv.ParseUint(value, 10, 3)
+			if err != nil {
+				return &MessageError{Msg: fmt.Sprintf("invalid %s: %s", key, value)}
+			}
+			if !matchHasTaggedVID(match) {
+				return &MessageError{Msg: fmt.Sprintf("%s needs a tagged VLAN match before it: %s", key, value)}
+			}
+			match.AddField(openflow.OFPXMCOpenflowBasic, openflow.OFPXMTOFBVlanPcp, []byte{byte(pcp)}, nil)
+
 		case "vlan_tci":
 			// The 802.1Q TCI, value[/mask]. Its CFI bit (0x1000) is what
 			// OpenFlow 1.3 calls OFPVID_PRESENT and its low 12 bits are the
@@ -852,6 +865,24 @@ func parseMatchString(match *openflow.Match, matchStr string) error {
 	}
 
 	return nil
+}
+
+// matchHasTaggedVID reports whether match already holds a VLAN_VID that
+// is known tagged: OFPVID_PRESENT set and inside the mask.
+func matchHasTaggedVID(match *openflow.Match) bool {
+	for _, f := range match.Fields {
+		if f.Class != openflow.OFPXMCOpenflowBasic || f.Field != openflow.OFPXMTOFBVlanVid || len(f.Value) != 2 {
+			continue
+		}
+		if openflow.ByteOrder.Uint16(f.Value)&0x1000 == 0 {
+			continue
+		}
+		if f.HasMask && (len(f.Mask) != 2 || openflow.ByteOrder.Uint16(f.Mask)&0x1000 == 0) {
+			continue
+		}
+		return true
+	}
+	return false
 }
 
 // matchShorthand is what an ovs-ofctl protocol keyword stands for.
@@ -1139,12 +1170,21 @@ func formatMatchString(match *openflow.Match) string {
 	}
 
 	parts := make([]string, 0, len(match.Fields))
+	var pcp []string
 	for _, field := range match.Fields {
-		if part := formatMatchField(field); part != "" {
-			parts = append(parts, part)
+		part := formatMatchField(field)
+		if part == "" {
+			continue
 		}
+		// dl_vlan_pcp parses only after the tagged VLAN_VID that is its
+		// OXM prerequisite, so it follows every other field.
+		if field.Class == openflow.OFPXMCOpenflowBasic && field.Field == openflow.OFPXMTOFBVlanPcp {
+			pcp = append(pcp, part)
+			continue
+		}
+		parts = append(parts, part)
 	}
-	return strings.Join(parts, ",")
+	return strings.Join(append(parts, pcp...), ",")
 }
 
 // formatMatchField renders one OXM field, returning "" for fields outside
@@ -1183,8 +1223,18 @@ func formatBasicMatchField(field openflow.OXMField) string {
 			return fmt.Sprintf("vlan_vid=0x%x/0x%x", openflow.ByteOrder.Uint16(field.Value), openflow.ByteOrder.Uint16(field.Mask))
 		}
 		if len(field.Value) == 2 {
+			vid := openflow.ByteOrder.Uint16(field.Value)
+			if vid&0x1000 == 0 {
+				// OFPVID_NONE, an untagged frame: dl_vlan=0 would say a
+				// tagged VLAN 0, so render the raw OXM value.
+				return fmt.Sprintf("vlan_vid=0x%04x", vid)
+			}
 			// Strip OFPVID_PRESENT (bit 12) to recover the VLAN ID.
-			return fmt.Sprintf("dl_vlan=%d", openflow.ByteOrder.Uint16(field.Value)&0x0fff)
+			return fmt.Sprintf("dl_vlan=%d", vid&0x0fff)
+		}
+	case openflow.OFPXMTOFBVlanPcp:
+		if len(field.Value) == 1 && !field.HasMask {
+			return fmt.Sprintf("dl_vlan_pcp=%d", field.Value[0])
 		}
 	case openflow.OFPXMTOFBIPv4Src:
 		if len(field.Value) == 4 {

@@ -151,3 +151,65 @@ func TestParseMatchString_VLANTCI(t *testing.T) {
 		assert.Error(t, parseMatchString(openflow.NewMatch(), bad), bad)
 	}
 }
+
+// TestFormatMatchString_VLANTCIRoundTrip: GetFlowStats renders a vlan_tci
+// match so that it reparses to the same OXM fields (Codex P1, round 11):
+// the PCP survives as dl_vlan_pcp, and OFPVID_NONE is an untagged match,
+// never dl_vlan=0, a tagged VLAN 0.
+func TestFormatMatchString_VLANTCIRoundTrip(t *testing.T) {
+	cases := map[string]string{
+		"vlan_tci=0xb064":        "dl_vlan=100,dl_vlan_pcp=5",
+		"vlan_tci=0x0000/0x1fff": "vlan_vid=0x0000",
+		"vlan_tci=0x1064/0x1fff": "dl_vlan=100",
+		"vlan_tci=0x1000/0x1000": "vlan_vid=0x1000/0x1000",
+		"vlan_tci=0x0000/0xf000": "vlan_vid=0x0/0x1000",
+		"vlan_tci=0xf001":        "dl_vlan=1,dl_vlan_pcp=7",
+	}
+	for spec, rendered := range cases {
+		t.Run(spec, func(t *testing.T) {
+			m := openflow.NewMatch()
+			require.NoError(t, parseMatchString(m, spec))
+			got := formatMatchString(m)
+			assert.Equal(t, rendered, got)
+
+			again := openflow.NewMatch()
+			require.NoError(t, parseMatchString(again, got))
+			assert.Equal(t, m.Fields, again.Fields)
+
+			want, err := CanonicalMatch(spec)
+			require.NoError(t, err)
+			have, err := CanonicalMatch(got)
+			require.NoError(t, err)
+			assert.Equal(t, want, have)
+		})
+	}
+
+	// A distinct PCP or an untagged match is a distinct entry.
+	tagged0, err := CanonicalMatch(formatMatchString(mustMatch(t, "dl_vlan=0")))
+	require.NoError(t, err)
+	untagged, err := CanonicalMatch(formatMatchString(mustMatch(t, "vlan_tci=0x0000/0x1fff")))
+	require.NoError(t, err)
+	assert.NotEqual(t, tagged0, untagged)
+	pcp5, err := CanonicalMatch(formatMatchString(mustMatch(t, "vlan_tci=0xb064")))
+	require.NoError(t, err)
+	pcp0, err := CanonicalMatch(formatMatchString(mustMatch(t, "vlan_tci=0x1064")))
+	require.NoError(t, err)
+	assert.NotEqual(t, pcp5, pcp0)
+
+	// The PCP needs a tagged VLAN_VID before it.
+	for _, bad := range []string{
+		"dl_vlan_pcp=5",
+		"vlan_vid=0x0000,dl_vlan_pcp=5",
+		"vlan_vid=0x1000/0x0fff,dl_vlan_pcp=5",
+		"dl_vlan=100,dl_vlan_pcp=8",
+	} {
+		assert.Error(t, parseMatchString(openflow.NewMatch(), bad), bad)
+	}
+}
+
+func mustMatch(t *testing.T, spec string) *openflow.Match {
+	t.Helper()
+	m := openflow.NewMatch()
+	require.NoError(t, parseMatchString(m, spec))
+	return m
+}
