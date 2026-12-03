@@ -5,9 +5,170 @@ package tenant
 
 import (
 	"context"
+	"errors"
+	"fmt"
+	"sync"
 
 	quicbaassdk "github.com/jeremyhahn/go-quicbaas/sdk/go"
 )
+
+// TenantClientFactory returns a fresh QRDB tenant client. The daemon passes
+// the SDK's TenantMgmtService().Tenant so every tenant gets its own client.
+type TenantClientFactory func() (quicbaassdk.QRDBTenantClient, error)
+
+// ErrBarrierTenantMismatch is returned when a tenant-bound barrier client is
+// asked to act on a tenant other than the one it is bound to.
+var ErrBarrierTenantMismatch = errors.New("tenant barrier client is bound to another tenant")
+
+// perTenantBarrierClient resolves one QRDB tenant client per tenant ID and
+// binds it to that tenant, so no two tenants share a barrier client
+// (docs/SPEC.md client isolation). A bound client refuses a request whose
+// tenant ID is not its own.
+type perTenantBarrierClient struct {
+	factory TenantClientFactory
+	mu      sync.Mutex
+	clients map[string]*boundTenantBarrierClient
+}
+
+// NewPerTenantBarrierClient returns a TenantBarrierClient that resolves a
+// distinct QRDB tenant client, bound to the target tenant, for each tenant
+// ID. A nil factory returns nil (no barrier backend).
+func NewPerTenantBarrierClient(factory TenantClientFactory) TenantBarrierClient {
+	if factory == nil {
+		return nil
+	}
+	return &perTenantBarrierClient{factory: factory, clients: map[string]*boundTenantBarrierClient{}}
+}
+
+// clientFor returns the client bound to tenantID, creating it on first use.
+// A factory failure is not cached, so the next call retries.
+func (p *perTenantBarrierClient) clientFor(tenantID string) (*boundTenantBarrierClient, error) {
+	if tenantID == "" {
+		return nil, ErrInvalidRequest{Reason: "tenant ID is required"}
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if c, ok := p.clients[tenantID]; ok {
+		return c, nil
+	}
+	tc, err := p.factory()
+	if err != nil {
+		return nil, fmt.Errorf("resolve tenant barrier client for %s: %w", tenantID, err)
+	}
+	if tc == nil {
+		return nil, fmt.Errorf("resolve tenant barrier client for %s: no client", tenantID)
+	}
+	c := &boundTenantBarrierClient{tenantID: tenantID, inner: &sdkTenantBarrierClient{c: tc}}
+	p.clients[tenantID] = c
+	return c, nil
+}
+
+// forget drops the client bound to tenantID (after its tenant is deleted).
+func (p *perTenantBarrierClient) forget(tenantID string) {
+	p.mu.Lock()
+	delete(p.clients, tenantID)
+	p.mu.Unlock()
+}
+
+func (p *perTenantBarrierClient) TenantBarrierInit(ctx context.Context, req *quicbaassdk.QRDBTenantBarrierInitRequest) error {
+	if req == nil {
+		return ErrInvalidRequest{Reason: "request is required"}
+	}
+	c, err := p.clientFor(req.TenantID)
+	if err != nil {
+		return err
+	}
+	return c.TenantBarrierInit(ctx, req)
+}
+
+func (p *perTenantBarrierClient) TenantBarrierUnseal(ctx context.Context, req *quicbaassdk.QRDBTenantBarrierUnsealRequest) error {
+	if req == nil {
+		return ErrInvalidRequest{Reason: "request is required"}
+	}
+	c, err := p.clientFor(req.TenantID)
+	if err != nil {
+		return err
+	}
+	return c.TenantBarrierUnseal(ctx, req)
+}
+
+func (p *perTenantBarrierClient) TenantBarrierSeal(ctx context.Context, req *quicbaassdk.QRDBTenantBarrierSealRequest) error {
+	if req == nil {
+		return ErrInvalidRequest{Reason: "request is required"}
+	}
+	c, err := p.clientFor(req.TenantID)
+	if err != nil {
+		return err
+	}
+	return c.TenantBarrierSeal(ctx, req)
+}
+
+func (p *perTenantBarrierClient) TenantBarrierStatus(ctx context.Context, req *quicbaassdk.QRDBTenantBarrierStatusRequest) (*quicbaassdk.QRDBTenantBarrierStatusResponse, error) {
+	if req == nil {
+		return nil, ErrInvalidRequest{Reason: "request is required"}
+	}
+	c, err := p.clientFor(req.TenantID)
+	if err != nil {
+		return nil, err
+	}
+	return c.TenantBarrierStatus(ctx, req)
+}
+
+func (p *perTenantBarrierClient) TenantIsolationType(ctx context.Context, tenantID string) (string, error) {
+	c, err := p.clientFor(tenantID)
+	if err != nil {
+		return "", err
+	}
+	return c.TenantIsolationType(ctx, tenantID)
+}
+
+// boundTenantBarrierClient is a barrier client bound to one tenant.
+type boundTenantBarrierClient struct {
+	tenantID string
+	inner    *sdkTenantBarrierClient
+}
+
+func (b *boundTenantBarrierClient) check(tenantID string) error {
+	if tenantID != b.tenantID {
+		return ErrBarrierTenantMismatch
+	}
+	return nil
+}
+
+func (b *boundTenantBarrierClient) TenantBarrierInit(ctx context.Context, req *quicbaassdk.QRDBTenantBarrierInitRequest) error {
+	if err := b.check(req.TenantID); err != nil {
+		return err
+	}
+	return b.inner.TenantBarrierInit(ctx, req)
+}
+
+func (b *boundTenantBarrierClient) TenantBarrierUnseal(ctx context.Context, req *quicbaassdk.QRDBTenantBarrierUnsealRequest) error {
+	if err := b.check(req.TenantID); err != nil {
+		return err
+	}
+	return b.inner.TenantBarrierUnseal(ctx, req)
+}
+
+func (b *boundTenantBarrierClient) TenantBarrierSeal(ctx context.Context, req *quicbaassdk.QRDBTenantBarrierSealRequest) error {
+	if err := b.check(req.TenantID); err != nil {
+		return err
+	}
+	return b.inner.TenantBarrierSeal(ctx, req)
+}
+
+func (b *boundTenantBarrierClient) TenantBarrierStatus(ctx context.Context, req *quicbaassdk.QRDBTenantBarrierStatusRequest) (*quicbaassdk.QRDBTenantBarrierStatusResponse, error) {
+	if err := b.check(req.TenantID); err != nil {
+		return nil, err
+	}
+	return b.inner.TenantBarrierStatus(ctx, req)
+}
+
+func (b *boundTenantBarrierClient) TenantIsolationType(ctx context.Context, tenantID string) (string, error) {
+	if err := b.check(tenantID); err != nil {
+		return "", err
+	}
+	return b.inner.TenantIsolationType(ctx, tenantID)
+}
 
 // sdkTenantBarrierClient adapts the quicbaas SDK's QRDB tenant client to
 // the manager's TenantBarrierClient boundary. The SDK's TenantBarrierInit

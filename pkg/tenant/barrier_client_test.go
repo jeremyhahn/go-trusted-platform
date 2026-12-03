@@ -183,6 +183,79 @@ func TestSDKTenantBarrierClient_ForwardsEachVerb(t *testing.T) {
 	}
 }
 
+// Two tenants never share a QRDB barrier client: each tenant ID resolves its
+// own client from the factory, bound to that tenant (docs/SPEC.md client
+// isolation), and repeated calls for one tenant reuse its bound client.
+func TestPerTenantBarrierClient_TwoTenantsUseDistinctClients(t *testing.T) {
+	var made []*fakeQRDBTenants
+	bc := NewPerTenantBarrierClient(func() (quicbaassdk.QRDBTenantClient, error) {
+		f := newFakeQRDBTenants()
+		made = append(made, f)
+		return f, nil
+	})
+	ctx := context.Background()
+	for _, id := range []string{"tenant-a", "tenant-b", "tenant-a"} {
+		if err := bc.TenantBarrierInit(ctx, &quicbaassdk.QRDBTenantBarrierInitRequest{TenantID: id, Passphrase: []byte("p-" + id)}); err != nil && id != "tenant-a" {
+			t.Fatalf("init %s: %v", id, err)
+		}
+		if _, err := bc.TenantBarrierStatus(ctx, &quicbaassdk.QRDBTenantBarrierStatusRequest{TenantID: id}); err != nil {
+			t.Fatalf("status %s: %v", id, err)
+		}
+	}
+	if len(made) != 2 {
+		t.Fatalf("factory made %d clients, want 2 (one per tenant)", len(made))
+	}
+	if made[0] == made[1] {
+		t.Fatal("tenant-a and tenant-b share one client")
+	}
+	for i, id := range []string{"tenant-a", "tenant-b"} {
+		for _, s := range made[i].statuses {
+			if s != id {
+				t.Fatalf("client %d (bound to %s) served tenant %s", i, id, s)
+			}
+		}
+	}
+	if len(made[0].statuses) != 2 || len(made[1].statuses) != 1 {
+		t.Fatalf("statuses a=%v b=%v, want a twice and b once", made[0].statuses, made[1].statuses)
+	}
+}
+
+func TestPerTenantBarrierClient_BoundClientRefusesOtherTenant(t *testing.T) {
+	b := &boundTenantBarrierClient{tenantID: "tenant-a", inner: &sdkTenantBarrierClient{c: newFakeQRDBTenants()}}
+	ctx := context.Background()
+	if err := b.TenantBarrierSeal(ctx, &quicbaassdk.QRDBTenantBarrierSealRequest{TenantID: "tenant-b"}); !errors.Is(err, ErrBarrierTenantMismatch) {
+		t.Fatalf("seal for another tenant: err = %v, want ErrBarrierTenantMismatch", err)
+	}
+	if _, err := b.TenantIsolationType(ctx, "tenant-b"); !errors.Is(err, ErrBarrierTenantMismatch) {
+		t.Fatalf("isolation for another tenant: err = %v, want ErrBarrierTenantMismatch", err)
+	}
+}
+
+func TestPerTenantBarrierClient_FactoryErrorNotCached(t *testing.T) {
+	calls := 0
+	bc := NewPerTenantBarrierClient(func() (quicbaassdk.QRDBTenantClient, error) {
+		calls++
+		if calls == 1 {
+			return nil, errors.New("qrdb down")
+		}
+		return newFakeQRDBTenants(), nil
+	})
+	ctx := context.Background()
+	req := &quicbaassdk.QRDBTenantBarrierStatusRequest{TenantID: "tenant-a"}
+	if _, err := bc.TenantBarrierStatus(ctx, req); err == nil {
+		t.Fatal("status with a failing factory: want an error")
+	}
+	if _, err := bc.TenantBarrierStatus(ctx, req); err != nil {
+		t.Fatalf("status after the factory recovers: %v", err)
+	}
+	if NewPerTenantBarrierClient(nil) != nil {
+		t.Fatal("NewPerTenantBarrierClient(nil) != nil")
+	}
+	if _, err := bc.TenantBarrierStatus(ctx, &quicbaassdk.QRDBTenantBarrierStatusRequest{}); err == nil {
+		t.Fatal("status without a tenant ID: want an error")
+	}
+}
+
 func TestSDKTenantBarrierClient_InitErrorPropagates(t *testing.T) {
 	fake := newFakeQRDBTenants()
 	fake.initErr = errors.New("barrier backend down")
