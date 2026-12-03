@@ -24,6 +24,8 @@ import (
 	iamsdk "github.com/jeremyhahn/go-quicbaas/sdk/go/client/iam"
 	sdkerrors "github.com/jeremyhahn/go-quicbaas/sdk/go/errors"
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/transport/embedded"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 	"gopkg.in/yaml.v3"
 )
 
@@ -469,8 +471,13 @@ func (a *QuicBaaSIAMAdapter) UpdatePolicy(ctx context.Context, tenantID, policyN
 	p, err := a.client.Policy().Update(ctx, tenantID, policyName, sdkReq)
 	if err != nil {
 		// The pinned embedded transport does not dispatch policy update:
-		// refuse it as 501, never 500.
-		return nil, upstreamUnimplemented("policy update", err)
+		// refuse it as 501, never 500. Only a typed unknown-method or
+		// Unimplemented error maps to 501; the error text is never matched,
+		// so a not-found naming a policy "unimplemented" keeps its 404.
+		if isUnknownMethod(err) || status.Code(err) == codes.Unimplemented {
+			return nil, status.Errorf(codes.Unimplemented, "policy update is not implemented by the pinned IAM service: %v", err)
+		}
+		return nil, err
 	}
 	return decodePolicy(tenantID, p), nil
 }
