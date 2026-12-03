@@ -43,8 +43,11 @@ test.describe('NTP page', () => {
 
     const r = await capsResponse;
     expect(r.status()).toBe(200);
+    // The browser may already have dropped the page's response body, so the
+    // body is read again over the context's API request with the same session.
+    const caps = await page.context().request.get(r.url());
     const list: Capability[] =
-      unwrapPayload<{ capabilities?: Capability[] }>(await r.json()).capabilities ?? [];
+      unwrapPayload<{ capabilities?: Capability[] }>(await caps.json()).capabilities ?? [];
     expect(list.length).toBeGreaterThan(0);
 
     const enabled = (op: string) => list.find((c) => c.op === op)?.enabled === true;
