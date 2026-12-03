@@ -163,6 +163,31 @@ func (m *ZoneFlowManager) ApplyZoneFlows(ctx context.Context, portID string, z z
 		return &WrappedError{Msg: "zone flow manager: set port VLAN", Err: err}
 	}
 
+	// From here on the port is on the new VLAN. A failure must not leave
+	// it there with part of a zone's rules: fail closed drops every flow
+	// of the port (so it forwards nothing), puts its prior VLAN tag back
+	// and forgets its zone, so the caller's record of the old state is
+	// not contradicted by a half-applied new one.
+	prevVLAN, hadVLAN := m.portVLANMap[portID]
+	failClosed := func(cause error) error {
+		if delErr := m.flowController.DeleteFlowsByPort(m.bridgeName, portID); delErr != nil {
+			m.logger.Error("failed to drop flows of a partly applied zone",
+				slog.String("port_id", portID),
+				slog.String("error", delErr.Error()))
+		}
+		if hadVLAN {
+			if vErr := m.portController.SetPortVLAN(ctx, portID, int64(prevVLAN)); vErr != nil {
+				m.logger.Error("failed to restore the prior port VLAN",
+					slog.String("port_id", portID),
+					slog.String("error", vErr.Error()))
+			}
+		}
+		delete(m.portZoneMap, portID)
+		delete(m.portClassMap, portID)
+		delete(m.portVLANMap, portID)
+		return cause
+	}
+
 	// Install per-zone template flows as a single batch. The port is an
 	// access port, so its frames reach the flow tables untagged.
 	templateFlows := m.generators.Generate(portID, z, zoneflows.Untagged(vlanID))
@@ -179,7 +204,7 @@ func (m *ZoneFlowManager) ApplyZoneFlows(ctx context.Context, portID string, z z
 			slog.String("port_id", portID),
 			slog.String("zone", string(z)),
 			slog.String("error", err.Error()))
-		return &SentinelCauseError{Sentinel: ErrFlowInstallFailed, Cause: err}
+		return failClosed(&SentinelCauseError{Sentinel: ErrFlowInstallFailed, Cause: err})
 	}
 
 	// Install inter-zone matrix rules as a single batch when matrix and
@@ -199,8 +224,9 @@ func (m *ZoneFlowManager) ApplyZoneFlows(ctx context.Context, portID string, z z
 			slog.String("port_id", portID),
 			slog.String("zone", string(z)),
 			slog.String("error", err.Error()))
-		// Matrix rules are best-effort; do not abort on failure. A batch
-		// partial failure only skips the rejected rules on the switch.
+		// The matrix rules are part of the zone's boundary: a zone
+		// without them is not the zone the caller asked for.
+		return failClosed(&SentinelCauseError{Sentinel: ErrFlowInstallFailed, Cause: err})
 	}
 
 	m.portZoneMap[portID] = z

@@ -56,6 +56,11 @@ type zoneTestController struct {
 
 	// installBatches records the size of each InstallFlows batch.
 	installBatches []int
+
+	// failBatch, when non-zero, fails the InstallFlows batch with that
+	// 1-based index (counted over the controller's life) with failBatchErr.
+	failBatch    int
+	failBatchErr error
 }
 
 // newZoneTestController returns a zoneTestController ready for use.
@@ -78,7 +83,15 @@ func (c *zoneTestController) InstallFlow(bridge string, priority int, match, act
 func (c *zoneTestController) InstallFlows(bridge string, rules []zoneflows.FlowRule) error {
 	c.mu.Lock()
 	c.installBatches = append(c.installBatches, len(rules))
+	failNow := c.failBatch != 0 && len(c.installBatches) == c.failBatch
 	c.mu.Unlock()
+	if failNow {
+		// A partial batch: the first rule lands, then the switch refuses.
+		if len(rules) > 0 {
+			_ = c.InstallFlow(bridge, rules[0].Priority, rules[0].Match, rules[0].Actions)
+		}
+		return c.failBatchErr
+	}
 	for _, rule := range rules {
 		if err := c.InstallFlow(bridge, rule.Priority, rule.Match, rule.Actions); err != nil {
 			return err
@@ -317,6 +330,61 @@ func TestApplyZoneFlows_FlowInstallError(t *testing.T) {
 	err := m.ApplyZoneFlows(context.Background(), "eth0", zone.ZoneProvisioning)
 	require.Error(t, err)
 	assert.ErrorIs(t, err, ErrFlowInstallFailed)
+}
+
+// A matrix batch the switch refuses after the port's VLAN was written
+// fails the zone change: the port keeps no flows, gets its prior VLAN
+// back and reports no zone, and the error reaches the caller.
+func TestApplyZoneFlows_MatrixInstallErrorFailsClosed(t *testing.T) {
+	ctrl := newZoneTestController()
+	m := newZFMWithMatrix(t, ctrl)
+	ctx := context.Background()
+	require.NoError(t, m.ApplyZoneFlows(ctx, "eth0", zone.ZoneProvisioning))
+	provVLAN, ok := m.GetPortVLAN("eth0")
+	require.NoError(t, ok)
+
+	// Batches 1 and 2 were the provisioning template and matrix; 3 is the
+	// quarantine template, 4 its matrix.
+	ctrl.failBatch = 4
+	ctrl.failBatchErr = &MessageError{Msg: "matrix refused"}
+	err := m.ApplyZoneFlows(ctx, "eth0", zone.ZoneQuarantine)
+	require.Error(t, err)
+	assert.ErrorIs(t, err, ErrFlowInstallFailed)
+
+	ctrl.mu.Lock()
+	last := ctrl.vlanCalls[len(ctrl.vlanCalls)-1]
+	flows := len(ctrl.flows["br0"])
+	ctrl.mu.Unlock()
+	assert.Equal(t, int64(provVLAN), last, "the prior VLAN tag is restored")
+	assert.Zero(t, flows, "no flow of the half-applied zone is left")
+	_, ok = m.GetPortZone("eth0")
+	assert.Error(t, ok, "the port reports no zone")
+	_, ok = m.GetPortVLAN("eth0")
+	assert.Error(t, ok)
+}
+
+// A template batch that fails part-way after the VLAN write fails closed
+// the same way.
+func TestApplyZoneFlows_TemplateInstallErrorFailsClosed(t *testing.T) {
+	ctrl := newZoneTestController()
+	m := newZFMWithMatrix(t, ctrl)
+	ctx := context.Background()
+	require.NoError(t, m.ApplyZoneFlows(ctx, "eth0", zone.ZoneProvisioning))
+	provVLAN, _ := m.GetPortVLAN("eth0")
+
+	ctrl.failBatch = 3
+	ctrl.failBatchErr = &MessageError{Msg: "template refused"}
+	err := m.ApplyZoneFlows(ctx, "eth0", zone.ZoneQuarantine)
+	require.ErrorIs(t, err, ErrFlowInstallFailed)
+
+	ctrl.mu.Lock()
+	last := ctrl.vlanCalls[len(ctrl.vlanCalls)-1]
+	flows := len(ctrl.flows["br0"])
+	ctrl.mu.Unlock()
+	assert.Equal(t, int64(provVLAN), last)
+	assert.Zero(t, flows)
+	_, ok := m.GetPortZone("eth0")
+	assert.Error(t, ok)
 }
 
 func TestApplyZoneFlows_PortControllerSetVLANError(t *testing.T) {
