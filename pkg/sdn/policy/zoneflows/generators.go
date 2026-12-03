@@ -122,6 +122,12 @@ var eastWestZones = []zone.Zone{
 // rules are returned; user-defined zones without a built-in template return
 // an empty slice (only matrix rules apply at that point, emitted separately by
 // CompileMatrixRules).
+// DefaultProvisioningBootPorts returns the boot server's default TCP ports:
+// the iPXE HTTP port, the device-script port and NBD (docs/SPEC.md ipxe).
+func DefaultProvisioningBootPorts() []uint16 {
+	return []uint16{portHTTPBoot, portHTTPBootAlt, portNBD}
+}
+
 // AddProvisioningBootHTTPPorts adds TCP ports to the provisioning
 // template's boot-server allowances; zero and already-listed ports are
 // skipped. It is not safe for concurrent use with Generate: the caller
