@@ -45,7 +45,9 @@ describe('PolicyRule action type', () => {
       'POLICY_RULE_ACTION_RATE_LIMIT',
       'POLICY_RULE_ACTION_MIRROR',
     ];
-    for (const a of refused) expect(isSupportedPolicyRuleAction(a)).toBe(false);
+    for (const a of refused) {
+      expect(isSupportedPolicyRuleAction(a)).toBe(false);
+    }
     expect(isSupportedPolicyRuleAction('POLICY_RULE_ACTION_ALLOW')).toBe(true);
     expect(isSupportedPolicyRuleAction('drop')).toBe(false);
     expect(isSupportedPolicyRuleAction(undefined)).toBe(false);
