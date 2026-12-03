@@ -496,6 +496,17 @@ env:
   # merge_group run and main never read it: they are always the full tier.
   # Here it gates the integration-image and integration jobs.
   INTEGRATION_PATTERN: '.'
+  # CI Wave 1 (DS-11236): on a pull request the image job leases, and builds
+  # when missing, the integration image only when a changed file matches this
+  # extended regex (preflight's it_inputs). CUSTOMIZE: the files the
+  # integration stage's layers are built from: the devcontainer Dockerfile and
+  # the scripts it copies, scripts/tool-pins.sh, build/tools-src, the root and
+  # sdk/go go.mod and go.sum, the content tag's apt and apk index scripts, the
+  # Makefile that names and builds the image, .dockerignore and this workflow.
+  # `make it-image` hashes the whole tree, but every other file reaches only
+  # the image's last COPY layer, which a source change cannot break. Push,
+  # merge_group, schedule and dispatch runs never read it: they always lease.
+  IT_INPUTS_PATTERN: '^(build/docker/devcontainer/|build/tools-src/|go\.(mod|sum)$|sdk/go/go\.(mod|sum)$|scripts/(tool-pins|apt-refresh-key|apk-index-sum)\.sh$|Makefile$|\.dockerignore$|\.github/workflows/ci\.yml$)'
   # CUSTOMIZE: the docs/ pages unit tests read; a PR that changes one runs
   # every PR-tier step. They are the doc-contract tests in pkg/config
   # (docs/daemon/*.md), cmd/platformd (docs/daemon/cli.md) and pkg/webservice
@@ -620,6 +631,7 @@ jobs:
       # it; Tenant 04:56Z 11-29: #2487 was Go only and skipped it).
       web_changed: ${{ steps.diff.outputs.web_changed }}
       integration_paths: ${{ steps.diff.outputs.integration_paths }}   # v1.76
+      it_inputs: ${{ steps.diff.outputs.it_inputs }}   # CI Wave 1
       verdict: ${{ steps.guard.outputs.verdict }}
       proof: ${{ steps.guard.outputs.proof }}   # v1.30
       hold: ${{ steps.hold.outputs.reason }}     # v1.67: why a run is held
@@ -1105,6 +1117,15 @@ jobs:
               printf '%s\n' "$files" | grep -qE "$INTEGRATION_PATTERN" || integration_paths=false
             fi
           fi
+          # CI Wave 1: it_inputs is false only on a pull request whose changed
+          # files all miss IT_INPUTS_PATTERN; any doubt (the diff unread or
+          # empty) and every other event leases the integration image.
+          it_inputs=true
+          if [ "$EVENT" = pull_request ]; then
+            if files=$(git diff --name-only --no-renames "$BASE...$HEAD") && [ -n "$files" ]; then
+              printf '%s\n' "$files" | grep -qE "$IT_INPUTS_PATTERN" || it_inputs=false
+            fi
+          fi
           if [ "$EVENT" = pull_request ]; then
             tested=$(bash scripts/web-test-read-paths.sh)
             if files=$(git diff --name-only --no-renames "$BASE...$HEAD") && [ -n "$files" ]; then
@@ -1133,6 +1154,8 @@ jobs:
           echo "web_changed=$web_changed" >> "$GITHUB_OUTPUT"
           echo "integration paths: $integration_paths"
           echo "integration_paths=$integration_paths" >> "$GITHUB_OUTPUT"
+          echo "integration image inputs: $it_inputs"
+          echo "it_inputs=$it_inputs" >> "$GITHUB_OUTPUT"
 
       - name: No direct go-objstore import outside the storage seam
         if: ${{ steps.guard.outputs.verdict != 'held' }}   # v1.67
@@ -1593,7 +1616,11 @@ jobs:
       # `docker save` trivy scans: the release step below ends it before the
       # toolchain build and the suites, so the reaper is never kept
       # from an image for the hours they take.
+      # CI Wave 1: on a pull request, only when an IT_INPUTS_PATTERN file
+      # changed (preflight's it_inputs); IT_LEASE then stays unset, which the
+      # release and tear-down steps tolerate.
       - name: Lease the integration image
+        if: ${{ needs.preflight.outputs.it_inputs != 'false' }}
         run: |
           lease="go-trusted-platform-ci-lease-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT-$(od -An -N4 -tx1 /dev/urandom | tr -d ' \n')"
           image_lock() {
