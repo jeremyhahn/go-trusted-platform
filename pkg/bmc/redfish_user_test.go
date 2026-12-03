@@ -58,13 +58,36 @@ type fakeBMC struct {
 	// request canceled by the hook is seen as canceled by the client.
 	onLookup func()
 	posted   bool
+	// version is bumped by every account write; an account's ETag is
+	// "v<version>" and a write whose If-Match differs answers 412.
+	version int
+	// staleWrites makes every conditional account write answer 412.
+	staleWrites bool
+	// writesAccepted makes account PATCH and DELETE answer 202 Accepted
+	// with a task monitor and change nothing.
+	writesAccepted bool
+	// emptyReads makes an account GET answer 200 with an empty body.
+	emptyReads bool
+	// omitUserName drops UserName from an account GET.
+	omitUserName bool
+	// pageSize, when set, splits the collection into pages linked by
+	// Members@odata.nextLink; pagesLoop makes every page link back to
+	// the second page.
+	pageSize  int
+	pagesLoop bool
+	// postUserName, when set, is the UserName the POST stores instead of
+	// the one asked for.
+	postUserName string
 }
 
+func (f *fakeBMC) etag() string { return "\"v" + strconv.Itoa(f.version) + "\"" }
+
 type recordedReq struct {
-	method string
-	path   string
-	body   string
-	auth   string
+	method  string
+	path    string
+	body    string
+	auth    string
+	ifMatch string
 }
 
 func newFakeBMC(t *testing.T) *fakeBMC {
@@ -108,6 +131,7 @@ func (f *fakeBMC) record(r *http.Request) {
 	f.mu.Lock()
 	f.requests = append(f.requests, recordedReq{
 		method: r.Method, path: r.URL.Path, body: string(body), auth: auth,
+		ifMatch: r.Header.Get("If-Match"),
 	})
 	f.mu.Unlock()
 }
@@ -146,7 +170,19 @@ func (f *fakeBMC) handleCollection(w http.ResponseWriter, r *http.Request) {
 				members = append(members, redfishRef{ODataID: a.ODataID})
 			}
 		}
-		writeJSON(w, redfishAccountsList{Members: members})
+		list := redfishAccountsList{Members: members}
+		if f.pageSize > 0 {
+			skip, _ := strconv.Atoi(r.URL.Query().Get("$skip"))
+			end := min(skip+f.pageSize, len(members))
+			list.Members = members[min(skip, len(members)):end]
+			switch {
+			case f.pagesLoop:
+				list.NextLink = "/redfish/v1/AccountService/Accounts?$skip=" + strconv.Itoa(f.pageSize)
+			case end < len(members):
+				list.NextLink = "/redfish/v1/AccountService/Accounts?$skip=" + strconv.Itoa(end)
+			}
+		}
+		writeJSON(w, list)
 	case http.MethodPost:
 		var body struct {
 			UserName string `json:"UserName"`
@@ -160,6 +196,10 @@ func (f *fakeBMC) handleCollection(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		f.mu.Lock()
+		if f.postUserName != "" {
+			body.UserName = f.postUserName
+		}
+		f.version++
 		nextSlot := uint8(len(f.accounts) + 1)
 		acc := &redfishAccount{
 			ODataID:  "/redfish/v1/AccountService/Accounts/" + strconv.Itoa(int(nextSlot)),
@@ -211,13 +251,39 @@ func (f *fakeBMC) handleAccount(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, `{"error":{"message":"no such account"}}`, http.StatusNotFound)
 		return
 	}
+	if r.Method == http.MethodPatch || r.Method == http.MethodDelete {
+		if im := r.Header.Get("If-Match"); im != "" && (f.staleWrites || im != f.etag()) {
+			http.Error(w, `{"error":{"message":"precondition failed"}}`, http.StatusPreconditionFailed)
+			return
+		}
+		if f.writesAccepted {
+			w.Header().Set("Location", "/redfish/v1/TaskService/TaskMonitors/1")
+			w.WriteHeader(http.StatusAccepted)
+			return
+		}
+	}
 	switch r.Method {
 	case http.MethodGet:
 		if f.readsFail {
 			http.Error(w, `{"error":{"message":"forced failure"}}`, http.StatusInternalServerError)
 			return
 		}
-		writeJSON(w, acc)
+		w.Header().Set("ETag", f.etag())
+		if f.emptyReads {
+			w.WriteHeader(http.StatusOK)
+			return
+		}
+		out := map[string]any{
+			"@odata.id": acc.ODataID,
+			"Id":        acc.ID,
+			"UserName":  acc.Username,
+			"RoleId":    acc.RoleID,
+			"Enabled":   acc.Enabled,
+		}
+		if f.omitUserName {
+			delete(out, "UserName")
+		}
+		writeJSON(w, out)
 	case http.MethodPatch:
 		if f.patchFails {
 			http.Error(w, `{"error":{"message":"patch failed"}}`, http.StatusInternalServerError)
@@ -239,9 +305,11 @@ func (f *fakeBMC) handleAccount(w http.ResponseWriter, r *http.Request) {
 		if patch.Enabled != nil {
 			acc.Enabled = *patch.Enabled
 		}
+		f.version++
 		w.WriteHeader(http.StatusNoContent)
 	case http.MethodDelete:
 		delete(f.accounts, uint8(slot))
+		f.version++
 		w.WriteHeader(http.StatusNoContent)
 	default:
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
@@ -563,17 +631,20 @@ func TestRedfishUM_CreateUser_VerifyReadFailsRollsBack(t *testing.T) {
 	}
 	bmc.mu.Lock()
 	defer bmc.mu.Unlock()
-	if _, ok := bmc.accounts[3]; ok {
-		t.Errorf("created account 3 left behind after a failed check; have slots: %v", slotKeys(bmc.accounts))
+	// The account's identity could not be read back, so it is neither
+	// removed (it might no longer be ours) nor enabled: it stays as the
+	// POST left it, disabled.
+	acc, ok := bmc.accounts[3]
+	if !ok {
+		t.Fatalf("created account 3 removed although its identity was never verified; have slots: %v", slotKeys(bmc.accounts))
 	}
-	deleted := false
+	if acc.Enabled {
+		t.Error("created account 3 enabled after a failed check; want it left disabled")
+	}
 	for _, r := range bmc.requests {
-		if r.method == http.MethodDelete && r.path == "/redfish/v1/AccountService/Accounts/3" {
-			deleted = true
+		if r.method == http.MethodDelete || r.method == http.MethodPatch {
+			t.Errorf("unexpected %s %s after a failed check", r.method, r.path)
 		}
-	}
-	if !deleted {
-		t.Error("no DELETE of /redfish/v1/AccountService/Accounts/3 recorded")
 	}
 }
 
@@ -737,6 +808,7 @@ func TestRedfishUM_CreateUser_FillsEmptyFixedSlot(t *testing.T) {
 	bmc := newFakeBMC(t)
 	defer bmc.close()
 	bmc.accounts[5] = &redfishAccount{ODataID: "/redfish/v1/AccountService/Accounts/5", ID: "5"}
+	bmc.version = 7
 	um, _ := NewRedfishUserManager(bmc.cfg(), nil)
 	defer um.Close()
 	pwd := memguard.NewMemoryEnclave([]byte("welcome1"))
@@ -761,10 +833,167 @@ func TestRedfishUM_CreateUser_FillsEmptyFixedSlot(t *testing.T) {
 	if !acc.Enabled {
 		t.Error("Enabled = false, want true")
 	}
+	patched := false
 	for _, req := range bmc.requests {
-		if req.method == http.MethodPost {
+		switch req.method {
+		case http.MethodPost:
 			t.Errorf("unexpected POST %s; an empty fixed slot is filled by PATCH", req.path)
+		case http.MethodPatch:
+			patched = true
+			if req.ifMatch != `"v7"` {
+				t.Errorf("PATCH %s If-Match = %q, want the ETag read, \"v7\"", req.path, req.ifMatch)
+			}
 		}
+	}
+	if !patched {
+		t.Error("no PATCH recorded")
+	}
+}
+
+// A slot filled by someone else between the read and the PATCH answers
+// 412: the fill fails as a changed account and nothing is overwritten.
+func TestRedfishUM_CreateUser_FillConflictIsChanged(t *testing.T) {
+	bmc := newFakeBMC(t)
+	defer bmc.close()
+	bmc.accounts[5] = &redfishAccount{ODataID: "/redfish/v1/AccountService/Accounts/5", ID: "5"}
+	bmc.staleWrites = true
+	um, _ := NewRedfishUserManager(bmc.cfg(), nil)
+	defer um.Close()
+	pwd := memguard.NewMemoryEnclave([]byte("welcome1"))
+	defer pwd.Destroy()
+
+	err := um.CreateUser(context.Background(), User{Slot: 5, Username: "newbie", Enabled: true, Privilege: PrivilegeOperator}, pwd)
+	var changed ErrRedfishAccountChanged
+	if !errors.As(err, &changed) {
+		t.Fatalf("CreateUser on a 412: err = %v, want ErrRedfishAccountChanged", err)
+	}
+	if acc := bmc.accounts[5]; acc.Username != "" || acc.Enabled {
+		t.Errorf("slot 5 = %+v after a 412, want it untouched", acc)
+	}
+}
+
+// An empty slot read with no UserName is not shown to be empty.
+func TestRedfishUM_CreateUser_NoUserNameRefused(t *testing.T) {
+	bmc := newFakeBMC(t)
+	defer bmc.close()
+	bmc.accounts[5] = &redfishAccount{ODataID: "/redfish/v1/AccountService/Accounts/5", ID: "5"}
+	bmc.omitUserName = true
+	um, _ := NewRedfishUserManager(bmc.cfg(), nil)
+	defer um.Close()
+	pwd := memguard.NewMemoryEnclave([]byte("welcome1"))
+	defer pwd.Destroy()
+
+	err := um.CreateUser(context.Background(), User{Slot: 5, Username: "newbie", Privilege: PrivilegeOperator}, pwd)
+	var reqErr ErrRedfishRequest
+	if !errors.As(err, &reqErr) {
+		t.Fatalf("CreateUser on an account with no UserName: err = %v, want ErrRedfishRequest", err)
+	}
+	for _, req := range bmc.requests {
+		if req.method != http.MethodGet {
+			t.Errorf("unexpected %s %s", req.method, req.path)
+		}
+	}
+}
+
+// A 200 with an empty body is not an empty slot.
+func TestRedfishUM_CreateUser_EmptyBodyRefused(t *testing.T) {
+	bmc := newFakeBMC(t)
+	defer bmc.close()
+	bmc.accounts[5] = &redfishAccount{ODataID: "/redfish/v1/AccountService/Accounts/5", ID: "5"}
+	bmc.emptyReads = true
+	um, _ := NewRedfishUserManager(bmc.cfg(), nil)
+	defer um.Close()
+	pwd := memguard.NewMemoryEnclave([]byte("welcome1"))
+	defer pwd.Destroy()
+
+	err := um.CreateUser(context.Background(), User{Slot: 5, Username: "newbie", Privilege: PrivilegeOperator}, pwd)
+	if err == nil {
+		t.Fatal("CreateUser on an empty account body: want an error, got nil")
+	}
+	for _, req := range bmc.requests {
+		if req.method != http.MethodGet {
+			t.Errorf("unexpected %s %s", req.method, req.path)
+		}
+	}
+}
+
+// A created account that reads back under another user name is not ours:
+// it is neither enabled nor deleted.
+func TestRedfishUM_CreateUser_UsernameMismatchNoDelete(t *testing.T) {
+	bmc := newFakeBMC(t)
+	defer bmc.close()
+	bmc.postUserName = "someoneelse"
+	um, _ := NewRedfishUserManager(bmc.cfg(), nil)
+	defer um.Close()
+	pwd := memguard.NewMemoryEnclave([]byte("welcome1"))
+	defer pwd.Destroy()
+
+	err := um.CreateUser(context.Background(), User{Slot: 3, Username: "newbie", Enabled: true, Privilege: PrivilegeOperator}, pwd)
+	var changed ErrRedfishAccountChanged
+	if !errors.As(err, &changed) {
+		t.Fatalf("CreateUser with a renamed account: err = %v, want ErrRedfishAccountChanged", err)
+	}
+	if _, ok := bmc.accounts[3]; !ok {
+		t.Error("account 3 deleted although it holds another user")
+	}
+	for _, req := range bmc.requests {
+		if req.method == http.MethodDelete || req.method == http.MethodPatch {
+			t.Errorf("unexpected %s %s on another user's account", req.method, req.path)
+		}
+	}
+}
+
+// 202 Accepted on a disable is reported as pending, never as done.
+func TestRedfishUM_SetUserEnabled_AcceptedIsPending(t *testing.T) {
+	bmc := newFakeBMC(t)
+	defer bmc.close()
+	bmc.writesAccepted = true
+	um, _ := NewRedfishUserManager(bmc.cfg(), nil)
+	defer um.Close()
+
+	err := um.SetUserEnabled(context.Background(), 2, false)
+	var pending ErrRedfishPending
+	if !errors.As(err, &pending) {
+		t.Fatalf("SetUserEnabled on 202: err = %v, want ErrRedfishPending", err)
+	}
+	if pending.TaskMonitor != "/redfish/v1/TaskService/TaskMonitors/1" {
+		t.Errorf("TaskMonitor = %q", pending.TaskMonitor)
+	}
+	if !bmc.accounts[2].Enabled {
+		t.Error("account 2 disabled although the BMC only accepted the task")
+	}
+}
+
+// ListUsers follows Members@odata.nextLink across every page.
+func TestRedfishUM_ListUsers_FollowsNextLink(t *testing.T) {
+	bmc := newFakeBMC(t)
+	defer bmc.close()
+	bmc.accounts[3] = &redfishAccount{ODataID: "/redfish/v1/AccountService/Accounts/3", ID: "3", Username: "third", RoleID: "ReadOnly"}
+	bmc.pageSize = 1
+	um, _ := NewRedfishUserManager(bmc.cfg(), nil)
+	defer um.Close()
+
+	users, err := um.ListUsers(context.Background())
+	if err != nil {
+		t.Fatalf("ListUsers: %v", err)
+	}
+	if len(users) != 3 {
+		t.Fatalf("ListUsers over 3 pages = %d users (%+v), want 3", len(users), users)
+	}
+}
+
+// A nextLink that loops fails the list closed instead of returning a
+// partial one.
+func TestRedfishUM_ListUsers_NextLinkLoopFails(t *testing.T) {
+	bmc := newFakeBMC(t)
+	defer bmc.close()
+	bmc.pageSize = 1
+	bmc.pagesLoop = true
+	um, _ := NewRedfishUserManager(bmc.cfg(), nil)
+	defer um.Close()
+
+	if users, err := um.ListUsers(context.Background()); err == nil {
+		t.Fatalf("ListUsers with a looping nextLink = %+v, want an error", users)
 	}
 }
 

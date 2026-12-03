@@ -1266,6 +1266,23 @@ func TestSetUserEnabled_IPMISendsEnableAndDisableOps(t *testing.T) {
 	}
 }
 
+// A caller whose context is already done gets its error and no command
+// reaches the BMC, so a timed-out disable never lands after the fact.
+func TestSetUserEnabled_IPMICanceledSendsNothing(t *testing.T) {
+	m := newMock()
+	um := newUM(m)
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+
+	err := um.SetUserEnabled(ctx, 3, false)
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("SetUserEnabled on a canceled context: err = %v, want context.Canceled", err)
+	}
+	if len(m.calls) != 0 {
+		t.Errorf("calls = %d after a canceled context, want 0", len(m.calls))
+	}
+}
+
 func TestSetUserPassword_LongPasswordSets20ByteFlag(t *testing.T) {
 	m := newMock()
 	um := newUM(m)

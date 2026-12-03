@@ -879,6 +879,26 @@ func TestEnableUser_BadSlot(t *testing.T) {
 	}
 }
 
+// Profile ID 0 names no profile: both routes answer 400 and the backend
+// is never asked.
+func TestSetUserEnabled_ProfileZeroIs400(t *testing.T) {
+	for _, tc := range []struct {
+		path    string
+		enabled bool
+	}{
+		{"/bmc/0/users/3/enable", true},
+		{"/bmc/0/users/3/disable", false},
+	} {
+		status, calls, _, _, _ := runSetUserEnabled(t, tc.path, tc.enabled)
+		if status != http.StatusBadRequest {
+			t.Errorf("%s: status %d, want 400", tc.path, status)
+		}
+		if calls != 0 {
+			t.Errorf("%s: service called %d times, want 0", tc.path, calls)
+		}
+	}
+}
+
 // Slots no account can have are a client error: slot 0 is refused by the
 // handler, and the profile's ErrInvalidConfig on the slot field (what the
 // IPMI manager answers for slot 64) is a 400, not a 500.
