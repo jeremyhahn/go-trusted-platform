@@ -17,8 +17,9 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"reflect"
+	"strings"
 	"testing"
-	"time"
 
 	"github.com/jeremyhahn/go-trusted-platform/pkg/ipxe"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/sdn/netplan"
@@ -36,13 +37,9 @@ func TestDefaultServiceConfig(t *testing.T) {
 	assert.Equal(t, testQuarantineVLAN, cfg.QuarantineVLAN)
 	assert.Equal(t, testProvisioningVLAN, cfg.ProvisioningVLAN)
 	assert.NotNil(t, cfg.Firmware)
-	assert.Equal(t, "", cfg.RegistryAddr)
-	assert.Equal(t, DefaultISORef, cfg.DefaultISORef)
 	assert.Nil(t, cfg.ACMEServerIPs)
 	assert.Nil(t, cfg.DNSServerIPs)
 	assert.Equal(t, DefaultMaxRetries, cfg.MaxRetries)
-	assert.Equal(t, DefaultInstallTimeout, cfg.InstallTimeout)
-	assert.Equal(t, DefaultEnrollmentTimeout, cfg.EnrollmentTimeout)
 	assert.True(t, cfg.EnableAutoQuarantine)
 	assert.False(t, cfg.WebhookEnabled)
 	assert.Equal(t, "", cfg.WebhookSecret)
@@ -144,52 +141,6 @@ func TestServiceConfig_Validate_SameVLANs(t *testing.T) {
 	assert.Error(t, err)
 	assert.True(t, errors.Is(err, ErrInvalidVLAN))
 	assert.Contains(t, err.Error(), "different")
-}
-
-func TestServiceConfig_Validate_InvalidInstallTimeout(t *testing.T) {
-	tests := []struct {
-		name    string
-		timeout time.Duration
-	}{
-		{"zero", 0},
-		{"negative", -1 * time.Second},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			cfg := testServiceConfig()
-			cfg.BridgeName = "br-int"
-			cfg.InstallTimeout = tt.timeout
-
-			err := cfg.Validate()
-			assert.Error(t, err)
-			assert.True(t, errors.Is(err, ErrInvalidTimeout))
-			assert.Contains(t, err.Error(), "InstallTimeout")
-		})
-	}
-}
-
-func TestServiceConfig_Validate_InvalidEnrollmentTimeout(t *testing.T) {
-	tests := []struct {
-		name    string
-		timeout time.Duration
-	}{
-		{"zero", 0},
-		{"negative", -1 * time.Second},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			cfg := testServiceConfig()
-			cfg.BridgeName = "br-int"
-			cfg.EnrollmentTimeout = tt.timeout
-
-			err := cfg.Validate()
-			assert.Error(t, err)
-			assert.True(t, errors.Is(err, ErrInvalidTimeout))
-			assert.Contains(t, err.Error(), "EnrollmentTimeout")
-		})
-	}
 }
 
 func TestServiceConfig_Validate_NegativeMaxRetries(t *testing.T) {
@@ -393,11 +344,7 @@ func TestServiceConfig_WithAllFieldsSet(t *testing.T) {
 		QuarantineVLAN:       10,
 		ProvisioningVLAN:     20,
 		Firmware:             DefaultFirmwareConfig(),
-		RegistryAddr:         "registry.example.com:5000",
-		DefaultISORef:        "iso/custom:v1.0",
 		MaxRetries:           5,
-		InstallTimeout:       45 * time.Minute,
-		EnrollmentTimeout:    10 * time.Minute,
 		EnableAutoQuarantine: false,
 		WebhookEnabled:       true,
 		WebhookSecret:        "secret123",
@@ -449,19 +396,16 @@ func TestDaemonPXEConfigDefaultsOff(t *testing.T) {
 
 	t.Run("valid enabled section", func(t *testing.T) {
 		section := &DaemonConfig{
-			Enabled:           true,
-			BridgeName:        "br-pxe",
-			DefaultISORef:     "iso/custom:1",
-			MaxRetries:        5,
-			InstallTimeout:    time.Hour,
-			EnrollmentTimeout: 2 * time.Minute,
-			WebhookEnabled:    true,
-			WebhookSecret:     "s3cret",
-			LocalFilesDir:     "/srv/pxe/files",
-			InstallsDir:       "/srv/pxe/installs",
-			FirmwareDir:       "/srv/pxe/firmware",
-			FirmwareOffline:   true,
-			BootEntries:       []ipxe.BootEntry{{Name: "default", Kernel: "http://example.com/kernel"}},
+			Enabled:         true,
+			BridgeName:      "br-pxe",
+			MaxRetries:      5,
+			WebhookEnabled:  true,
+			WebhookSecret:   "s3cret",
+			LocalFilesDir:   "/srv/pxe/files",
+			InstallsDir:     "/srv/pxe/installs",
+			FirmwareDir:     "/srv/pxe/firmware",
+			FirmwareOffline: true,
+			BootEntries:     []ipxe.BootEntry{{Name: "default", Kernel: "http://example.com/kernel"}},
 		}
 		cfg, err := section.ToServiceConfig(plan)
 		require.NoError(t, err)
@@ -471,10 +415,7 @@ func TestDaemonPXEConfigDefaultsOff(t *testing.T) {
 		require.NoError(t, err)
 		assert.Equal(t, quarantine.VLAN, cfg.QuarantineVLAN)
 		assert.Equal(t, "br-pxe", cfg.BridgeName)
-		assert.Equal(t, "iso/custom:1", cfg.DefaultISORef)
 		assert.Equal(t, 5, cfg.MaxRetries)
-		assert.Equal(t, time.Hour, cfg.InstallTimeout)
-		assert.Equal(t, 2*time.Minute, cfg.EnrollmentTimeout)
 		assert.True(t, cfg.WebhookEnabled)
 		assert.Equal(t, "s3cret", cfg.WebhookSecret)
 		assert.Equal(t, "/srv/pxe/files", cfg.IPXEConfig.LocalFilesDir)
@@ -488,10 +429,7 @@ func TestDaemonPXEConfigDefaultsOff(t *testing.T) {
 		cfg, err := (&DaemonConfig{Enabled: true, BridgeName: "br-pxe"}).ToServiceConfig(plan)
 		require.NoError(t, err)
 		require.NotNil(t, cfg)
-		assert.Equal(t, DefaultISORef, cfg.DefaultISORef)
 		assert.Equal(t, DefaultMaxRetries, cfg.MaxRetries)
-		assert.Equal(t, DefaultInstallTimeout, cfg.InstallTimeout)
-		assert.Equal(t, DefaultEnrollmentTimeout, cfg.EnrollmentTimeout)
 	})
 
 	t.Run("invalid enabled section", func(t *testing.T) {
@@ -512,4 +450,31 @@ func TestDaemonPXEConfigDefaultsOff(t *testing.T) {
 		var want ErrNetworkPlanRequired
 		assert.True(t, errors.As(err, &want), "got %v", err)
 	})
+}
+
+// TestDaemonPXEConfigHasNoInertSettings pins the removal of the pxe settings
+// that nothing read (Codex round 5 on PR #2590): install-timeout,
+// enrollment-timeout, registry-addr and default-iso-ref were accepted and
+// silently ignored. A setting may come back only with the code that honours it.
+func TestDaemonPXEConfigHasNoInertSettings(t *testing.T) {
+	removed := map[string]bool{
+		"install-timeout":    true,
+		"enrollment-timeout": true,
+		"registry-addr":      true,
+		"default-iso-ref":    true,
+	}
+	typ := reflect.TypeOf(DaemonConfig{})
+	for i := 0; i < typ.NumField(); i++ {
+		field := typ.Field(i)
+		for _, tag := range []string{"yaml", "json", "mapstructure"} {
+			name, _, _ := strings.Cut(field.Tag.Get(tag), ",")
+			assert.False(t, removed[name], "DaemonConfig.%s carries the removed %s key %q", field.Name, tag, name)
+		}
+	}
+	for _, name := range []string{"InstallTimeout", "EnrollmentTimeout", "RegistryAddr", "DefaultISORef"} {
+		_, onDaemon := typ.FieldByName(name)
+		assert.False(t, onDaemon, "DaemonConfig.%s is back without a reader", name)
+		_, onService := reflect.TypeOf(ServiceConfig{}).FieldByName(name)
+		assert.False(t, onService, "ServiceConfig.%s is back without a reader", name)
+	}
 }

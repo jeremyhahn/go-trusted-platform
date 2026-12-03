@@ -17,7 +17,6 @@ import (
 	"fmt"
 	"net"
 	"os"
-	"time"
 
 	"github.com/jeremyhahn/go-trusted-platform/pkg/ipxe"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/sdn/netplan"
@@ -27,15 +26,6 @@ import (
 const (
 	// DefaultMaxRetries is the default number of retry attempts.
 	DefaultMaxRetries = 3
-
-	// DefaultInstallTimeout is the default timeout for OS installation.
-	DefaultInstallTimeout = 30 * time.Minute
-
-	// DefaultEnrollmentTimeout is the default timeout for device enrollment.
-	DefaultEnrollmentTimeout = 5 * time.Minute
-
-	// DefaultISORef is the default ISO registry reference.
-	DefaultISORef = "iso/platform:latest"
 
 	// DefaultUpstreamFirmwareURL is the default URL for upstream iPXE firmware.
 	DefaultUpstreamFirmwareURL = "https://boot.ipxe.org/ipxe.efi"
@@ -75,12 +65,6 @@ type ServiceConfig struct {
 	// Firmware contains UEFI firmware verification configuration.
 	Firmware *FirmwareConfig
 
-	// RegistryAddr is the ISO registry endpoint address.
-	RegistryAddr string
-
-	// DefaultISORef is the default ISO registry reference (default: "iso/platform:latest").
-	DefaultISORef string
-
 	// ACMEServerIPs are the IP addresses of ACME servers accessible during provisioning.
 	ACMEServerIPs []net.IP
 
@@ -89,12 +73,6 @@ type ServiceConfig struct {
 
 	// MaxRetries is the maximum number of retry attempts (default: 3).
 	MaxRetries int
-
-	// InstallTimeout is the timeout for OS installation (default: 30m).
-	InstallTimeout time.Duration
-
-	// EnrollmentTimeout is the timeout for device enrollment (default: 5m).
-	EnrollmentTimeout time.Duration
 
 	// EnableAutoQuarantine enables automatic quarantine on security events (default: true).
 	EnableAutoQuarantine bool
@@ -155,13 +133,9 @@ func NewServiceConfig(plan *netplan.Plan) (*ServiceConfig, error) {
 		QuarantineVLAN:       quarantine.VLAN,
 		ProvisioningVLAN:     provisioning.VLAN,
 		Firmware:             DefaultFirmwareConfig(),
-		RegistryAddr:         "",
-		DefaultISORef:        DefaultISORef,
 		ACMEServerIPs:        nil,
 		DNSServerIPs:         nil,
 		MaxRetries:           DefaultMaxRetries,
-		InstallTimeout:       DefaultInstallTimeout,
-		EnrollmentTimeout:    DefaultEnrollmentTimeout,
 		EnableAutoQuarantine: true,
 		WebhookEnabled:       false,
 		WebhookSecret:        "",
@@ -179,20 +153,8 @@ type DaemonConfig struct {
 	// BridgeName is the OVS bridge for VLAN management (required when enabled).
 	BridgeName string `yaml:"bridge-name,omitempty" json:"bridge-name,omitempty" mapstructure:"bridge-name"`
 
-	// RegistryAddr is the ISO registry endpoint.
-	RegistryAddr string `yaml:"registry-addr,omitempty" json:"registry-addr,omitempty" mapstructure:"registry-addr"`
-
-	// DefaultISORef is the default ISO registry reference.
-	DefaultISORef string `yaml:"default-iso-ref,omitempty" json:"default-iso-ref,omitempty" mapstructure:"default-iso-ref"`
-
 	// MaxRetries is the maximum number of retry attempts.
 	MaxRetries int `yaml:"max-retries,omitempty" json:"max-retries,omitempty" mapstructure:"max-retries"`
-
-	// InstallTimeout is the OS installation timeout.
-	InstallTimeout time.Duration `yaml:"install-timeout,omitempty" json:"install-timeout,omitempty" mapstructure:"install-timeout"`
-
-	// EnrollmentTimeout is the device enrollment timeout.
-	EnrollmentTimeout time.Duration `yaml:"enrollment-timeout,omitempty" json:"enrollment-timeout,omitempty" mapstructure:"enrollment-timeout"`
 
 	// WebhookEnabled mounts the install-completion webhook; it needs WebhookSecret.
 	WebhookEnabled bool `yaml:"webhook-enabled,omitempty" json:"webhook-enabled,omitempty" mapstructure:"webhook-enabled"`
@@ -270,20 +232,8 @@ func (d *DaemonConfig) ToServiceConfig(plan *netplan.Plan) (*ServiceConfig, erro
 		return nil, err
 	}
 	cfg.BridgeName = d.BridgeName
-	if d.RegistryAddr != "" {
-		cfg.RegistryAddr = d.RegistryAddr
-	}
-	if d.DefaultISORef != "" {
-		cfg.DefaultISORef = d.DefaultISORef
-	}
 	if d.MaxRetries != 0 {
 		cfg.MaxRetries = d.MaxRetries
-	}
-	if d.InstallTimeout != 0 {
-		cfg.InstallTimeout = d.InstallTimeout
-	}
-	if d.EnrollmentTimeout != 0 {
-		cfg.EnrollmentTimeout = d.EnrollmentTimeout
 	}
 	cfg.WebhookEnabled = d.WebhookEnabled
 	cfg.WebhookSecret = d.WebhookSecret
@@ -371,15 +321,6 @@ func (c *ServiceConfig) Validate() error {
 		if err := c.Firmware.Validate(); err != nil {
 			return &WrappedError{Msg: "firmware config", Err: err}
 		}
-	}
-
-	// Validate timeouts are positive
-	if c.InstallTimeout <= 0 {
-		return &SentinelCauseError{Sentinel: ErrInvalidTimeout, Cause: &MessageError{Msg: "InstallTimeout must be positive"}}
-	}
-
-	if c.EnrollmentTimeout <= 0 {
-		return &SentinelCauseError{Sentinel: ErrInvalidTimeout, Cause: &MessageError{Msg: "EnrollmentTimeout must be positive"}}
 	}
 
 	// Validate MaxRetries is non-negative
