@@ -467,6 +467,39 @@ func TestClient_SetPortState(t *testing.T) {
 	})
 }
 
+// GetInterface decodes the counters ovs-vswitchd writes to the
+// statistics column, so a busy port does not read as zero.
+func TestClient_GetInterfaceDecodesStatistics(t *testing.T) {
+	client, server := setupPortTest(t)
+	defer server.Close()
+	defer client.Close()
+	ctx := context.Background()
+
+	_, err := client.AddPort(ctx, "br-port-test", "eth-stats")
+	require.NoError(t, err)
+	_, err = client.Transact(ctx, NewUpdateOperation(interfaceTable,
+		[]Condition{NewCondition("name", "==", "eth-stats")},
+		map[string]interface{}{"statistics": []interface{}{"map", []interface{}{
+			[]interface{}{"rx_bytes", 123456},
+			[]interface{}{"tx_packets", 42},
+		}}}))
+	require.NoError(t, err)
+
+	iface, err := client.GetInterface(ctx, "eth-stats")
+	require.NoError(t, err)
+	assert.Equal(t, int64(123456), iface.Statistics["rx_bytes"])
+	assert.Equal(t, int64(42), iface.Statistics["tx_packets"])
+}
+
+func TestParseIntMapSkipsNonNumbers(t *testing.T) {
+	got := parseIntMap([]interface{}{"map", []interface{}{
+		[]interface{}{"rx_errors", float64(3)},
+		[]interface{}{"bogus", "x"},
+	}})
+	assert.Equal(t, map[string]int64{"rx_errors": 3}, got)
+	assert.Empty(t, parseIntMap(nil))
+}
+
 func TestClient_SetIngressPolicing(t *testing.T) {
 	client, server := setupPortTest(t)
 	defer server.Close()

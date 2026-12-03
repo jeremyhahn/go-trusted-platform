@@ -15,6 +15,7 @@ package ovs
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net"
@@ -614,7 +615,48 @@ func parseInterface(row map[string]interface{}) (*Interface, error) {
 	// Parse other_config
 	iface.OtherConfig = parseMap(row["other_config"])
 
+	// Parse statistics: ovs-vswitchd's counters, an OVSDB string-to-integer map
+	iface.Statistics = parseIntMap(row["statistics"])
+
 	return iface, nil
+}
+
+// parseIntMap decodes an OVSDB string-to-integer map
+// (["map", [["rx_packets", 12], ...]]); a pair whose value is not a number
+// is skipped.
+func parseIntMap(val interface{}) map[string]int64 {
+	result := make(map[string]int64)
+	arr, ok := val.([]interface{})
+	if !ok || len(arr) != 2 || arr[0] != "map" {
+		return result
+	}
+	items, ok := arr[1].([]interface{})
+	if !ok {
+		return result
+	}
+	for _, item := range items {
+		pair, ok := item.([]interface{})
+		if !ok || len(pair) != 2 {
+			continue
+		}
+		key, ok := pair[0].(string)
+		if !ok {
+			continue
+		}
+		switch v := pair[1].(type) {
+		case float64:
+			result[key] = int64(v)
+		case int64:
+			result[key] = v
+		case int:
+			result[key] = int64(v)
+		case json.Number:
+			if n, err := v.Int64(); err == nil {
+				result[key] = n
+			}
+		}
+	}
+	return result
 }
 
 // getPortVLANTag retrieves the VLAN tag for a port using OVSDB
