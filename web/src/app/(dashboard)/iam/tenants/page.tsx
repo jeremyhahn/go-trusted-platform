@@ -64,24 +64,13 @@ export default function TenantsPage() {
   const { loading: capsLoading, capability } = useCapabilities();
   const listCap = capability(LIST_OP);
 
+  // The server pages with limit/offset (default limit 50): the page loads one
+  // page at a time and Previous/Next move the offset, so a large tenant list
+  // is never fetched whole.
+  const [offset, setOffset] = React.useState(0);
   const { data, isLoading, error, refetch } = useApi(
-    // The server pages with limit/offset (default limit 50): fetch every
-    // page so tenants past the first page are listed.
-    async () => {
-      const all: TenantList = [];
-      for (;;) {
-        const res = await iam.listTenants({ pageSize: TENANT_PAGE_SIZE, offset: all.length });
-        if (res.error || !res.data) {
-          return res;
-        }
-        const page = res.data.tenants || [];
-        all.push(...page);
-        if (page.length < TENANT_PAGE_SIZE || all.length >= res.data.total) {
-          return { ...res, data: { ...res.data, tenants: all, total: Math.max(res.data.total ?? 0, all.length) } };
-        }
-      }
-    },
-    [],
+    () => iam.listTenants({ pageSize: TENANT_PAGE_SIZE, offset }),
+    [offset],
     { enabled: !capsLoading && listCap.enabled }
   );
 
@@ -91,7 +80,11 @@ export default function TenantsPage() {
   const [toDelete, setToDelete] = React.useState<string | null>(null);
   const [deleting, setDeleting] = React.useState(false);
 
-  const tenants = data?.tenants || [];
+  const tenants: TenantList = data?.tenants || [];
+  // A server without a total still pages: a full page means there may be more.
+  const total = typeof data?.total === 'number' ? Math.max(data.total, offset + tenants.length) : undefined;
+  const hasPrevious = offset > 0;
+  const hasNext = total !== undefined ? offset + tenants.length < total : tenants.length === TENANT_PAGE_SIZE;
 
   const onCreate = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -188,7 +181,7 @@ export default function TenantsPage() {
       ) : (
         <Card>
           <CardHeader>
-            <CardTitle>Tenants ({tenants.length})</CardTitle>
+            <CardTitle>Tenants ({total ?? tenants.length})</CardTitle>
           </CardHeader>
           <CardContent>
             {capsLoading || isLoading ? (
@@ -242,6 +235,32 @@ export default function TenantsPage() {
                   )}
                 </TableBody>
               </Table>
+            )}
+            {(hasPrevious || hasNext) && (
+              <div className="mt-4 flex items-center justify-between" data-testid="iam-tenants-pager">
+                <span className="text-sm text-muted-foreground">
+                  {tenants.length > 0 ? `${offset + 1}–${offset + tenants.length}` : `${offset}`}
+                  {total !== undefined ? ` of ${total}` : ''}
+                </span>
+                <div className="flex gap-2">
+                  <Button
+                    variant="outline"
+                    size="sm"
+                    disabled={!hasPrevious || isLoading}
+                    onClick={() => setOffset(Math.max(0, offset - TENANT_PAGE_SIZE))}
+                  >
+                    Previous
+                  </Button>
+                  <Button
+                    variant="outline"
+                    size="sm"
+                    disabled={!hasNext || isLoading}
+                    onClick={() => setOffset(offset + TENANT_PAGE_SIZE)}
+                  >
+                    Next
+                  </Button>
+                </div>
+              </div>
             )}
           </CardContent>
         </Card>

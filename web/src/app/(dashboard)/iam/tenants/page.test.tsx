@@ -31,14 +31,15 @@ vi.mock('@/hooks', async () => {
   return {
   useIAM: () => h.iam,
   useToast: () => ({ toast: h.toast }),
-  useApi: (fetcher: () => Promise<unknown>, _deps: unknown[], opts?: { enabled?: boolean }) => {
+  useApi: (fetcher: () => Promise<unknown>, deps: unknown[], opts?: { enabled?: boolean }) => {
     const [live, setLive] = React.useState<unknown>(undefined);
     React.useEffect(() => {
       if (opts?.enabled !== false && h.live) {
         void fetcher().then((r) => setLive((r as { data?: unknown }).data));
       }
+      // Refetches when the deps change, as useApi does.
       // eslint-disable-next-line react-hooks/exhaustive-deps
-    }, []);
+    }, deps);
     if (h.live) {
       return { data: live, isLoading: live === undefined, error: null, refetch: h.refetch };
     }
@@ -179,7 +180,7 @@ describe('TenantsPage', () => {
     expect(h.refetch).not.toHaveBeenCalled();
   });
 
-  it('pages through the server limit/offset so tenants past the first 50 are listed', async () => {
+  it('loads one page at a time and Next/Previous move the server offset', async () => {
     h.live = true;
     const all = Array.from({ length: 53 }, (_, i) => ({
       id: `t${String(i).padStart(2, '0')}`,
@@ -197,8 +198,25 @@ describe('TenantsPage', () => {
     });
     render(<TenantsPage />);
 
+    // The first page only: one request, offset 0, tenants past 50 not fetched.
+    expect(await screen.findByText('t00')).toBeTruthy();
+    expect(screen.getByText('t49')).toBeTruthy();
+    expect(screen.queryByText('t50')).toBeNull();
+    expect(h.iam.listTenants).toHaveBeenCalledTimes(1);
+    expect(h.iam.listTenants).toHaveBeenCalledWith(expect.objectContaining({ pageSize: 50, offset: 0 }));
+    expect(screen.getByText('Tenants (53)')).toBeTruthy();
+    const previous = screen.getByRole('button', { name: 'Previous' }) as HTMLButtonElement;
+    expect(previous.disabled).toBe(true);
+
+    fireEvent.click(screen.getByRole('button', { name: 'Next' }));
     expect(await screen.findByText('t52')).toBeTruthy();
-    expect(screen.getByText('t00')).toBeTruthy();
-    expect(h.iam.listTenants).toHaveBeenCalledWith(expect.objectContaining({ offset: 50 }));
+    expect(screen.queryByText('t00')).toBeNull();
+    expect(h.iam.listTenants).toHaveBeenCalledTimes(2);
+    expect(h.iam.listTenants).toHaveBeenLastCalledWith(expect.objectContaining({ pageSize: 50, offset: 50 }));
+    expect((screen.getByRole('button', { name: 'Next' }) as HTMLButtonElement).disabled).toBe(true);
+
+    fireEvent.click(screen.getByRole('button', { name: 'Previous' }));
+    expect(await screen.findByText('t00')).toBeTruthy();
+    expect(h.iam.listTenants).toHaveBeenLastCalledWith(expect.objectContaining({ offset: 0 }));
   });
 });
