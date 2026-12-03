@@ -71,6 +71,10 @@ type StateManager struct {
 // (docs/SPEC.md:23, #2028). Put stores the whole device record (state,
 // retry count, events and identity binding) under its ID; Delete removes
 // it; List returns every stored device for Load.
+// ErrMalformedStoredDevice is returned when a stored device record lacks
+// its ID or MAC address: Load fails rather than skip it.
+var ErrMalformedStoredDevice = errors.New("pxe: stored device record is missing its ID or MAC address")
+
 type DeviceStore interface {
 	Put(ctx context.Context, device *DeviceInfo) error
 	Delete(ctx context.Context, deviceID string) error
@@ -99,10 +103,20 @@ func (sm *StateManager) Load(ctx context.Context) error {
 	if err != nil {
 		return fmt.Errorf("pxe: load devices from store: %w", err)
 	}
-	for _, device := range devices {
-		if device == nil || device.ID == "" || len(device.MACAddress) == 0 {
-			continue
+	// Every record is validated before either index is filled: a record
+	// skipped here would leave its MAC free for a fresh registration that
+	// replaces it at the same key (#2081 Codex round 25).
+	for i, device := range devices {
+		switch {
+		case device == nil:
+			return fmt.Errorf("pxe: load devices from store: record %d is empty: %w", i, ErrMalformedStoredDevice)
+		case device.ID == "":
+			return fmt.Errorf("pxe: load devices from store: record %d (MAC %s) has no ID: %w", i, device.MACAddress, ErrMalformedStoredDevice)
+		case len(device.MACAddress) == 0:
+			return fmt.Errorf("pxe: load devices from store: device %s has no MAC address: %w", device.ID, ErrMalformedStoredDevice)
 		}
+	}
+	for _, device := range devices {
 		sm.devices.Store(device.ID, &deviceEntry{device: device, version: 1})
 		sm.byMAC.Store(device.MACAddress.String(), device.ID)
 	}
@@ -243,6 +257,11 @@ func (sm *StateManager) Register(device *DeviceInfo) error {
 	if device.StateChangedAt.IsZero() {
 		device.StateChangedAt = now
 	}
+
+	// The manager keeps its own copy: the caller's pointer (and what
+	// RegisterDevice returns) can be changed without a store write or an
+	// event, and must not reach the managed record (#2081 Codex round 25).
+	device = copyDeviceInfo(device)
 
 	// Create entry with initial version
 	entry := &deviceEntry{

@@ -137,6 +137,12 @@ func (s *PXEDeviceStore) List(ctx context.Context) ([]*pxe.DeviceInfo, error) {
 				// record is recovered before the backend starts (#2081).
 				return nil, fmt.Errorf("pxe device store: list: decode record %d: %w", entity.ID, err)
 			}
+			// A record without its ID or MAC cannot be indexed: skipping
+			// it would let a fresh registration replace it, so the load
+			// fails and names the datastore record (#2081 Codex round 25).
+			if device.ID == "" || len(device.MACAddress) == 0 {
+				return nil, fmt.Errorf("pxe device store: list: record %d: %w", entity.ID, pxe.ErrMalformedStoredDevice)
+			}
 			if _, dup := seenIDs[device.ID]; dup {
 				continue
 			}

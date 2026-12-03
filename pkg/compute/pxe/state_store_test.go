@@ -161,6 +161,69 @@ func TestStateManager_RestartOverDeviceStore(t *testing.T) {
 	}
 }
 
+// A stored record without its ID or MAC fails Load and fills neither index,
+// so a fresh registration cannot replace it (#2081 Codex round 25).
+func TestStateManager_LoadMalformedRecordFails(t *testing.T) {
+	mac, _ := net.ParseMAC("02:00:00:00:20:29")
+	cases := map[string]*DeviceInfo{
+		"missing MAC": {ID: "dev-no-mac", State: StateDiscovered},
+		"missing ID":  {MACAddress: mac, State: StateDiscovered},
+	}
+	for name, bad := range cases {
+		t.Run(name, func(t *testing.T) {
+			store := newFakeDeviceStore()
+			goodMAC, _ := net.ParseMAC("02:00:00:00:20:30")
+			store.devices["dev-good"] = &DeviceInfo{ID: "dev-good", MACAddress: goodMAC, State: StateDiscovered}
+			store.devices["bad"] = bad
+
+			sm := NewStateManager(WithDeviceStore(store))
+			err := sm.Load(context.Background())
+			if !errors.Is(err, ErrMalformedStoredDevice) {
+				t.Fatalf("Load: got %v, want ErrMalformedStoredDevice", err)
+			}
+			if sm.Count() != 0 {
+				t.Fatalf("Load published %d devices before failing", sm.Count())
+			}
+		})
+	}
+}
+
+// Register keeps its own copy: changing the caller's DeviceInfo changes
+// neither a later lookup nor what a restart reloads (#2081 Codex round 25).
+func TestStateManager_RegisterStoresOwnedCopy(t *testing.T) {
+	store := newFakeDeviceStore()
+	sm := NewStateManager(WithDeviceStore(store))
+	mac, _ := net.ParseMAC("02:00:00:00:20:31")
+	device := &DeviceInfo{ID: "dev-copy", MACAddress: mac, State: StateDiscovered}
+	if err := sm.Register(device); err != nil {
+		t.Fatalf("Register: %v", err)
+	}
+
+	device.State = StateAuthorized
+	device.IDevIDFingerprint = "forged"
+	device.MACAddress[5] = 0xff
+
+	got, err := sm.Get("dev-copy")
+	if err != nil {
+		t.Fatalf("Get: %v", err)
+	}
+	if got.State != StateDiscovered || got.IDevIDFingerprint != "" || got.MACAddress.String() != "02:00:00:00:20:31" {
+		t.Fatalf("lookup sees caller mutation: state %q ek %q mac %s", got.State, got.IDevIDFingerprint, got.MACAddress)
+	}
+
+	restarted := NewStateManager(WithDeviceStore(store))
+	if err := restarted.Load(context.Background()); err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	reloaded, err := restarted.Get("dev-copy")
+	if err != nil {
+		t.Fatalf("Get after restart: %v", err)
+	}
+	if reloaded.State != StateDiscovered || reloaded.IDevIDFingerprint != "" {
+		t.Fatalf("reload differs: state %q ek %q", reloaded.State, reloaded.IDevIDFingerprint)
+	}
+}
+
 // A datastore Delete that fails must leave the device registered, so a later
 // Unregister retries the delete instead of returning ErrDeviceNotFound while
 // the stale record would restore the device on the next restart.

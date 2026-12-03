@@ -131,6 +131,45 @@ func TestPXEDeviceStore_List_UndecodableRecordFails(t *testing.T) {
 	require.Nil(t, devices)
 }
 
+// A record that decodes but lacks its ID or MAC fails List with the
+// datastore record's ID (#2081 Codex round 25).
+func TestPXEDeviceStore_List_RecordMissingFieldsFails(t *testing.T) {
+	mac, err := net.ParseMAC("02:00:00:00:99:01")
+	require.NoError(t, err)
+	cases := map[string]*pxe.DeviceInfo{
+		"missing MAC": {ID: "dev-no-mac"},
+		"missing ID":  {MACAddress: mac},
+	}
+	for name, bad := range cases {
+		t.Run(name, func(t *testing.T) {
+			mock := NewMockStorage()
+			require.NoError(t, mock.Start(context.Background()))
+			t.Cleanup(func() { _ = mock.Stop(context.Background()) })
+			data, err := json.Marshal(bad)
+			require.NoError(t, err)
+			const badID = uint64(424242)
+			entities := append(pxeDeviceEntities(t, 0, 2), &service.Entity{
+				EntityType: entityTypePXEDevice,
+				ID:         badID,
+				Data:       data,
+			})
+			paging := &pagingStorage{
+				MockStorage: mock,
+				listFn: func(string) ([]*service.Entity, string) {
+					return entities, ""
+				},
+				maxCalls: 2,
+			}
+			store := mustPXEDeviceStore(t, paging)
+
+			devices, err := store.List(context.Background())
+			require.ErrorIs(t, err, pxe.ErrMalformedStoredDevice)
+			require.Contains(t, err.Error(), fmt.Sprint(badID))
+			require.Nil(t, devices)
+		})
+	}
+}
+
 // pagingStorage wraps MockStorage and serves List from listFn, failing
 // after maxCalls so a List that loops ends the test instead of hanging.
 type pagingStorage struct {
@@ -154,7 +193,9 @@ func pxeDeviceEntities(t *testing.T, from, to int) []*service.Entity {
 	entities := make([]*service.Entity, 0, to-from)
 	for i := from; i < to; i++ {
 		id := fmt.Sprintf("dev-%04d", i)
-		data, err := json.Marshal(&pxe.DeviceInfo{ID: id})
+		mac, err := net.ParseMAC(fmt.Sprintf("02:00:00:00:%02x:%02x", (i>>8)&0xff, i&0xff))
+		require.NoError(t, err)
+		data, err := json.Marshal(&pxe.DeviceInfo{ID: id, MACAddress: mac})
 		require.NoError(t, err)
 		entities = append(entities, &service.Entity{EntityType: entityTypePXEDevice, ID: pxeDeviceEntityID(id), Data: data})
 	}
