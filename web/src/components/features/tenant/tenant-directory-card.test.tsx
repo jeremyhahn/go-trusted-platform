@@ -93,6 +93,33 @@ describe('TenantDirectoryCard', () => {
     await waitFor(() => expect(listReads(sent)).toBe(2));
   });
 
+  it('drops the rows and the lookup read before once the server refuses the session', async () => {
+    const routes: Record<string, Answer> = {
+      'GET /api/v1/capabilities': caps(),
+      'GET /api/v1/tenants': TENANTS,
+      'GET /api/v1/tenants/by-name/acme': ok({ tenant: { id: 't1', name: 'acme', state: 'TENANT_STATE_ACTIVE' } }),
+      'POST /api/v1/tenants': ok({ tenant: { id: 't3', name: 'initech', state: 'TENANT_STATE_ACTIVE' } }),
+    };
+    const sent = stubControlPlane(routes);
+    renderCard();
+
+    await screen.findByTestId('tenant-row-t1');
+    fireEvent.change(screen.getByLabelText('Find by name'), { target: { value: 'acme' } });
+    fireEvent.click(await enabledButton('Find'));
+    const found = await screen.findByTestId('tenant-lookup-result');
+    await waitFor(() => expect(found.textContent).toContain('t1'));
+
+    // The session loses the directory: the next list read answers 403.
+    routes['GET /api/v1/tenants'] = refused(403, 'forbidden');
+    fireEvent.change(screen.getByLabelText('Tenant name'), { target: { value: 'initech' } });
+    fireEvent.click(await enabledButton('Create tenant'));
+
+    await waitFor(() => expect(listReads(sent)).toBe(2));
+    await waitFor(() => expect(screen.queryByTestId('tenant-row-t1')).toBeNull());
+    expect(screen.queryByTestId('tenant-row-t2')).toBeNull();
+    expect(screen.queryByTestId('tenant-lookup-result')?.textContent ?? '').not.toContain('t1');
+  });
+
   it('renames a tenant through UpdateTenant', async () => {
     const sent = stubControlPlane({
       'GET /api/v1/capabilities': caps(),

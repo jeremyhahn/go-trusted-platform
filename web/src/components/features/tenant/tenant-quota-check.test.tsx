@@ -66,6 +66,31 @@ describe('TenantQuotaCheck', () => {
     await waitFor(() => expect(result.textContent).toContain('Available'));
   });
 
+  it('hides an answer once the displayed question differs from the one checked', async () => {
+    stubControlPlane({
+      'GET /api/v1/capabilities': caps(),
+      'POST /api/v1/tenants/t1/quota-check': ok({ tenantId: 't1', resource: 'vms', amount: 1, available: true }),
+    });
+    renderCard();
+
+    fill('vms', '1');
+    fireEvent.click(await enabledButton('Check quota'));
+    const result = await screen.findByTestId('tenant-quota-check-result');
+    await waitFor(() => expect(result.textContent).toContain('Available'));
+
+    // A much larger amount is a different question: the old answer goes.
+    fill('vms', '500');
+    expect(result.textContent).not.toContain('Available');
+
+    // So is another resource with the same amount.
+    fill('containers', '1');
+    expect(result.textContent).not.toContain('Available');
+
+    // Back to the question that was asked: its answer still holds.
+    fill('vms', '1');
+    expect(result.textContent).toContain('Available');
+  });
+
   it('shows an exceeded quota as the server worded it', async () => {
     stubControlPlane({
       'GET /api/v1/capabilities': caps(),

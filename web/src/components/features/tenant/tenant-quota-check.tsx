@@ -6,7 +6,7 @@
  * SDK's TenantService.checkQuota), in the capability gate on that op (#2067).
  */
 
-import { useState } from 'react';
+import { useRef, useState } from 'react';
 
 import { Gated } from '@/components/features/capabilities/gated';
 import { Button } from '@/components/ui/button';
@@ -28,9 +28,16 @@ export const QUOTA_CHECK_RESOURCES = [
   'snapshots',
 ] as const;
 
+// An answer (or error) belongs to the question it was asked for: the tenant,
+// resource and amount submitted. It is shown only while the displayed inputs
+// still ask that same question.
 interface CheckAnswer {
-  available: boolean;
+  tenantId: string;
+  resource: string;
+  amount: string;
+  available?: boolean;
   message?: string;
+  error?: string;
 }
 
 export function TenantQuotaCheck({ tenantId }: { tenantId: string }) {
@@ -38,8 +45,8 @@ export function TenantQuotaCheck({ tenantId }: { tenantId: string }) {
   const [resource, setResource] = useState<string>(QUOTA_CHECK_RESOURCES[0]);
   const [amount, setAmount] = useState('1');
   const [busy, setBusy] = useState(false);
-  const [answer, setAnswer] = useState<CheckAnswer | null>(null);
-  const [error, setError] = useState<string | null>(null);
+  const [result, setResult] = useState<CheckAnswer | null>(null);
+  const seq = useRef(0);
 
   // The amount is an int64 on the wire but a JS number here: a decimal past
   // Number.MAX_SAFE_INTEGER would round to a different amount, so only plain
@@ -50,21 +57,32 @@ export function TenantQuotaCheck({ tenantId }: { tenantId: string }) {
   const amountValid = amountDecimal && !amountTooLarge;
   const parsed = amountValid ? Number(digits) : NaN;
 
+  const current =
+    result && result.tenantId === tenantId && result.resource === resource && result.amount === digits
+      ? result
+      : null;
+  const answer = current && current.error === undefined ? current : null;
+  const error = current?.error ?? null;
+
   const check = async () => {
+    const asked = { tenantId, resource, amount: digits };
+    const mine = ++seq.current;
     setBusy(true);
-    setError(null);
-    setAnswer(null);
+    setResult(null);
+    const settle = (r: CheckAnswer) => {
+      if (seq.current === mine) setResult(r);
+    };
     try {
       const res = await tenant.checkQuota({ tenantId, resource, amount: parsed });
       if (res.success && res.data) {
-        setAnswer({ available: Boolean(res.data.available), message: res.data.message });
+        settle({ ...asked, available: Boolean(res.data.available), message: res.data.message });
       } else {
-        setError(res.error?.message ?? 'request failed');
+        settle({ ...asked, error: res.error?.message ?? 'request failed' });
       }
     } catch (e) {
-      setError(e instanceof Error ? e.message : 'request failed');
+      settle({ ...asked, error: e instanceof Error ? e.message : 'request failed' });
     } finally {
-      setBusy(false);
+      if (seq.current === mine) setBusy(false);
     }
   };
 

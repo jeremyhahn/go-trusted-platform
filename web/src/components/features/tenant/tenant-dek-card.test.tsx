@@ -181,6 +181,9 @@ describe('TenantDEKCard', () => {
 
     const alert = await screen.findByRole('alert');
     await waitFor(() => expect(alert.textContent).toContain('dek backend not configured'));
-    expect(statusReads(sent)).toBe(1);
+    // The version is hidden while the rotate is unresolved, and a refused answer
+    // does not prove the key did not rotate: the card reads the status again.
+    await waitFor(() => expect(statusReads(sent)).toBe(2));
+    expect(screen.getByRole('alert').textContent).toContain('dek backend not configured');
   });
 });
