@@ -333,49 +333,26 @@ func NewPXEIdentityHook(recorder PXEIdentityRecorder, logger *slog.Logger) trust
 // Unavailable included.
 func NewPXEIdentityHookWithProfiles(recorder PXEIdentityRecorder, profiles devicepkg.ConfigForDeviceFinder, logger *slog.Logger) trustedca.ACMEOrderFinalizeHook {
 	return func(ctx *trustedca.ACMEOrderFinalizeHookContext) error {
-		if !ctx.IsTCGCSR || ctx.Certificate == nil {
-			return nil
+		// The binding hook, registered ahead of every hook with side
+		// effects, already verified the EK and left the profile MAC on the
+		// request: use that one answer. Without it (the hook used alone)
+		// run the same check here.
+		mac, ok := VerifiedPXEMAC(ctx.Context)
+		if !ok {
+			var err error
+			mac, err = checkPXEBinding(ctx, recorder, profiles, logger)
+			if err != nil {
+				return err
+			}
 		}
-		// PXE disabled: no PXE record to bind, so no PXE-specific profile
-		// requirement may abort an ordinary TCG enrolment.
-		if recorder == nil || !recorder.Configured() {
+		if mac == "" {
 			return nil
 		}
 		reqCtx := ctx.Context
 		if reqCtx == nil {
 			reqCtx = context.Background()
 		}
-		mac, err := boundProfileMAC(reqCtx, profiles, ctx.TCGData)
-		var notBound ErrPXEIdentityEKNotBound
-		if errors.As(err, &notBound) {
-			// A serial-only or otherwise unbound profile is refused only
-			// when its MAC names a PXE install in progress: an ordinary
-			// enrolment or renewal is outside the PXE workflow, and its
-			// IDevID is never recorded on a PXE record.
-			active, activeErr := recorder.PXEInstallInProgressForMAC(reqCtx, mac)
-			if isServiceNotConfigured(activeErr) {
-				return nil
-			}
-			if activeErr != nil {
-				return fmt.Errorf("check for a PXE install in progress: %w", activeErr)
-			}
-			if active {
-				return err
-			}
-			logger.Debug("PXE identity: profile EK not bound and no PXE install in progress - IDevID not recorded",
-				slog.String("client_ip", ctx.ClientIP),
-				slog.String("reason", notBound.Reason))
-			return nil
-		}
-		if err != nil {
-			return err
-		}
-		if mac == "" {
-			logger.Debug("PXE identity: no MAC bound to the verified EK - IDevID not recorded",
-				slog.String("client_ip", ctx.ClientIP))
-			return nil
-		}
-		err = recorder.RecordEnrolledIDevIDFingerprintForMAC(reqCtx, mac, ctx.Certificate)
+		err := recorder.RecordEnrolledIDevIDFingerprintForMAC(reqCtx, mac, ctx.Certificate)
 		if isServiceNotConfigured(err) {
 			logger.Debug("PXE identity: PXE is not configured on this node - IDevID not recorded",
 				slog.String("client_ip", ctx.ClientIP))
@@ -395,6 +372,90 @@ func NewPXEIdentityHookWithProfiles(recorder PXEIdentityRecorder, profiles devic
 			return fmt.Errorf("record the enrolled IDevID on the PXE record: %w", err)
 		}
 	}
+}
+
+// pxeBindingKey carries, on the finalize request context, the profile MAC
+// the PXE binding hook verified against the enrolling EK.
+type pxeBindingKey struct{}
+
+// VerifiedPXEMAC answers the profile MAC the PXE binding hook verified for
+// this finalize request ("" when the enrolment names no PXE device); ok is
+// false when no binding hook ran.
+func VerifiedPXEMAC(ctx context.Context) (mac string, ok bool) {
+	if ctx == nil {
+		return "", false
+	}
+	mac, ok = ctx.Value(pxeBindingKey{}).(string)
+	return mac, ok
+}
+
+// NewPXEBindingHook returns an ACME finalize hook that runs the PXE EK and
+// profile binding check once, before any hook with side effects (DNS, SDN,
+// TLSA, the PXE record): a refused binding stops the finalize before any of
+// them acts. On success it leaves the verified profile MAC on the request
+// context for the SDN hook and the PXE recorder (#2590 Codex items 3, 4).
+func NewPXEBindingHook(recorder PXEIdentityRecorder, profiles devicepkg.ConfigForDeviceFinder, logger *slog.Logger) trustedca.ACMEOrderFinalizeHook {
+	return func(ctx *trustedca.ACMEOrderFinalizeHookContext) error {
+		mac, err := checkPXEBinding(ctx, recorder, profiles, logger)
+		if err != nil {
+			return err
+		}
+		reqCtx := ctx.Context
+		if reqCtx == nil {
+			reqCtx = context.Background()
+		}
+		ctx.Context = context.WithValue(reqCtx, pxeBindingKey{}, mac)
+		return nil
+	}
+}
+
+// checkPXEBinding answers the MAC whose PXE record the enrolment may update:
+// the profile MAC bound to the verified EK, or "" when the enrolment is
+// outside the PXE workflow. An unbound EK is refused only while its MAC
+// names a PXE install in progress.
+func checkPXEBinding(ctx *trustedca.ACMEOrderFinalizeHookContext, recorder PXEIdentityRecorder, profiles devicepkg.ConfigForDeviceFinder, logger *slog.Logger) (string, error) {
+	if !ctx.IsTCGCSR || ctx.Certificate == nil {
+		return "", nil
+	}
+	// PXE disabled: no PXE record to bind, so no PXE-specific profile
+	// requirement may abort an ordinary TCG enrolment.
+	if recorder == nil || !recorder.Configured() {
+		return "", nil
+	}
+	reqCtx := ctx.Context
+	if reqCtx == nil {
+		reqCtx = context.Background()
+	}
+	mac, err := boundProfileMAC(reqCtx, profiles, ctx.TCGData)
+	var notBound ErrPXEIdentityEKNotBound
+	if errors.As(err, &notBound) {
+		// A serial-only or otherwise unbound profile is refused only
+		// when its MAC names a PXE install in progress: an ordinary
+		// enrolment or renewal is outside the PXE workflow, and its
+		// IDevID is never recorded on a PXE record.
+		active, activeErr := recorder.PXEInstallInProgressForMAC(reqCtx, mac)
+		if isServiceNotConfigured(activeErr) {
+			return "", nil
+		}
+		if activeErr != nil {
+			return "", fmt.Errorf("check for a PXE install in progress: %w", activeErr)
+		}
+		if active {
+			return "", err
+		}
+		logger.Debug("PXE identity: profile EK not bound and no PXE install in progress - IDevID not recorded",
+			slog.String("client_ip", ctx.ClientIP),
+			slog.String("reason", notBound.Reason))
+		return "", nil
+	}
+	if err != nil {
+		return "", err
+	}
+	if mac == "" {
+		logger.Debug("PXE identity: no MAC bound to the verified EK - IDevID not recorded",
+			slog.String("client_ip", ctx.ClientIP))
+	}
+	return mac, nil
 }
 
 // boundProfileMAC returns the MAC of the device profile bound to the
@@ -836,6 +897,12 @@ func NewSDNEnrollmentHookAdapter(hook *policy.SDNEnrollmentHook, logger *slog.Lo
 			CertificatePEM: ctx.CertificatePEM,
 			ClientIP:       ctx.ClientIP,
 			IsTCGCSR:       ctx.IsTCGCSR,
+		}
+
+		// The profile MAC the PXE binding hook verified against the EK
+		// names the device, so this move and the PXE record agree.
+		if mac, ok := VerifiedPXEMAC(ctx.Context); ok {
+			event.VerifiedMAC = mac
 		}
 
 		// Populate TCG-specific fields if available
@@ -2017,6 +2084,22 @@ func (registry *HandlerRegistry) ACMERestService() trustedca.ACMERestServicer {
 	// Create order finalize hook registry for enrollment hooks
 	hookRegistry := trustedca.NewACMEOrderFinalizeHookRegistry()
 
+	// The PXE EK/profile binding check is registered first: Execute stops
+	// at the first error, so a refused binding leaves no attestation
+	// import, device record, DNS name, SDN move or TLSA record behind, and
+	// the profile MAC it verifies is the one the SDN hook and the PXE
+	// recorder use (#2590 Codex items 3, 4).
+	pxeRecorder, pxeIsRecorder := registry.params.PXEServiceServer.(PXEIdentityRecorder)
+	var pxeProfiles devicepkg.ConfigForDeviceFinder
+	if pxeIsRecorder {
+		if registry.params.ServiceRegistry != nil {
+			if ps := registry.params.ServiceRegistry.ProfileService(); ps != nil {
+				pxeProfiles = ps
+			}
+		}
+		hookRegistry.Register(NewPXEBindingHook(pxeRecorder, pxeProfiles, registry.params.Logger.Slog()))
+	}
+
 	// Register attestation import hook - this must run before DNS registration
 	// to capture device attestation data during enrollment
 	if registry.params.CA != nil {
@@ -2129,14 +2212,8 @@ func (registry *HandlerRegistry) ACMERestService() trustedca.ACMERestServicer {
 	// error, so a DNS, SDN or TLSA failure leaves no fingerprint and the
 	// retry's new IDevID is recorded: the fingerprint is the last step that
 	// can fail before the CA returns the certificate (#1694).
-	if recorder, ok := registry.params.PXEServiceServer.(PXEIdentityRecorder); ok {
-		var profiles devicepkg.ConfigForDeviceFinder
-		if registry.params.ServiceRegistry != nil {
-			if ps := registry.params.ServiceRegistry.ProfileService(); ps != nil {
-				profiles = ps
-			}
-		}
-		hookRegistry.Register(NewPXEIdentityHookWithProfiles(recorder, profiles, registry.params.Logger.Slog()))
+	if pxeIsRecorder {
+		hookRegistry.Register(NewPXEIdentityHookWithProfiles(pxeRecorder, pxeProfiles, registry.params.Logger.Slog()))
 		registry.params.Logger.Info("Registered PXE identity hook for ACME device enrollment")
 	}
 
