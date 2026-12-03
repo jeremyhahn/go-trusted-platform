@@ -143,7 +143,7 @@ this server has no such route.
 | PUT | `/installs/{hostname}/{filename}` | Install-log upload | always |
 | GET | `/installs/` · `/installs/{hostname}/` | HTML index | always |
 | GET | `/installs/{hostname}/{filename}` | Serve a stored log as `text/plain` | always |
-| PUT | `/config/mac/{mac}/{key}` | Orchestrator stages a per-node value | always (503 if `InstallsDir == ""`) |
+| PUT | `/config/mac/{mac}/{key}` | Orchestrator stages a per-node value | only with `Authorization: Bearer <ConfigWriteToken>`, or on a listener with `UnauthenticatedConfigWrites` (the bootstrap container); otherwise 403. 503 if `InstallsDir == ""` |
 | GET | `/config/mac/{mac}/{key}` | Node reads the staged value | always (503 if `InstallsDir == ""`) |
 
 **The two MAC formats are not the same, and this is the single easiest thing to

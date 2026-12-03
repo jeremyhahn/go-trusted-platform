@@ -15,6 +15,7 @@ package ipxe
 
 import (
 	"context"
+	"crypto/subtle"
 	"crypto/tls"
 	"errors"
 	"fmt"
@@ -1173,6 +1174,10 @@ func (s *HTTPServer) handleConfig(w http.ResponseWriter, r *http.Request) {
 
 	switch r.Method {
 	case http.MethodPut:
+		if !s.configWriteAllowed(r) {
+			http.Error(w, "config writes are not accepted on this listener", http.StatusForbidden)
+			return
+		}
 		if err := os.MkdirAll(dir, 0o755); err != nil {
 			http.Error(w, "mkdir failed", http.StatusInternalServerError)
 			return
@@ -1219,4 +1224,16 @@ func (s *HTTPServer) handleConfig(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Allow", "GET, PUT")
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 	}
+}
+
+// configWriteAllowed reports whether r may stage a per-MAC config value.
+// A configured ConfigWriteToken must be presented as a bearer token
+// (compared in constant time); without one, writes are refused unless the
+// listener opted into UnauthenticatedConfigWrites (the bootstrap container).
+func (s *HTTPServer) configWriteAllowed(r *http.Request) bool {
+	if token := s.config.ConfigWriteToken; token != "" {
+		presented, ok := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
+		return ok && subtle.ConstantTimeCompare([]byte(presented), []byte(token)) == 1
+	}
+	return s.config.UnauthenticatedConfigWrites
 }

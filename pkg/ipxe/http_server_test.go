@@ -1142,6 +1142,62 @@ func TestHTTPServer_handleProxy_ConfiguredInternalBootAssetWithQuery(t *testing.
 	assert.Equal(t, before, hits.Load())
 }
 
+// TestHTTPServer_handleConfig_WriteGate pins Codex round 5 P0 on PR #2590:
+// a device-facing listener serves staged per-MAC values but refuses every
+// write unless the caller presents the configured token; only a listener
+// that opts into UnauthenticatedConfigWrites (the bootstrap container)
+// keeps the open PUT.
+func TestHTTPServer_handleConfig_WriteGate(t *testing.T) {
+	const path = "/config/mac/aa-bb-cc-dd-ee-ff/hostname"
+	put := func(server *HTTPServer, auth string) int {
+		r := httptest.NewRequest(http.MethodPut, path, strings.NewReader("node-1"))
+		if auth != "" {
+			r.Header.Set("Authorization", auth)
+		}
+		w := httptest.NewRecorder()
+		server.handleConfig(w, r)
+		return w.Code
+	}
+	get := func(server *HTTPServer) (int, string) {
+		w := httptest.NewRecorder()
+		server.handleConfig(w, httptest.NewRequest(http.MethodGet, path, nil))
+		return w.Code, w.Body.String()
+	}
+
+	t.Run("no token refuses every write", func(t *testing.T) {
+		cfg := DefaultServerConfig()
+		cfg.InstallsDir = t.TempDir()
+		server := newTestHTTPServer(t, cfg)
+		assert.Equal(t, http.StatusForbidden, put(server, ""))
+		assert.Equal(t, http.StatusForbidden, put(server, "Bearer anything"))
+		code, _ := get(server)
+		assert.Equal(t, http.StatusNotFound, code, "a refused write stores nothing")
+	})
+
+	t.Run("token required and compared", func(t *testing.T) {
+		cfg := DefaultServerConfig()
+		cfg.InstallsDir = t.TempDir()
+		cfg.ConfigWriteToken = "orchestrator-secret"
+		cfg.UnauthenticatedConfigWrites = true // the token still wins
+		server := newTestHTTPServer(t, cfg)
+		assert.Equal(t, http.StatusForbidden, put(server, ""))
+		assert.Equal(t, http.StatusForbidden, put(server, "Bearer wrong"))
+		assert.Equal(t, http.StatusForbidden, put(server, "orchestrator-secret"))
+		assert.Equal(t, http.StatusCreated, put(server, "Bearer orchestrator-secret"))
+		code, body := get(server)
+		assert.Equal(t, http.StatusOK, code)
+		assert.Equal(t, "node-1", body)
+	})
+
+	t.Run("bootstrap opt-in keeps the open write", func(t *testing.T) {
+		cfg := DefaultServerConfig()
+		cfg.InstallsDir = t.TempDir()
+		cfg.UnauthenticatedConfigWrites = true
+		server := newTestHTTPServer(t, cfg)
+		assert.Equal(t, http.StatusCreated, put(server, ""))
+	})
+}
+
 // proxyPathFor turns an https URL into the proxy path handleProxy serves.
 func proxyPathFor(t *testing.T, server *HTTPServer, target string) string {
 	t.Helper()

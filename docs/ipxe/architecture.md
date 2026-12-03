@@ -264,7 +264,10 @@ Six boundaries.
    fetch an arbitrary HTTPS URL and stream the result back. TLS verification is
    mandatory (TLS 1.3 floor, `ProxyCACertPool` or the system pool), so the
    *fetch* is authenticated — the *relay* is not authorised.
-6. **`/config/mac/*` and `/installs/*` carry no authentication at all.**
+6. **`/config/mac/*` and `/installs/*` carry no authentication on the bootstrap
+   container.** platformd's PXE listener refuses `PUT /config/mac/*` (403) unless
+   the caller presents `ConfigWriteToken` as a bearer token; only the bootstrap
+   container sets `UnauthenticatedConfigWrites`.
    `PUT /config/mac/{mac}/{key}` is how the orchestrator stages a node's
    hostname and its whole merged `installer.yaml`; `GET` is how the autoinstall
    script reads it back. Anyone who can reach the port can read another node's

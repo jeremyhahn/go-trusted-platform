@@ -123,6 +123,19 @@ type ServerConfig struct {
 	// .partial + atomic rename so half-uploaded logs never appear.
 	InstallsDir string
 
+	// ConfigWriteToken, when set, lets a caller that presents it as
+	// "Authorization: Bearer <token>" stage a value with PUT /config/mac/...
+	// When it is empty, and UnauthenticatedConfigWrites is false, the
+	// listener refuses every config write with 403: a device-facing
+	// listener (platformd's PXE backend) serves staged values but never
+	// lets a booting machine write one, for its own MAC or any other.
+	ConfigWriteToken string
+
+	// UnauthenticatedConfigWrites keeps the bootstrap container's
+	// historical open PUT /config/mac/... (docs/ipxe/architecture.md
+	// gap 6). Only the bootstrap container sets it; platformd never does.
+	UnauthenticatedConfigWrites bool
+
 	// EnableDHCP indicates whether the DHCP server should be enabled.
 	EnableDHCP bool
 
