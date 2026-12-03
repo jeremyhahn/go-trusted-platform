@@ -49,6 +49,10 @@ Examples:
   platformctl tpm unseal --cn my-secret -o json`,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			flags := getFlags()
+			// See seal: an omitted --parent is sent as no parent.
+			if !cmd.Flags().Changed("parent") {
+				parentHandle = 0
+			}
 			opts := &unsealOptions{
 				CN:             cn,
 				Password:       password,
