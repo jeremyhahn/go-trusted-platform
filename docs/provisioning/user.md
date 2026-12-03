@@ -117,8 +117,8 @@ platformctl pxe get <device-id>
 platformctl pxe get-by-mac 00:11:22:33:44:55
 platformctl pxe events <device-id>
 
-platformctl pxe authorize <device-id>
-platformctl pxe quarantine <device-id>
+platformctl pxe authorize <device-id> --target-vlan <vlan-id>
+platformctl pxe quarantine <device-id> --reason <reason>
 platformctl pxe retry <device-id>
 platformctl pxe set-state <device-id> --state <state> --reason <reason>
 platformctl pxe set-enrolled <device-id> --certificate-serial <serial>
