@@ -97,6 +97,26 @@ async function openRowMenu(page: Page, serial: string): Promise<void> {
   await rowOf(page, serial).getByRole('button', { name: 'Open menu' }).click();
 }
 
+/**
+ * A server with no SDN policy engine refuses disable and enable with 409
+ * ErrLifecycleUnenforced (pkg/device/errors.go). Asserts the page showed the
+ * refusal (use-device-toggle.ts toasts "Disable refused") and the server
+ * kept the device's state; listed in docs/plans/1665-port-1.md.
+ */
+async function expectRefused(
+  page: Page,
+  sdk: PlatformClient,
+  id: string,
+  action: 'Disable' | 'Enable',
+  answer: Response,
+): Promise<void> {
+  expect(answer.status(), serverMessage(await answer.json().catch(() => null))).toBe(409);
+  await expect(page.getByText(`${action} refused`).first()).toBeVisible();
+  const state = deviceOf((await sdk.device.getDevice(id)).data).state ?? '';
+  if (action === 'Disable') expect(state).not.toMatch(/disabl/i);
+  else expect(state).toMatch(/disabl/i);
+}
+
 test.describe('Devices management, real server', () => {
   let seeded: string[] = [];
   let n = 0;
@@ -139,14 +159,18 @@ test.describe('Devices management, real server', () => {
       const fresh = await seed(sdk);
       const disabled = await seed(sdk);
       const dis = await sdk.device.disableDevice(disabled.id);
-      expect(dis.success, JSON.stringify(dis.error)).toBe(true);
-      const after = await sdk.device.getDevice(disabled.id);
-      expect(deviceOf(after.data).state ?? '').toMatch(/disabl/i);
+      const after = deviceOf((await sdk.device.getDevice(disabled.id)).data).state ?? '';
+      // A server with no SDN policy engine refuses disable (409
+      // ErrLifecycleUnenforced) and leaves the state as it was; the Disabled
+      // badge is then pinned by device-table.test.tsx (docs/plans/1665-port-1.md).
+      if (dis.success) expect(after).toMatch(/disabl/i);
+      else expect(after).not.toMatch(/disabl/i);
 
       await openDevices(adminPage);
       // No heartbeat was ever reported for either: the enforcement state wins
       // for the disabled one, the other was never seen.
-      await expect(rowOf(adminPage, disabled.serial)).toContainText('Disabled');
+      if (dis.success) await expect(rowOf(adminPage, disabled.serial)).toContainText('Disabled');
+      else await expect(rowOf(adminPage, disabled.serial)).not.toContainText('Disabled');
       await expect(rowOf(adminPage, fresh.serial)).toContainText('Unknown');
       await expect(rowOf(adminPage, fresh.serial)).toContainText('Never');
     });
@@ -376,7 +400,12 @@ test.describe('Devices management, real server', () => {
       await openRowMenu(adminPage, dev.serial);
       const disabled = adminPage.waitForResponse(isToggle(dev.id, 'disable'));
       await adminPage.getByRole('menuitem', { name: 'Disable Device' }).click();
-      expect((await disabled).ok()).toBe(true);
+      const answer = await disabled;
+      if (!answer.ok()) {
+        await expectRefused(adminPage, sdk, dev.id, 'Disable', answer);
+        await expect(rowOf(adminPage, dev.serial)).not.toContainText('Disabled');
+        return;
+      }
       await expect(rowOf(adminPage, dev.serial)).toContainText('Disabled');
       expect(deviceOf((await sdk.device.getDevice(dev.id)).data).state ?? '').toMatch(/disabl/i);
 
@@ -464,7 +493,12 @@ test.describe('Devices management, real server', () => {
       adminPage.once('dialog', (d) => void d.accept());
       const disabled = adminPage.waitForResponse(isToggle(dev.id, 'disable'));
       await adminPage.getByRole('button', { name: 'Disable', exact: true }).click();
-      expect((await disabled).ok()).toBe(true);
+      const answer = await disabled;
+      if (!answer.ok()) {
+        await expectRefused(adminPage, sdk, dev.id, 'Disable', answer);
+        await expect(adminPage.getByRole('button', { name: 'Disable', exact: true })).toBeVisible();
+        return;
+      }
       await expect(adminPage.getByRole('button', { name: 'Enable', exact: true })).toBeVisible();
       expect(deviceOf((await sdk.device.getDevice(dev.id)).data).state ?? '').toMatch(/disabl/i);
 
