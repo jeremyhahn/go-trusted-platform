@@ -57,6 +57,23 @@ type EnrollmentEvent struct {
 
 	// PermanentIdentifier is the device permanent identifier
 	PermanentIdentifier string
+
+	// VerifiedMAC is the device profile MAC already verified against the
+	// enrolling EK. When set it names the device instead of the ARP entry
+	// for ClientIP, so every enrolment hook acts on the same device.
+	VerifiedMAC string
+}
+
+// deviceMAC answers the MAC that names the enrolling device: the verified
+// profile MAC when the event carries one, else the ARP entry for ClientIP.
+func (h *SDNEnrollmentHook) deviceMAC(event *EnrollmentEvent) string {
+	if event.VerifiedMAC != "" {
+		return event.VerifiedMAC
+	}
+	if event.ClientIP == "" {
+		return ""
+	}
+	return h.macExtractor(event.ClientIP)
 }
 
 // EnrollmentHook is the function signature for enrollment callbacks
@@ -259,8 +276,8 @@ func (h *SDNEnrollmentHook) OnEnrollmentComplete(event *EnrollmentEvent) error {
 	}
 
 	// If not found by serial, try by MAC address
-	if profile == nil && event.ClientIP != "" {
-		macAddr := h.macExtractor(event.ClientIP)
+	if profile == nil && (event.ClientIP != "" || event.VerifiedMAC != "") {
+		macAddr := h.deviceMAC(event)
 		if macAddr != "" {
 			profile, err = h.findProfileByMAC(macAddr)
 			if err != nil {
@@ -286,8 +303,8 @@ func (h *SDNEnrollmentHook) OnEnrollmentComplete(event *EnrollmentEvent) error {
 		slog.String("profile_id", fmt.Sprintf("%d", profile.ID)),
 		slog.String("role", string(profile.Role)))
 
-	// Extract MAC from IP for port lookup
-	macAddr := h.macExtractor(event.ClientIP)
+	// The verified profile MAC, else the ARP entry, names the port.
+	macAddr := h.deviceMAC(event)
 	if macAddr == "" {
 		return &MessageError{Msg: fmt.Sprintf("unable to extract MAC address from IP %s", event.ClientIP)}
 	}
