@@ -366,6 +366,27 @@ func TestPXEService_ConflictIsFailedPrecondition(t *testing.T) {
 			resp:   &platformv1.UpdatePXEStateResponse{},
 			body:   `{"error":"invalid state transition from discovered to authorizing"}`,
 		},
+		{
+			name:   "quarantine a device whose state refuses it",
+			method: platformv1.PXEService_Quarantine_FullMethodName,
+			req:    &platformv1.QuarantinePXEDeviceRequest{DeviceId: "dev-1", Reason: "test"},
+			resp:   &platformv1.QuarantinePXEDeviceResponse{},
+			body:   `{"error":"invalid state transition from quarantined to quarantined"}`,
+		},
+		{
+			name:   "retry a device not in failed",
+			method: platformv1.PXEService_Retry_FullMethodName,
+			req:    &platformv1.RetryPXEDeviceRequest{DeviceId: "dev-1"},
+			resp:   &platformv1.RetryPXEDeviceResponse{},
+			body:   `{"error":"invalid state transition from booting to discovered"}`,
+		},
+		{
+			name:   "set enrolled on a device not in enrolling",
+			method: platformv1.PXEService_SetDeviceEnrolled_FullMethodName,
+			req:    &platformv1.SetPXEDeviceEnrolledRequest{DeviceId: "dev-1"},
+			resp:   &platformv1.SetPXEDeviceEnrolledResponse{},
+			body:   `{"error":"invalid state transition from discovered to enrolled"}`,
+		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -386,6 +407,26 @@ func TestPXEService_ConflictIsFailedPrecondition(t *testing.T) {
 				t.Errorf("message = %q, want the envelope's error", msg)
 			}
 		})
+	}
+}
+
+// TestPXEService_RegisterConflictIsAlreadyExists pins that a 409 from PXE
+// RegisterDevice is a duplicate device, AlreadyExists as over gRPC, and not
+// a state refusal.
+func TestPXEService_RegisterConflictIsAlreadyExists(t *testing.T) {
+	a, _ := adapterAgainst(t, func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		if r.Method == http.MethodGet {
+			_, _ = io.WriteString(w, `{"status":"ok"}`)
+			return
+		}
+		w.WriteHeader(http.StatusConflict)
+		_, _ = io.WriteString(w, `{"error":"device already registered"}`)
+	})
+	err := a.Connection().Invoke(context.Background(), platformv1.PXEService_RegisterDevice_FullMethodName,
+		&platformv1.RegisterPXEDeviceRequest{MacAddress: "aa:bb:cc:dd:ee:ff"}, &platformv1.RegisterPXEDeviceResponse{})
+	if status.Code(err) != codes.AlreadyExists {
+		t.Fatalf("code = %s (%v), want AlreadyExists", status.Code(err), err)
 	}
 }
 

@@ -80,12 +80,18 @@ const daemonAlreadyRunningPrefix = "service already running: "
 // A 409 from the PXE service's start or stop is its state refusing (FailedPrecondition over gRPC).
 // A 409 from PXE Authorize is the device's state refusing it (FailedPrecondition over gRPC).
 // A 409 from PXE UpdateState is the device's state refusing the transition (FailedPrecondition over gRPC).
+// A 409 from PXE Quarantine, Retry or SetDeviceEnrolled is the device's state
+// refusing it (FailedPrecondition over gRPC). PXE RegisterDevice keeps the
+// generic rule: its 409 is a duplicate device (AlreadyExists over gRPC).
 var restConflictCodes = map[string]func(message string) codes.Code{
-	platformv1.DeviceService_AttestDevice_FullMethodName: alwaysFailedPrecondition,
-	platformv1.PXEService_StartService_FullMethodName:    alwaysFailedPrecondition,
-	platformv1.PXEService_StopService_FullMethodName:     alwaysFailedPrecondition,
-	platformv1.PXEService_Authorize_FullMethodName:       alwaysFailedPrecondition,
-	platformv1.PXEService_UpdateState_FullMethodName:     alwaysFailedPrecondition,
+	platformv1.DeviceService_AttestDevice_FullMethodName:   alwaysFailedPrecondition,
+	platformv1.PXEService_StartService_FullMethodName:      alwaysFailedPrecondition,
+	platformv1.PXEService_StopService_FullMethodName:       alwaysFailedPrecondition,
+	platformv1.PXEService_Authorize_FullMethodName:         alwaysFailedPrecondition,
+	platformv1.PXEService_UpdateState_FullMethodName:       alwaysFailedPrecondition,
+	platformv1.PXEService_Quarantine_FullMethodName:        alwaysFailedPrecondition,
+	platformv1.PXEService_Retry_FullMethodName:             alwaysFailedPrecondition,
+	platformv1.PXEService_SetDeviceEnrolled_FullMethodName: alwaysFailedPrecondition,
 	platformv1.PlatformDaemon_StartService_FullMethodName: func(message string) codes.Code {
 		if strings.HasPrefix(message, daemonAlreadyRunningPrefix) {
 			return codes.AlreadyExists
