@@ -279,6 +279,7 @@ var selectionRunsOn = map[string]string{
 	"lint-gates": selectionRunner,
 	"sdkjs":      selectionRunner,
 	"race":       selectionRunner,
+	"coverage":   selectionRunner,
 	"web":        selectionRunner,
 	// DS-10475: its `playwright install --with-deps` (sudo) and apt steps
 	// run on a GitHub-hosted runner only.
