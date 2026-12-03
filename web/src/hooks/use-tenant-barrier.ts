@@ -30,13 +30,17 @@ export function useTenantBarrier() {
   return useMemo(() => {
     const api = client.getApiClient();
     const base = (id: string) => `/v1/tenants/${encodeURIComponent(id)}/barrier`;
+    // The barrier POSTs change state: a replay after a lost response could
+    // initialize, unseal or seal a second time, so they are never retried.
+    const noRetry = { retry: { enabled: false } };
     return {
       getStatus: (id: string) => api.get<{ barrierStatus?: TenantBarrierStatus }>(base(id)),
-      init: (id: string, passphrase: string) => api.post(`${base(id)}/init`, { passphrase }),
+      init: (id: string, passphrase: string) => api.post(`${base(id)}/init`, { passphrase }, noRetry),
       // The unseal key is a proto bytes field: protojson wants base64, so the
       // operator's passphrase goes as the base64 of its UTF-8 bytes.
-      unseal: (id: string, passphrase: string) => api.post(`${base(id)}/unseal`, { key: textToBase64(passphrase) }),
-      seal: (id: string) => api.post(`${base(id)}/seal`, {}),
+      unseal: (id: string, passphrase: string) =>
+        api.post(`${base(id)}/unseal`, { key: textToBase64(passphrase) }, noRetry),
+      seal: (id: string) => api.post(`${base(id)}/seal`, {}, noRetry),
     };
   }, [client]);
 }
