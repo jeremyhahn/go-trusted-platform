@@ -201,8 +201,8 @@ export interface RevokeInvitationResponse {
 export interface AcceptInvitationResponse {
   /** Operation status (common.proto Status) */
   status: InvitationStatus2;
-  /** The accepted invitation */
-  invitation: Invitation;
+  /** The accepted invitation; the server may omit it */
+  invitation?: Invitation;
   /** Response timestamp */
   timestamp?: string;
 }
