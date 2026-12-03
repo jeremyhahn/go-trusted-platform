@@ -1418,6 +1418,10 @@ func (h *IAMHandlers) TestPolicy(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	if req.PolicyName == "" {
+		h.respWriter.Error400(w, r, ErrInvalidRequestBody{Reason: "policy_name is required"})
+		return
+	}
 	if req.SubjectID == "" {
 		h.respWriter.Error400(w, r, ErrInvalidRequestBody{Reason: "subject_id is required"})
 		return
@@ -1435,6 +1439,11 @@ func (h *IAMHandlers) TestPolicy(w http.ResponseWriter, r *http.Request) {
 	defer cancel()
 
 	resp, err := h.iamClient.TestPolicy(ctx, tenantID, &req)
+	var noDecision ErrPolicyTestNoDecision
+	if errors.As(err, &noDecision) {
+		h.respWriter.Error500(w, r, err)
+		return
+	}
 	if err != nil {
 		h.handleError(w, r, err)
 		return

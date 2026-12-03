@@ -835,7 +835,6 @@ func TestCov964ParsePolicyRulesFromYAML(t *testing.T) {
 		want []iamsdk.Rule
 	}{
 		{name: "empty document", yaml: "", want: nil},
-		{name: "malformed document", yaml: "spec: [", want: nil},
 		{name: "no rules", yaml: "spec:\n  description: none\n", want: nil},
 		{
 			name: "spec rules with deny effect",
@@ -861,9 +860,43 @@ func TestCov964ParsePolicyRulesFromYAML(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			assert.Equal(t, tt.want, parsePolicyRulesFromYAML(tt.yaml))
+			got, err := parsePolicyRulesFromYAML(tt.yaml)
+			require.NoError(t, err)
+			assert.Equal(t, tt.want, got)
 		})
 	}
+}
+
+// A rule document the adapter cannot carry to IAM intact is refused: a
+// malformed (or still base64-encoded) document, and rules whose when/unless
+// conditions or subjects the SDK's flat Rules slice would silently drop.
+func TestCov964ParsePolicyRulesFromYAML_RefusesWhatItCannotCarry(t *testing.T) {
+	for name, doc := range map[string]string{
+		"malformed document": "spec: [",
+		"base64 document":    "c3BlYzoKICBydWxlczogW10K",
+		"when condition":     "spec:\n  rules:\n    - name: office\n      effect: allow\n      actions: [\"iam:get\"]\n      when:\n        - attribute: dept\n          equals: ops\n",
+		"unless condition":   "rules:\n  - name: office\n    actions: [\"iam:get\"]\n    unless:\n      - attribute: dept\n        equals: ops\n",
+		"subjects":           "rules:\n  - name: office\n    actions: [\"iam:get\"]\n    subjects: [\"user:bob\"]\n",
+	} {
+		t.Run(name, func(t *testing.T) {
+			_, err := parsePolicyRulesFromYAML(doc)
+			var spec ErrInvalidPolicySpec
+			require.ErrorAs(t, err, &spec)
+		})
+	}
+}
+
+// Creating a policy whose rule carries a condition never reaches IAM as an
+// unconditional rule: the adapter refuses it as an invalid spec (HTTP 400).
+func TestCov964Adapter_CreatePolicyRefusesConditionalRule(t *testing.T) {
+	client := cov964NewClient()
+	_, err := NewQuicBaaSIAMAdapter(client).CreatePolicy(context.Background(), "tenant-a", &CreatePolicyRequest{
+		Name:     "office-only",
+		SpecYAML: "spec:\n  rules:\n    - name: office\n      effect: allow\n      actions: [\"iam:get\"]\n      when:\n        - attribute: dept\n          equals: ops\n",
+	})
+	var spec ErrInvalidPolicySpec
+	require.ErrorAs(t, err, &spec)
+	assert.Nil(t, client.policies.created, "a conditional rule must not reach IAM")
 }
 
 func TestCov964Adapter_CreatePolicy(t *testing.T) {
@@ -1099,17 +1132,49 @@ func TestCov964Adapter_TestPolicyResultDecides(t *testing.T) {
 			}}},
 			want: &TestPolicyResponse{Allowed: true, MatchedRule: "read"},
 		},
-		{
-			name: "no results is not allowed",
-			res:  &iamsdk.TestPolicyResponse{Passed: 1},
-			want: &TestPolicyResponse{},
-		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			assert.Equal(t, tt.want, testPolicyResponseFromSDK(tt.res))
+			got, err := testPolicyResponseFromSDK(tt.res)
+			require.NoError(t, err)
+			assert.Equal(t, tt.want, got)
 		})
 	}
+}
+
+// A test with no decision for the case is an evaluation error, never a
+// zero-valued "denied".
+func TestCov964Adapter_TestPolicyWithoutDecisionIsAnError(t *testing.T) {
+	for name, res := range map[string]*iamsdk.TestPolicyResponse{
+		"nil response":        nil,
+		"no results":          {Passed: 1},
+		"evaluation error":    {Failed: 1, Results: []iamsdk.TestCaseResult{{Error: "rule compile failed"}}},
+		"unrecognised effect": {Results: []iamsdk.TestCaseResult{{ActualResult: iamsdk.Effect(99)}}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			got, err := testPolicyResponseFromSDK(res)
+			var none ErrPolicyTestNoDecision
+			require.ErrorAs(t, err, &none)
+			assert.Nil(t, got)
+		})
+	}
+}
+
+// The named test carries the caller's subject attributes, converted the
+// way CheckPermission converts them.
+func TestCov964Adapter_TestPolicyCarriesSubjectAttributes(t *testing.T) {
+	client := cov964NewClient()
+	client.policies.testRes = &iamsdk.TestPolicyResponse{Results: []iamsdk.TestCaseResult{{ActualResult: iamsdk.EffectAllow}}}
+	_, err := NewQuicBaaSIAMAdapter(client).TestPolicy(context.Background(), "tenant-a", &TestPolicyRequest{
+		PolicyName: "dept-only",
+		SubjectID:  "user-1",
+		Action:     "iam:get",
+		Resource:   "tenant/a",
+		Attributes: map[string]string{"dept": "ops"},
+	})
+	require.NoError(t, err)
+	require.NotNil(t, client.policies.tested)
+	assert.Equal(t, map[string]interface{}{"dept": "ops"}, client.policies.tested.TestCases[0].Subject.Attributes)
 }
 
 func TestCov964Adapter_TestPolicyErrors(t *testing.T) {

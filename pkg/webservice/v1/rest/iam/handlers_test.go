@@ -1801,7 +1801,7 @@ func TestTestPolicy_Success(t *testing.T) {
 
 	handlers, writer := newTestHandlers(iamClient, &mockPEPClient{})
 
-	body := TestPolicyRequest{
+	body := TestPolicyRequest{PolicyName: "read-only",
 		SubjectID: "user-123",
 		Action:    "write",
 		Resource:  "documents/*",
@@ -1817,6 +1817,40 @@ func TestTestPolicy_Success(t *testing.T) {
 	require.True(t, ok)
 	assert.True(t, payload.Allowed)
 	assert.Equal(t, "admin-policy", payload.MatchedPolicy)
+}
+
+// The IAM service tests a named policy: a request without policy_name is
+// refused at the request boundary and never reaches the client.
+func TestTestPolicy_MissingPolicyName(t *testing.T) {
+	t.Parallel()
+	client := &mockIAMClient{}
+	handlers, writer := newTestHandlers(client, &mockPEPClient{})
+
+	body := TestPolicyRequest{SubjectID: "user-123", Action: "read", Resource: "files/*"}
+	req := createRequestWithVars(http.MethodPost, "/api/v1/iam/tenants/tenant-1/policies/test", body, map[string]string{"tenant": "tenant-1"})
+	rec := httptest.NewRecorder()
+
+	handlers.TestPolicy(rec, req)
+
+	assert.Equal(t, http.StatusBadRequest, writer.lastStatus)
+}
+
+// A test that returns no decision answers 500, not a "denied" 200.
+func TestTestPolicy_NoDecisionIs500(t *testing.T) {
+	t.Parallel()
+	handlers, writer := newTestHandlers(&mockIAMClient{
+		testPolicyFn: func(ctx context.Context, tenantID string, req *TestPolicyRequest) (*TestPolicyResponse, error) {
+			return nil, ErrPolicyTestNoDecision{Reason: "invalid rule"}
+		},
+	}, &mockPEPClient{})
+
+	body := TestPolicyRequest{PolicyName: "read-only", SubjectID: "user-123", Action: "read", Resource: "files/*"}
+	req := createRequestWithVars(http.MethodPost, "/api/v1/iam/tenants/tenant-1/policies/test", body, map[string]string{"tenant": "tenant-1"})
+	rec := httptest.NewRecorder()
+
+	handlers.TestPolicy(rec, req)
+
+	assert.Equal(t, http.StatusInternalServerError, writer.lastStatus)
 }
 
 func TestTestPolicy_MissingSubjectID(t *testing.T) {
@@ -3338,7 +3372,7 @@ func TestTestPolicy_GRPCError(t *testing.T) {
 
 	handlers, writer := newTestHandlers(iamClient, &mockPEPClient{})
 
-	body := TestPolicyRequest{SubjectID: "user-123", Action: "read", Resource: "files/*"}
+	body := TestPolicyRequest{PolicyName: "read-only", SubjectID: "user-123", Action: "read", Resource: "files/*"}
 	req := createRequestWithVars(http.MethodPost, "/api/v1/iam/tenants/tenant-1/policies/test", body, map[string]string{"tenant": "tenant-1"})
 	rec := httptest.NewRecorder()
 
