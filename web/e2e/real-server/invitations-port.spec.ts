@@ -71,6 +71,32 @@ async function seed(sdk: PlatformClient, role = 'member'): Promise<Inv & { email
   return { ...inv, email, id: String(inv.id) };
 }
 
+/** The invitation roles these tests invite to, as IAM roles of the tenant (#1992). */
+const INVITE_ROLES = ['member', 'admin'] as const;
+
+/**
+ * ensureInviteRoles puts each INVITE_ROLES name in the tenant's IAM role
+ * list, creating only the ones IAM has not provisioned already.
+ */
+async function ensureInviteRoles(sdk: PlatformClient, tenantId: string): Promise<void> {
+  const listed = await sdk.iam.listRoles({ tenantId, pageSize: 500 });
+  expect(listed.success, `listRoles: ${JSON.stringify(listed.error)}`).toBe(true);
+  const data = listed.data as unknown as { roles?: { name?: string }[] } | { name?: string }[] | undefined;
+  const roles = Array.isArray(data) ? data : (data?.roles ?? []);
+  const held = new Set(roles.map((r) => r.name));
+  for (const name of INVITE_ROLES) {
+    if (held.has(name)) continue;
+    const res = await sdk.iam.createRole({
+      tenantId,
+      id: name,
+      name,
+      description: `e2e invitation role ${name}`,
+      permissions: ['devices:*'],
+    });
+    expect(res.success, `createRole ${name}: ${JSON.stringify(res.error)}`).toBe(true);
+  }
+}
+
 type View = { kind: 'login' } | { kind: 'denied' } | { kind: 'owner'; listed: Inv[] };
 
 /**
@@ -203,6 +229,13 @@ test.describe('Invitations management, real server', () => {
   // registration session's JWT carries (the login ceremony's does not):
   // each test signs in a freshly registered tenant owner (Codex round 8 P1).
   test.use({ freshOwner: true });
+
+  // The server accepts only an invitation role the tenant's IAM role list
+  // holds (#1992), and a freshly registered tenant has only IAM's default
+  // roles: give it the roles the page offers and these tests invite to.
+  test.beforeEach(async ({ sdk, tenant }) => {
+    await ensureInviteRoles(sdk, tenant.id);
+  });
 
   test.afterEach(async ({ sdk }) => {
     const res = await sdk.invitation.list().catch(() => null);
