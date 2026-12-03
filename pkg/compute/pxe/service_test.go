@@ -1447,6 +1447,33 @@ func TestService_RegisterDevice_ConcurrentSamePort(t *testing.T) {
 	assert.Len(t, devices, 1)
 }
 
+// A retry is recorded as a RETRY event, not as a second discovery.
+func TestService_RetryDevice_RecordsRetryEvent(t *testing.T) {
+	svc, _ := initializeTestService(t)
+	ctx := context.Background()
+
+	device, err := svc.RegisterDevice(ctx, "02:00:00:0a:00:01", "port-retry")
+	require.NoError(t, err)
+	require.NoError(t, svc.UpdateDeviceState(ctx, device.ID, StateFailed, "boot timeout"))
+	require.NoError(t, svc.RetryDevice(ctx, device.ID))
+
+	events, err := svc.GetEvents(ctx, device.ID)
+	require.NoError(t, err)
+	require.NotEmpty(t, events)
+	last := events[len(events)-1]
+	require.Equal(t, EventRetry, last.EventType)
+	require.Equal(t, StateFailed, last.FromState)
+	require.Equal(t, StateDiscovered, last.ToState)
+
+	discovered := 0
+	for _, e := range events {
+		if e.EventType == EventDeviceDiscovered {
+			discovered++
+		}
+	}
+	require.Equal(t, 1, discovered, "only registration records a discovery")
+}
+
 func TestService_ApplyVLANForState_AllStates(t *testing.T) {
 	// Test all VLAN state transitions
 	tests := []struct {

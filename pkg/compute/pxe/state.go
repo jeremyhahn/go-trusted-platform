@@ -494,6 +494,11 @@ func (sm *StateManager) CountByState(state ProvisioningState) int {
 // createTransitionEvent creates a ProvisioningEvent for a state transition.
 func (sm *StateManager) createTransitionEvent(deviceID string, fromState, toState ProvisioningState, reason string) *ProvisioningEvent {
 	eventType := stateToEventType(toState)
+	// Registration records the one discovery (from unknown); a device that
+	// re-enters discovered from a known state is being retried.
+	if toState == StateDiscovered && fromState != StateUnknown && fromState != "" {
+		eventType = EventRetry
+	}
 
 	event := &ProvisioningEvent{
 		ID:        uuid.New().String(),
