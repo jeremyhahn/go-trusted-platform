@@ -1,7 +1,7 @@
 // #2053: the permissions page carries a "Check permission" card for the
 // server's POST /api/v1/iam/tenants/{tenant}/permissions/check. The card is
 // enabled when the server offers the op, and sends the check. When the server
-// answers 501 or 503 (a backend that does not implement the check, as the
+// answers 501 or the SERVICE_NOT_CONFIGURED 503 (a backend without the check, as the
 // embedded deployment without an IAM decision point), the card shows the
 // server's reason and holds the button off. Other failures show an alert.
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
@@ -148,7 +148,11 @@ describe('PermissionsPage check permission', () => {
   it.each([501, 503])('shows the server reason and holds the check off on a %i answer', async (status) => {
     h.iam.checkPermission.mockResolvedValue({
       success: false,
-      error: { status, message: 'IAM decision point not configured' },
+      error: {
+        status,
+        message: 'IAM decision point not configured',
+        details: status === 503 ? { reason: 'SERVICE_NOT_CONFIGURED' } : undefined,
+      },
     });
     render(<PermissionsPage />);
     await submit();
@@ -164,7 +168,9 @@ describe('PermissionsPage check permission', () => {
   });
 
   it('treats a thrown 503 the same as a returned one', async () => {
-    h.iam.checkPermission.mockRejectedValue(Object.assign(new Error('pep unavailable'), { status: 503 }));
+    h.iam.checkPermission.mockRejectedValue(
+      Object.assign(new Error('pep unavailable'), { status: 503, details: { reason: 'SERVICE_NOT_CONFIGURED' } }),
+    );
     render(<PermissionsPage />);
     await submit();
 
@@ -173,8 +179,8 @@ describe('PermissionsPage check permission', () => {
     expect(button().disabled).toBe(true);
   });
 
-  it('shows other failures as an error and keeps the check available', async () => {
-    h.iam.checkPermission.mockResolvedValue({ success: false, error: { status: 500, message: 'boom' } });
+  it.each([500, 503])('shows a %i without SERVICE_NOT_CONFIGURED as an error and keeps the check available', async (status) => {
+    h.iam.checkPermission.mockResolvedValue({ success: false, error: { status, message: 'boom' } });
     render(<PermissionsPage />);
     await submit();
 
@@ -203,6 +209,23 @@ describe('PermissionsPage check permission', () => {
     expect(screen.getByText('Error Loading Data')).toBeTruthy();
     expect(screen.getByText('policies: not implemented')).toBeTruthy();
     expect(screen.getByTestId('iam-permission-check')).toBeTruthy();
+  });
+
+  it('a failed listing shows unknown counts and no empty tables', () => {
+    api.error = new Error('lists: unavailable');
+    render(<PermissionsPage />);
+    for (const list of ['groups', 'policies', 'permissions', 'resources']) {
+      expect(screen.getByTestId(`iam-permissions-count-${list}`).textContent).toBe('—');
+    }
+    expect(screen.getByRole('tab', { name: 'Groups (—)' })).toBeTruthy();
+    expect(screen.getByTestId('iam-permissions-groups-not-loaded')).toBeTruthy();
+    expect(screen.queryByTestId('table')).toBeNull();
+  });
+
+  it('a loaded listing shows its counts', () => {
+    render(<PermissionsPage />);
+    expect(screen.getByTestId('iam-permissions-count-groups').textContent).toBe('0');
+    expect(screen.queryByTestId('iam-permissions-groups-not-loaded')).toBeNull();
   });
 
   it('offers the check when the three list operations are disabled', async () => {

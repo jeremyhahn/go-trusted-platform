@@ -185,6 +185,15 @@ function CheckPermissionCard({ tenantId }: { tenantId: string }) {
 /**
  * Permissions list page component
  */
+/** Stands in for a table whose list request failed: unknown, not empty. */
+function ListNotLoaded({ list }: { list: string }) {
+  return (
+    <p data-testid={`iam-permissions-${list}-not-loaded`} className="text-sm text-muted-foreground">
+      The {list} list could not be loaded; see the error above.
+    </p>
+  );
+}
+
 export default function PermissionsPage() {
   const { tenantId, isLoading: authLoading } = useAuth();
   const iam = useIAM();
@@ -246,6 +255,10 @@ export default function PermissionsPage() {
   const roles = rolesData?.roles || [];
   const loading = capsLoading || groupsLoading || policiesLoading || rolesLoading;
   const error = groupsError || policiesError || rolesError;
+  // A failed list is unknown, not empty: its counts and table say so rather
+  // than showing 0 (Codex round 16). Permissions and resources come from roles.
+  const failed = { groups: !!groupsError, policies: !!policiesError, permissions: !!rolesError };
+  const count = (n: number, listFailed: boolean) => (listFailed ? '—' : String(n));
 
   // Extract unique permissions from roles — derived, not stored: a setState
   // inside useMemo re-renders on every recompute.
@@ -500,7 +513,7 @@ export default function PermissionsPage() {
             <Users className="h-4 w-4 text-muted-foreground" />
           </CardHeader>
           <CardContent>
-            <div className="text-2xl font-bold">{groups.length}</div>
+            <div className="text-2xl font-bold" data-testid="iam-permissions-count-groups">{count(groups.length, failed.groups)}</div>
           </CardContent>
         </Card>
         <Card>
@@ -509,7 +522,7 @@ export default function PermissionsPage() {
             <FileText className="h-4 w-4 text-muted-foreground" />
           </CardHeader>
           <CardContent>
-            <div className="text-2xl font-bold">{policies.length}</div>
+            <div className="text-2xl font-bold" data-testid="iam-permissions-count-policies">{count(policies.length, failed.policies)}</div>
           </CardContent>
         </Card>
         <Card>
@@ -520,7 +533,7 @@ export default function PermissionsPage() {
             <Key className="h-4 w-4 text-muted-foreground" />
           </CardHeader>
           <CardContent>
-            <div className="text-2xl font-bold">{permissions.length}</div>
+            <div className="text-2xl font-bold" data-testid="iam-permissions-count-permissions">{count(permissions.length, failed.permissions)}</div>
           </CardContent>
         </Card>
         <Card>
@@ -529,7 +542,7 @@ export default function PermissionsPage() {
             <Shield className="h-4 w-4 text-muted-foreground" />
           </CardHeader>
           <CardContent>
-            <div className="text-2xl font-bold">{groupedPermissions.size}</div>
+            <div className="text-2xl font-bold" data-testid="iam-permissions-count-resources">{count(groupedPermissions.size, failed.permissions)}</div>
           </CardContent>
         </Card>
       </div>
@@ -539,12 +552,16 @@ export default function PermissionsPage() {
       {/* Tabs for Groups, Policies, and Permissions */}
       <Tabs defaultValue="groups" className="space-y-4">
         <TabsList>
-          <TabsTrigger value="groups">Groups ({groups.length})</TabsTrigger>
-          <TabsTrigger value="policies">Policies ({policies.length})</TabsTrigger>
-          <TabsTrigger value="permissions">Permissions ({permissions.length})</TabsTrigger>
+          <TabsTrigger value="groups">Groups ({count(groups.length, failed.groups)})</TabsTrigger>
+          <TabsTrigger value="policies">Policies ({count(policies.length, failed.policies)})</TabsTrigger>
+          <TabsTrigger value="permissions">Permissions ({count(permissions.length, failed.permissions)})</TabsTrigger>
         </TabsList>
 
         <TabsContent value="groups" className="space-y-4">
+          {failed.groups ? (
+            <ListNotLoaded list="groups" />
+          ) : (
+            <>
           <Card>
             <CardHeader>
               <CardTitle>Groups</CardTitle>
@@ -564,9 +581,15 @@ export default function PermissionsPage() {
               />
             </CardContent>
           </Card>
+            </>
+          )}
         </TabsContent>
 
         <TabsContent value="policies" className="space-y-4">
+          {failed.policies ? (
+            <ListNotLoaded list="policies" />
+          ) : (
+            <>
           <Card>
             <CardHeader>
               <CardTitle>Policies</CardTitle>
@@ -586,9 +609,15 @@ export default function PermissionsPage() {
               />
             </CardContent>
           </Card>
+            </>
+          )}
         </TabsContent>
 
         <TabsContent value="permissions" className="space-y-4">
+          {failed.permissions ? (
+            <ListNotLoaded list="permissions" />
+          ) : (
+            <>
           {/* Permissions by Resource */}
           <div className="space-y-4">
             <h2 className="text-xl font-semibold">Permissions by Resource</h2>
@@ -664,6 +693,8 @@ export default function PermissionsPage() {
               />
             </CardContent>
           </Card>
+            </>
+          )}
         </TabsContent>
       </Tabs>
     </div>

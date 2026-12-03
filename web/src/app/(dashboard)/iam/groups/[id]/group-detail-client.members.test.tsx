@@ -80,6 +80,11 @@ function offOnly(off: string) {
   );
 }
 
+// A 503 holds a control off only with the SERVICE_NOT_CONFIGURED reason.
+function unavailableDetails(status: number) {
+  return status === 503 ? { reason: 'SERVICE_NOT_CONFIGURED' } : undefined;
+}
+
 function button(name: string) {
   return screen.getByRole('button', { name }) as HTMLButtonElement;
 }
@@ -203,7 +208,10 @@ describe('GroupDetailClient members', () => {
   });
 
   it.each([501, 503])('a %i answer to Add member holds Add off with its reason and leaves Remove', async (status) => {
-    h.iam.addGroupMember.mockResolvedValue({ success: false, error: { status, message: 'no Group AddMember' } });
+    h.iam.addGroupMember.mockResolvedValue({
+      success: false,
+      error: { status, message: 'no Group AddMember', details: unavailableDetails(status) },
+    });
     render(<GroupDetailClient />);
 
     fireEvent.change(screen.getByLabelText('User ID'), { target: { value: 'u-9' } });
@@ -227,7 +235,7 @@ describe('GroupDetailClient members', () => {
 
   it.each([501, 503])('a %i answer to Remove holds Remove off with its reason and leaves Add', async (status) => {
     h.iam.removeGroupMember.mockRejectedValue(
-      Object.assign(new Error('no Group RemoveMember'), { status }),
+      Object.assign(new Error('no Group RemoveMember'), { status, details: unavailableDetails(status) }),
     );
     render(<GroupDetailClient />);
 
@@ -244,8 +252,8 @@ describe('GroupDetailClient members', () => {
     expect(screen.queryByTestId('iam-group-add-unavailable')).toBeNull();
   });
 
-  it('other failures toast and keep the controls available', async () => {
-    h.iam.addGroupMember.mockResolvedValue({ success: false, error: { status: 500, message: 'boom' } });
+  it.each([500, 503])('a %i without SERVICE_NOT_CONFIGURED toasts and keeps the controls available', async (status) => {
+    h.iam.addGroupMember.mockResolvedValue({ success: false, error: { status, message: 'boom' } });
     render(<GroupDetailClient />);
 
     fireEvent.change(screen.getByLabelText('User ID'), { target: { value: 'u-9' } });
