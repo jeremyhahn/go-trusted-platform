@@ -189,6 +189,39 @@ func (s *service) refuseIfQuarantinePending(ctx context.Context, device *DeviceI
 // VLAN. Any later Transition rewrites StateReason, which clears it.
 const quarantineIntentPrefix = "quarantine requested: "
 
+// authorizeIntentPrefix starts the StateReason AuthorizeDevice stores before
+// it opens the production VLAN. The authorized transition rewrites it; a
+// record that still carries it after a restart had its flows widened ahead
+// of a state write that never committed (#2081 Codex round 24).
+const authorizeIntentPrefix = "authorization requested: "
+
+// reconcilePendingAuthorizations restores the flows of every stored device
+// whose authorization was cut short between the production flows and the
+// authorized state write, so no device keeps production access its record
+// does not grant. It runs at Start, before the service takes requests.
+func (s *service) reconcilePendingAuthorizations(ctx context.Context) error {
+	if s.vlanManager == nil || s.stateManager == nil {
+		return nil
+	}
+	for _, device := range s.stateManager.List(nil) {
+		if device.State == StateAuthorized || !strings.HasPrefix(device.StateReason, authorizeIntentPrefix) {
+			continue
+		}
+		s.logger.Warn("Authorization not committed; restoring the stored flows",
+			"device_id", device.ID,
+			"state", string(device.State),
+		)
+		if err := s.restoreEnforcedFlows(ctx, device); err != nil {
+			return ErrProvisioningFailed{
+				DeviceID: device.ID,
+				Reason:   "failed to restore the flows of an uncommitted authorization",
+				Cause:    err,
+			}
+		}
+	}
+	return nil
+}
+
 // storeQuarantineIntent marks the stored record of a device already on the
 // quarantine VLAN with the quarantineIntentPrefix marker before a
 // restrictive move, so a restarted service still sees the requested
@@ -425,6 +458,10 @@ func (s *service) Start(ctx context.Context) error {
 	// A request that has already ended starts nothing.
 	if err := ctx.Err(); err != nil {
 		return ErrProvisioningFailed{Reason: "start cancelled before the iPXE server was ready", Cause: err}
+	}
+
+	if err := s.reconcilePendingAuthorizations(ctx); err != nil {
+		return err
 	}
 
 	server, err := s.unstartedIPXEServer()
@@ -1064,8 +1101,12 @@ func (s *service) AuthorizeDevice(ctx context.Context, deviceID string, targetVL
 
 	oldVLAN := device.CurrentVLAN
 
+	// The target VLAN and the authorization intent are stored before the
+	// production flows open, so a restart that finds the intent without
+	// the authorized state restores the stored flows (#2081 Codex round 24).
 	updateErr := s.stateManager.UpdateDevice(deviceID, func(d *DeviceInfo) error {
 		d.TargetVLAN = targetVLAN
+		d.StateReason = fmt.Sprintf("%starget VLAN %d", authorizeIntentPrefix, targetVLAN)
 		return nil
 	})
 	if updateErr != nil {

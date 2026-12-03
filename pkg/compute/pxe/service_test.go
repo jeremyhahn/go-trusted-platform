@@ -2496,6 +2496,52 @@ func TestService_SetDeviceEnrolled_FailedWriteStoresNoSerial(t *testing.T) {
 	assert.Equal(t, "serial-1", reloaded.CertificateSerial)
 }
 
+// TestService_ReconcilePendingAuthorizations_RestoresFlows covers #2081
+// Codex round 24: a daemon that exits after ApplyAuthorizedFlows and before
+// the authorized write leaves production flows on a device stored as
+// authorizing. A restarted service restores the stored flows at Start.
+func TestService_ReconcilePendingAuthorizations_RestoresFlows(t *testing.T) {
+	svc, vlan, store, id := newStoreBackedService(t, StateAuthorized)
+	setStoredDevice(t, svc, store, id, StateAuthorizing, svc.config.ProvisioningVLAN,
+		func(d *DeviceInfo) bool { return d.State == StateAuthorized })
+
+	require.Error(t, svc.AuthorizeDevice(context.Background(), id, 100))
+	stored, err := reloadFrom(t, store).Get(id)
+	require.NoError(t, err)
+	assert.Equal(t, StateAuthorizing, stored.State)
+	assert.True(t, strings.HasPrefix(stored.StateReason, authorizeIntentPrefix),
+		"the authorization intent is stored before the production flows open")
+
+	// The crash: the rollback never ran, so the switch kept production flows.
+	vlan.set("authorized")
+	store.mu.Lock()
+	store.failPut = nil
+	store.mu.Unlock()
+
+	restarted := &service{
+		logger:       logging.DefaultLogger(),
+		stateManager: reloadFrom(t, store),
+		vlanManager:  vlan,
+		config:       svc.config,
+	}
+	restarted.initialized.Store(true)
+	require.NoError(t, restarted.reconcilePendingAuthorizations(context.Background()))
+	assert.Equal(t, "provisioning", vlan.flows(), "the uncommitted authorization loses production access")
+
+	// A committed authorization is left alone by a later reconcile.
+	require.NoError(t, restarted.AuthorizeDevice(context.Background(), id, 100))
+	assert.Equal(t, "authorized", vlan.flows())
+	again := &service{
+		logger:       logging.DefaultLogger(),
+		stateManager: reloadFrom(t, store),
+		vlanManager:  vlan,
+		config:       svc.config,
+	}
+	again.initialized.Store(true)
+	require.NoError(t, again.reconcilePendingAuthorizations(context.Background()))
+	assert.Equal(t, "authorized", vlan.flows())
+}
+
 // State and the VLAN it enforces are committed together (#2081 Codex P1).
 func TestService_UpdateDeviceState_FailedVLANWriteKeepsState(t *testing.T) {
 	svc, _, store, id := newStoreBackedService(t, StateQuarantined)
