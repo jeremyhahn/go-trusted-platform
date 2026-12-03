@@ -582,7 +582,7 @@ ACTIONLINT_VERSION          := $(call tools-module-version,$(ACTIONLINT_SRC),git
 # gosec is pinned and built with THIS module's toolchain, for the same reason as
 # golangci-lint: a gosec built with an older Go cannot type-check a module that
 # declares a newer `go` line, so every package reports "type errors" and the
-# scan exits non-zero with an empty report. v2.29.0 is the newest gosec v2
+# scan exits non-zero with an empty report. v2.30.0 is the newest gosec v2
 # release (and the only one) in the module cache.
 #
 # gosec is built from its own tools module, $(GOSEC_SRC), NOT with
@@ -3679,7 +3679,7 @@ install-gosec: $(GOSEC)
 # into a version-stamped directory; make skips it when the binary is present.
 # Never resolved from PATH.
 $(GOSEC):
-	@echo "$(CYAN)$(BOLD)→ Building gosec $(GOSEC_VERSION) from $(GOSEC_SRC) (module toolchain, x/tools v0.51.0)...$(RESET)"
+	@echo "$(CYAN)$(BOLD)→ Building gosec $(GOSEC_VERSION) from $(GOSEC_SRC) (module toolchain, x/tools v0.52.0)...$(RESET)"
 	@mkdir -p $(GOSEC_DIR)
 	@go build -C $(GOSEC_SRC) -o $(abspath $(GOSEC)) github.com/securego/gosec/v2/cmd/gosec
 
