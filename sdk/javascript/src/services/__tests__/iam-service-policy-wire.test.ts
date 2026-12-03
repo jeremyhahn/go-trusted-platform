@@ -8,7 +8,7 @@
  */
 
 import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { IAMService } from '../iam-service.js';
+import { IAMService, MissingPolicyNameError } from '../iam-service.js';
 import type { ApiClient } from '../../client/api-client.js';
 
 function createMockApiClient(): ApiClient {
@@ -76,6 +76,15 @@ describe('IAMService policy validate/test wire', () => {
       context: { k: 'v' },
       attributes: { a: 'b' },
     });
+  });
+
+  it('testPolicy refuses a request without a policy name and posts nothing', async () => {
+    for (const policyName of ['', '   ']) {
+      await expect(
+        service.testPolicy({ tenantId: 't1', policyName, subjectId: 'u1', action: 'read', resource: '/x' })
+      ).rejects.toBeInstanceOf(MissingPolicyNameError);
+    }
+    expect(mockClient.post).not.toHaveBeenCalled();
   });
 
   it("testPolicy normalizes the server's snake_case decision", async () => {

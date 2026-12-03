@@ -1654,6 +1654,10 @@ func (s *IAMGRPCService) TestPolicy(ctx context.Context, req *platformv1.TestIAM
 	if req.GetResource() == "" {
 		return nil, status.Error(codes.InvalidArgument, ErrIAMMissingParameter{Parameter: "resource"}.Error())
 	}
+	// The IAM service runs test cases against one named policy.
+	if req.GetPolicyName() == "" {
+		return nil, status.Error(codes.InvalidArgument, ErrIAMMissingParameter{Parameter: "policy_name"}.Error())
+	}
 
 	ctx, cancel := context.WithTimeout(ctx, iamRequestTimeout)
 	defer cancel()
@@ -1677,6 +1681,7 @@ func (s *IAMGRPCService) TestPolicy(ctx context.Context, req *platformv1.TestIAM
 	}
 
 	sdkReq := &sdkiam.TestPolicyRequest{
+		PolicyName: req.GetPolicyName(),
 		TestCases: []sdkiam.TestCase{
 			{
 				Name: "check",
@@ -1705,7 +1710,9 @@ func (s *IAMGRPCService) TestPolicy(ctx context.Context, req *platformv1.TestIAM
 	var matchedRule string
 	var evalTimeNs int64
 	if len(resp.Results) > 0 {
-		allowed = resp.Results[0].Passed
+		// Passed only says whether the case met its expected result; the
+		// decision is the case's actual effect.
+		allowed = resp.Results[0].ActualResult == sdkiam.EffectAllow
 		matchedRule = resp.Results[0].MatchedRule
 		evalTimeNs = resp.Results[0].EvaluationTimeNs
 	}

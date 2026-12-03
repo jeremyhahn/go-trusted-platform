@@ -101,6 +101,18 @@ import type {
  * });
  * ```
  */
+/**
+ * Thrown by testPolicy when the request names no policy: the IAM service
+ * evaluates a test case against one named policy, so the request is refused
+ * before it is sent.
+ */
+export class MissingPolicyNameError extends Error {
+  constructor() {
+    super('testPolicy requires policyName: the IAM service evaluates a test case against one named policy');
+    this.name = 'MissingPolicyNameError';
+  }
+}
+
 export class IAMService extends BaseService {
   /**
    * Creates a new IAM service instance
@@ -499,6 +511,9 @@ export class IAMService extends BaseService {
    * undefined and drop out of the JSON.
    */
   async testPolicy(request: TestIAMPolicyRequest): Promise<ApiResponse<TestIAMPolicyResponse>> {
+    if (typeof request.policyName !== 'string' || request.policyName.trim() === '') {
+      throw new MissingPolicyNameError();
+    }
     const res = await this.client.post<TestIAMPolicyResponse>(
       this.buildUrl(`/tenants/${this.encodePathSegment(request.tenantId)}/policies/test`),
       {

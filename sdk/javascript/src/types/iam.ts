@@ -681,8 +681,8 @@ export interface ValidateIAMPolicyResponse {
 export interface TestIAMPolicyRequest {
   /** Tenant ID */
   tenantId: string;
-  /** Name of the policy to evaluate the case against (the pinned IAM service requires it) */
-  policyName?: string;
+  /** Name of the policy to evaluate the case against (required: the IAM service runs a case against one named policy) */
+  policyName: string;
   /** Subject ID */
   subjectId: string;
   /** Roles */
