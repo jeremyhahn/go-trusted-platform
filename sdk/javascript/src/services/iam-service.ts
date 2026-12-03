@@ -139,6 +139,24 @@ function normalizePolicySpec(policy: IAMPolicy): IAMPolicy {
  * evaluates a test case against one named policy, so the request is refused
  * before it is sent.
  */
+/**
+ * Thrown by rotateAppSecret when the server reports success but returns no
+ * new secret. The rotation may have committed, so the old secret may no
+ * longer work; the SDK does not retry, since a second POST rotates again.
+ */
+export class RotationSecretMissingError extends Error {
+  readonly clientId: string;
+
+  constructor(clientId: string) {
+    super(
+      `rotateAppSecret: the server returned no new secret for ${clientId}; the rotation may have committed, ` +
+        'so the previous secret may no longer work. Not retried: check the app before rotating again.'
+    );
+    this.name = 'RotationSecretMissingError';
+    this.clientId = clientId;
+  }
+}
+
 export class MissingPolicyNameError extends Error {
   constructor() {
     super('testPolicy requires policyName: the IAM service evaluates a test case against one named policy');
@@ -676,22 +694,29 @@ export class IAMService extends BaseService {
       {},
       { retry: { enabled: false } }
     );
-    if (!res.success || !res.data) {
+    if (!res.success) {
       return res;
     }
     // The server answers in snake_case (client_id, client_secret); callers
     // read the camelCase RotateIAMAppSecretResponse fields.
-    const raw = res.data as unknown as Record<string, unknown>;
+    const raw = (res.data ?? {}) as unknown as Record<string, unknown>;
     const str = (camel: string, snake: string): string => {
       const v = raw[camel] ?? raw[snake];
       return typeof v === 'string' ? v : '';
     };
+    // A success reply without the new secret leaves the caller with no
+    // usable credential while the old one may already be revoked. Retrying
+    // would rotate again, so surface it and let the caller decide.
+    const clientSecret = str('clientSecret', 'client_secret');
+    if (clientSecret === '') {
+      throw new RotationSecretMissingError(clientId);
+    }
     return {
       ...res,
       data: {
         clientId: str('clientId', 'client_id'),
         name: str('name', 'name'),
-        clientSecret: str('clientSecret', 'client_secret'),
+        clientSecret,
         timestamp: str('timestamp', 'timestamp'),
       },
     };

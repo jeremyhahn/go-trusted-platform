@@ -8,7 +8,7 @@
  */
 
 import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { IAMService } from '../iam-service.js';
+import { IAMService, RotationSecretMissingError } from '../iam-service.js';
 import type { ApiClient } from '../../client/api-client.js';
 
 function createMockApiClient(): ApiClient {
@@ -31,8 +31,22 @@ describe('IAMService.rotateAppSecret', () => {
 
   beforeEach(() => {
     mockClient = createMockApiClient();
-    vi.mocked(mockClient.post).mockResolvedValue({ success: true, data: {} });
+    vi.mocked(mockClient.post).mockResolvedValue({
+      success: true,
+      data: { client_id: 'c1', client_secret: 's3cr3t' },
+    });
     service = new IAMService(mockClient);
+  });
+
+  it('throws RotationSecretMissingError when a success reply carries no secret, and does not retry', async () => {
+    for (const data of [{}, { client_id: 'c1', client_secret: '' }, undefined]) {
+      vi.mocked(mockClient.post).mockClear();
+      vi.mocked(mockClient.post).mockResolvedValue({ success: true, data });
+      const call = service.rotateAppSecret('t1', 'c1');
+      await expect(call).rejects.toBeInstanceOf(RotationSecretMissingError);
+      await expect(call).rejects.toThrow(/may have committed/);
+      expect(mockClient.post).toHaveBeenCalledTimes(1);
+    }
   });
 
   it('POSTs /v1/iam/tenants/{tenant}/apps/{id}/rotate', async () => {
