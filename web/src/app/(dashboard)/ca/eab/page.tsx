@@ -65,6 +65,10 @@ const USED_OP = "POST /api/v1/eab/credentials/{id:[0-9]+}/used";
 const CLEANUP_OP = "POST /api/v1/eab/credentials/cleanup";
 
 const QR_SIZE = 256;
+// The longest lifetime the server can hold: it multiplies the seconds into a
+// Go time.Duration (int64 nanoseconds), so anything above
+// floor(MaxInt64 / 1e9) seconds would wrap to a near-immediate expiry.
+const MAX_EXPIRY_SECONDS = 9223372036;
 
 const STATUSES: EABCredentialStatus[] = ["ACTIVE", "REVOKED", "EXPIRED", "USED"];
 
@@ -130,9 +134,11 @@ export default function EABCredentialsPage() {
   const [tenantId, setTenantId] = React.useState("");
   const [expiresIn, setExpiresIn] = React.useState("");
   // Empty means no expiry; anything else must be a whole number of seconds
-  // from 1 up. An invalid value is refused, never sent as an unlimited lifetime.
+  // from 1 up to MAX_EXPIRY_SECONDS. An invalid value is refused, never sent
+  // as an unlimited lifetime or as one the server's duration would wrap.
   const expiry = expiresIn.trim();
-  const expiryValid = expiry === "" || (/^[1-9]\d*$/.test(expiry) && Number.isSafeInteger(Number(expiry)));
+  const expiryValid =
+    expiry === "" || (/^[1-9]\d*$/.test(expiry) && Number.isSafeInteger(Number(expiry)) && Number(expiry) <= MAX_EXPIRY_SECONDS);
   const [created, setCreated] = React.useState<EABCredential | undefined>(undefined);
   const [detail, setDetail] = React.useState<EABCredentialSummary | undefined>(undefined);
   // The credential the operator opened last. The View buttons stay enabled
@@ -621,6 +627,7 @@ export default function EABCredentialsPage() {
                   id="eab-expires-in"
                   type="number"
                   min={1}
+                  max={MAX_EXPIRY_SECONDS}
                   value={expiresIn}
                   onChange={(e) => setExpiresIn(e.target.value)}
                 />

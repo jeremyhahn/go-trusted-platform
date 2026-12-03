@@ -555,6 +555,60 @@ describe('EABCredentialsPage', () => {
     expect(sent.some((r) => r.method === 'POST' && r.path === '/api/v1/eab/credentials')).toBe(false);
   });
 
+  // The server turns the seconds into a Go time.Duration (int64 nanoseconds):
+  // past 9223372036 s it wraps, 18446744074 s to about 0.29 s.
+  it.each(['9223372037', '18446744074', '9007199254740991'])(
+    'refuses the expiry %s that would overflow the server duration',
+    async (value) => {
+      const sent = stubControlPlane(
+        routes({
+          [CREATE_PATH]: ok({
+            status: { success: true, message: 'created' },
+            credential: { ...credential, id: 6, keyId: 'kid-six', hmacKey: 'aG1hYy1rZXk' },
+          }),
+        }),
+      );
+      renderPage();
+
+      await waitEnabled('Create');
+      await click('Create');
+      fireEvent.change(screen.getByLabelText('Profile ID'), { target: { value: '7' } });
+      fireEvent.change(screen.getByLabelText('Expires in (seconds)'), { target: { value } });
+      await waitEnabled('Create credential');
+      expect((screen.getByRole('button', { name: 'Create credential' }) as HTMLButtonElement).disabled).toBe(true);
+      await click('Create credential');
+
+      expect(sent.some((r) => r.method === 'POST' && r.path === '/api/v1/eab/credentials')).toBe(false);
+    },
+  );
+
+  it('sends the longest expiry the server duration holds, 9223372036 seconds', async () => {
+    const sent = stubControlPlane(
+      routes({
+        [CREATE_PATH]: ok({
+          status: { success: true, message: 'created' },
+          credential: { ...credential, id: 6, keyId: 'kid-six', hmacKey: 'aG1hYy1rZXk' },
+        }),
+      }),
+    );
+    renderPage();
+
+    await waitEnabled('Create');
+    await click('Create');
+    fireEvent.change(screen.getByLabelText('Profile ID'), { target: { value: '7' } });
+    fireEvent.change(screen.getByLabelText('Expires in (seconds)'), { target: { value: '9223372036' } });
+    await waitEnabled('Create credential');
+    await click('Create credential');
+
+    await waitFor(() =>
+      expect(sent).toContainEqual({
+        method: 'POST',
+        path: '/api/v1/eab/credentials',
+        body: { profileId: '7', tenantId: '', expiresInSeconds: 9223372036 },
+      }),
+    );
+  });
+
   // A delivery answer (QR code or enrollment URL) for credential 5 that lands
   // after the operator has opened credential 6 must not show under 6.
   async function lateDelivery(suffix: '/5/qrcode' | '/5/url', button: string, testId: string) {
