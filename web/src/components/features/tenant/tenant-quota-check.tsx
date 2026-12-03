@@ -41,8 +41,14 @@ export function TenantQuotaCheck({ tenantId }: { tenantId: string }) {
   const [answer, setAnswer] = useState<CheckAnswer | null>(null);
   const [error, setError] = useState<string | null>(null);
 
-  const parsed = Number(amount);
-  const amountValid = Number.isInteger(parsed) && parsed >= 1;
+  // The amount is an int64 on the wire but a JS number here: a decimal past
+  // Number.MAX_SAFE_INTEGER would round to a different amount, so only plain
+  // decimals from 1 up to that bound are sent.
+  const digits = amount.trim();
+  const amountDecimal = /^[1-9][0-9]*$/.test(digits);
+  const amountTooLarge = amountDecimal && BigInt(digits) > BigInt(Number.MAX_SAFE_INTEGER);
+  const amountValid = amountDecimal && !amountTooLarge;
+  const parsed = amountValid ? Number(digits) : NaN;
 
   const check = async () => {
     setBusy(true);
@@ -95,6 +101,11 @@ export function TenantQuotaCheck({ tenantId }: { tenantId: string }) {
               value={amount}
               onChange={(e) => setAmount(e.target.value)}
             />
+            {amountTooLarge && (
+              <p data-testid="tenant-quota-check-amount-too-large" className="text-xs text-destructive">
+                The amount must be at most {Number.MAX_SAFE_INTEGER}.
+              </p>
+            )}
           </div>
           <Gated op="POST /api/v1/tenants/{id}/quota-check">
             <Button disabled={busy || !amountValid} onClick={() => void check()}>

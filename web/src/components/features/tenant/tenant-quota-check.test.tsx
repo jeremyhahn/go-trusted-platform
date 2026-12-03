@@ -101,6 +101,26 @@ describe('TenantQuotaCheck', () => {
     expect(result.textContent).not.toContain('Available');
   });
 
+  it('never sends an amount past the safe integer range, which a JS number would round', async () => {
+    const sent = stubControlPlane({
+      'GET /api/v1/capabilities': caps(),
+      'POST /api/v1/tenants/t1/quota-check': ok({ tenantId: 't1', resource: 'disk', available: true }),
+    });
+    renderCard();
+
+    fill('disk', String(Number.MAX_SAFE_INTEGER));
+    await enabledButton('Check quota');
+    expect(screen.queryByTestId('tenant-quota-check-amount-too-large')).toBeNull();
+
+    // 2^53 + 1 would go out as 2^53.
+    fill('disk', '9007199254740993');
+    const button = screen.getByRole('button', { name: 'Check quota' }) as HTMLButtonElement;
+    await waitFor(() => expect(button.disabled).toBe(true));
+    expect(screen.getByTestId('tenant-quota-check-amount-too-large')).toBeTruthy();
+    fireEvent.click(button);
+    expect(sent.some((r) => r.method === 'POST')).toBe(false);
+  });
+
   it('withholds the check the server does not offer', async () => {
     const sent = stubControlPlane({
       'GET /api/v1/capabilities': caps([CHECK]),
