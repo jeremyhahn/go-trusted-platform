@@ -3,8 +3,6 @@ package sdn
 import (
 	"net/http"
 
-	"github.com/gorilla/mux"
-
 	platformv1 "github.com/jeremyhahn/go-trusted-platform/sdk/go/gen"
 )
 
@@ -28,7 +26,7 @@ func (h *SDNHandlers) GetFlowStats(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	req.BridgeId = bridgeScope(r, req.GetBridgeId())
-	req.FlowId = mux.Vars(r)["flow"]
+	req.FlowId = pathVars(r)["flow"]
 	resp, err := h.sdnService.GetFlowStats(r.Context(), req)
 	h.reply(w, r, resp, err)
 }
