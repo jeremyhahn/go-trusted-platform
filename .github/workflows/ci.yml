@@ -1280,20 +1280,24 @@ jobs:
   # v1.30: the lint stages and deps-check are the lint job's; this job is
   # docs tier and skips on a docs-only PR.
   image:
-    name: Devcontainer image [build, test]
-    # Ruling 1006: one self-hosted label with a categorised waiver, never an
-    # expression (pkg/arch/ci_runners_test.go). A persistent self-hosted
-    # runner never takes untrusted code, so the `if:` below skips a fork PR;
-    # the gate's `check docs image` then fails that PR closed (a skip passes
-    # only on a docs-only PR).
-    runs-on: bigdisk-docker  # self-hosted: oversize: measured 24.2 GB unbounded (#1178), runs at a 16g container limit; a standard hosted runner has 16 GB RAM
+    name: Devcontainer image [build]
+    # CI audit item 2: the runner selection every Docker job reads (lint,
+    # integration-image), no longer the pinned self-hosted label. The 24.2 GB
+    # measure (#1178) was the whole serial job, its unit suite unbounded;
+    # that job is now three: this build, build-go and the race job's shards,
+    # and each part runs alone at the 16g container limit. A self-hosted
+    # runner never takes untrusted code, so the `if:` below still skips a
+    # fork PR; the gate's `check docs image` then fails that PR closed (a
+    # skip passes only on a docs-only PR).
+    runs-on: ${{ github.server_url == 'https://github.com' && fromJSON(needs.preflight.outputs.runner_docker) || 'ubuntu-latest' }}   # v1.48
     # v1.26: never on a draft. v1.29.3: on a schedule run, only on the
     # schedule guard's `run`; v1.30: only on `run` on every event, and never
     # on a docs-only PR.
     if: ${{ needs.preflight.outputs.docs_only != 'true' && !github.event.pull_request.draft && (needs.preflight.outputs.verdict == 'run') && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) }}
     needs: preflight   # v1.29.3
-    # CUSTOMIZE: the build and the unit suite run one after another here;
-    # the race suite is the race job and lint the lint job (v1.30).
+    # CUSTOMIZE: the binaries build here; go build ./..., sdk/go and its unit
+    # tests are the build-go job, the unit suite the race job and lint the
+    # lint job (v1.30; CI audit item 2 runs them in parallel).
     timeout-minutes: 120
     env:
       # CUSTOMIZE (ruling 108 (b)): the project's own BuildKit builder
@@ -1471,6 +1475,111 @@ jobs:
           IN_IMAGE_MEMORY: 12g
         run: scripts/in-toolchain-image.sh "$TOOLCHAIN_IMAGE" make build build-no-web rpi-binaries
 
+      # go build ./..., sdk/go and test-sdk-go are the build-go job (CI
+      # audit item 2), which builds its own toolchain image in parallel.
+
+      # v1.42 (ruling 742 (1)): `make security-novuln` (gosec, go mod verify,
+      # trivy fs) and `trivy image (integration image)` left this job. Both
+      # read an advisory database that changes with no change to the tree.
+      # scans.yml runs them on main, with this job's limits and flags, and
+      # opens or updates ONE issue on a finding; gosec runs in the lint job
+      # on every event.
+
+      - name: Tear down
+        if: always()
+        run: |
+          rm -f "$RUNNER_TEMP/gomodauth.env" "$RUNNER_TEMP/it-image.tar"
+          [ -z "${IT_LEASE:-}" ] || docker rm "$IT_LEASE" >/dev/null 2>&1 || true
+          docker buildx prune --builder "$BUILDX_BUILDER" --force --keep-storage "$BUILDKIT_KEEP_STORAGE" || true
+
+  # CI audit item 2: the image job's Go builds and the sdk/go unit tests,
+  # split out so they run beside the binaries' build instead of after it.
+  # Its own toolchain image (a warm BuildKit cache makes the second build
+  # cheap); no integration image lease, which only the image job takes.
+  build-go:
+    name: Go build [packages, sdk/go]
+    runs-on: ${{ github.server_url == 'https://github.com' && fromJSON(needs.preflight.outputs.runner_docker) || 'ubuntu-latest' }}   # v1.48
+    # The image job's `if:`: never on a draft, a docs-only PR, a run the
+    # schedule guard holds, or a fork PR (a self-hosted runner never takes
+    # untrusted code; the gate fails a skipped fork PR closed).
+    if: ${{ needs.preflight.outputs.docs_only != 'true' && !github.event.pull_request.draft && (needs.preflight.outputs.verdict == 'run') && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) }}
+    needs: preflight
+    timeout-minutes: 90
+    env:
+      # The image job's project BuildKit builder (ruling 108 (b)).
+      BUILDX_BUILDER: go-trusted-platform-ci
+      BUILDKIT_KEEP_STORAGE: 40gb
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+
+      # v1.27: mask the forge credential, and the token inside a credentialed
+      # URL, before any step can echo it.
+      - name: Mask the module credentials
+        run: |
+          for v in GIT_CONFIG_KEY_0 GIT_CONFIG_VALUE_0; do
+            val=${!v:-}
+            [ -n "$val" ] || continue
+            echo "::add-mask::$val"
+            case $val in *://*:*@*) t=${val#*://}; t=${t%%@*}; echo "::add-mask::${t#*:}" ;; esac
+          done
+
+      # Ruling 887 (ci-template v1.53): as the image job.
+      - name: Mask the LAN addresses
+        env:
+          # v1.53: the internal registry is the Actions secret CI_IMAGE_REGISTRY,
+          # never a `vars` value (the image job says why).
+          # CUSTOMIZE: one such line per other *_REGISTRY secret this job reads
+          # (testdata/ci-mask-lan-tests.py M1 to M5).
+          CI_IMAGE_REGISTRY: ${{ runner.environment != 'github-hosted' && secrets.CI_IMAGE_REGISTRY || '' }}
+        run: scripts/ci-mask-lan.sh
+
+      - name: Reap stale CI stacks
+        run: scripts/reap-stale-ci-stacks.sh go-trusted-platform-ci-
+
+      # ci-standard.md §9: the toolchain build hashes the same package-index
+      # key the image job reads (the image job says how).
+      - name: Read the package indexes
+        id: index
+        run: |
+          base=$(sed -n 's/^GO_IMAGE=//p' scripts/tool-pins.sh)
+          sum=$(APK_BASE_IMAGES="$base" scripts/apk-index-sum.sh)
+          refresh=$(scripts/apt-refresh-key.sh)
+          echo "APK_INDEX_SUM=$sum" >> "$GITHUB_ENV"
+          echo "APT_REFRESH=$refresh" >> "$GITHUB_ENV"
+          echo "apk_index_sum=$sum" >> "$GITHUB_OUTPUT"
+          echo "apt_refresh=$refresh" >> "$GITHUB_OUTPUT"
+
+      - name: Prepare the project's BuildKit builder
+        run: |
+          docker buildx inspect "$BUILDX_BUILDER" >/dev/null 2>&1 ||
+            docker buildx create --name "$BUILDX_BUILDER" --driver docker-container >/dev/null ||
+            docker buildx inspect "$BUILDX_BUILDER" >/dev/null
+          docker buildx inspect --bootstrap "$BUILDX_BUILDER" >/dev/null ||
+            docker buildx inspect --bootstrap "$BUILDX_BUILDER" >/dev/null
+          docker buildx prune --builder "$BUILDX_BUILDER" --force --keep-storage "$BUILDKIT_KEEP_STORAGE"
+
+      # The forge credentials reach the build only as the gomodauth BuildKit
+      # secret, from a file outside the context.
+      - name: Write the module credential file
+        run: |
+          umask 077
+          : > "$RUNNER_TEMP/gomodauth.env"
+          for v in GIT_CONFIG_COUNT GIT_CONFIG_KEY_0 GIT_CONFIG_VALUE_0; do
+            if [ -n "${!v:-}" ]; then printf '%s=%s\n' "$v" "${!v}" >> "$RUNNER_TEMP/gomodauth.env"; fi
+          done
+
+      - name: Build the toolchain image
+        run: |
+          # v1.29.4 and v1.29.5: Athens first when the runner sets DEVCACHE_GOPROXY
+          # and the cache answers, `|` so any error falls through to the public
+          # proxy; "$bp" is one quoted make argument and the Makefile quotes it.
+          bp=
+          if [ -n "${DEVCACHE_GOPROXY:-}" ] && curl -s -o /dev/null --max-time 5 "$DEVCACHE_GOPROXY/"; then
+            bp="GO_BUILD_PROXY=$DEVCACHE_GOPROXY|https://proxy.golang.org"
+          fi
+          make docker-build-toolchain ${bp:+"$bp"} MODULE_ENV_FILE="$RUNNER_TEMP/gomodauth.env"
+          echo "TOOLCHAIN_IMAGE=$(make -s toolchain-image)" >> "$GITHUB_ENV"
+
       - name: Build all packages (default tags)
         if: ${{ !cancelled() && env.TOOLCHAIN_IMAGE != '' && needs.preflight.outputs.docs_only != 'true' }}
         env:
@@ -1489,32 +1598,21 @@ jobs:
           scripts/in-toolchain-image.sh "$TOOLCHAIN_IMAGE" "cd sdk/go && go build ./..."
           scripts/in-toolchain-image.sh "$TOOLCHAIN_IMAGE" make sdk-consumer-check
 
-      # CUSTOMIZE (test stage): make test, not make coverage. `make test` is
-      # `go test -tags "$(BUILD_TAGS)"` over ./pkg/... ./cmd/... minus
-      # TEST_EXCLUDE, whose every entry carries its reason in the Makefile,
-      # and it runs check-go-build-tags first. test-sdk-go is the sdk/go
-      # module, which a package list does not cross into. Unbounded (-p 80 on
-      # the 80-thread hosts) it passed 24.2 GB; GOMAXPROCS 16 is go test's
-      # -p inside the container and keeps it under 16g (#1178).
-      - name: make test, test-sdk-go
+      # CUSTOMIZE (test stage): test-sdk-go is the sdk/go module, which a
+      # package list does not cross into. The plain `make test` is gone (CI
+      # audit item 2): the race job's four shards run the same package set
+      # under -race, and its shard 0 runs test-noopa and the two checks
+      # `make test` ran first.
+      - name: make test-sdk-go
         if: ${{ !cancelled() && env.TOOLCHAIN_IMAGE != '' && needs.preflight.outputs.docs_only != 'true' }}
         env:
-          IN_IMAGE_MEMORY: 16g
-          IN_IMAGE_GOMAXPROCS: 16
-        run: scripts/in-toolchain-image.sh "$TOOLCHAIN_IMAGE" make test test-sdk-go
-
-      # v1.42 (ruling 742 (1)): `make security-novuln` (gosec, go mod verify,
-      # trivy fs) and `trivy image (integration image)` left this job. Both
-      # read an advisory database that changes with no change to the tree.
-      # scans.yml runs them on main, with this job's limits and flags, and
-      # opens or updates ONE issue on a finding; gosec runs in the lint job
-      # on every event.
+          IN_IMAGE_MEMORY: 8g
+        run: scripts/in-toolchain-image.sh "$TOOLCHAIN_IMAGE" make test-sdk-go
 
       - name: Tear down
         if: always()
         run: |
-          rm -f "$RUNNER_TEMP/gomodauth.env" "$RUNNER_TEMP/it-image.tar"
-          [ -z "${IT_LEASE:-}" ] || docker rm "$IT_LEASE" >/dev/null 2>&1 || true
+          rm -f "$RUNNER_TEMP/gomodauth.env"
           docker buildx prune --builder "$BUILDX_BUILDER" --force --keep-storage "$BUILDKIT_KEEP_STORAGE" || true
 
   # v1.42 (ruling 742 (1)): the `vuln` job (CUSTOMIZE #1425, `make vuln`,
@@ -1836,6 +1934,17 @@ jobs:
         run: |
           scripts/ci-go-integrity.sh
           make test-race SHARD=${{ matrix.shard }} SHARDS=4
+
+      # CI audit item 2: the plain `make test` left the image job, because
+      # this job's four shards run the same package set under -race
+      # (RACE_EXCLUDE is ^$). What `make test` ran beyond that set runs here
+      # once, on shard 0: its two prerequisite checks and the no-opa build
+      # of the opa-gated packages (`make test` ran test-noopa on SHARD 0).
+      - name: make test-noopa (shard 0)
+        if: ${{ matrix.shard == 0 && !cancelled() }}
+        env:
+          GOFLAGS: -mod=readonly -buildvcs=false
+        run: make check-insecure-tls check-go-build-tags test-noopa
 
   # ==========================================================================
   # The full tier. These gate every push to main, the schedule, and a PR
@@ -3141,7 +3250,7 @@ jobs:
     # the queue's merge_group run, still on always(), is what guards main, so
     # a cancelled PR run posts no gate and leaves nothing waiting.
     if: ${{ ((github.event_name == 'merge_group' || (startsWith(github.event_name, 'pull_request') && vars.CI_MERGE_QUEUE != 'true')) && always() || !cancelled()) && (github.event_name != 'schedule' || needs.preflight.outputs.verdict != 'busy') }}
-    needs: [preflight, lint, image, lint-gates, sdkjs, race, web, web-e2e, integration-image, integration, soak, fips, signatures]   # v1.34, v1.30 lint, v1.35 signatures, v1.42 no vuln
+    needs: [preflight, lint, image, build-go, lint-gates, sdkjs, race, web, web-e2e, integration-image, integration, soak, fips, signatures]   # v1.34, v1.30 lint, v1.35 signatures, v1.42 no vuln
     steps:
       # v1.70 (a Codex P1 on v1.67): a held pull request run (a draft, a
       # conflict with the base, or a hold label; only a pull_request run is
@@ -3185,6 +3294,7 @@ jobs:
           RESULT_PREFLIGHT: ${{ needs.preflight.result }}
           RESULT_LINT: ${{ needs.lint.result }}
           RESULT_IMAGE: ${{ needs.image.result }}
+          RESULT_BUILD_GO: ${{ needs.build-go.result }}
           RESULT_LINT_GATES: ${{ needs.lint-gates.result }}
           RESULT_SDK_JS: ${{ needs.sdkjs.result }}
           RESULT_RACE: ${{ needs.race.result }}
@@ -3258,6 +3368,7 @@ jobs:
           check pr preflight "$RESULT_PREFLIGHT"
           check pr lint "$RESULT_LINT"
           check docs image "$RESULT_IMAGE"
+          check docs build-go "$RESULT_BUILD_GO"
           check pr lint-gates "$RESULT_LINT_GATES"
           check docs sdkjs "$RESULT_SDK_JS"
           check docs race "$RESULT_RACE"
