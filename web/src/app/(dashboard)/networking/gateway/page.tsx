@@ -187,7 +187,16 @@ export default function APIGatewayPage() {
   // Until the first status answer arrives the page cannot tell an absent
   // gatewayd from a running one, so it shows no local controls yet.
   const statusPending = statusLoading && !statusData && !statusError;
-  const localError = allUnavailable ? undefined : (statusError || bgpStatusError || prefixesError || ipamPoolsError);
+  // A not-configured status next to an answered local read: gatewayd is
+  // absent but platformd still serves some cards. The page says gatewayd is
+  // absent above those cards, and a not-configured read is that notice, not
+  // an error.
+  const gatewaydAbsent = isServiceNotConfigured(statusError);
+  const localError = allUnavailable
+    ? undefined
+    : [statusError, bgpStatusError, prefixesError, ipamPoolsError].find(
+        (e) => e != null && !(gatewaydAbsent && isServiceNotConfigured(e)),
+      );
 
   const status = statusData?.status || null;
   const bgpStatus = bgpStatusData?.status || null;
@@ -489,6 +498,13 @@ export default function APIGatewayPage() {
         </Card>
       ) : (
         <>
+          {gatewaydAbsent && (
+            <p data-testid="gatewayd-absent-partial" className="text-sm text-muted-foreground">
+              This node does not run gatewayd, so it has no local gateway
+              status or BGP. The cards below show what platformd still
+              answers for this node.
+            </p>
+          )}
           {localError && (
             <Alert variant="destructive">
               <AlertCircle className="h-4 w-4" />
