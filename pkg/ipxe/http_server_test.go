@@ -1226,6 +1226,56 @@ func TestHTTPServer_DeviceFacing_NoBootstrapReads(t *testing.T) {
 	assert.Equal(t, http.StatusOK, w.Code)
 }
 
+// TestHTTPServer_DeviceFacing_RefusesInstallRoutes proves a DeviceFacing
+// listener neither accepts install-log uploads (one device could overwrite
+// another node's record, with no aggregate quota) nor serves a node's log
+// file, while the bootstrap listener still serves both (#1694).
+func TestHTTPServer_DeviceFacing_RefusesInstallRoutes(t *testing.T) {
+	dir := t.TempDir()
+	hostDir := filepath.Join(dir, "node-1")
+	require.NoError(t, os.MkdirAll(hostDir, 0o755))
+	require.NoError(t, os.WriteFile(filepath.Join(hostDir, "install.log"), []byte("secret-log"), 0o644))
+
+	cfg := DefaultServerConfig()
+	cfg.InstallsDir = dir
+	cfg.DeviceFacing = true
+	device := newTestHTTPServer(t, cfg)
+
+	for _, path := range []string{"/installs/node-1/install.log", "/installs/node-2/install.log", "/installs/mac/aa-bb-cc-dd-ee-ff/install.log"} {
+		w := httptest.NewRecorder()
+		device.handleInstalls(w, httptest.NewRequest(http.MethodPut, path, strings.NewReader("overwritten")))
+		assert.Equal(t, http.StatusForbidden, w.Code, "PUT %s", path)
+	}
+	got, err := os.ReadFile(filepath.Join(hostDir, "install.log"))
+	require.NoError(t, err)
+	assert.Equal(t, "secret-log", string(got))
+	_, err = os.Stat(filepath.Join(dir, "node-2"))
+	assert.True(t, os.IsNotExist(err), "a refused upload creates no host directory")
+	_, err = os.Stat(filepath.Join(dir, "mac"))
+	assert.True(t, os.IsNotExist(err), "a refused upload creates no MAC directory")
+
+	w := httptest.NewRecorder()
+	device.handleInstalls(w, httptest.NewRequest(http.MethodGet, "/installs/node-1/install.log", nil))
+	assert.Equal(t, http.StatusForbidden, w.Code)
+	assert.NotContains(t, w.Body.String(), "secret-log")
+
+	// The bootstrap listener keeps accepting uploads and serving logs.
+	cfg2 := DefaultServerConfig()
+	cfg2.InstallsDir = dir
+	bootstrap := newTestHTTPServer(t, cfg2)
+	w = httptest.NewRecorder()
+	bootstrap.handleInstalls(w, httptest.NewRequest(http.MethodPut, "/installs/node-2/install.log", strings.NewReader("uploaded")))
+	assert.Equal(t, http.StatusCreated, w.Code, w.Body.String())
+	got, err = os.ReadFile(filepath.Join(dir, "node-2", "install.log"))
+	require.NoError(t, err)
+	assert.Equal(t, "uploaded", string(got))
+
+	w = httptest.NewRecorder()
+	bootstrap.handleInstalls(w, httptest.NewRequest(http.MethodGet, "/installs/node-1/install.log", nil))
+	assert.Equal(t, http.StatusOK, w.Code)
+	assert.Contains(t, w.Body.String(), "secret-log")
+}
+
 // A device-facing /proxy/ fetches only configured boot assets and allowed
 // repository hosts, on the first hop and on every redirect.
 func TestHTTPServer_DeviceFacing_ProxyDestinations(t *testing.T) {
