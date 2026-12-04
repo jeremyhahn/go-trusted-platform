@@ -55,9 +55,12 @@ func newInvitationSDKFixture() *invitationSDKFixture {
 		getByTokenResult: accepted,
 		listResult:       []*entities.Invitation{newTestInvitation(), accepted},
 	}
+	server := NewInvitationGRPCService(logging.DefaultLogger(), fake)
+	// The transports are under test, not the IAM decision: the PEP allows.
+	server.SetPEP(allowAllPEP(nil))
 	return &invitationSDKFixture{
 		svc:    fake,
-		server: NewInvitationGRPCService(logging.DefaultLogger(), fake),
+		server: server,
 	}
 }
 

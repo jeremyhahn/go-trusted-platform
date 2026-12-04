@@ -155,6 +155,7 @@ func TestInvitationGRPCService_WithService_Create(t *testing.T) {
 	inv := newTestInvitation()
 	fake := &fakeInvitationServicer{createResult: inv}
 	svc := NewInvitationGRPCService(logger, fake)
+	svc.SetPEP(allowAllPEP(nil))
 
 	resp, err := svc.CreateInvitation(operatorContext(), &platformv1.CreateInvitationRequest{
 		TenantId:         "tenant-1",
@@ -260,6 +261,7 @@ func TestInvitationGRPCService_WithService_List(t *testing.T) {
 	accepted.Status = entities.InvitationStatusAccepted
 	fake := &fakeInvitationServicer{listResult: []*entities.Invitation{pending, accepted}}
 	svc := NewInvitationGRPCService(logging.DefaultLogger(), fake)
+	svc.SetPEP(allowAllPEP(nil))
 	ctx := operatorContext()
 
 	// All
@@ -353,6 +355,7 @@ func TestInvitationGRPCService_WithService_List_Error(t *testing.T) {
 	sentinel := errors.New("db gone")
 	fake := &fakeInvitationServicer{listErr: sentinel}
 	svc := NewInvitationGRPCService(logging.DefaultLogger(), fake)
+	svc.SetPEP(allowAllPEP(nil))
 
 	_, err := svc.ListInvitations(operatorContext(), &platformv1.ListInvitationsRequest{TenantId: "t"})
 	assertInvitationStatus(t, err, codes.Internal, sentinel.Error())
