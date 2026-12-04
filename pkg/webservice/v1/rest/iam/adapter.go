@@ -73,9 +73,19 @@ func parsePolicyRulesFromYAML(specYAML string) ([]iamsdk.Rule, error) {
 			return nil, ErrInvalidPolicySpec{Reason: fmt.Sprintf(
 				"rule %q has when, unless or subjects clauses the REST policy API cannot carry to IAM", r.Name)}
 		}
-		effect := iamsdk.EffectAllow
-		if r.Effect == "deny" {
+		// Only allow or deny (any case) is a rule effect: reading any
+		// other value, a typo included, as allow would grant access the
+		// author meant to refuse. A rule that names no effect keeps the
+		// documented allow default.
+		var effect iamsdk.Effect
+		switch strings.ToLower(r.Effect) {
+		case "", "allow":
+			effect = iamsdk.EffectAllow
+		case "deny":
 			effect = iamsdk.EffectDeny
+		default:
+			return nil, ErrInvalidPolicySpec{Reason: fmt.Sprintf(
+				"rule %q has effect %q; the effect must be allow or deny", r.Name, r.Effect)}
 		}
 		actions := make([]iamsdk.ActionMatcher, 0, len(r.Actions))
 		for _, a := range r.Actions {
