@@ -88,12 +88,30 @@ func AppCAInitializer(a *app.App) CAInitializer {
 	}
 	return func(ctx context.Context) (quicbaasca.CACertificateAuthority, error) {
 		return a.ActivateCA(ctx, func(ca quicbaasca.CACertificateAuthority) error {
+			// Every refusal runs before the embedded QuicBaaS ceremony CA,
+			// App.CA or the CA holder see the CA: a refused InitCA leaves
+			// no CA a ceremony can use.
+			if err := refuseUninitialisedCA(ca); err != nil {
+				return err
+			}
 			if err := injectQuicBaaSCA(a, ca); err != nil {
 				return ErrQuicBaaSCAInject{Cause: err}
 			}
 			return nil
 		})
 	}
+}
+
+// errNoInitialisedCA is InitCA's refusal of a bring-up that returned no
+// initialised CA.
+var errNoInitialisedCA = errors.New("CA bring-up returned no initialised CA")
+
+// refuseUninitialisedCA refuses a nil or uninitialised CA.
+func refuseUninitialisedCA(ca quicbaasca.CACertificateAuthority) error {
+	if ca == nil || !ca.IsInitialized() {
+		return errNoInitialisedCA
+	}
+	return nil
 }
 
 // InitCA initialises the node CA through the app's bring-up path. It is
@@ -128,8 +146,10 @@ func (s *CAGRPCService) InitCA(ctx context.Context, req *platformv1.InitCAReques
 	if err != nil {
 		return nil, status.Error(codes.Internal, err.Error())
 	}
-	if ca == nil || !ca.IsInitialized() {
-		return nil, status.Error(codes.Internal, "CA bring-up returned no initialised CA")
+	// AppCAInitializer refuses this before it publishes anything; this
+	// check covers any other initializer, which publishes nothing itself.
+	if err := refuseUninitialisedCA(ca); err != nil {
+		return nil, status.Error(codes.Internal, err.Error())
 	}
 	// The gRPC/UDS CA service, the REST CA and auth-factor handlers, the
 	// QUIC CA handler, device attestation (the AK trust anchor), boot
