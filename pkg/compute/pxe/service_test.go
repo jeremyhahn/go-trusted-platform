@@ -1786,7 +1786,7 @@ func TestService_UpdateDeviceState_CommitsCurrentVLAN(t *testing.T) {
 	assert.Equal(t, cfg.QuarantineVLAN, got.CurrentVLAN)
 }
 
-// deleteFailingPort is a recordingPort whose DeleteFlowsByPort fails on
+// deleteFailingPort is a recordingPort whose flow deletes fail on
 // demand while flow installation keeps succeeding.
 type deleteFailingPort struct {
 	recordingPort
@@ -1800,6 +1800,12 @@ func (d *deleteFailingPort) DeleteFlowsByPort(string, string) error {
 		return errFlowDelete
 	}
 	return nil
+}
+
+// DeleteFlowsByPortKeepHold is the delete a zone apply makes since #2541
+// swaps a port's rules under its hold drop; it fails on demand too.
+func (d *deleteFailingPort) DeleteFlowsByPortKeepHold(bridge, port string) error {
+	return d.DeleteFlowsByPort(bridge, port)
 }
 
 // TestService_UpdateDeviceState_FlowDeletionFailureFailsClosed: through the
