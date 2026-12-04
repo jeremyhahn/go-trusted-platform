@@ -6,7 +6,7 @@
 
 import type { ApiClient } from '../client/api-client.js';
 import type { Transport } from '../transport/transport.js';
-import type { ApiResponse } from '../types/api.js';
+import { errorResponse, type ApiResponse } from '../types/api.js';
 import { BaseService } from './base-service.js';
 import type {
   // User types
@@ -139,6 +139,13 @@ function normalizePolicySpec(policy: IAMPolicy): IAMPolicy {
  * evaluates a test case against one named policy, so the request is refused
  * before it is sent.
  */
+/** ApiResponse error code testPolicy returns for a request without a policy name. */
+export const MISSING_POLICY_NAME = 'MISSING_POLICY_NAME';
+
+/** ApiResponse error code testPolicy returns when the server's answer carries no boolean decision. */
+export const MISSING_POLICY_DECISION = 'MISSING_POLICY_DECISION';
+
+/** Carries the message of testPolicy's MISSING_POLICY_NAME error. */
 export class MissingPolicyNameError extends Error {
   constructor() {
     super('testPolicy requires policyName: the IAM service evaluates a test case against one named policy');
@@ -553,7 +560,7 @@ export class IAMService extends BaseService {
    */
   async testPolicy(request: TestIAMPolicyRequest): Promise<ApiResponse<TestIAMPolicyResponse>> {
     if (typeof request.policyName !== 'string' || request.policyName.trim() === '') {
-      throw new MissingPolicyNameError();
+      return errorResponse({ code: MISSING_POLICY_NAME, message: new MissingPolicyNameError().message });
     }
     const res = await this.client.post<TestIAMPolicyResponse>(
       this.buildUrl(`/tenants/${this.encodePathSegment(request.tenantId)}/policies/test`),
@@ -579,9 +586,16 @@ export class IAMService extends BaseService {
       const v = raw[camel] ?? raw[snake];
       return typeof v === 'string' && v !== '' ? v : undefined;
     };
+    // A missing decision is not a deny: report it rather than guess.
+    if (typeof raw.allowed !== 'boolean') {
+      return errorResponse({
+        code: MISSING_POLICY_DECISION,
+        message: 'policy test response carries no allowed decision',
+      });
+    }
     const ns = raw.evaluationTimeNs ?? raw.evaluation_time_ns;
     const data: TestIAMPolicyResponse = {
-      allowed: raw.allowed === true,
+      allowed: raw.allowed,
       timestamp: typeof raw.timestamp === 'string' ? raw.timestamp : '',
     };
     const matchedPolicy = opt('matchedPolicy', 'matched_policy');
