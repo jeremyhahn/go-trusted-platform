@@ -66,6 +66,11 @@ const (
 // (sequence, ack sequence, accepted char count, operation/status).
 const solHeaderSize = 4
 
+// maxSOLWriteSize is the most character data one SOL packet carries: the
+// IPMI 2.0 session header's payload length field is 16 bits, and the SOL
+// header shares it.
+const maxSOLWriteSize = 0xFFFF - solHeaderSize
+
 // SOLSession manages a Serial Over LAN session over an authenticated RMCP+
 // session. It implements io.ReadWriteCloser for bidirectional character
 // streaming with the BMC serial console.
@@ -342,6 +347,9 @@ func (sol *SOLSession) Read(p []byte) (int, error) {
 func (sol *SOLSession) Write(p []byte) (int, error) {
 	if !sol.active.Load() {
 		return 0, ErrSOLSessionClosed{}
+	}
+	if len(p) > maxSOLWriteSize {
+		return 0, ErrSOLWriteTooLarge{Size: len(p), Max: maxSOLWriteSize}
 	}
 
 	// Build SOL data packet.

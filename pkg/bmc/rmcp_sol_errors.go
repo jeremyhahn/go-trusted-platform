@@ -62,3 +62,14 @@ type ErrSOLTimeout struct{}
 func (e ErrSOLTimeout) Error() string {
 	return "bmc: SOL operation timed out"
 }
+
+// ErrSOLWriteTooLarge indicates a SOL write whose character data does not
+// fit one SOL packet.
+type ErrSOLWriteTooLarge struct {
+	Size int
+	Max  int
+}
+
+func (e ErrSOLWriteTooLarge) Error() string {
+	return fmt.Sprintf("bmc: SOL write of %d bytes exceeds the %d-byte packet limit", e.Size, e.Max)
+}
