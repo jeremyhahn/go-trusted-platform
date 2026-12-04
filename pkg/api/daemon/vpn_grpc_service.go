@@ -145,7 +145,8 @@ func (s *VPNGRPCService) ListPeers(ctx context.Context, req *platformv1.ListVPNP
 		return nil, err
 	}
 	// authorizeVPNTenant has refused every tenant-bound caller of an empty
-	// tenant, so only the unbound local operator reaches the system scope.
+	// tenant, and the unbound operator's PEP check needs a named tenant, so
+	// the system scope is reached only by a caller the PEP admits for it.
 	var peers []*vpn.Peer
 	var err error
 	if req.GetTenantId() == "" {
@@ -278,7 +279,8 @@ func (s *VPNGRPCService) ListPosturePolicies(ctx context.Context, req *platformv
 		return nil, err
 	}
 	// authorizeVPNTenant has refused every tenant-bound caller of an empty
-	// tenant, so only the unbound local operator reaches the system scope.
+	// tenant, and the unbound operator's PEP check needs a named tenant, so
+	// the system scope is reached only by a caller the PEP admits for it.
 	var policies []*vpn.PosturePolicy
 	var err error
 	if req.GetTenantId() == "" {

@@ -118,7 +118,7 @@ func TestQUICVPNCategoryStoreFailureIsUnavailable(t *testing.T) {
 	handler := newTestQUICServiceHandler(logging.DefaultLogger())
 	handler.SetVPNService(server)
 
-	resp := handler.HandleRequest(operatorContext(), vpnCategoryRequest(t, quicwire.VPNSubListPeers, &platformv1.ListVPNPeersRequest{}))
+	resp := handler.HandleRequest(operatorContext(), vpnCategoryRequest(t, quicwire.VPNSubListPeers, &platformv1.ListVPNPeersRequest{TenantId: "acme"}))
 	assert.Equal(t, quicwire.StatusUnavailable, resp.Status)
 }
 
