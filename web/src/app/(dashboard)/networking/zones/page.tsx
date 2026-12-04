@@ -29,6 +29,14 @@ import {
   SelectValue,
 } from '@/components/ui/select';
 import { useToast } from '@/hooks/use-toast';
+import { useSDN } from '@/hooks';
+import { type ApiResponse } from 'trusted-platform-sdk';
+
+// The SDK index does not export the sdn-zones types, so the request
+// shapes come from the SDN client's own method signatures.
+type SDNClient = ReturnType<typeof useSDN>;
+type NetworkZoneSpec = Parameters<SDNClient['updateNetworkZone']>[1];
+type CreateNetworkZoneRequest = Parameters<SDNClient['createNetworkZone']>[0];
 
 // The nine built-in underlay zones of the reference network, at fixed
 // offsets x00-x08 of every environment block. Their policy can be tuned;
@@ -231,8 +239,15 @@ function AllowToRow({
   );
 }
 
+function throwOnError<T>(response: ApiResponse<T>): void {
+  if (response.error !== undefined) {
+    throw new Error(response.error.message);
+  }
+}
+
 export default function ZonesPage() {
   const { toast } = useToast();
+  const sdn = useSDN();
 
   const [zones, setZones] = React.useState<ZoneResponse[]>([]);
   const [loading, setLoading] = React.useState(true);
@@ -250,32 +265,30 @@ export default function ZonesPage() {
   const [deleteError, setDeleteError] = React.useState<string | null>(null);
   const [deleting, setDeleting] = React.useState(false);
 
+  // loadZones sets state only after the SDK call resolves, so the mount
+  // effect starts it without a synchronous setState; fetchZones (Retry,
+  // Refresh, after a write) shows the spinner first.
+  const loadZones = React.useCallback(async () => {
+    try {
+      const response = await sdn.listNetworkZones();
+      throwOnError(response);
+      setZones((response.data?.zones ?? []) as ZoneResponse[]);
+      setLoadError(null);
+    } catch (err) {
+      setLoadError(err instanceof Error ? err.message : String(err));
+    }
+    setLoading(false);
+  }, [sdn]);
+
   const fetchZones = React.useCallback(async () => {
     setLoading(true);
     setLoadError(null);
-    try {
-      const res = await fetch('/api/v1/sdn/zones', { credentials: 'include' });
-      if (!res.ok) {
-        const body = await res.json().catch(() => ({}));
-        throw new Error((body as { error?: string }).error || `HTTP ${res.status}`);
-      }
-      // The webservice wraps payloads in {payload}; the daemon REST
-      // stack returns the body bare — accept both.
-      const body = (await res.json()) as {
-        zones?: ZoneResponse[];
-        payload?: { zones?: ZoneResponse[] };
-      };
-      setZones(body.payload?.zones ?? body.zones ?? []);
-    } catch (err) {
-      setLoadError(err instanceof Error ? err.message : String(err));
-    } finally {
-      setLoading(false);
-    }
-  }, []);
+    await loadZones();
+  }, [loadZones]);
 
   React.useEffect(() => {
-    void fetchZones();
-  }, [fetchZones]);
+    void loadZones();
+  }, [loadZones]);
 
   const zoneNames = React.useMemo(() => zones.map((z) => z.name), [zones]);
 
@@ -321,31 +334,10 @@ export default function ZonesPage() {
     setSubmitting(true);
     try {
       if (editTarget) {
-        const res = await fetch(
-          `/api/v1/sdn/zones/${encodeURIComponent(editTarget.name)}`,
-          {
-            method: 'PUT',
-            credentials: 'include',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify(zoneBody(form, false)),
-          }
-        );
-        if (!res.ok) {
-          const body = await res.json().catch(() => ({}));
-          throw new Error((body as { error?: string }).error || `HTTP ${res.status}`);
-        }
+        throwOnError(await sdn.updateNetworkZone(editTarget.name, zoneBody(form, false) as NetworkZoneSpec));
         toast({ title: 'Zone updated', variant: 'success' });
       } else {
-        const res = await fetch('/api/v1/sdn/zones', {
-          method: 'POST',
-          credentials: 'include',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify(zoneBody(form, true)),
-        });
-        if (!res.ok) {
-          const body = await res.json().catch(() => ({}));
-          throw new Error((body as { error?: string }).error || `HTTP ${res.status}`);
-        }
+        throwOnError(await sdn.createNetworkZone(zoneBody(form, true) as unknown as CreateNetworkZoneRequest));
         toast({ title: 'Zone created', variant: 'success' });
       }
       setFormOpen(false);
@@ -359,7 +351,7 @@ export default function ZonesPage() {
     } finally {
       setSubmitting(false);
     }
-  }, [form, editTarget, fetchZones, toast]);
+  }, [sdn, form, editTarget, fetchZones, toast]);
 
   const openDeleteConfirm = React.useCallback((zone: ZoneResponse) => {
     setDeleteTarget(zone);
@@ -372,17 +364,7 @@ export default function ZonesPage() {
     setDeleting(true);
     setDeleteError(null);
     try {
-      const res = await fetch(
-        `/api/v1/sdn/zones/${encodeURIComponent(deleteTarget.name)}`,
-        {
-          method: 'DELETE',
-          credentials: 'include',
-        }
-      );
-      if (!res.ok) {
-        const body = await res.json().catch(() => ({}));
-        throw new Error((body as { error?: string }).error || `HTTP ${res.status}`);
-      }
+      throwOnError(await sdn.deleteNetworkZone(deleteTarget.name));
       toast({ title: 'Zone deleted', variant: 'success' });
       setDeleteConfirmOpen(false);
       setDeleteTarget(null);
@@ -392,7 +374,7 @@ export default function ZonesPage() {
     } finally {
       setDeleting(false);
     }
-  }, [deleteTarget, fetchZones, toast]);
+  }, [sdn, deleteTarget, fetchZones, toast]);
 
   // isolate_from helpers
   const addIsolateFrom = React.useCallback(() => {
