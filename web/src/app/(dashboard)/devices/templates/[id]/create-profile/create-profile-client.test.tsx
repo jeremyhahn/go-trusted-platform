@@ -15,15 +15,6 @@ import CreateProfileClient from './create-profile-client';
 
 const { query, push } = vi.hoisted(() => ({ query: { value: '' }, push: vi.fn() }));
 
-// The submit is gated on the create-profile route; the server offers it here.
-vi.mock('@/hooks/use-capabilities', () => ({
-  useCapabilities: () => ({
-    loading: false,
-    error: undefined,
-    capability: () => ({ enabled: true }),
-  }),
-}));
-
 vi.mock('next/navigation', () => ({
   useParams: () => ({ id: '42' }),
   usePathname: () => '/devices/templates/42/create-profile',
@@ -34,6 +25,8 @@ vi.mock('next/navigation', () => ({
 const CREATE_PATH = '/api/v1/device/templates/42/create-profile';
 const FULFIL_PATH = '/api/v1/provisioning/sessions/sess-1/fulfill';
 const FULFIL_OP = 'POST /api/v1/provisioning/sessions/{sessionID}/fulfill';
+// The plain Create Profile submit is gated on the create-profile route (#2049).
+const CREATE_PROFILE_OP = 'POST /api/v1/device/templates/{id:[0-9]+}/create-profile';
 const SUBMIT_SESSION = 'Create Profile and Provision Device';
 const NOT_CONFIGURED = 'not-configured: provisioning';
 const SESSION_QUERY = 'ekSerial=EK-0007&macAddress=02%3A00%3A00%3A00%3A00%3A07&sessionId=sess-1';
@@ -41,7 +34,7 @@ const SESSION_QUERY = 'ekSerial=EK-0007&macAddress=02%3A00%3A00%3A00%3A00%3A07&s
 // The capabilities answer over the fulfil op; an op in `off` is offered
 // disabled, with the reason a server gives for an unconfigured service.
 function caps(off: string[] = []): Answer {
-  const capabilities = [FULFIL_OP].map((op) =>
+  const capabilities = [FULFIL_OP, CREATE_PROFILE_OP].map((op) =>
     off.includes(op) ? { op, kind: 'route', enabled: false, reason: NOT_CONFIGURED } : { op, kind: 'route', enabled: true }
   );
   return ok({ capabilities, total: capabilities.length, enabled: capabilities.filter((c) => c.enabled).length });
@@ -50,6 +43,7 @@ function caps(off: string[] = []): Answer {
 async function renderPage() {
   const sent = stubControlPlane({
     'GET /api/v1/device/templates/42': ok({ id: 42, name: 'edge-node', role: 'edge' }),
+    'GET /api/v1/capabilities': caps(),
     [`POST ${CREATE_PATH}`]: ok({ id: 9 }),
   });
   const { container } = render(withControlPlane(<CreateProfileClient />));
@@ -103,10 +97,11 @@ describe('CreateProfileClient request body', () => {
     expect(screen.getByLabelText('Static IP Address')).toBeDefined();
   });
 
-  it('sends no fulfil and no capability read without a session', async () => {
+  it('sends no fulfil without a session', async () => {
     const { sent } = await renderPage();
 
-    expect(screen.getByRole('button', { name: 'Create Profile' })).toBeDefined();
+    const button = await screen.findByRole('button', { name: 'Create Profile' });
+    await waitFor(() => expect(button.getAttribute('data-capability-enabled')).toBe('true'));
     await act(async () => {
       fireEvent.click(screen.getByRole('button', { name: 'Create Profile' }));
     });
@@ -114,7 +109,6 @@ describe('CreateProfileClient request body', () => {
 
     expect(sent.some((r) => r.method === 'POST' && r.path === CREATE_PATH)).toBe(true);
     expect(sent.some((r) => r.path.endsWith('/fulfill'))).toBe(false);
-    expect(sent.some((r) => r.path === '/api/v1/capabilities')).toBe(false);
   });
 });
 
