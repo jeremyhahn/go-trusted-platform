@@ -200,6 +200,13 @@ type storedUsersIAM struct {
 	// listIgnoresTenant, when set, makes List return every stored user, of
 	// any tenant: a server that does not scope its answer to the tenant.
 	listIgnoresTenant bool
+	// pageSize, when set, makes List answer at most this many users per
+	// page with the next offset as its page token.
+	pageSize int
+	// repeatToken, when set, makes every page name this same next token:
+	// a server whose list never ends.
+	repeatToken string
+	pagesRead   int
 }
 
 // iamStoringAnyUser is an IAM client that holds the testutil client
@@ -248,15 +255,46 @@ func (u storedUsers) FindByUsername(context.Context, string, string) (*sdkiam.Us
 	return nil, errPinnedSDKUnimplemented
 }
 
-func (u storedUsers) List(_ context.Context, tenantID string, _ *sdkiam.ListUsersRequest) (*sdkiam.ListUsersResponse, error) {
+func (u storedUsers) List(_ context.Context, tenantID string, req *sdkiam.ListUsersRequest) (*sdkiam.ListUsersResponse, error) {
 	if u.client.getErr != nil {
 		return nil, u.client.getErr
 	}
-	resp := &sdkiam.ListUsersResponse{}
+	var all []sdkiam.User
 	for _, user := range u.client.users {
 		if u.client.listIgnoresTenant || user.TenantID == tenantID {
-			resp.Users = append(resp.Users, *user)
+			all = append(all, *user)
 		}
+	}
+	size := u.client.pageSize
+	if size <= 0 {
+		return &sdkiam.ListUsersResponse{Users: all}, nil
+	}
+	// Paged like the IAM store: the page token is the next offset.
+	start := 0
+	if req != nil && req.PageToken != "" {
+		n, err := strconv.Atoi(req.PageToken)
+		if err != nil {
+			return nil, err
+		}
+		start = n
+	}
+	u.client.pagesRead++
+	if start > len(all) {
+		start = len(all)
+	}
+	end := start + size
+	if end > len(all) {
+		end = len(all)
+	}
+	resp := &sdkiam.ListUsersResponse{Users: all[start:end]}
+	resp.Pagination.TotalCount = len(all)
+	if end < len(all) {
+		resp.Pagination.HasMore = true
+		resp.Pagination.NextPageToken = strconv.Itoa(end)
+	}
+	if u.client.repeatToken != "" {
+		resp.Pagination.HasMore = true
+		resp.Pagination.NextPageToken = u.client.repeatToken
 	}
 	return resp, nil
 }
@@ -479,6 +517,114 @@ func TestIAMTokenAuthorizer_CheckPeerPermission_ResolvesThroughPinnedRESTTranspo
 	require.NoError(t, err)
 	assert.False(t, allowed)
 	assert.Empty(t, asked, "an absent certificate subject never reaches the PEP")
+}
+
+// TestIAMTokenAuthorizer_CheckPeerPermission_PagesThroughTheUserList: a
+// certificate principal stored past the first List page is still found
+// (#2082 review: one page of 1000 denied every later principal on QUIC, REST
+// and MCP), a duplicate on a later page is still ambiguous, and a list that
+// never ends is a denial, not a loop.
+func TestIAMTokenAuthorizer_CheckPeerPermission_PagesThroughTheUserList(t *testing.T) {
+	t.Parallel()
+	filler := func(n int) []*sdkiam.User {
+		users := make([]*sdkiam.User, 0, n)
+		for i := 0; i < n; i++ {
+			id := strconv.Itoa(9000 + i)
+			users = append(users, &sdkiam.User{ID: id, TenantID: "acme", Username: "u" + id, Email: "u" + id + "@acme.example"})
+		}
+		return users
+	}
+	operator := &sdkiam.User{ID: "7301", TenantID: "acme", Email: "ops@acme.example", Roles: []string{"kms-operator"}}
+	admin := &sdkiam.User{ID: "7302", TenantID: "acme", Username: "admin", Roles: []string{"kms-operator"}}
+
+	t.Run("principals on a later page are allowed", func(t *testing.T) {
+		iam := &storedUsersIAM{pageSize: 2, users: append(filler(5), operator, admin)}
+		for _, tc := range []struct{ subject, wantID string }{
+			{"Ops@acme.example", "7301"},
+			{"admin", "7302"},
+		} {
+			var asked []*sdkiam.CheckRequest
+			authz := &iamTokenAuthorizer{pep: pepGrantingRole("kms-operator", "kms", "delete", &asked), iam: iam}
+			peer := &platformtoken.AuthorizedContext{Subject: tc.subject, TenantID: "acme"}
+			allowed, err := authz.CheckPeerPermission(context.Background(), peer, "kms", "delete")
+			require.NoError(t, err, tc.subject)
+			assert.True(t, allowed, "%s on page %d is found", tc.subject, 4)
+			require.Len(t, asked, 1, tc.subject)
+			assert.Equal(t, tc.wantID, asked[0].Subject.ID, tc.subject)
+		}
+		assert.Greater(t, iam.pagesRead, 2, "the lookup read past the first page")
+	})
+	t.Run("a duplicate username on a later page is ambiguous", func(t *testing.T) {
+		dup := &sdkiam.User{ID: "7303", TenantID: "acme", Username: "admin", Roles: []string{"kms-operator"}}
+		var asked []*sdkiam.CheckRequest
+		authz := &iamTokenAuthorizer{
+			pep: pepGrantingRole("kms-operator", "kms", "delete", &asked),
+			iam: &storedUsersIAM{pageSize: 2, users: append(append([]*sdkiam.User{admin}, filler(3)...), dup)},
+		}
+		peer := &platformtoken.AuthorizedContext{Subject: "admin", TenantID: "acme"}
+		allowed, err := authz.CheckPeerPermission(context.Background(), peer, "kms", "delete")
+		require.NoError(t, err)
+		assert.False(t, allowed)
+		assert.Empty(t, asked)
+	})
+	t.Run("a list that never ends is a denial", func(t *testing.T) {
+		var asked []*sdkiam.CheckRequest
+		iam := &storedUsersIAM{pageSize: 2, repeatToken: "0", users: []*sdkiam.User{operator}}
+		authz := &iamTokenAuthorizer{pep: pepGrantingRole("kms-operator", "kms", "delete", &asked), iam: iam}
+		peer := &platformtoken.AuthorizedContext{Subject: "ops@acme.example", TenantID: "acme"}
+		allowed, err := authz.CheckPeerPermission(context.Background(), peer, "kms", "delete")
+		require.NoError(t, err)
+		assert.False(t, allowed)
+		assert.Empty(t, asked)
+		assert.LessOrEqual(t, iam.pagesRead, 2, "a repeated page token stops the lookup")
+	})
+}
+
+// TestIAMTokenAuthorizer_CheckPeerPermission_CarriesGroupsAndAttributes: the
+// PEP subject of a certificate caller carries the stored user's groups and
+// metadata attributes, as the REST session middleware's subject does, so a
+// group-conditioned deny policy denies it (#2082 review).
+func TestIAMTokenAuthorizer_CheckPeerPermission_CarriesGroupsAndAttributes(t *testing.T) {
+	t.Parallel()
+	// The PEP grants kms-operator kms:delete unless the subject is in the
+	// "quarantine" group or carries the attribute clearance=revoked.
+	var asked []*sdkiam.CheckRequest
+	granting := pepGrantingRole("kms-operator", "kms", "delete", &asked)
+	pep := &mockSDKPEPClient{checkFunc: func(ctx context.Context, req *sdkiam.CheckRequest) (*sdkiam.CheckResponse, error) {
+		for _, g := range req.Subject.Groups {
+			if g == "quarantine" {
+				asked = append(asked, req)
+				return &sdkiam.CheckResponse{Allowed: false}, nil
+			}
+		}
+		if req.Subject.Attributes["clearance"] == "revoked" {
+			asked = append(asked, req)
+			return &sdkiam.CheckResponse{Allowed: false}, nil
+		}
+		return granting.checkFunc(ctx, req)
+	}}
+	users := []*sdkiam.User{
+		{ID: "7301", TenantID: "acme", Username: "quarantined", Roles: []string{"kms-operator"}, Groups: []string{"ops", "quarantine"}},
+		{ID: "7302", TenantID: "acme", Username: "revoked", Roles: []string{"kms-operator"}, Metadata: map[string]string{"clearance": "revoked"}},
+		{ID: "7303", TenantID: "acme", Username: "operator", Roles: []string{"kms-operator"}, Groups: []string{"ops"}, Metadata: map[string]string{"site": "lab"}},
+	}
+	authz := &iamTokenAuthorizer{pep: pep, iam: &storedUsersIAM{users: users}}
+	check := func(subject string) bool {
+		t.Helper()
+		peer := &platformtoken.AuthorizedContext{Subject: subject, TenantID: "acme"}
+		allowed, err := authz.CheckPeerPermission(context.Background(), peer, "kms", "delete")
+		require.NoError(t, err, subject)
+		return allowed
+	}
+
+	assert.False(t, check("quarantined"), "a group-conditioned deny policy denies the certificate caller")
+	assert.False(t, check("revoked"), "an attribute-conditioned deny policy denies the certificate caller")
+	assert.True(t, check("operator"), "the same role without the deny condition is allowed")
+	require.Len(t, asked, 3)
+	assert.Equal(t, []string{"ops", "quarantine"}, asked[0].Subject.Groups)
+	assert.Equal(t, "revoked", asked[1].Subject.Attributes["clearance"])
+	assert.Equal(t, []string{"ops"}, asked[2].Subject.Groups)
+	assert.Equal(t, map[string]interface{}{"site": "lab"}, asked[2].Subject.Attributes)
 }
 
 // mockSDKPEPClient is an sdkiam.PEPClient whose answers the test supplies.
