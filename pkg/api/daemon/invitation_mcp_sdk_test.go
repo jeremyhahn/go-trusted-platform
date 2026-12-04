@@ -32,7 +32,7 @@ func connectInvitationMCP(t *testing.T, server platformv1.InvitationServiceServe
 	provider.SetInvitationServer(server)
 	config := mcp.DefaultConfig()
 	config.AuthManager = tenantMCPTokens{tokenContexts{phase35MCPToken: &platformtoken.AuthorizedContext{
-		Subject:  "operator",
+		Subject:  "99", // the verified user the parity requests name as inviter/revoker
 		Scopes:   scopes,
 		TenantID: "tenant-1", // the tenant the parity requests name (#2009)
 	}}}

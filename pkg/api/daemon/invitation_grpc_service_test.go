@@ -360,7 +360,7 @@ func TestInvitationGRPCService_CallerTenantEnforced(t *testing.T) {
 		listResult:   []*entities.Invitation{newTestInvitation()},
 	}
 	svc := NewInvitationGRPCService(logging.DefaultLogger(), fake)
-	tenantA := tokenCallerContext("tenant-a")
+	tenantA := verifiedUserContext("tenant-a", "7")
 
 	_, err := svc.CreateInvitation(tenantA, &platformv1.CreateInvitationRequest{
 		TenantId: "tenant-b",

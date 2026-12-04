@@ -47,6 +47,8 @@ func newTestQUICServiceHandler(logger *logging.Logger, opts ...QUICServiceHandle
 type quicScopeValidator struct {
 	scopes []string
 	tenant string
+	// subject is the verified caller subject; empty means "test".
+	subject string
 }
 
 func (v *quicScopeValidator) ValidateToken(ctx context.Context, token string) (bool, error) {
@@ -54,7 +56,11 @@ func (v *quicScopeValidator) ValidateToken(ctx context.Context, token string) (b
 }
 
 func (v *quicScopeValidator) AuthorizeToken(ctx context.Context, token, requiredPerm, dpopProof, htm, htu string) (*platformtoken.AuthorizedContext, error) {
-	authCtx := &platformtoken.AuthorizedContext{Subject: "test", Scopes: v.scopes, TenantID: v.tenant}
+	subject := v.subject
+	if subject == "" {
+		subject = "test"
+	}
+	authCtx := &platformtoken.AuthorizedContext{Subject: subject, Scopes: v.scopes, TenantID: v.tenant}
 	if requiredPerm != "" {
 		if err := authCtx.RequireScope(requiredPerm); err != nil {
 			return nil, err
