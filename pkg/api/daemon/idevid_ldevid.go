@@ -131,6 +131,15 @@ func (s *IDevIDGRPCService) CreateLDevID(ctx context.Context, req *platformv1.Cr
 		return nil, status.Error(codes.FailedPrecondition, ErrLDevIDCANotConfigured{}.Error())
 	}
 
+	// The IDevID read, key creation and CSR signature run under the shared
+	// TPM command lock. MCP and QUIC LDevID requests delegate here without a
+	// lock of their own; the CA signs the CSR without touching this TPM.
+	unlock, lockErr := s.lockTPM(ctx)
+	if lockErr != nil {
+		return nil, lockErr
+	}
+	defer unlock()
+
 	// ---- Gate: refuse LDevID without a proven, currently-valid IDevID. ----
 	idevidCert, err := s.tpm2Service.IDevIDCertificate()
 	if err != nil {
