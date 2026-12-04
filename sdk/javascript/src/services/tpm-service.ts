@@ -346,11 +346,18 @@ export class TPMService extends BaseService {
   /**
    * Delete AK
    *
+   * Never retried, because a replayed delete after a lost response could
+   * evict whatever key was persisted at the handle since the first delete.
+   *
    * @param request - Delete request
    * @returns Delete result
    */
   async deleteAK(request: DeleteAKRequest): Promise<ApiResponse<DeleteAKResponse>> {
-    return this.client.delete<DeleteAKResponse>(this.buildUrl('/ak'), undefined, toWireDeleteKey(request));
+    return this.client.delete<DeleteAKResponse>(
+      this.buildUrl('/ak'),
+      { retry: { enabled: false } },
+      toWireDeleteKey(request)
+    );
   }
 
   // =========================================================================
