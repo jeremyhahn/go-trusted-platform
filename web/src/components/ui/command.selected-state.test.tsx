@@ -1,12 +1,25 @@
 // An option's accessible selected state follows its caller's checkmark:
 // CommandItem took aria-selected=false for every option, so the member-role
 // editor and the faceted filter announced their checked values as unselected.
-import { cleanup, fireEvent, render, screen } from '@testing-library/react';
+import type { ReactNode } from 'react';
+import { cleanup, render, screen } from '@testing-library/react';
 import type { Column } from '@tanstack/react-table';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { Command, CommandGroup, CommandItem, CommandList } from './command';
 import { DataTableFacetedFilter } from './data-table-faceted-filter';
 import { MemberRoleEditor } from '@/components/features/tenant/member-role-editor';
+
+// The popover is held open: the real Radix popover takes tens of seconds of
+// synchronous work per open in jsdom, which starved Vitest's worker RPC
+// ("Timeout calling onTaskUpdate" failed the Web Console job, #2509), and it
+// is not under test. Command and CommandItem stay real: they and the callers'
+// selected prop are what these cases check (as member-role-editor.test.tsx
+// mocks the popover too).
+vi.mock('@/components/ui/popover', () => ({
+  Popover: ({ children }: { children: ReactNode }) => <>{children}</>,
+  PopoverTrigger: ({ children }: { children: ReactNode }) => <>{children}</>,
+  PopoverContent: ({ children }: { children: ReactNode }) => <div>{children}</div>,
+}));
 
 // optionByText finds the ARIA option whose text starts with label. A
 // getByRole query with a name option computes every element's accessible
@@ -56,14 +69,12 @@ describe('CommandItem selected state', () => {
         ]}
       />,
     );
-    fireEvent.click(screen.getByRole('button', { name: /status/i }));
     expect(optionByText(/active/i).getAttribute('aria-selected')).toBe('true');
     expect(optionByText(/disabled/i).getAttribute('aria-selected')).toBe('false');
   });
 
   it('the member-role editor announces the current role as selected', () => {
     render(<MemberRoleEditor currentRole="admin" onRoleChange={vi.fn()} />);
-    fireEvent.click(screen.getByRole('combobox', { name: 'Select role' }));
     expect(optionByText(/^admin/i).getAttribute('aria-selected')).toBe('true');
     expect(optionByText(/^viewer/i).getAttribute('aria-selected')).toBe('false');
   });
