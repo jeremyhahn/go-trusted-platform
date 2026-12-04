@@ -154,6 +154,11 @@ func NewServiceConfig(plan *netplan.Plan) (*ServiceConfig, error) {
 	if err != nil {
 		return nil, &WrappedError{Msg: "provisioning zone", Err: err}
 	}
+	// DHCPServerIP stays empty: the plan's provisioning gateway is the
+	// router (VRRP) address, which the PXE host need not own, so the
+	// server advertises the address it is configured with or detects
+	// (ipxe.ServerConfig.GetServerIP), and the provisioning allowlist
+	// opens that same address (#2541 Codex P1).
 	return &ServiceConfig{
 		IPXEConfig:           ipxe.DefaultServerConfig(),
 		BridgeName:           "",
