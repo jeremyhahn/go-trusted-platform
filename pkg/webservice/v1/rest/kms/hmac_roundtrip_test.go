@@ -24,8 +24,8 @@ import (
 	quicbaascrypto "github.com/jeremyhahn/go-quicbaas/pkg/crypto"
 	"github.com/jeremyhahn/go-quicbaas/pkg/interfaces"
 	cryptoclient "github.com/jeremyhahn/go-quicbaas/sdk/go/client/crypto"
+	xkmssdk "github.com/jeremyhahn/go-quicbaas/sdk/go/xkms"
 	platformv1 "github.com/jeremyhahn/go-trusted-platform/sdk/go/gen"
-	xkmssdk "github.com/jeremyhahn/go-xkms/sdk/go"
 )
 
 // keyedMACCrypto computes a real HMAC under one fixed secret per key name
