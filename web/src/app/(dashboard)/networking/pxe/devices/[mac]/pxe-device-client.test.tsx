@@ -121,7 +121,9 @@ describe('PXEDeviceClient', () => {
   });
 
   it('sets the state with a reason', async () => {
-    const sent = stub({ [STATE_PATH]: ok({ status: { success: true } }) });
+    const sent = stub({
+      [STATE_PATH]: ok({ status: { success: true }, device: { id: 'dev-1', state: 'PROVISIONING_STATE_FAILED' } }),
+    });
     await renderPage();
 
     fireEvent.change(screen.getByLabelText('State'), { target: { value: 'FAILED' } });
@@ -174,6 +176,70 @@ describe('PXEDeviceClient', () => {
 
     const toast = await screen.findByText(/pxe: transition INSTALLING -> ENROLLED not allowed/);
     expect(toast.getAttribute('data-variant')).toBe('destructive');
+    expect(screen.queryByText(/State updated/)).toBeNull();
+    const card = screen.getByTestId('pxe-device');
+    expect(within(card).queryByText('Enrolled')).toBeNull();
+    expect(within(card).getByText('Installing')).toBeTruthy();
+    expect(within(screen.getByTestId('pxe-state')).getByRole('alert').textContent).toMatch(
+      /pxe: transition INSTALLING -> ENROLLED not allowed/
+    );
+  });
+
+  // Codex P0 on #2180: a quarantine the server did not apply must not read
+  // as one. The page shows the state the server answered, never the one
+  // requested, and says so when the two differ.
+  it('shows the state the server answered when it differs from the request', async () => {
+    stub({
+      [STATE_PATH]: ok({ status: { success: true }, device: { id: 'dev-1', state: 'PROVISIONING_STATE_AUTHORIZED' } }),
+    });
+    await renderPage();
+
+    fireEvent.change(screen.getByLabelText('State'), { target: { value: 'QUARANTINED' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Set state' }));
+
+    const alert = await within(screen.getByTestId('pxe-state')).findByRole('alert');
+    expect(alert.textContent).toMatch(/Requested Quarantined/);
+    expect(alert.textContent).toMatch(/server reports Authorized/);
+    expect(screen.queryByText(/State updated/)).toBeNull();
+    await waitFor(() =>
+      expect(
+        screen
+          .getAllByText(/server reports Authorized/)
+          .some((el) => el.closest('[data-variant]')?.getAttribute('data-variant') === 'destructive')
+      ).toBe(true)
+    );
+    expect(within(screen.getByTestId('pxe-device')).queryByText('Quarantined')).toBeNull();
+  });
+
+  it('reports a state change the server did not confirm', async () => {
+    stub({ [STATE_PATH]: ok({ status: { success: true } }) });
+    await renderPage();
+
+    fireEvent.change(screen.getByLabelText('State'), { target: { value: 'QUARANTINED' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Set state' }));
+
+    const alert = await within(screen.getByTestId('pxe-state')).findByRole('alert');
+    expect(alert.textContent).toMatch(/did not confirm/);
+    expect(screen.queryByText(/State updated/)).toBeNull();
+    expect(within(screen.getByTestId('pxe-device')).queryByText('Quarantined')).toBeNull();
+  });
+
+  it('reports a state change the server answered as failed', async () => {
+    stub({
+      [STATE_PATH]: ok({
+        status: { success: false, message: 'vlan move failed' },
+        device: { id: 'dev-1', state: 'PROVISIONING_STATE_INSTALLING' },
+      }),
+    });
+    await renderPage();
+
+    fireEvent.change(screen.getByLabelText('State'), { target: { value: 'QUARANTINED' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Set state' }));
+
+    const alert = await within(screen.getByTestId('pxe-state')).findByRole('alert');
+    expect(alert.textContent).toMatch(/vlan move failed/);
+    expect(screen.queryByText(/State updated/)).toBeNull();
+    expect(within(screen.getByTestId('pxe-device')).queryByText('Quarantined')).toBeNull();
   });
 
   it('shows a refused device read', async () => {
