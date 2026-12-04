@@ -174,8 +174,13 @@ describe('PXEDeviceClient', () => {
     fireEvent.change(screen.getByLabelText('State'), { target: { value: 'ENROLLED' } });
     fireEvent.click(screen.getByRole('button', { name: 'Set state' }));
 
-    const toast = await screen.findByText(/pxe: transition INSTALLING -> ENROLLED not allowed/);
-    expect(toast.getAttribute('data-variant')).toBe('destructive');
+    await waitFor(() =>
+      expect(
+        screen
+          .getAllByText(/pxe: transition INSTALLING -> ENROLLED not allowed/)
+          .some((el) => el.closest('[data-variant]')?.getAttribute('data-variant') === 'destructive')
+      ).toBe(true)
+    );
     expect(screen.queryByText(/State updated/)).toBeNull();
     const card = screen.getByTestId('pxe-device');
     expect(within(card).queryByText('Enrolled')).toBeNull();
