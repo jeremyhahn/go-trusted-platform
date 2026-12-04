@@ -90,7 +90,7 @@ func TestInvitationGRPCService_RevokeDeleteInvitation_CallerTenantEnforced(t *te
 	})
 
 	allowed := map[string]context.Context{
-		"own tenant":    tokenCallerContext("tenant-1"),
+		"own tenant":    verifiedUserContext("tenant-1", "7"),
 		"unix operator": operatorContext(),
 	}
 	for name, ctx := range allowed {
