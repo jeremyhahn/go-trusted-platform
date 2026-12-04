@@ -8,6 +8,20 @@ import { Command, CommandGroup, CommandItem, CommandList } from './command';
 import { DataTableFacetedFilter } from './data-table-faceted-filter';
 import { MemberRoleEditor } from '@/components/features/tenant/member-role-editor';
 
+// optionByText finds the ARIA option whose text starts with label. A
+// getByRole query with a name option computes every element's accessible
+// name and visibility in jsdom; for the member-role editor's popover that took
+// over 15 s of synchronous work, long enough to starve Vitest's worker RPC
+// (an unhandled "Timeout calling snapshotSaved" fails the run, #2509). Roles
+// are still read from the DOM the components render.
+function optionByText(label: RegExp): HTMLElement {
+  const match = screen
+    .getAllByRole('option', { hidden: true })
+    .filter((el) => label.test((el.textContent ?? '').trim()));
+  expect(match).toHaveLength(1);
+  return match[0];
+}
+
 describe('CommandItem selected state', () => {
   afterEach(cleanup);
 
@@ -22,8 +36,8 @@ describe('CommandItem selected state', () => {
         </CommandList>
       </Command>,
     );
-    expect(screen.getByRole('option', { name: /^chosen/i }).getAttribute('aria-selected')).toBe('true');
-    expect(screen.getByRole('option', { name: /^other/i }).getAttribute('aria-selected')).toBe('false');
+    expect(optionByText(/^chosen/i).getAttribute('aria-selected')).toBe('true');
+    expect(optionByText(/^other/i).getAttribute('aria-selected')).toBe('false');
   });
 
   it('the faceted filter announces its filtered values as selected', () => {
@@ -43,14 +57,14 @@ describe('CommandItem selected state', () => {
       />,
     );
     fireEvent.click(screen.getByRole('button', { name: /status/i }));
-    expect(screen.getByRole('option', { name: /active/i }).getAttribute('aria-selected')).toBe('true');
-    expect(screen.getByRole('option', { name: /disabled/i }).getAttribute('aria-selected')).toBe('false');
+    expect(optionByText(/active/i).getAttribute('aria-selected')).toBe('true');
+    expect(optionByText(/disabled/i).getAttribute('aria-selected')).toBe('false');
   });
 
   it('the member-role editor announces the current role as selected', () => {
     render(<MemberRoleEditor currentRole="admin" onRoleChange={vi.fn()} />);
     fireEvent.click(screen.getByRole('combobox', { name: 'Select role' }));
-    expect(screen.getByRole('option', { name: /^admin/i }).getAttribute('aria-selected')).toBe('true');
-    expect(screen.getByRole('option', { name: /^viewer/i }).getAttribute('aria-selected')).toBe('false');
+    expect(optionByText(/^admin/i).getAttribute('aria-selected')).toBe('true');
+    expect(optionByText(/^viewer/i).getAttribute('aria-selected')).toBe('false');
   });
 });
