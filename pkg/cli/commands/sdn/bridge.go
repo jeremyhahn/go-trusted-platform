@@ -299,7 +299,9 @@ func runBridgeDelete(flags *cli.CommonFlags, bridgeID string, force, deletePorts
 	ctx, cancel := newCLIContext()
 	defer cancel()
 
-	if err := sdkClient.DeleteBridgeDomain(ctx, bridgeID, force, deleteFlows); err != nil {
+	// --delete-ports asks for the bridge to go with its ports attached: the
+	// server deletes an occupied bridge only with force.
+	if err := sdkClient.DeleteBridgeDomain(ctx, bridgeID, force || deletePorts, deleteFlows); err != nil {
 		return &cli.ErrOperationFailed{Operation: "bridge delete", Err: err}
 	}
 
