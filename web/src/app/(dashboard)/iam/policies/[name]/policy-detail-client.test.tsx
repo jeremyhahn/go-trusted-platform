@@ -93,6 +93,25 @@ describe("PolicyDetailClient view", () => {
     expect(name.textContent).toBe("e2e-policy-abc");
     expect(screen.getByText("old desc").textContent).toBe("old desc");
   });
+
+  // resolveDynamicId already decodes the URL segment; a second decode throws
+  // on a bare "%" and turns an encoded "%2F" in the name into "/".
+  it.each([
+    ["/iam/policies/100%25-off", "100%-off"],
+    ["/iam/policies/a%252Fb", "a%2Fb"],
+  ])("decodes the policy name in %s once", async (pathname, policyName) => {
+    nav.params = { name: "__placeholder__" };
+    nav.pathname = pathname;
+    render(<PolicyDetailClient />);
+    expect(screen.getByText(policyName, { exact: true }).textContent).toBe(policyName);
+
+    fireEvent.change(screen.getByLabelText("Subject"), { target: { value: "alice" } });
+    fireEvent.change(screen.getByLabelText("Action"), { target: { value: "read" } });
+    fireEvent.change(screen.getByLabelText("Resource"), { target: { value: "doc/1" } });
+    fireEvent.click(screen.getByRole("button", { name: "Run test" }));
+    await waitFor(() => expect(iam.testPolicy).toHaveBeenCalledTimes(1));
+    expect(iam.testPolicy.mock.calls[0]?.[0]).toMatchObject({ policyName });
+  });
 });
 
 describe("PolicyDetailClient edit", () => {
