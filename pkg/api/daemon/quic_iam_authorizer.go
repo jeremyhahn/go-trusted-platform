@@ -29,6 +29,11 @@ type tokenPrincipal struct {
 	Subject  string
 	TenantID string
 	Roles    []string
+	// Groups and Attributes are the stored user's group IDs and ABAC
+	// attributes; the certificate path fills them from the IAM user so the
+	// PEP sees the same subject the REST session middleware builds.
+	Groups     []string
+	Attributes map[string]interface{}
 }
 
 // principalResolver validates a bearer token and returns the principal it
@@ -107,15 +112,22 @@ func (a *iamTokenAuthorizer) CheckPeerPermission(ctx context.Context, authCtx *p
 		return false, nil
 	}
 	return checkPrincipalPermission(ctx, a.pep, &tokenPrincipal{
-		Subject:  user.ID,
-		TenantID: authCtx.TenantID,
-		Roles:    user.Roles,
+		Subject:    user.ID,
+		TenantID:   authCtx.TenantID,
+		Roles:      user.Roles,
+		Groups:     user.Groups,
+		Attributes: certificateUserAttributes(user),
 	}, resource, action)
 }
 
 // certificateUserListPageSize is the page size certificateUser asks List
 // for: the pinned server's limit cap.
 const certificateUserListPageSize = 1000
+
+// certificateUserMaxPages bounds the certificate principal lookup: a tenant
+// listed past this many pages (or a server that never ends its list) is a
+// denial, never an unbounded loop.
+const certificateUserMaxPages = 1000
 
 // certificateUser resolves a certificate subject to the IAM user stored in
 // tenantID: an email SAN subject by its email, any other subject (the CN) by
@@ -141,29 +153,51 @@ func (a *iamTokenAuthorizer) certificateUser(ctx context.Context, tenantID, subj
 	}
 	lookupCtx, cancel := context.WithTimeout(ctx, iamRequestTimeout)
 	defer cancel()
-	resp, err := users.List(lookupCtx, tenantID, &sdkiam.ListUsersRequest{PageSize: certificateUserListPageSize})
-	if err != nil || resp == nil {
-		return nil, false
-	}
 	byEmail := strings.Contains(subject, "@")
 	var normalized string
 	if byEmail {
 		normalized = normalizeCertificateEmail(subject)
 	}
+	// Every page is read to its end: a principal past the first page is
+	// still found, and a second user with the same name on a later page
+	// still makes the subject ambiguous (denied).
 	var match *sdkiam.User
-	for i := range resp.Users {
-		candidate := &resp.Users[i]
-		if byEmail {
-			if normalizeCertificateEmail(candidate.Email) != normalized {
-				continue
-			}
-		} else if candidate.Username != subject {
-			continue
-		}
-		if match != nil {
+	seenTokens := map[string]bool{}
+	pageToken := ""
+	for {
+		resp, err := users.List(lookupCtx, tenantID, &sdkiam.ListUsersRequest{
+			PageSize:  certificateUserListPageSize,
+			PageToken: pageToken,
+		})
+		if err != nil || resp == nil {
 			return nil, false
 		}
-		match = candidate
+		for i := range resp.Users {
+			candidate := &resp.Users[i]
+			if byEmail {
+				if normalizeCertificateEmail(candidate.Email) != normalized {
+					continue
+				}
+			} else if candidate.Username != subject {
+				continue
+			}
+			if match != nil {
+				return nil, false
+			}
+			match = candidate
+		}
+		next := resp.Pagination.NextPageToken
+		if next == "" {
+			// A server that says it has more but names no next page
+			// cannot be paged further; the pages read decide.
+			break
+		}
+		if seenTokens[next] || len(seenTokens) >= certificateUserMaxPages {
+			// A repeating token or an unbounded list fails closed.
+			return nil, false
+		}
+		seenTokens[next] = true
+		pageToken = next
 	}
 	if match == nil || match.ID == "" || match.TenantID != tenantID {
 		return nil, false
@@ -176,6 +210,21 @@ func (a *iamTokenAuthorizer) certificateUser(ctx context.Context, tenantID, subj
 // certificate's email SAN is compared with stored emails in the same form.
 func normalizeCertificateEmail(email string) string {
 	return strings.ToLower(strings.TrimSpace(email))
+}
+
+// certificateUserAttributes builds the PEP subject attributes of a stored
+// user the way the REST session middleware does
+// (pkg/webservice/v1/middleware/iam/session.go): each Metadata entry is an
+// attribute. Nil when the user has none.
+func certificateUserAttributes(user *sdkiam.User) map[string]interface{} {
+	if user == nil || user.Metadata == nil {
+		return nil
+	}
+	attrs := make(map[string]interface{}, len(user.Metadata))
+	for k, v := range user.Metadata {
+		attrs[k] = v
+	}
+	return attrs
 }
 
 // newIAMTokenAuthorizer returns an authorizer backed by pep. Both arguments
@@ -222,9 +271,11 @@ func checkPrincipalPermission(ctx context.Context, pep quicbaassdk.IAMPEPClient,
 
 	resp, err := pep.Check(checkCtx, &sdkiam.CheckRequest{
 		Subject: sdkiam.CheckSubject{
-			ID:       principal.Subject,
-			TenantID: principal.TenantID,
-			Roles:    principal.Roles,
+			ID:         principal.Subject,
+			TenantID:   principal.TenantID,
+			Roles:      principal.Roles,
+			Groups:     principal.Groups,
+			Attributes: principal.Attributes,
 		},
 		TenantID: principal.TenantID,
 		Action:   action,
