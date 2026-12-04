@@ -5,6 +5,17 @@ import { ok, refused, stubControlPlane, withControlPlane } from "@/test/control-
 
 import TPMQuotePage from "./page";
 
+// Every op on: the control-plane stub answers 404 on the unrouted
+// capabilities path, which would leave both buttons gated off.
+vi.mock("@/hooks/use-capabilities", () => ({
+  useCapabilities: () => ({
+    loading: false,
+    error: undefined,
+    capability: () => ({ enabled: true }),
+    reload: () => {},
+  }),
+}));
+
 // These tests drive the page through the real SDK client (PlatformProvider),
 // with fetch as the only mock. The SDK does not throw on a refusal: it hands
 // back `resp.error`, so the page has to look at it.

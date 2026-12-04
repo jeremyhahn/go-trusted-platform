@@ -20,10 +20,12 @@ import (
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/pem"
+	"errors"
 	"fmt"
 	"time"
 
 	xkmssdk "github.com/jeremyhahn/go-quicbaas/sdk/go/xkms"
+	"github.com/jeremyhahn/go-trusted-platform/pkg/api/tpmlock"
 	platformv1 "github.com/jeremyhahn/go-trusted-platform/sdk/go/gen"
 	"github.com/jeremyhahn/go-trusted-platform/sdk/go/wire/quicwire"
 )
@@ -289,6 +291,19 @@ func (h *QUICServiceHandler) handleIDevIDOperation(ctx context.Context, req *qui
 	if h.tpm2Service == nil {
 		return h.errorResponse(quicwire.StatusUnavailable, ErrQUICServiceUnavailable{Service: "tpm2"})
 	}
+
+	// Every handler below talks to the TPM directly: hold the device's
+	// command lock, shared with the gRPC, MCP and QUIC TPM callers, for the
+	// whole operation. None of them calls another locked entry point.
+	release, err := tpmlock.For(h.tpm2Service).Acquire(ctx)
+	if err != nil {
+		lockStatus := quicwire.StatusUnavailable
+		if errors.Is(err, context.DeadlineExceeded) {
+			lockStatus = quicwire.StatusTimeout
+		}
+		return h.errorResponse(lockStatus, err)
+	}
+	defer release()
 
 	switch req.Opcode {
 	case quicwire.OpIDevIDGenerate:

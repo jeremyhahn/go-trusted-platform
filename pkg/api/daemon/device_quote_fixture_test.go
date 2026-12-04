@@ -154,13 +154,15 @@ func (f *fakeAKTrust) TrustedIntermediate() (*x509.Certificate, error) {
 type captureSink struct {
 	mu       sync.Mutex
 	verdicts []verdict.DeviceVerdict
+	ctxs     []context.Context
 	err      error
 }
 
-func (c *captureSink) RecordDeviceVerdict(_ context.Context, v verdict.DeviceVerdict) error {
+func (c *captureSink) RecordDeviceVerdict(ctx context.Context, v verdict.DeviceVerdict) error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.verdicts = append(c.verdicts, v)
+	c.ctxs = append(c.ctxs, ctx)
 	return c.err
 }
 
