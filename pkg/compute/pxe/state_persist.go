@@ -1,3 +1,16 @@
+// Copyright (c) 2025 Jeremy Hahn
+// Copyright (c) 2025 Automate The Things, LLC
+//
+// This file is part of go-trusted-platform.
+//
+// go-trusted-platform is dual-licensed:
+//
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
+
 package pxe
 
 import (
@@ -64,21 +77,26 @@ func NewPersistentStateManager(path string) (*StateManager, error) {
 	return sm, nil
 }
 
-// persist writes the current devices to the state file, atomically, when
-// the manager has one. The snapshot is taken under saveMu, after the
-// caller's change, so the last write always holds the latest state.
-func (sm *StateManager) persist() error {
+// persist writes the candidate device set to the state file, atomically,
+// when the manager has one: the stored devices with id replaced by next, or
+// removed when next is nil. The caller holds saveMu and publishes the change
+// in memory only after persist returned nil, so a failed write leaves memory
+// and disk on the same state (#2590 review round 2).
+func (sm *StateManager) persist(id string, next *DeviceInfo) error {
 	if sm.path == "" {
 		return nil
 	}
-	sm.saveMu.Lock()
-	defer sm.saveMu.Unlock()
 
 	f := stateFile{Version: stateFileVersion, Devices: []*DeviceInfo{}}
-	sm.devices.Range(func(_, v any) bool {
-		f.Devices = append(f.Devices, v.(*deviceEntry).device)
+	sm.devices.Range(func(k, v any) bool {
+		if k.(string) != id {
+			f.Devices = append(f.Devices, v.(*deviceEntry).device)
+		}
 		return true
 	})
+	if next != nil {
+		f.Devices = append(f.Devices, next)
+	}
 	sort.Slice(f.Devices, func(i, j int) bool { return f.Devices[i].ID < f.Devices[j].ID })
 	data, err := json.Marshal(f)
 	if err != nil {

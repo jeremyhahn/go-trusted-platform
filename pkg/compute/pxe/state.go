@@ -61,7 +61,9 @@ type StateManager struct {
 	// path is the state file every change is written through to, so the
 	// devices and their IDevID bindings survive a daemon restart (#2590
 	// Codex item 5). Empty keeps the state in memory only.
-	path   string
+	path string
+	// saveMu serialises the commit of every change: the state file is
+	// written before memory publishes the change.
 	saveMu sync.Mutex
 }
 
@@ -109,18 +111,8 @@ func (sm *StateManager) Register(device *DeviceInfo) error {
 	}
 
 	macKey := device.MACAddress.String()
-
-	// Check for existing device by MAC address
-	if existingID, loaded := sm.byMAC.Load(macKey); loaded {
-		return ErrDeviceAlreadyExists{
-			DeviceID:   existingID.(string),
-			MACAddress: macKey,
-		}
-	}
-
-	// Check for existing device by ID
-	if _, loaded := sm.devices.Load(device.ID); loaded {
-		return ErrDeviceAlreadyExists{DeviceID: device.ID}
+	if err := sm.registered(device.ID, macKey); err != nil {
+		return err
 	}
 
 	// Set timestamps if not already set
@@ -141,22 +133,51 @@ func (sm *StateManager) Register(device *DeviceInfo) error {
 		version: 1,
 	}
 
-	// Store device in both maps
-	// Use LoadOrStore to handle potential race conditions
-	if _, loaded := sm.devices.LoadOrStore(device.ID, entry); loaded {
-		return ErrDeviceAlreadyExists{DeviceID: device.ID}
+	// Writers commit under saveMu: check again, write the state file, and
+	// store the device only when the write succeeded.
+	sm.saveMu.Lock()
+	defer sm.saveMu.Unlock()
+	if err := sm.registered(device.ID, macKey); err != nil {
+		return err
 	}
+	if err := sm.persist(device.ID, device); err != nil {
+		return err
+	}
+	sm.devices.Store(device.ID, entry)
+	sm.byMAC.Store(macKey, device.ID)
+	return nil
+}
 
-	if existingID, loaded := sm.byMAC.LoadOrStore(macKey, device.ID); loaded {
-		// Clean up the device entry since MAC was already registered
-		sm.devices.Delete(device.ID)
+// registered reports ErrDeviceAlreadyExists when the MAC address or the
+// device ID is already registered.
+func (sm *StateManager) registered(deviceID, macKey string) error {
+	if existingID, loaded := sm.byMAC.Load(macKey); loaded {
 		return ErrDeviceAlreadyExists{
 			DeviceID:   existingID.(string),
 			MACAddress: macKey,
 		}
 	}
+	if _, loaded := sm.devices.Load(deviceID); loaded {
+		return ErrDeviceAlreadyExists{DeviceID: deviceID}
+	}
+	return nil
+}
 
-	return sm.persist()
+// commit publishes next for deviceID when the entry is still prev: under
+// saveMu it writes the state file with the candidate first and swaps memory
+// only when the write succeeded, so a failed write changes nothing and a
+// restart cannot revert a published change (#2590 review round 2). ok is
+// false, with no write, when another writer moved the entry first.
+func (sm *StateManager) commit(deviceID string, prev, next *deviceEntry) (ok bool, err error) {
+	sm.saveMu.Lock()
+	defer sm.saveMu.Unlock()
+	if cur, loaded := sm.devices.Load(deviceID); !loaded || cur.(*deviceEntry) != prev {
+		return false, nil
+	}
+	if err := sm.persist(deviceID, next.device); err != nil {
+		return false, err
+	}
+	return sm.devices.CompareAndSwap(deviceID, prev, next), nil
 }
 
 // Unregister removes a device from the state manager.
@@ -166,6 +187,9 @@ func (sm *StateManager) Unregister(deviceID string) error {
 		return ErrDeviceNotFound{DeviceID: deviceID}
 	}
 
+	sm.saveMu.Lock()
+	defer sm.saveMu.Unlock()
+
 	entryVal, loaded := sm.devices.Load(deviceID)
 	if !loaded {
 		return ErrDeviceNotFound{DeviceID: deviceID}
@@ -174,11 +198,15 @@ func (sm *StateManager) Unregister(deviceID string) error {
 	entry := entryVal.(*deviceEntry)
 	macKey := entry.device.MACAddress.String()
 
+	// Write the state file first: a failed write removes nothing.
+	if err := sm.persist(deviceID, nil); err != nil {
+		return err
+	}
+
 	// Remove from both maps
 	sm.devices.Delete(deviceID)
 	sm.byMAC.Delete(macKey)
-
-	return sm.persist()
+	return nil
 }
 
 // Get retrieves a device by its ID.
@@ -324,13 +352,14 @@ func (sm *StateManager) transition(deviceID string, newState ProvisioningState, 
 			version: currentVersion + 1,
 		}
 
-		// Attempt atomic swap
-		if sm.devices.CompareAndSwap(deviceID, currentEntry, newEntry) {
+		// Write the candidate, then swap: a failed write changes nothing.
+		ok, err := sm.commit(deviceID, currentEntry, newEntry)
+		if err != nil {
+			return err
+		}
+		if ok {
 			// Handlers get their own copy: they run concurrently with
 			// readers of the stored event.
-			if err := sm.persist(); err != nil {
-				return err
-			}
 			emitted := *event
 			emitted.Details = maps.Clone(event.Details)
 			sm.emitEvent(&emitted)
@@ -399,9 +428,13 @@ func (sm *StateManager) UpdateDevice(deviceID string, fn func(*DeviceInfo) error
 			version: currentVersion + 1,
 		}
 
-		// Attempt atomic swap
-		if sm.devices.CompareAndSwap(deviceID, entry, newEntry) {
-			return sm.persist()
+		// Write the candidate, then swap: a failed write changes nothing.
+		ok, err := sm.commit(deviceID, entry, newEntry)
+		if err != nil {
+			return err
+		}
+		if ok {
+			return nil
 		}
 		// CAS failed, retry
 	}
