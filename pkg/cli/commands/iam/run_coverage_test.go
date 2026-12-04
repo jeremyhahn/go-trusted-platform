@@ -306,7 +306,7 @@ func TestRunPolicyValidate_NoContext(t *testing.T) {
 }
 
 func TestRunPolicyTest_NoContext(t *testing.T) {
-	err := runPolicyTest(noCtxFlags(), "t-1", "user-1", "admin", "grp-1", "read", "/api/v1/data", "{}")
+	err := runPolicyTest(noCtxFlags(), "t-1", "readers", "user-1", "admin", "grp-1", "read", "/api/v1/data", "{}")
 	assertNoCtxErr(t, err)
 }
 
