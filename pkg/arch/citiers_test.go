@@ -124,16 +124,6 @@ const (
 	// soak runs on main's schedule and on a dispatch, never on a PR or a push.
 	tierNightly = "nightly"
 
-	// tierDiff is the pull-request-diff tier (ci-template v1.80): gitleaks
-	// scans a pull request's or a merge group's diff, so it runs on those two
-	// events only, never on a push, a schedule or a dispatch.
-	tierDiff = "diff"
-
-	// diffTierGuardedIf is the v1.80 diff tier's `if:` (before its mq_skip
-	// suffix): the two diff events, the draft guard and the schedule guard's
-	// verdict.
-	diffTierGuardedIf = "${{ (github.event_name == 'pull_request' || github.event_name == 'merge_group') && " + draftGuard + " && " + scheduleGuardExpr + " }}"
-
 	// nightlyExpr selects the nightly tier. A PR event never matches it, so
 	// the draft guard is not repeated in nightlyIf.
 	nightlyExpr = "github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'"
@@ -282,7 +272,6 @@ var tierByIf = map[string]string{
 	integrationFullTierGuardedIf: tierFull,
 	mainOnlyGuardedIf:            tierMain,
 	nightlyGuardedIf:             tierNightly,
-	diffTierGuardedIf:            tierDiff,
 }
 
 // scheduleGuardedIf holds the `if:`s that read the schedule guard's verdict.
@@ -295,11 +284,10 @@ var scheduleGuardedIf = map[string]bool{
 	integrationFullTierGuardedIf: true,
 	mainOnlyGuardedIf:            true,
 	nightlyGuardedIf:             true,
-	diffTierGuardedIf:            true,
 }
 
 // gatedTiers are the tiers a gate `check` line may carry.
-var gatedTiers = []string{tierPR, tierDocs, tierFull, tierNightly, tierMain, tierDiff}
+var gatedTiers = []string{tierPR, tierDocs, tierFull, tierNightly, tierMain}
 
 // tierLabel names a gated tier in a finding.
 var tierLabel = map[string]string{
@@ -308,40 +296,6 @@ var tierLabel = map[string]string{
 	tierFull:    "full",
 	tierNightly: "nightly",
 	tierMain:    "main",
-	tierDiff:    "diff",
-}
-
-// mqSkipExpr is ci-template v1.80's merge queue skip for one job: a merge
-// group run whose preflight proved the job's result on the same tree lists
-// it in mq_skip.
-func mqSkipExpr(job string) string {
-	return "contains(needs.preflight.outputs.mq_skip, '," + job + ",')"
-}
-
-// jobTierIf returns j's `if:` without the ci-template v1.80 suffix, so the
-// rest is matched against tierByIf. The suffix is ` && !<mqSkipExpr(j)>`
-// naming j itself, or, for a job that only feeds another (integration-image
-// feeds integration), ` && !(<mqSkipExpr(j)> && <mqSkipExpr(dependent)>)`
-// naming j and a job that needs it. A suffix naming any other job is left in
-// place, so the `if:` is no tier.
-func jobTierIf(j ciJob, jobs map[string]ciJob) string {
-	const end = " }}"
-	body, ok := strings.CutSuffix(j.If, end)
-	if !ok {
-		return j.If
-	}
-	if base, ok := strings.CutSuffix(body, " && !"+mqSkipExpr(j.ID)); ok {
-		return base + end
-	}
-	for _, d := range jobs {
-		if d.ID == ciGateJobID || !slices.Contains(d.Needs, j.ID) {
-			continue
-		}
-		if base, ok := strings.CutSuffix(body, " && !("+mqSkipExpr(j.ID)+" && "+mqSkipExpr(d.ID)+")"); ok {
-			return base + end
-		}
-	}
-	return j.If
 }
 
 var (
@@ -349,9 +303,8 @@ var (
 	// an untagged or malformed one is reported rather than overlooked.
 	gateCheckLineRe = regexp.MustCompile(`^\s*check\s`)
 
-	// gateCheckRe captures a well-formed `check <tier> <job> "$RESULT_X"`,
-	// with an optional trailing shell comment (v1.80 tags its new line).
-	gateCheckRe = regexp.MustCompile(`^\s*check\s+(\S+)\s+(\S+)\s+"\$(\w+)"\s*(?:#.*)?$`)
+	// gateCheckRe captures a well-formed `check <tier> <job> "$RESULT_X"`.
+	gateCheckRe = regexp.MustCompile(`^\s*check\s+(\S+)\s+(\S+)\s+"\$(\w+)"\s*$`)
 )
 
 // CITierError reports one way ci.yml's tiers, jobs and gate disagree.
@@ -676,7 +629,7 @@ func ciTierFindings(wf ciWorkflow) []error {
 		if j.ID == ciGateJobID {
 			continue
 		}
-		tier, known := tierByIf[jobTierIf(j, jobs)]
+		tier, known := tierByIf[j.If]
 		if !known && j.ID == scheduleGuardJobID && j.If == preflightIf {
 			tier, known = tierPR, true
 		}
@@ -703,7 +656,7 @@ func ciTierFindings(wf ciWorkflow) []error {
 		}
 		tier, known := tiers[j.ID]
 		c, gated := checked[j.ID]
-		guarded := scheduleGuardedIf[jobTierIf(j, jobs)]
+		guarded := scheduleGuardedIf[j.If]
 		// preflight (changes and the guard) cannot carry the guard; on bigdiskRoute,
 		// and only on it, a schedule run never reaches the pool. ci-template
 		// v1.65's poolPreflightRunsOn sends a schedule run to ubuntu-latest too,
@@ -833,7 +786,7 @@ func TestCIGateRequiresTheHostedJobs(t *testing.T) {
 			t.Errorf("%s: the workflow has no such job", tc.job)
 			continue
 		}
-		if got := tierByIf[jobTierIf(j, jobs)]; got != tc.tier {
+		if got := tierByIf[j.If]; got != tc.tier {
 			t.Errorf("%s: its if: puts it in tier %q, want %q", tc.job, got, tc.tier)
 		}
 		if j.RunsOn != tc.runsOn {
@@ -1355,7 +1308,6 @@ func TestCITierFindingsAcceptTheHeldRun(t *testing.T) {
 	}{
 		{"preflight with no if:", fixturePreflightJob, "  preflight:\n    runs-on: x\n"},
 		{"a pr-tier job that skips on a held run", "  lint:\n    if: " + prTierIf + "\n", "  lint:\n    if: " + prTierHeldIf + "\n"},
-		{"a pr-tier job with its v1.80 merge queue skip", "  lint:\n    if: " + prTierIf + "\n", "  lint:\n    if: ${{ " + draftGuard + " && !" + mqSkipExpr("lint") + " }}\n"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -1442,9 +1394,6 @@ func TestCITierFindingsRejectEachInconsistency(t *testing.T) {
 		{"a preflight job on a bigdisk label list", fixturePreflightJob, "  preflight:\n    if: " + prTierIf + "\n    runs-on: [self-hosted, bigdisk]\n", "preflight: a bigdisk job's if: carries the schedule guard"},
 		{"another unguarded job on the bigdisk route", "  lint:\n    if: " + prTierIf + "\n    runs-on: x\n", "  lint:\n    if: " + prTierIf + "\n    runs-on: " + bigdiskRoute + "\n", "lint: a bigdisk job's if: carries the schedule guard"},
 		{"a full-tier job needing a nightly-tier job", "    needs: lint\n  fips:", "    needs: [lint, soak]\n  fips:", "a full-tier job needs nightly-tier job soak"},
-		{"a v1.80 merge queue skip naming another job", "  lint:\n    if: " + prTierIf + "\n", "  lint:\n    if: ${{ " + draftGuard + " && !" + mqSkipExpr("race") + " }}\n", "lint: if: "},
-		{"a v1.80 merge queue skip pair not naming the job itself", "  lint:\n    if: " + prTierIf + "\n", "  lint:\n    if: ${{ " + draftGuard + " && !(" + mqSkipExpr("race") + " && " + mqSkipExpr("race") + ") }}\n", "lint: if: "},
-		{"a diff-tier job tagged pr", "  lint:\n    if: " + prTierIf + "\n", "  lint:\n    if: " + diffTierGuardedIf + "\n    needs: [preflight]\n", "lint: tagged pr in ci-gate, but its if: puts it in the diff tier"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

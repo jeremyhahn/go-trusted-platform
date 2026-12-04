@@ -1,10 +1,4 @@
 # nightly-template: v1.0 — the known-red and long-horizon jobs, off the push path.
-# v1.1 (customized, 2026-12-03, Tenant Agent order 15:33Z, ci-template v1.80):
-# the `scans` job calls the reusable scans.yml on this workflow's schedule
-# and on workflow_dispatch, on main only, on github.com only. scans.yml has
-# no cron of its own any more, so the repository keeps one nightly schedule
-# for its scans and the security scans that left ci.yml (gosec, govulncheck)
-# run once a night from here. The other jobs are unchanged.
 #
 # Owner ruling 2026-08-20 (fail-fast pipeline for iteration speed): jobs that
 # are known-red with tracked issues, or that verify a slow-moving property, do
@@ -369,18 +363,6 @@ jobs:
   #
   # This job is NOT a merge gate, like everything else in this file. ci.yml's
   # blocking trivy job is untouched and remains the gate devops.md §8 requires.
-  # v1.1: the reusable scans.yml (deps-check, govulncheck, gosec, go mod
-  # verify, trivy fs, trivy image, and the ONE `security` issue). A called
-  # workflow sees this run's event and ref, so its main-only guard holds.
-  # It is not in publish-status: its issue is its signal.
-  scans:
-    name: Scans
-    if: ${{ github.server_url == 'https://github.com' && github.ref == 'refs/heads/main' && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') }}
-    permissions:
-      contents: read
-      issues: write   # the `security` issue and its label
-    uses: ./.github/workflows/scans.yml
-
   trivy:
     name: Trivy
     runs-on: ubuntu-latest
