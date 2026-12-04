@@ -21,10 +21,12 @@ import (
 	"time"
 
 	"github.com/gorilla/mux"
+	"github.com/jeremyhahn/go-quicbaas/sdk/go/platformtoken"
 	"google.golang.org/grpc/status"
 	"google.golang.org/protobuf/encoding/protojson"
 	"google.golang.org/protobuf/proto"
 
+	grpcapi "github.com/jeremyhahn/go-trusted-platform/pkg/api/grpc"
 	platformv1 "github.com/jeremyhahn/go-trusted-platform/sdk/go/gen"
 )
 
@@ -105,15 +107,46 @@ func NewVPNHandlers(server platformv1.VPNServiceServer, guard *ScopeGuard, logge
 //	GET    /api/v1/vpn/posture-policies/{name}       - GetPosturePolicy (vpn:admin)
 //	PUT    /api/v1/vpn/posture-policies/{name}       - SetPosturePolicy (vpn:admin)
 //	DELETE /api/v1/vpn/posture-policies/{name}       - DeletePosturePolicy (vpn:admin)
+//
+// ListPeers and ListPosturePolicies with no tenant_id list the caller's own
+// tenant. RevokePeer, GetPosturePolicy and DeletePosturePolicy need
+// tenant_id: with none the service refuses the call (403).
 func (h *VPNHandlers) RegisterRoutes(router *mux.Router) {
-	router.HandleFunc(vpnBasePath+"/peers", h.guard.Require(scopeVPNWrite, h.handleEnrolPeer)).Methods(http.MethodPost)
-	router.HandleFunc(vpnBasePath+"/peers", h.guard.Require(scopeVPNRead, h.handleListPeers)).Methods(http.MethodGet)
-	router.HandleFunc(vpnBasePath+"/peers/{device_id}", h.guard.Require(scopeVPNWrite, h.handleRevokePeer)).Methods(http.MethodDelete)
-	router.HandleFunc(vpnBasePath+"/status", h.guard.Require(scopeVPNRead, h.handleGetStatus)).Methods(http.MethodGet)
-	router.HandleFunc(vpnBasePath+"/posture-policies", h.guard.Require(scopeVPNAdmin, h.handleListPosturePolicies)).Methods(http.MethodGet)
-	router.HandleFunc(vpnBasePath+"/posture-policies/{name}", h.guard.Require(scopeVPNAdmin, h.handleGetPosturePolicy)).Methods(http.MethodGet)
-	router.HandleFunc(vpnBasePath+"/posture-policies/{name}", h.guard.Require(scopeVPNAdmin, h.handleSetPosturePolicy)).Methods(http.MethodPut)
-	router.HandleFunc(vpnBasePath+"/posture-policies/{name}", h.guard.Require(scopeVPNAdmin, h.handleDeletePosturePolicy)).Methods(http.MethodDelete)
+	router.HandleFunc(vpnBasePath+"/peers", h.route(scopeVPNWrite, h.handleEnrolPeer)).Methods(http.MethodPost)
+	router.HandleFunc(vpnBasePath+"/peers", h.route(scopeVPNRead, h.handleListPeers)).Methods(http.MethodGet)
+	router.HandleFunc(vpnBasePath+"/peers/{device_id}", h.route(scopeVPNWrite, h.handleRevokePeer)).Methods(http.MethodDelete)
+	router.HandleFunc(vpnBasePath+"/status", h.route(scopeVPNRead, h.handleGetStatus)).Methods(http.MethodGet)
+	router.HandleFunc(vpnBasePath+"/posture-policies", h.route(scopeVPNAdmin, h.handleListPosturePolicies)).Methods(http.MethodGet)
+	router.HandleFunc(vpnBasePath+"/posture-policies/{name}", h.route(scopeVPNAdmin, h.handleGetPosturePolicy)).Methods(http.MethodGet)
+	router.HandleFunc(vpnBasePath+"/posture-policies/{name}", h.route(scopeVPNAdmin, h.handleSetPosturePolicy)).Methods(http.MethodPut)
+	router.HandleFunc(vpnBasePath+"/posture-policies/{name}", h.route(scopeVPNAdmin, h.handleDeletePosturePolicy)).Methods(http.MethodDelete)
+}
+
+// route guards fn with scope and puts the caller the guard authenticated
+// into the request context, so the VPN service's tenant rule holds a
+// tenant-bound REST caller to its own tenant, as on gRPC (#2411).
+func (h *VPNHandlers) route(scope string, fn http.HandlerFunc) http.HandlerFunc {
+	return h.guard.RequireCaller(scope, func(w http.ResponseWriter, r *http.Request, caller *platformtoken.AuthorizedContext) {
+		fn(w, r.WithContext(grpcapi.ContextWithAuthorizedContext(r.Context(), caller)))
+	})
+}
+
+// vpnRequestTenant is the tenant the two VPN list calls (ListPeers and
+// ListPosturePolicies) ask for, and only those: the tenant_id query value
+// when set, else the tenant of the caller route bound to the request. An
+// explicit tenant_id is passed unchanged, so the service still refuses a
+// foreign one; a caller bound to no tenant asks for "", which the service
+// refuses. Item and destructive routes (revoke peer, get and delete posture
+// policy) do not use it: they pass tenant_id as sent, so an empty one is
+// refused.
+func vpnRequestTenant(r *http.Request) string {
+	if tenant := r.URL.Query().Get("tenant_id"); tenant != "" {
+		return tenant
+	}
+	if caller, ok := grpcapi.AuthorizedContextFromContext(r.Context()); ok && caller != nil {
+		return caller.TenantID
+	}
+	return ""
 }
 
 func (h *VPNHandlers) handleEnrolPeer(w http.ResponseWriter, r *http.Request) {
@@ -133,7 +166,7 @@ func (h *VPNHandlers) handleListPeers(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	resp, err := h.server.ListPeers(r.Context(), &platformv1.ListVPNPeersRequest{
-		TenantId: r.URL.Query().Get("tenant_id"),
+		TenantId: vpnRequestTenant(r),
 	})
 	h.respond(w, http.StatusOK, resp, err)
 }
@@ -164,7 +197,7 @@ func (h *VPNHandlers) handleListPosturePolicies(w http.ResponseWriter, r *http.R
 		return
 	}
 	resp, err := h.server.ListPosturePolicies(r.Context(), &platformv1.ListVPNPosturePoliciesRequest{
-		TenantId: r.URL.Query().Get("tenant_id"),
+		TenantId: vpnRequestTenant(r),
 	})
 	h.respond(w, http.StatusOK, resp, err)
 }

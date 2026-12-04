@@ -280,7 +280,12 @@ func (p *MCPServiceProvider) DeviceAttributes(ctx context.Context) (interface{},
 
 	// Get TPM properties
 	var tpmManufacturer, tpmModel, tpmVersion string
+	unlock, err := p.lockTPM(ctx)
+	if err != nil {
+		return nil, err
+	}
 	props, err := p.tpm2Service.FixedProperties()
+	unlock()
 	if err == nil && props != nil {
 		tpmManufacturer = props.Manufacturer
 		tpmModel = props.Family
@@ -303,6 +308,12 @@ func (p *MCPServiceProvider) ActivateCredential(ctx context.Context, credentialB
 	if p.tpm2Service == nil {
 		return nil, ErrTPM2ServiceNotAvailable{}
 	}
+
+	unlock, err := p.lockTPM(ctx)
+	if err != nil {
+		return nil, err
+	}
+	defer unlock()
 
 	// Delegate through the shared activateCredential path.
 	decrypted, err := activateCredential(p.tpm2Service, credentialBlob, secret)

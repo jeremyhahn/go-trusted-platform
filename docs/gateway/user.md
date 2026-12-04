@@ -305,12 +305,18 @@ printed in the ruleset so it is not forgotten.
 
 When two gateways serve one plain L2 segment (an environment VLAN or transit),
 hosts keep a single default gateway and the pair holds it with VRRPv3.
-`pkg/sdn/fhrp` is not wired into gatewayd yet (#596), so the `fhrp:` section
-below describes the package's configuration, not something a gateway runs
-today. Configure the same group on both nodes with
-different priorities; the higher priority is master and the other waits:
+An enabled `fhrp:` section runs the VRRPv3 speaker as the gateway's `fhrp`
+service. Configure the same group on both nodes with
+different priorities; the higher priority is master and the other waits.
+A group below priority 255 (a non-owner, as in this example) leaves
+`accept-mode` at its default `false`, so the master holds the virtual
+address but `hostfw` drops traffic to it (RFC 5798 §6.4.3); that drop needs
+the host filter, so such a configuration is refused unless `hostfw` is
+enabled:
 
 ```yaml
+hostfw:
+  enabled: true
 fhrp:
   enabled: true
   groups:
@@ -329,13 +335,17 @@ fhrp:
 
 Failover from a lost master takes about three advertisement intervals plus a
 small skew; a cleanly stopped master hands over in well under a second. `ip
-addr show zone406` on each node shows who holds the address, and the gateway
-snapshot reports each group's state, priority and transition count. The host
-filter must admit VRRP (IP protocol 112, multicast 224.0.0.18 / ff02::12) on
-each group's interface; that allowance is not yet rendered by `hostfw` and is
-part of the handler wiring (#596) — until it lands, list the interface under
-`hostfw.unfiltered` on a filtered gateway. Put the virtual address in `hostfw`
-as an `extra` listener only if the gateway itself serves on it.
+addr show zone406` on each node shows who holds the address; the speaker's
+health (`fhrp.Health`) carries each group's state, priority and transition
+count, but the gateway snapshot does not report the groups yet. On a
+filtered gateway `hostfw` admits VRRP (IP protocol 112, multicast 224.0.0.18 /
+ff02::12) only on each enabled group's interface; there is no setting that
+admits it anywhere else, and none at all while `fhrp` is disabled. To serve
+on a non-owner virtual address (for example a DNS forwarder on it), set
+`accept-mode: true` on that group and declare the service in `hostfw` as an
+`extra` listener; with `accept-mode: false` the virtual address drop comes
+before every listener allowance, so an `extra` listener alone does not make
+it reachable.
 
 Overlay (VXLAN) segments, including the public address block, do not use
 VRRP: every gateway answers for the anycast gateway address locally (EVPN
@@ -443,7 +453,7 @@ platformctl sdn gateway snapshot --gateway-id edge-01-gateway
 
 # Overlay VTEPs admitted for decapsulation
 platformctl sdn gateway overlay vteps --gateway-id edge-01-gateway
-platformctl sdn gateway overlay vteps get 10.255.0.10 --gateway-id edge-01-gateway
+platformctl sdn gateway overlay vteps get 198.19.255.10 --gateway-id edge-01-gateway
 ```
 
 Sections are printed only for services the gateway runs. If the Tunnels
@@ -488,12 +498,12 @@ contract — branch on the discriminator.
 ## Addresses: pools before allocations
 
 ```bash
-platformctl sdn ipam pool create --name tenant-a --cidr 10.20.0.0/24 \
-    --gateway 10.20.0.1 --zone trusted --description "Tenant A workloads"
+platformctl sdn ipam pool create --name tenant-a --cidr 198.18.20.0/24 \
+    --gateway 198.18.20.1 --zone trusted --description "Tenant A workloads"
 
 platformctl sdn ipam allocate --pool-id tenant-a --device-id dev-0f21 --hostname web-01
 platformctl sdn ipam allocations --pool-id tenant-a
-platformctl sdn ipam release --ip 10.20.0.17
+platformctl sdn ipam release --ip 198.18.20.17
 ```
 
 **`--cidr` cannot be changed later.** `update` has no `--cidr` flag: changing a
@@ -666,7 +676,7 @@ A VIP is identified by protocol, address and port, so every VIP verb except
 ```bash
 platformctl sdn gateway lb vip add --protocol tcp --address 203.0.113.10 --port 443 \
     --algorithm round-robin \
-    --backend 10.20.0.11:8443:2 --backend 10.20.0.12:8443:1
+    --backend 198.18.20.11:8443:2 --backend 198.18.20.12:8443:1
 
 platformctl sdn gateway lb vip list
 platformctl sdn gateway lb vip get --address 203.0.113.10 --port 443
@@ -682,7 +692,7 @@ is no `least-conn`, because the OVS datapath cannot implement it.
 
 ```bash
 platformctl sdn gateway lb vip set-backends --address 203.0.113.10 --port 443 \
-    --backend 10.20.0.11:8443 --backend 10.20.0.13:8443
+    --backend 198.18.20.11:8443 --backend 198.18.20.13:8443
 ```
 
 The same verbs are on every transport, REST included
@@ -712,8 +722,8 @@ load-balancer:
       port: 443
       protocol: tcp
       backends:
-        - { address: 10.20.0.11, port: 8443, weight: 2 }
-        - { address: 10.20.0.12, port: 8443 }
+        - { address: 198.18.20.11, port: 8443, weight: 2 }
+        - { address: 198.18.20.12, port: 8443 }
 ```
 
 **Clients on the backends' own network need `hairpin-prefixes`.** A backend
@@ -727,7 +737,7 @@ the VIP as well, so the backend answers the gateway:
 ```yaml
 load-balancer:
   enabled: true
-  hairpin-prefixes: [10.20.0.0/24]   # the LAN the backends live on
+  hairpin-prefixes: [198.18.20.0/24] # the LAN the backends live on
 ```
 
 Hairpin clients' connections reach the backend from the VIP address, not from

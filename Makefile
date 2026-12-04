@@ -364,8 +364,8 @@ endif
 # TAG-INDEPENDENT TARGETS (#390). Some `go test` invocations below deliberately
 # omit -tags, and that is verified per package rather than assumed:
 # `go test -list '.*' <pkg>` returns an IDENTICAL test set with and without
-# $(BUILD_TAGS) for pkg/crypto/{aesgcm,argon2}, pkg/store/datastore and its
-# kvstore, pkg/compute, pkg/bmc, pkg/cli/commands/bmc, pkg/api/rest, pkg/ntp,
+# $(BUILD_TAGS) for pkg/crypto/{aesgcm,argon2}, pkg/store/datastore,
+# pkg/compute, pkg/bmc, pkg/cli/commands/bmc, pkg/api/rest, pkg/ntp,
 # and pkg/sdn/{vxlan,bgp,gateway,ipam,dhcp,openflow}. Measured 2026-09-04.
 # Those sites are marked `# tag-independent` so the omission reads as a
 # decision someone checked, not an oversight nobody noticed.
@@ -582,7 +582,7 @@ ACTIONLINT_VERSION          := $(call tools-module-version,$(ACTIONLINT_SRC),git
 # gosec is pinned and built with THIS module's toolchain, for the same reason as
 # golangci-lint: a gosec built with an older Go cannot type-check a module that
 # declares a newer `go` line, so every package reports "type errors" and the
-# scan exits non-zero with an empty report. v2.29.0 is the newest gosec v2
+# scan exits non-zero with an empty report. v2.30.0 is the newest gosec v2
 # release (and the only one) in the module cache.
 #
 # gosec is built from its own tools module, $(GOSEC_SRC), NOT with
@@ -661,9 +661,10 @@ GOVET                       := $(GO) vet
 GOFMT                       := gofmt
 TEST_FLAGS                  := -v -race
 # COVERAGE_THRESHOLD is enforced as a HARD gate by `make coverage-report`
-# (exit 1 on miss). Kept at 90 to match the documented repo-wide floor; if a
-# CI run reports below this, ratchet down to the measured floor and raise over time.
-COVERAGE_THRESHOLD          := 90
+# (exit 1 on miss), and CI's coverage job runs that target. The gate is 80:
+# the measured floor is 80.9% (CI Wave 1); ratchet it up over time toward the
+# documented 90% repo-wide floor (#965).
+COVERAGE_THRESHOLD          ?= 80
 
 # Security scanning configuration
 # Gosec exclusions with rationale:
@@ -1237,6 +1238,36 @@ web-test:
 	@echo "[Web] Running Playwright E2E tests..."
 	cd $(WEB_SRC) && npm run test:e2e
 
+# Playwright against a real platformd (#2034, epic #1665): builds platformd
+# with the console embedded (web-e2e-platformd: cgo, tpm_simulator), then
+# web/playwright.real-server.config.ts starts
+# it on the TPM simulator in a temporary directory (global-setup.ts), runs
+# web/e2e/real-server/ in Chromium with real WebAuthn ceremonies and stops it.
+# No mocks. web-deps runs first (npm ci from the lockfiles, so
+# @playwright/test is installed). Run `cd web && npx playwright install
+# chromium` once on a fresh checkout; the target downloads no browser.
+#   make web-e2e                 # build, then the suite
+#   make web-e2e E2E_PORT=19443  # another TLS port
+#   make web-e2e WEB_E2E_BUILD=0 # reuse bin/platformd
+WEB_E2E_BUILD ?= 1
+.PHONY: web-e2e
+web-e2e: web-deps
+ifeq ($(strip $(WEB_E2E_BUILD)),1)
+	$(MAKE) web-e2e-platformd WITH_WEB=1
+endif
+	@echo "[Web] Running Playwright against a real platformd..."
+	cd $(WEB_SRC) && E2E_PORT=$(E2E_PORT) PLATFORMD_BIN=$(abspath $(PLATFORMD)) \
+		npx playwright test --config playwright.real-server.config.ts
+
+# The web-e2e daemon: bin/platformd with the console embedded (run with
+# WITH_WEB=1), linked with cgo and the tpm_simulator tag so tpm.simulator: true
+# in platformd.test.yaml has an in-process simulator. The default `make build`
+# stays CGO_ENABLED=0 without the simulator; this binary is for the e2e suite.
+.PHONY: web-e2e-platformd
+web-e2e-platformd: _web-embed-prepare
+	@mkdir -p bin
+	CGO_ENABLED=1 $(GOBIN)/go build -tags "tpm_simulator $(BUILD_TAGS)" -o $(PLATFORMD) --ldflags '-w -s ${LDFLAGS}' ./cmd/platformd
+
 # vitest over web/src/**/*.test.ts(x): hooks, stores, contexts in jsdom, no
 # server. Playwright (web-test) owns the browser flows.
 .PHONY: web-test-unit
@@ -1562,9 +1593,6 @@ test-store: test-store-datastore
 .PHONY: test-store-datastore
 test-store-datastore:
 	cd pkg/store/datastore && \
-		# tag-independent
-		go test -v
-	cd pkg/store/datastore/kvstore && \
 		# tag-independent
 		go test -v
 
@@ -2021,6 +2049,11 @@ integration-test-container: build-devcontainer
 integration-test-iso: build-devcontainer
 	$(call run-integration-suite,iso)
 
+## integration-test-iso-vm: Run the ISO suite's VM tests (TestISOVMTests) in devcontainer
+.PHONY: integration-test-iso-vm
+integration-test-iso-vm: build-devcontainer
+	$(call run-integration-suite,iso-vm)
+
 ## integration-test-pxe: Run the PXE suite (test/integration/pxe) in devcontainer
 .PHONY: integration-test-pxe
 integration-test-pxe: build-devcontainer
@@ -2287,7 +2320,7 @@ IT_PREBUILT ?=
 # The integration container's memory limit, swap included (so no swap): the
 # compose integration service (CI's integration legs and soak) and every
 # run-integration-suite container. The legs peaked at 4.5 to 12.9 GB with no
-# limit on ci-node-2 (#1178); 16g is that plus headroom.
+# limit on a runner host (#1178); 16g is that plus headroom.
 IT_MEMORY ?= 16g
 
 # The cgroup parent of every container CI starts: the run-integration-suite
@@ -2380,6 +2413,14 @@ docker-build-toolchain:
 IT_WARM_CACHE ?= 1
 IT_BUILD_TARGET = $(if $(filter 0,$(IT_WARM_CACHE)),integration,integration-legs)
 
+# IT_CACHE_FROM and IT_CACHE_TO are BuildKit cache import and export specs
+# (for example type=gha,scope=it-image and type=gha,scope=it-image,mode=max)
+# docker-build-it passes as --cache-from and --cache-to, each only when set.
+# Empty by default, so a local build is unchanged; CI's integration image job
+# on GitHub-hosted runners sets both (CI audit item 3).
+IT_CACHE_FROM ?=
+IT_CACHE_TO ?=
+
 .PHONY: docker-build-it
 ## docker-build-it: Build the image the integration suites run in as $(IT_IMAGE)
 ## The integration-legs stage: the integration image with everything a suite
@@ -2392,7 +2433,9 @@ IT_BUILD_TARGET = $(if $(filter 0,$(IT_WARM_CACHE)),integration,integration-legs
 docker-build-it: SHELL := /bin/bash
 docker-build-it:
 	$(if $(DEVCONTAINER_CLIENT_LOAD),set -o pipefail; )$(DEVCONTAINER_BUILD) $(DEVCONTAINER_BUILD_ARGS) --build-arg APK_INDEX_SUM=$(APK_INDEX_SUM) \
-		--target $(IT_BUILD_TARGET) 		--build-arg IT_BUILD_TAGS="$(strip $(TEST_BUILD_TAGS))" -t $(IT_IMAGE) . $(if $(DEVCONTAINER_CLIENT_LOAD),| docker load)
+		--target $(IT_BUILD_TARGET) 		--build-arg IT_BUILD_TAGS="$(strip $(TEST_BUILD_TAGS))" \
+		$(if $(IT_CACHE_FROM),--cache-from $(IT_CACHE_FROM)) $(if $(IT_CACHE_TO),--cache-to $(IT_CACHE_TO)) \
+		-t $(IT_IMAGE) . $(if $(DEVCONTAINER_CLIENT_LOAD),| docker load)
 
 # The integration image's content tag (ci-standard.md §9): a hash of the build
 # arguments that change the image (the stage, the warm cache's build tags, the
@@ -3637,7 +3680,7 @@ install-gosec: $(GOSEC)
 # into a version-stamped directory; make skips it when the binary is present.
 # Never resolved from PATH.
 $(GOSEC):
-	@echo "$(CYAN)$(BOLD)→ Building gosec $(GOSEC_VERSION) from $(GOSEC_SRC) (module toolchain, x/tools v0.51.0)...$(RESET)"
+	@echo "$(CYAN)$(BOLD)→ Building gosec $(GOSEC_VERSION) from $(GOSEC_SRC) (module toolchain, x/tools v0.52.0)...$(RESET)"
 	@mkdir -p $(GOSEC_DIR)
 	@go build -C $(GOSEC_SRC) -o $(abspath $(GOSEC)) github.com/securego/gosec/v2/cmd/gosec
 

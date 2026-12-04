@@ -19,10 +19,12 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"reflect"
 	"strconv"
 	"testing"
 	"time"
@@ -31,9 +33,9 @@ import (
 	sdktransport "github.com/jeremyhahn/go-quicbaas/sdk/go/transport"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/logging"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/platform/service"
+	"github.com/jeremyhahn/go-trusted-platform/pkg/storage/quicbaas"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/store/datastore"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/store/datastore/entities"
-	"github.com/jeremyhahn/go-trusted-platform/pkg/store/datastore/kvstore"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/tenant"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/util"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/webservice/v1/login"
@@ -890,7 +892,7 @@ func TestDecodeFinishRegistrationBody_Invalid(t *testing.T) {
 // no session-model wrapper) is accepted and correlated with the ceremony
 // session persisted at begin time.
 func TestDecodeFinishRegistrationBody_BrowserShape(t *testing.T) {
-	raw := `{"id":"cred-1","rawId":"cred-1","type":"public-key","response":{"clientDataJSON":"e30","attestationObject":"e30"}}`
+	raw := `{"id":"Y3JlZC0x","rawId":"Y3JlZC0x","type":"public-key","response":{"clientDataJSON":"e30","attestationObject":"e30"}}`
 	out, err := decodeFinishRegistrationBody(bytes.NewReader([]byte(raw)), "sess-from-begin")
 	require.NoError(t, err)
 	assert.Equal(t, "sess-from-begin", out.SessionID)
@@ -1281,14 +1283,59 @@ func TestReadCredentialBody_Boundaries(t *testing.T) {
 	assert.ErrorIs(t, err, ErrInvalidRequestBody)
 }
 
-// TestIsNotFoundError_AllShapes pins the classifier across the three
-// not-found error families the platform stores speak.
+// TestIsNotFoundError_AllShapes pins the classifier across the not-found
+// error families the platform stores speak.
 func TestIsNotFoundError_AllShapes(t *testing.T) {
 	assert.True(t, isNotFoundError(datastore.ErrRecordNotFound))
-	assert.True(t, isNotFoundError(kvstore.ErrNotFound{EntityType: "user", ID: 1}))
-	assert.True(t, isNotFoundError(kvstore.ErrNotFoundByIndex{EntityType: "user", IndexField: "Email", Value: "x"}))
+	assert.True(t, isNotFoundError(quicbaas.ErrNotFound{EntityType: "user", ID: 1}))
 	assert.False(t, isNotFoundError(errors.New("kv backend unavailable")))
 	assert.False(t, isNotFoundError(nil))
+
+	// The go-quicbaas SDK DAO answers a missing record with the qrdb DAO
+	// not-found error; only the quicbaassdk.IsDAONotFound branch knows it.
+	// The error is built through the go-quicbaas SDK alone (docs/SPEC.md
+	// layer boundary): a DAO Get of a missing ID.
+	daoNotFound := sdkDAONotFound(t, "user", 1)
+	assert.True(t, isNotFoundError(daoNotFound), "bare SDK DAO not-found")
+	assert.True(t, isNotFoundError(pointerTo(t, daoNotFound)), "pointer SDK DAO not-found")
+	assert.True(t, isNotFoundError(fmt.Errorf("lookup user: %w", daoNotFound)), "wrapped SDK DAO not-found")
+	assert.False(t, isNotFoundError(fmt.Errorf("lookup: %w", errors.New("kv backend unavailable"))), "wrapped backend error")
+}
+
+// emptySDKKVStore is a go-quicbaas SDK KV store holding no records: every
+// Get answers "no such key". Only Get is implemented; the DAO Get path
+// needs nothing else.
+type emptySDKKVStore struct{ quicbaassdk.QRDBKVStore }
+
+func (emptySDKKVStore) Get(context.Context, string) ([]byte, error) { return nil, nil }
+
+// sdkNotFoundEntity is the smallest go-quicbaas SDK DAO entity.
+type sdkNotFoundEntity struct{ ID uint64 }
+
+func (e *sdkNotFoundEntity) EntityID() uint64      { return e.ID }
+func (e *sdkNotFoundEntity) SetEntityID(id uint64) { e.ID = id }
+
+// sdkDAONotFound returns the error a go-quicbaas SDK DAO Get of a missing
+// ID answers.
+func sdkDAONotFound(t *testing.T, entityType string, id uint64) error {
+	t.Helper()
+	dao, err := quicbaassdk.NewDAO(emptySDKKVStore{}, entityType,
+		func() *sdkNotFoundEntity { return &sdkNotFoundEntity{} })
+	require.NoError(t, err)
+	_, err = dao.Get(context.Background(), id)
+	require.Error(t, err)
+	require.True(t, quicbaassdk.IsDAONotFound(err), "SDK DAO Get of a missing ID: %v", err)
+	return err
+}
+
+// pointerTo returns a pointer to a copy of err, as an error.
+func pointerTo(t *testing.T, err error) error {
+	t.Helper()
+	p := reflect.New(reflect.TypeOf(err))
+	p.Elem().Set(reflect.ValueOf(err))
+	ptr, ok := p.Interface().(error)
+	require.True(t, ok, "pointer to %T is not an error", err)
+	return ptr
 }
 
 func TestResolveTenantID_NilResult(t *testing.T) {
@@ -1397,7 +1444,7 @@ func TestFinishLogin_DelegatesTheAssertionAndReturnsTheIssuedSession(t *testing.
 
 	const credentialID = "Q1JFRC1JRA"
 	request := httptest.NewRequest(http.MethodPost, "/webauthn/login/finish",
-		bytes.NewReader([]byte(`{"id":"`+credentialID+`","type":"public-key"}`)))
+		bytes.NewReader([]byte(`{"id":"`+credentialID+`","rawId":"`+credentialID+`","type":"public-key"}`)))
 	request.Header.Set(login.SessionIDHeader, "sess-1")
 
 	recorder := httptest.NewRecorder()

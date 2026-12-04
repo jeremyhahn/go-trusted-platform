@@ -88,9 +88,11 @@ func daemonRouteTable(t *testing.T, guard *restapi.ScopeGuard) (*RESTServer, []s
 	s.SetTenantHandlers(routeTableTenants{}, guard, "")
 	s.SetKMSHandlers(routeTableKMS{})
 	s.SetComputeHandlers(platformv1.UnimplementedComputeServiceServer{}, guard)
+	s.SetRegistryHandlers(statusOnlyRegistry{}, guard)
 	require.NoError(t, s.SetOverlayHandlers(routeTableOverlay{}, guard))
 	s.SetCAHandlers(routeTableCA{}, guard)
 	s.SetTPMHandlers(platformv1.UnimplementedTPMServiceServer{}, guard)
+	require.NoError(t, s.SetServiceControlHandlers(guard))
 	require.NoError(t, s.SetVTPMService(routeTableVTPM{}, guard))
 	require.NoError(t, s.SetSDNService(nil, guard))
 	require.NoError(t, s.SetGatewayIPAMService(nil, nil, guard))
@@ -145,6 +147,8 @@ var daemonDivergentClaims = map[string]string{
 	"/platform.v1.KeyManagementService/Encrypt":                kmsKeyInBody,
 	"/platform.v1.KeyManagementService/Sign":                   kmsKeyInBody,
 	"/platform.v1.KeyManagementService/Verify":                 kmsKeyInBody,
+	"/platform.v1.KeyManagementService/HMAC":                   "#452: the daemon takes the key in the body at POST /api/v1/kms/hmac; the claim is the webservice's /hmac/{name} path",
+	"/platform.v1.KeyManagementService/VerifyHMAC":             "#452: the daemon has no HMAC verify route; the claim is the webservice's /hmac/{name}/verify",
 	"/platform.v1.KeyManagementService/GenerateDataKey":        "#452: the daemon's KMS routes have no data-keys",
 	"/platform.v1.KeyManagementService/GenerateWrappedDataKey": "#452: the daemon's KMS routes have no data-keys/wrapped",
 
@@ -153,10 +157,13 @@ var daemonDivergentClaims = map[string]string{
 	"/platform.v1.ProvisioningGateway/RegisterPXEDevice":     pxeGatewayOnWebservice,
 	"/platform.v1.ProvisioningGateway/ReportDeviceState":     pxeGatewayOnWebservice,
 
+	"/platform.v1.RegistryService/Inspect": registryImagesOnWebservice,
+
 	"/platform.v1.TenantService/CheckQuota":             "#452 (claim from #304): the daemon checks at POST /api/v1/tenants/{id}/check-quota with its own JSON; the claim is the webservice's /quota-check (sdk_rest_roundtrip_test.go)",
 	"/platform.v1.TenantService/GetTenantBarrierStatus": "#452: the daemon serves GET /api/v1/tenants/{id}/barrier/status (docs/tenant/api.md); the claim is the webservice's /barrier",
 	"/platform.v1.TenantService/GetTenantByName":        "#452 (claim from #304): the daemon looks up at GET /api/v1/tenants/name/{name}; the claim is the webservice's system-only /by-name/{name} (sdk_rest_roundtrip_test.go)",
-	"/platform.v1.TenantService/GetTenantDEKStatus":     "#452 (claim from #304): the daemon serves GET /api/v1/tenants/{id}/dek/status with its own JSON; the claim is the webservice's /dek (sdk_rest_roundtrip_test.go)",
+
+	"/platform.v1.RegistryService/Delete": "#452: the daemon serves DELETE /api/v1/compute/images/{repository:.+} (rest/registry/router.go's route), one path var holding repository[:tag]; the claim's {repository}:{reference} segment has no route of its shape",
 
 	"/platform.v1.VTPMService/ReadVTPMPCR":   "#452: the daemon reads one PCR at GET /api/v1/vtpm/bundles/{id}/pcr/{index}; the claim is the webservice's /pcrs",
 	"/platform.v1.VTPMService/ExtendVTPMPCR": "#452: the daemon's vTPM routes have no PCR extend",
@@ -166,6 +173,10 @@ const (
 	idevidOnTPMPrefix      = "#452: the daemon serves IDevID and IAK under /api/v1/tpm/idevid and /api/v1/tpm/iak (rest_idevid.go, registerIDevIDRoutes); the claim is the webservice's /api/v1/idevid shape"
 	kmsKeyInBody           = "#452: the daemon takes the key in the body at POST /api/v1/kms/{encrypt,decrypt,sign,verify}; the claim is the webservice's /{name} path"
 	pxeGatewayOnWebservice = "#452: the per-MAC PXE gateway routes are the webservice's (rest/pxe/gateway.go); the daemon mounts none"
+	// registryImagesOnWebservice: the registry Inspect read is served by the
+	// webservice under /api/v1/compute/images (rest/registry, #1970); the
+	// daemon now serves List and Status itself.
+	registryImagesOnWebservice = "#452 (#1970): the registry Inspect route under /api/v1/compute/images is the webservice's (rest/registry); the daemon does not mount it"
 	// attestationQuoteOnWebservice and deviceMachineFacingOnWebservice are the
 	// caller-gated quote routes and the machine-facing device routes, which
 	// the daemon does not mount (#997 s3).

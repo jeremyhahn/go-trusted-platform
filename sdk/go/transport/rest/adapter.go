@@ -408,10 +408,21 @@ func (c *restClientConn) Invoke(ctx context.Context, method string, args interfa
 		if probeVerdict(method, reqErr, reply) {
 			return nil
 		}
-		return translateInvokeError(httpMethod, reqErr)
+		return translateInvokeError(method, httpMethod, reqErr)
 	}
-	return c.finishInvoke(hasDecoder, decode, raw, reply)
+	if err := c.finishInvoke(hasDecoder, decode, raw, reply); err != nil {
+		return err
+	}
+	if complete, ok := restReplyCompleters[method]; ok && reply != nil {
+		complete(args, reply)
+	}
+	return nil
 }
+
+// restReplyCompleters fill reply fields a route does not echo from the
+// request (the HMAC hash, the verified key), keyed by gRPC full method name.
+// A completer runs after the response decoder, which never sees the request.
+var restReplyCompleters = map[string]func(args, reply interface{}){}
 
 // route resolves the HTTP method, path and body of a gRPC method call.
 // Templated routes substitute path params and strip them from the body,
@@ -425,7 +436,11 @@ func route(method string, args interface{}) (httpMethod, path string, body inter
 		if err != nil {
 			return "", "", nil, err
 		}
-		if body, err = encodeInvokeBody(method, body); err != nil {
+		if entry.encodeBody != nil {
+			if body, err = entry.encodeBody(body); err != nil {
+				return "", "", nil, status.Error(codes.InvalidArgument, err.Error())
+			}
+		} else if body, err = encodeInvokeBody(method, body); err != nil {
 			return "", "", nil, err
 		}
 		return entry.method, path, body, nil
@@ -769,6 +784,11 @@ type templatedRoute struct {
 	method      string
 	pathParams  []pathParam
 	queryParams []queryParam
+	// encodeBody, when set, replaces the method's request encoder for
+	// this route: it receives the body with the templated fields cleared
+	// and returns what is sent (a route whose REST document differs
+	// from the proto request, such as the flat SDN zone document).
+	encodeBody restRequestEncoder
 }
 
 // templatedRouteTable maps gRPC methods to REST routes whose URLs
@@ -903,6 +923,9 @@ var templatedRouteTable = map[string]templatedRoute{
 	"/platform.v1.BMCService/GetSystemInfo":      bmcRoute("/api/v1/bmc/{profileID}/system-info", http.MethodGet),
 	"/platform.v1.BMCService/Provision":          bmcRoute("/api/v1/bmc/{profileID}/provision", http.MethodPost),
 	"/platform.v1.BMCService/ProvisionStatus":    bmcRoute("/api/v1/bmc/{profileID}/provision", http.MethodGet),
+	"/platform.v1.BMCService/GetWebCertificate":  bmcRoute("/api/v1/bmc/{profileID}/cert", http.MethodGet),
+	"/platform.v1.BMCService/DeleteUser":         bmcSlotRoute("/api/v1/bmc/{profileID}/users/{slot}", http.MethodDelete),
+	"/platform.v1.BMCService/SetUserPassword":    bmcSlotRoute("/api/v1/bmc/{profileID}/users/{slot}/password", http.MethodPut),
 
 	// Per-tenant barrier RPCs on PlatformTenantService — proto:
 	// pkg/api/grpc/proto/tenant.proto. Server registrations live in
@@ -1003,7 +1026,11 @@ var templatedRouteTable = map[string]templatedRoute{
 	"/platform.v1.CAService/RenewCertificate":  itemRoute("/api/v1/ca/certificates/{serial}/renew", http.MethodPost, "{serial}", "serial"),
 
 	// GET /api/v1/compute/containers/{id}
-	"/platform.v1.ComputeService/GetContainer": itemRoute("/api/v1/compute/containers/{id}", http.MethodGet, "{id}", "id"),
+	"/platform.v1.ComputeService/GetContainer":        itemRoute("/api/v1/compute/containers/{id}", http.MethodGet, "{id}", "id"),
+	"/platform.v1.ComputeService/GetContainerMetrics": itemRoute("/api/v1/compute/containers/{id}/metrics", http.MethodGet, "{id}", "id"),
+	"/platform.v1.ComputeService/ExecContainer":       itemRoute("/api/v1/compute/containers/{id}/exec", http.MethodPost, "{id}", "id"),
+	"/platform.v1.ComputeService/GetVM":               itemRoute("/api/v1/compute/vms/{id}", http.MethodGet, "{id}", "id"),
+	"/platform.v1.ComputeService/GetVMMetrics":        itemRoute("/api/v1/compute/vms/{id}/metrics", http.MethodGet, "{id}", "id"),
 
 	// DELETE /api/v1/compute/containers/{id}?force=true&delete_volumes=true
 	// -- the handler reads force and delete_volumes from the query.
@@ -1047,6 +1074,12 @@ var templatedRouteTable = map[string]templatedRoute{
 	"/platform.v1.ComputeService/ListSnapshots":  itemRoute("/api/v1/compute/vms/{id}/snapshots", http.MethodGet, "{id}", "vm_id"),
 	"/platform.v1.ComputeService/GetSnapshot":    vmSnapshotRoute("/api/v1/compute/vms/{id}/snapshots/{snapshotId}", http.MethodGet),
 	"/platform.v1.ComputeService/DeleteSnapshot": vmSnapshotRoute("/api/v1/compute/vms/{id}/snapshots/{snapshotId}", http.MethodDelete),
+	// Disks and migration: the VM id and disk id ride the path; the disk
+	// config, new size and migration options stay in the body.
+	"/platform.v1.ComputeService/AttachDisk": itemRoute("/api/v1/compute/vms/{id}/disks", http.MethodPost, "{id}", "vm_id"),
+	"/platform.v1.ComputeService/DetachDisk": vmDiskRoute("/api/v1/compute/vms/{id}/disks/{diskId}", http.MethodDelete),
+	"/platform.v1.ComputeService/ResizeDisk": vmDiskRoute("/api/v1/compute/vms/{id}/disks/{diskId}", http.MethodPatch),
+	"/platform.v1.ComputeService/MigrateVM":  itemRoute("/api/v1/compute/vms/{id}/migrate", http.MethodPost, "{id}", "vm_id"),
 	"/platform.v1.ComputeService/RestoreSnapshot": vmSnapshotRoute(
 		"/api/v1/compute/vms/{id}/snapshots/{snapshotId}/restore", http.MethodPost),
 
@@ -1110,6 +1143,8 @@ var templatedRouteTable = map[string]templatedRoute{
 	// POST /api/v1/devices/{id}/attest (admin gate). The server leaves this
 	// id unconstrained; evidence travels in the body.
 	"/platform.v1.DeviceService/AttestDevice": itemRoute("/api/v1/devices/{id}/attest", http.MethodPost, "{id}", "device_id"),
+	// POST /api/v1/devices/{id}/attest/challenge issues the single-use nonce AttestDevice checks (#2136).
+	"/platform.v1.DeviceService/IssueAttestationChallenge": itemRoute("/api/v1/devices/{id}/attest/challenge", http.MethodPost, "{id}", "device_id"),
 
 	// GET, PUT and DELETE /api/v1/device/templates/{id:[0-9]+}.
 	"/platform.v1.DeviceService/GetTemplate":    itemRoute("/api/v1/device/templates/{id:[0-9]+}", http.MethodGet, "{id:[0-9]+}", "id"),
@@ -1251,9 +1286,10 @@ var templatedRouteTable = map[string]templatedRoute{
 	// The quota check and the DEK routes. CheckQuota keeps the prospective
 	// allocation (resource, amount) in the POST body, and RotateTenantDEK
 	// keeps background there.
-	"/platform.v1.TenantService/CheckQuota":         itemRoute("/api/v1/tenants/{id}/quota-check", http.MethodPost, "{id}", "tenant_id"),
-	"/platform.v1.TenantService/RotateTenantDEK":    itemRoute("/api/v1/tenants/{id}/dek/rotate", http.MethodPost, "{id}", "tenant_id"),
-	"/platform.v1.TenantService/GetTenantDEKStatus": itemRoute("/api/v1/tenants/{id}/dek", http.MethodGet, "{id}", "tenant_id"),
+	"/platform.v1.TenantService/CheckQuota":                   itemRoute("/api/v1/tenants/{id}/quota-check", http.MethodPost, "{id}", "tenant_id"),
+	"/platform.v1.TenantService/RotateTenantDEK":              itemRoute("/api/v1/tenants/{id}/dek/rotate", http.MethodPost, "{id}", "tenant_id"),
+	"/platform.v1.TenantService/GetTenantDEKStatus":           itemRoute("/api/v1/tenants/{id}/dek", http.MethodGet, "{id}", "tenant_id"),
+	"/platform.v1.TenantService/CreateInitialAdminInvitation": itemRoute("/api/v1/tenants/{id}/initial-admin-invitation", http.MethodPost, "{id}", "tenant_id"),
 
 	// GET /api/v1/iam/tenants/{tenant}/users/{id} --
 	// pkg/webservice/v1/rest/iam/router.go registerUserRoutes.
@@ -1371,6 +1407,19 @@ func vmSnapshotRoute(path, method string) templatedRoute {
 	}
 }
 
+// vmDiskRoute maps a route naming a VM by {id} and one of its disks by
+// {diskId}, filled from the request's vm_id and disk_id.
+func vmDiskRoute(path, method string) templatedRoute {
+	return templatedRoute{
+		path:   path,
+		method: method,
+		pathParams: []pathParam{
+			{placeholder: "{id}", field: "vm_id"},
+			{placeholder: "{diskId}", field: "disk_id"},
+		},
+	}
+}
+
 // tenantItemRoute is itemRoute for the IAM tenant-scoped tree,
 // /api/v1/iam/tenants/{tenant}/...: the request's tenant_id fills {tenant},
 // and items fill the identifiers after it (one, or a parent and a child such
@@ -1395,6 +1444,20 @@ func bmcRoute(path, method string) templatedRoute {
 		path:       path,
 		method:     method,
 		pathParams: []pathParam{{placeholder: "{profileID}", field: "profile_id"}},
+	}
+}
+
+// bmcSlotRoute builds a templatedRoute for /api/v1/bmc/{profileID}/users/{slot}
+// sub-routes, carrying profile_id and the IPMI user slot in the path. A zero
+// slot is refused with InvalidArgument before any request.
+func bmcSlotRoute(path, method string) templatedRoute {
+	return templatedRoute{
+		path:   path,
+		method: method,
+		pathParams: []pathParam{
+			{placeholder: "{profileID}", field: "profile_id"},
+			{placeholder: "{slot}", field: "slot"},
+		},
 	}
 }
 
@@ -1547,6 +1610,7 @@ var grpcMethodToRESTMap = map[string]struct {
 	"/platform.v1.SDNService/DeleteFlow":   {"/api/v1/sdn/flows", http.MethodDelete},
 	"/platform.v1.SDNService/ListFlows":    {"/api/v1/sdn/flows", http.MethodGet},
 	"/platform.v1.SDNService/ApplyPolicy":  {"/api/v1/sdn/policies", http.MethodPost},
+	"/platform.v1.SDNService/CreatePolicy": {"/api/v1/sdn/policies/create", http.MethodPost},
 	"/platform.v1.SDNService/ListPolicies": {"/api/v1/sdn/policies", http.MethodGet},
 	"/platform.v1.SDNService/CreateVLAN":   {"/api/v1/sdn/vlans", http.MethodPost},
 
@@ -1803,10 +1867,16 @@ var httpStatusToGRPCMap = map[int]codes.Code{
 // the status it also answers AlreadyExists with. A delete creates nothing, so
 // a 409 on a DELETE is the target's state refusing it: FailedPrecondition.
 // Every other answer takes translateErrorToGRPC.
-func translateInvokeError(httpMethod string, err error) error {
+func translateInvokeError(grpcMethod, httpMethod string, err error) error {
 	var httpErr ErrHTTPStatus
-	if httpMethod == http.MethodDelete && errors.As(err, &httpErr) && httpErr.StatusCode == http.StatusConflict {
-		return status.Error(codes.FailedPrecondition, restErrorMessage(httpErr.Body))
+	if errors.As(err, &httpErr) && httpErr.StatusCode == http.StatusConflict {
+		msg := restErrorMessage(httpErr.Body)
+		if conflictCode, ok := restConflictCodes[grpcMethod]; ok {
+			return status.Error(conflictCode(msg), msg)
+		}
+		if httpMethod == http.MethodDelete {
+			return status.Error(codes.FailedPrecondition, msg)
+		}
 	}
 	return translateErrorToGRPC(err)
 }

@@ -25,6 +25,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"time"
 
@@ -58,6 +59,30 @@ type Service struct {
 	ca        CertificateAuthority
 	mu        sync.RWMutex
 	instances map[string]*runningInstance // bundleID -> running instance
+
+	// newCloneSWTPM builds the swtpm a clone uses for its TPM state.
+	// Tests replace it with a fake that needs no swtpm binary.
+	newCloneSWTPM func(*swtpm.Config, *logging.Logger) (cloneSWTPM, error)
+}
+
+// cloneSWTPM is the part of *swtpm.SWTPM the clone path uses.
+type cloneSWTPM interface {
+	Initialize(ctx context.Context) error
+	Start(ctx context.Context) error
+	Stop() error
+	WaitForSocket(timeout time.Duration) error
+	SendStartup() error
+	SocketPath() string
+}
+
+// newSWTPMForClone builds a real swtpm for the clone path. It returns an
+// untyped nil on error so a typed nil *swtpm.SWTPM never escapes.
+func newSWTPMForClone(config *swtpm.Config, logger *logging.Logger) (cloneSWTPM, error) {
+	sw, err := swtpm.NewSWTPM(config, logger)
+	if err != nil {
+		return nil, err
+	}
+	return sw, nil
 }
 
 // NewService creates a new vTPM service.
@@ -89,6 +114,8 @@ func NewService(config *Config, logger *logging.Logger, ca CertificateAuthority)
 		logger:    logger,
 		ca:        ca,
 		instances: make(map[string]*runningInstance),
+
+		newCloneSWTPM: newSWTPMForClone,
 	}, nil
 }
 
@@ -116,6 +143,9 @@ func (s *Service) CreateBundle(ctx context.Context, opts *CreateBundleOptions) (
 	if opts.Mode == BundleModePreAssigned && opts.Hostname == "" {
 		return nil, ErrInvalidConfig{Field: "Hostname", Reason: "required for pre-assigned mode"}
 	}
+	if err := checkBundleHostname(opts.Hostname); err != nil {
+		return nil, err
+	}
 	if !opts.EKAlgorithm.IsValid() {
 		return nil, ErrInvalidEKAlgorithm{Algorithm: string(opts.EKAlgorithm)}
 	}
@@ -123,6 +153,9 @@ func (s *Service) CreateBundle(ctx context.Context, opts *CreateBundleOptions) (
 	// Generate bundle ID
 	bundleID := s.generateBundleID(opts.Hostname)
 	bundlePath := s.config.BundlePath(bundleID)
+	if err := s.checkBundlePathContained(bundlePath); err != nil {
+		return nil, err
+	}
 
 	// Check if bundle already exists
 	if _, err := os.Stat(bundlePath); err == nil {
@@ -152,6 +185,75 @@ func (s *Service) CreateBundle(ctx context.Context, opts *CreateBundleOptions) (
 }
 
 // generateBundleID generates a unique bundle ID.
+// checkBundleHostname refuses a hostname that would give the bundle ID the import staging prefix.
+func checkBundleHostname(hostname string) error {
+	if strings.HasPrefix(hostname, importStagingPrefix) {
+		return ErrInvalidConfig{Field: "Hostname", Reason: fmt.Sprintf("must not start with %q", importStagingPrefix)}
+	}
+	if hostname == "" {
+		// CreateBundle allows no hostname outside pre-assigned mode;
+		// CloneTemplate refuses an empty hostname before this check.
+		return nil
+	}
+	if !isDNSHostname(hostname) {
+		return ErrInvalidConfig{Field: "Hostname", Reason: "must be a DNS hostname: labels of letters, digits and hyphens joined by dots"}
+	}
+	return nil
+}
+
+// isDNSHostname reports whether hostname is one DNS name: at most 253
+// bytes of dot-separated labels, each 1-63 bytes of letters, digits and
+// hyphens that neither starts nor ends with a hyphen. Such a name holds
+// no path separator and is never "." or "..", so the bundle ID built
+// from it stays one element of the bundles dir.
+func isDNSHostname(hostname string) bool {
+	if len(hostname) > 253 {
+		return false
+	}
+	for _, label := range strings.Split(hostname, ".") {
+		if len(label) == 0 || len(label) > 63 {
+			return false
+		}
+		if label[0] == '-' || label[len(label)-1] == '-' {
+			return false
+		}
+		for i := 0; i < len(label); i++ {
+			c := label[i]
+			isAlnum := (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9')
+			if !isAlnum && c != '-' {
+				return false
+			}
+		}
+	}
+	return true
+}
+
+// checkBundlePathContained refuses a bundle path that is not a direct
+// child of the bundles dir.
+func (s *Service) checkBundlePathContained(bundlePath string) error {
+	if filepath.Dir(bundlePath) != filepath.Clean(s.config.BundlesDir()) {
+		return ErrInvalidConfig{Field: "Hostname", Reason: "bundle path must stay inside the bundles dir"}
+	}
+	return nil
+}
+
+// confinedPath joins element onto root and returns the path only when element
+// is a single local path element and the joined path stays inside root. Both
+// checks use the shape CodeQL models as a go/path-injection guard
+// (filepath.IsLocal on the element and on the root-relative path), so every
+// path built from the returned value is a confined one.
+func confinedPath(root, element string) (string, error) {
+	if element == "" || element == "." || !filepath.IsLocal(element) || filepath.Base(element) != element {
+		return "", ErrInvalidConfig{Field: "path", Reason: fmt.Sprintf("%q must be a single path element", element)}
+	}
+	cleanRoot := filepath.Clean(root)
+	rel, err := filepath.Rel(cleanRoot, filepath.Join(cleanRoot, element))
+	if err != nil || rel == "." || !filepath.IsLocal(rel) {
+		return "", ErrInvalidConfig{Field: "path", Reason: fmt.Sprintf("%q must stay inside %s", element, cleanRoot)}
+	}
+	return filepath.Join(cleanRoot, rel), nil
+}
+
 func (s *Service) generateBundleID(hostname string) string {
 	timestamp := time.Now().UnixNano()
 	if hostname != "" {
@@ -371,37 +473,25 @@ func (s *Service) injectEKCertificateForClone(ctx context.Context, bundlePath st
 		Debug:    s.config.Debug,
 	}
 
-	sw, err := swtpm.NewSWTPM(swtpmConfig, s.logger)
+	sw, err := s.newCloneSWTPM(swtpmConfig, s.logger)
 	if err != nil {
-		s.logger.Warn("Failed to create swtpm for EK injection, skipping",
-			"error", err,
-			"bundlePath", bundlePath)
-		return nil, nil
+		return nil, &WrappedError{Msg: "failed to create swtpm for EK certificate injection", Err: err}
 	}
 
 	// Start swtpm
 	if err := sw.Start(ctx); err != nil {
-		s.logger.Warn("Failed to start swtpm for EK injection, skipping",
-			"error", err,
-			"bundlePath", bundlePath)
-		return nil, nil
+		return nil, &WrappedError{Msg: "failed to start swtpm for EK certificate injection", Err: err}
 	}
 	defer sw.Stop()
 
 	// Wait for socket to be ready
 	if err := sw.WaitForSocket(10 * time.Second); err != nil {
-		s.logger.Warn("swtpm socket not ready for EK injection, skipping",
-			"error", err,
-			"bundlePath", bundlePath)
-		return nil, nil
+		return nil, &WrappedError{Msg: "swtpm socket not ready for EK certificate injection", Err: err}
 	}
 
 	// Send startup command
 	if err := sw.SendStartup(); err != nil {
-		s.logger.Warn("Failed to send startup to swtpm for EK injection, skipping",
-			"error", err,
-			"bundlePath", bundlePath)
-		return nil, nil
+		return nil, &WrappedError{Msg: "failed to send startup to swtpm for EK certificate injection", Err: err}
 	}
 
 	// Inject EK certificate using the helper
@@ -411,10 +501,7 @@ func (s *Service) injectEKCertificateForClone(ctx context.Context, bundlePath st
 	}
 	ekCertInfo, err := s.injectEKCertificate(ctx, sw.SocketPath(), tpmDir, opts)
 	if err != nil {
-		s.logger.Warn("Failed to inject EK certificate, skipping",
-			"error", err,
-			"bundlePath", bundlePath)
-		return nil, nil
+		return nil, &WrappedError{Msg: "failed to inject EK certificate", Err: err}
 	}
 
 	// Stop swtpm to persist state
@@ -675,9 +762,16 @@ func (s *Service) ListBundles(ctx context.Context, opts *ListOptions) ([]*Bundle
 		return nil, &WrappedError{Msg: "failed to list bundles", Err: err}
 	}
 
-	var bundles []*Bundle
+	// Non-nil so a list with no match answers an empty list, not null.
+	bundles := []*Bundle{}
 	for _, entry := range entries {
 		if !entry.IsDir() {
+			continue
+		}
+		// An import extracts into a staging directory here before it is
+		// published; its manifest already names the final ID, so listing it
+		// would expose an unfinished (or duplicate) bundle.
+		if strings.HasPrefix(entry.Name(), importStagingPrefix) {
 			continue
 		}
 
@@ -716,7 +810,13 @@ func (s *Service) ListBundles(ctx context.Context, opts *ListOptions) ([]*Bundle
 
 	// Apply pagination
 	if opts != nil {
-		if opts.Offset > 0 && opts.Offset < len(bundles) {
+		// An offset at or past the end answers an empty page, so a client
+		// paging a multiple of the page size stops at the end instead of
+		// receiving the first page again.
+		if opts.Offset > 0 {
+			if opts.Offset >= len(bundles) {
+				return []*Bundle{}, nil
+			}
 			bundles = bundles[opts.Offset:]
 		}
 		if opts.Limit > 0 && opts.Limit < len(bundles) {
@@ -727,8 +827,30 @@ func (s *Service) ListBundles(ctx context.Context, opts *ListOptions) ([]*Bundle
 	return bundles, nil
 }
 
+// validateTemplateID refuses a template ID that is not a single path
+// element. Config.TemplatePath joins the ID onto the templates directory,
+// and create, read and delete all act on that path, so an ID such as "../x"
+// would write, read or remove outside it (#2021 Codex round 2).
+func validateTemplateID(id string) error {
+	switch {
+	case id == "":
+		return ErrInvalidTemplateID{ID: id, Reason: "must not be empty"}
+	case id == "." || id == "..":
+		return ErrInvalidTemplateID{ID: id, Reason: "must not be a relative directory reference"}
+	case strings.ContainsAny(id, "/\\\x00"):
+		return ErrInvalidTemplateID{ID: id, Reason: "must not contain a path separator or NUL byte"}
+	case filepath.Base(id) != id:
+		return ErrInvalidTemplateID{ID: id, Reason: "must be a single path element"}
+	}
+	return nil
+}
+
 // CreateTemplate creates a new vTPM template.
 func (s *Service) CreateTemplate(ctx context.Context, opts *CreateTemplateOptions) (*Template, error) {
+	if err := validateTemplateID(opts.ID); err != nil {
+		return nil, err
+	}
+
 	// Templates are bundles without EK certificate
 	bundleOpts := &CreateBundleOptions{
 		Mode:              BundleModeTemplate,
@@ -778,6 +900,9 @@ func (s *Service) CloneTemplate(ctx context.Context, opts *CloneOptions) (*Bundl
 	if opts.Hostname == "" {
 		return nil, ErrMissingHostname{}
 	}
+	if err := checkBundleHostname(opts.Hostname); err != nil {
+		return nil, err
+	}
 
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -790,7 +915,16 @@ func (s *Service) CloneTemplate(ctx context.Context, opts *CloneOptions) (*Bundl
 
 	// Generate new bundle ID
 	bundleID := s.generateBundleID(opts.Hostname)
-	bundlePath := s.config.BundlePath(bundleID)
+	// Both paths come from caller input (TemplateID, Hostname); every later
+	// use goes through the confined values (CodeQL go/path-injection).
+	templatePath, err := confinedPath(s.config.TemplatesDir(), opts.TemplateID)
+	if err != nil {
+		return nil, ErrInvalidTemplateID{ID: opts.TemplateID, Reason: "must stay inside the templates dir"}
+	}
+	bundlePath, err := confinedPath(s.config.BundlesDir(), bundleID)
+	if err != nil {
+		return nil, ErrInvalidConfig{Field: "Hostname", Reason: "bundle path must stay inside the bundles dir"}
+	}
 
 	// Create bundle directories
 	if err := s.createBundleDirectories(bundlePath); err != nil {
@@ -798,10 +932,12 @@ func (s *Service) CloneTemplate(ctx context.Context, opts *CloneOptions) (*Bundl
 	}
 
 	// Copy template files
-	templatePath := s.config.TemplatePath(opts.TemplateID)
-	if err := s.copyDir(filepath.Join(templatePath, "tpm"), filepath.Join(bundlePath, "tpm")); err != nil {
+	if info, err := os.Stat(filepath.Join(templatePath, "tpm")); err != nil || !info.IsDir() {
 		os.RemoveAll(bundlePath)
-		return nil, &WrappedError{Msg: "failed to copy TPM state", Err: err}
+		if err == nil {
+			err = fmt.Errorf("%s is not a directory", filepath.Join(templatePath, "tpm"))
+		}
+		return nil, &WrappedError{Msg: "template TPM state missing", Err: err}
 	}
 	if err := s.copyDir(filepath.Join(templatePath, "ovmf"), filepath.Join(bundlePath, "ovmf")); err != nil {
 		os.RemoveAll(bundlePath)
@@ -814,14 +950,42 @@ func (s *Service) CloneTemplate(ctx context.Context, opts *CloneOptions) (*Bundl
 		}
 	}
 
-	// Start swtpm, inject EK certificate, stop swtpm (best-effort)
-	// EK injection may fail if the template TPM state is not usable by swtpm,
-	// such as when using mock/test templates with fake state data.
+	// Manufacture fresh TPM state for the clone instead of copying the
+	// template's: TPM2_Clear (run by provisioning) keeps the endorsement
+	// primary seed, so a copied state would give every clone the template's
+	// EK, and the CA would certify one key under many hostnames (docs/SPEC.md
+	// vtpm row: one swtpm instance per VM with its own state and EK; #2570
+	// Codex round 4). A template holds no other TPM state to keep: template
+	// mode injects no EK certificate, and Initialize reapplies the PCR banks.
+	tpmDir := filepath.Join(bundlePath, "tpm")
+	if err := os.MkdirAll(tpmDir, 0700); err != nil {
+		os.RemoveAll(bundlePath)
+		return nil, &WrappedError{Msg: "failed to create TPM state directory", Err: err}
+	}
+	cloneTPM, err := s.newCloneSWTPM(&swtpm.Config{
+		StateDir: tpmDir,
+		PCRBanks: s.config.PCRBanks,
+		Debug:    s.config.Debug,
+	}, s.logger)
+	if err != nil {
+		os.RemoveAll(bundlePath)
+		return nil, ErrSWTPMOperationFailed{Operation: "initialize", Cause: err}
+	}
+	if err := cloneTPM.Initialize(ctx); err != nil {
+		os.RemoveAll(bundlePath)
+		return nil, ErrSWTPMOperationFailed{Operation: "initialize", Cause: err}
+	}
+
+	// Start swtpm, inject a CA-issued EK certificate, stop swtpm. With a CA
+	// configured every bundle carries an EK certificate (docs/SPEC.md vtpm
+	// row), so a failed injection fails the clone and removes the bundle.
 	var ekCertInfo *EKCertInfo
 	if s.ca != nil && opts.Hostname != "" {
-		ekCertInfo, _ = s.injectEKCertificateForClone(ctx, bundlePath, opts.Hostname, template.EKAlgorithm)
-		// Note: We ignore the error here intentionally - EK injection is best-effort for cloning.
-		// The bundle will be created without an EK certificate if injection fails.
+		ekCertInfo, err = s.injectEKCertificateForClone(ctx, bundlePath, opts.Hostname, template.EKAlgorithm)
+		if err != nil {
+			os.RemoveAll(bundlePath)
+			return nil, &WrappedError{Msg: "failed to provision EK certificate for cloned bundle", Err: err}
+		}
 	}
 
 	// Generate manifest
@@ -896,6 +1060,9 @@ func (s *Service) GetTemplate(ctx context.Context, id string) (*Template, error)
 // getTemplateLocked retrieves a template by ID without acquiring a lock.
 // Caller must hold at least a read lock.
 func (s *Service) getTemplateLocked(id string) (*Template, error) {
+	if err := validateTemplateID(id); err != nil {
+		return nil, err
+	}
 	templatePath := s.config.TemplatePath(id)
 	manifestPath := filepath.Join(templatePath, "manifest.json")
 
@@ -932,6 +1099,9 @@ func (s *Service) DeleteTemplate(ctx context.Context, id string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
+	if err := validateTemplateID(id); err != nil {
+		return err
+	}
 	templatePath := s.config.TemplatePath(id)
 
 	if _, err := os.Stat(templatePath); err != nil {

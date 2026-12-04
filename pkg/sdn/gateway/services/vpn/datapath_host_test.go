@@ -18,6 +18,7 @@ import (
 	"errors"
 	"net/netip"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -96,6 +97,32 @@ func TestPlaneHost_InstallAndRemoveReachThePlane(t *testing.T) {
 	assert.Zero(t, plane.count())
 }
 
+// TestPlaneHost_AnOlderDuplicateInstallKeepsTheRenewedDeadline: a replayed
+// install of the same peer (Restore) carries an older deadline than a renewal
+// the host already applied; the deadline must not move back.
+func TestPlaneHost_AnOlderDuplicateInstallKeepsTheRenewedDeadline(t *testing.T) {
+	t0 := leaseDeadlineT0
+	ctx := context.Background()
+	plane := newManagedFakePlane(DataPlaneMASQUE, new([]string))
+	host := hostOf(t, plane)
+	host.now = func() time.Time { return t0.Add(30 * time.Minute) }
+	require.Nil(t, installHosted(t, host, deadlinePeer("l1", t0.Add(time.Hour))))
+
+	require.Nil(t, host.RenewVPNPeer(ctx, &ipcv1.RenewVPNPeerRequest{
+		DataPlane: string(DataPlaneMASQUE), LeaseId: "l1",
+		PublicKey:         bytesOf(0xab, 32),
+		ExpiresAtUnixNano: t0.Add(2 * time.Hour).UnixNano(),
+	}).GetRefusal())
+	require.Nil(t, installHosted(t, host, deadlinePeer("l1", t0.Add(time.Hour))),
+		"the same peer again is accepted")
+
+	require.NoError(t, host.ExpirePeers(ctx, t0.Add(90*time.Minute)))
+	assert.Equal(t, 1, plane.count(), "the older duplicate install did not shorten the renewed deadline")
+	assert.Empty(t, plane.removed)
+	require.NoError(t, host.ExpirePeers(ctx, t0.Add(2*time.Hour)))
+	assert.Equal(t, 0, plane.count())
+}
+
 func TestPlaneHost_RefusesBadInputAsInvalidRequest(t *testing.T) {
 	var log []string
 	plane := newManagedFakePlane(DataPlaneMASQUE, &log)
@@ -113,6 +140,12 @@ func TestPlaneHost_RefusesBadInputAsInvalidRequest(t *testing.T) {
 		"no lease id":  {host.InstallVPNPeer(ctx, &ipcv1.InstallVPNPeerRequest{Peer: noID}).GetRefusal(), "lease_id"},
 		"bad address":  {host.InstallVPNPeer(ctx, &ipcv1.InstallVPNPeerRequest{Peer: badAddress}).GetRefusal(), "address"},
 		"remove no id": {host.RemoveVPNPeer(ctx, &ipcv1.RemoveVPNPeerRequest{DataPlane: string(DataPlaneMASQUE)}).GetRefusal(), "lease_id"},
+		"reconcile no plane": {host.ReconcileVPNPeers(ctx,
+			&ipcv1.ReconcileVPNPeersRequest{LeaseIds: []string{"l1"}}).GetRefusal(), "data_plane"},
+		"reconcile empty id": {host.ReconcileVPNPeers(ctx,
+			&ipcv1.ReconcileVPNPeersRequest{DataPlane: string(DataPlaneMASQUE), LeaseIds: []string{"l1", ""}}).GetRefusal(), "lease_ids"},
+		"reconcile duplicate id": {host.ReconcileVPNPeers(ctx,
+			&ipcv1.ReconcileVPNPeersRequest{DataPlane: string(DataPlaneMASQUE), LeaseIds: []string{"l1", "l1"}}).GetRefusal(), "lease_ids"},
 	}
 	for name, c := range cases {
 		assert.Equal(t, ipcv1.VPNPeerRefusalClass_VPN_PEER_REFUSAL_CLASS_INVALID_REQUEST, c.refusal.GetClass(), name)
@@ -121,6 +154,7 @@ func TestPlaneHost_RefusesBadInputAsInvalidRequest(t *testing.T) {
 	}
 	assert.Zero(t, plane.count(), "a refused request must not reach the plane")
 	assert.Empty(t, plane.removed)
+	assert.Empty(t, plane.reconciles, "a refused reconciliation must not reach the plane")
 }
 
 func TestPlaneHost_RefusesAPlaneItDoesNotHost(t *testing.T) {
@@ -136,6 +170,21 @@ func TestPlaneHost_RefusesAPlaneItDoesNotHost(t *testing.T) {
 
 	remove := host.RemoveVPNPeer(ctx, &ipcv1.RemoveVPNPeerRequest{DataPlane: "quic", LeaseId: "l1"}).GetRefusal()
 	assert.Equal(t, ipcv1.VPNPeerRefusalClass_VPN_PEER_REFUSAL_CLASS_UNAVAILABLE, remove.GetClass())
+}
+
+// TestPlaneHost_WithdrawingEveryPeerOfAPlaneItDoesNotHostSucceeds pins
+// finding 2: a plane the host does not have holds no peer, so withdrawing all
+// of them is already done; keeping a peer of it is still refused.
+func TestPlaneHost_WithdrawingEveryPeerOfAPlaneItDoesNotHostSucceeds(t *testing.T) {
+	var log []string
+	host := hostOf(t, newManagedFakePlane(DataPlaneMASQUE, &log))
+	ctx := context.Background()
+
+	withdrawn := host.ReconcileVPNPeers(ctx, &ipcv1.ReconcileVPNPeersRequest{DataPlane: "quic"})
+	assert.Nil(t, withdrawn.GetRefusal(), "withdrawing every peer of an unhosted plane succeeds")
+
+	kept := host.ReconcileVPNPeers(ctx, &ipcv1.ReconcileVPNPeersRequest{DataPlane: "quic", LeaseIds: []string{"l1"}}).GetRefusal()
+	assert.Equal(t, ipcv1.VPNPeerRefusalClass_VPN_PEER_REFUSAL_CLASS_UNAVAILABLE, kept.GetClass())
 }
 
 func TestPlaneHost_RefusesAnUnknownPeerAsLeaseNotFound(t *testing.T) {

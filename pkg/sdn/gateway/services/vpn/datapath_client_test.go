@@ -21,6 +21,7 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"google.golang.org/protobuf/proto"
 
 	ipcv1 "github.com/jeremyhahn/go-trusted-platform/pkg/sdn/gateway/ipc/gen"
 )
@@ -46,6 +47,20 @@ func (p *hostPeers) RemoveVPNPeer(ctx context.Context, req *ipcv1.RemoveVPNPeerR
 	return p.host.RemoveVPNPeer(ctx, req), nil
 }
 
+func (p *hostPeers) ReconcileVPNPeers(ctx context.Context, req *ipcv1.ReconcileVPNPeersRequest) (*ipcv1.ReconcileVPNPeersResponse, error) {
+	if p.err != nil {
+		return nil, p.err
+	}
+	return p.host.ReconcileVPNPeers(ctx, req), nil
+}
+
+func (p *hostPeers) RenewVPNPeer(ctx context.Context, req *ipcv1.RenewVPNPeerRequest) (*ipcv1.RenewVPNPeerResponse, error) {
+	if p.err != nil {
+		return nil, p.err
+	}
+	return p.host.RenewVPNPeer(ctx, req), nil
+}
+
 // refusingPeers answers every RPC with refusal.
 type refusingPeers struct{ refusal *ipcv1.VPNPeerRefusal }
 
@@ -55,6 +70,14 @@ func (p *refusingPeers) InstallVPNPeer(context.Context, *ipcv1.InstallVPNPeerReq
 
 func (p *refusingPeers) RemoveVPNPeer(context.Context, *ipcv1.RemoveVPNPeerRequest) (*ipcv1.RemoveVPNPeerResponse, error) {
 	return &ipcv1.RemoveVPNPeerResponse{Refusal: p.refusal}, nil
+}
+
+func (p *refusingPeers) ReconcileVPNPeers(context.Context, *ipcv1.ReconcileVPNPeersRequest) (*ipcv1.ReconcileVPNPeersResponse, error) {
+	return &ipcv1.ReconcileVPNPeersResponse{Refusal: p.refusal}, nil
+}
+
+func (p *refusingPeers) RenewVPNPeer(context.Context, *ipcv1.RenewVPNPeerRequest) (*ipcv1.RenewVPNPeerResponse, error) {
+	return &ipcv1.RenewVPNPeerResponse{Refusal: p.refusal}, nil
 }
 
 func clientLease(id LeaseID) *Lease {
@@ -89,6 +112,27 @@ func TestDatapathPlane_InstallAndRemoveReachTheChildsPlane(t *testing.T) {
 
 	require.NoError(t, p.RemovePeer(context.Background(), "l1"))
 	assert.Equal(t, []LeaseID{"l1"}, plane.removed)
+}
+
+// TestDatapathPlane_ReconcileReachesTheChildsPlane covers the vpn child's
+// restart reconcile over the datapath RPC: the child's plane drops every peer
+// whose lease the request does not keep.
+func TestDatapathPlane_ReconcileReachesTheChildsPlane(t *testing.T) {
+	var log []string
+	plane := newManagedFakePlane(DataPlaneMASQUE, &log)
+	p := datapathOf(t, plane)
+	require.NoError(t, p.InstallPeer(context.Background(), clientLease("l1")))
+	require.NoError(t, p.InstallPeer(context.Background(), clientLease("l2")))
+
+	require.NoError(t, p.ReconcilePeers(context.Background(), []LeaseID{"l1"}))
+	assert.Contains(t, plane.installed, LeaseID("l1"))
+	assert.NotContains(t, plane.installed, LeaseID("l2"))
+	assert.Equal(t, []LeaseID{"l2"}, plane.removed)
+
+	unreachable, err := NewDatapathPlane(DataPlaneMASQUE, &hostPeers{host: hostOf(t, plane), err: errors.New("socket closed")})
+	require.NoError(t, err)
+	var unavailable *ErrDataPlaneUnavailable
+	require.ErrorAs(t, unreachable.ReconcilePeers(context.Background(), nil), &unavailable)
 }
 
 func TestDatapathPlane_RefusesANilLeaseWithoutAnRPC(t *testing.T) {
@@ -206,6 +250,37 @@ func TestPeerOf_LeavesAnInvalidAddressEmpty(t *testing.T) {
 	lease := clientLease("l1")
 	lease.Address = netip.Prefix{}
 	assert.Empty(t, peerOf(DataPlaneMASQUE, lease).GetAddress())
+}
+
+// The lease zones cross the datapath IPC: the hub's forward filter opens
+// only a lease's zones, so a peer installed in the child must keep them.
+func TestPeerOf_CarriesTheLeaseZonesOverTheWire(t *testing.T) {
+	roundTrip := func(t *testing.T, lease *Lease) (*ipcv1.VPNPeer, *Lease) {
+		t.Helper()
+		b, err := proto.Marshal(peerOf(DataPlaneMASQUE, lease))
+		require.NoError(t, err)
+		var got ipcv1.VPNPeer
+		require.NoError(t, proto.Unmarshal(b, &got))
+		back, err := leaseFromPeer(&got)
+		require.NoError(t, err)
+		return &got, back
+	}
+
+	t.Run("zones", func(t *testing.T) {
+		lease := clientLease("l1")
+		lease.Zones = []string{"management", "services"}
+		got, back := roundTrip(t, lease)
+		assert.Equal(t, []string{"management", "services"}, got.GetZones())
+		assert.Equal(t, []string{"management", "services"}, back.Zones)
+	})
+
+	t.Run("no zones", func(t *testing.T) {
+		lease := clientLease("l1")
+		lease.Zones = nil
+		got, back := roundTrip(t, lease)
+		assert.Empty(t, got.GetZones())
+		assert.Empty(t, back.Zones)
+	})
 }
 
 func TestErrorOfRefusal_NoRefusalIsSuccess(t *testing.T) {

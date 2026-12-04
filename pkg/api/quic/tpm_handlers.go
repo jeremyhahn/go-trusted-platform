@@ -30,6 +30,7 @@ import (
 	"github.com/jeremyhahn/go-trusted-platform/pkg/api/tpmcertify"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/api/tpmclear"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/api/tpmek"
+	"github.com/jeremyhahn/go-trusted-platform/pkg/api/tpmlock"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/api/tpmnv"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/api/tpmpcr"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/api/tpmsrk"
@@ -157,7 +158,22 @@ func (h *TPM2Handler) HandleMessage(ctx context.Context, req *quicwire.Request) 
 			ErrTPM2UnknownSubOpcode{SubOpcode: subOpcode})
 	}
 
+	// One command at a time on the device: the lock is shared with the
+	// gRPC services and MCP tools that hold the same TPM.
+	release, err := tpmlock.For(h.tpm).Acquire(ctx)
+	if err != nil {
+		return h.errorResponse(tpmLockStatus[errors.Is(err, context.DeadlineExceeded)], err)
+	}
+	defer release()
+
 	return handler(ctx, payload)
+}
+
+// tpmLockStatus maps a failed TPM lock wait to its wire status: a deadline
+// is a timeout, a canceled request is unavailable.
+var tpmLockStatus = map[bool]byte{
+	true:  quicwire.StatusTimeout,
+	false: quicwire.StatusUnavailable,
 }
 
 // =============================================================================
@@ -192,13 +208,9 @@ type TPM2ClearRequest struct {
 	OwnerPassword string `codec:"owner_password" secret:"true"`
 }
 
-// TPM2KeyResponse represents a TPM key response.
-type TPM2KeyResponse struct {
-	Handle    uint32 `codec:"handle"`
-	PublicKey []byte `codec:"public_key"`
-	Algorithm string `codec:"algorithm"`
-	Timestamp int64  `codec:"timestamp"`
-}
+// TPM2KeyResponse represents a TPM key response. It lives in quicwire so
+// the SDK QUIC transport decodes the same type the server encodes (#2069).
+type TPM2KeyResponse = quicwire.TPM2KeyResponse
 
 // TPM2CertificateResponse represents a TPM certificate response.
 type TPM2CertificateResponse struct {
@@ -230,32 +242,16 @@ type TPM2DeleteSRKRequest struct {
 // TPM2MakeCredentialRequest represents a TPM2_MakeCredential request. When
 // EKCert and IAKPub are both present the verifier path is used; otherwise
 // the local EK is used together with AKName.
-type TPM2MakeCredentialRequest struct {
-	AKName []byte `codec:"ak_name"`
-	Secret []byte `codec:"secret"`
-	EKCert []byte `codec:"ek_cert"`
-	IAKPub []byte `codec:"iak_pub"`
-}
+type TPM2MakeCredentialRequest = quicwire.TPM2MakeCredentialRequest
 
 // TPM2MakeCredentialResponse represents a TPM2_MakeCredential response.
-type TPM2MakeCredentialResponse struct {
-	CredentialBlob  []byte `codec:"credential_blob"`
-	EncryptedSecret []byte `codec:"encrypted_secret"`
-	Secret          []byte `codec:"secret"`
-	Timestamp       int64  `codec:"timestamp"`
-}
+type TPM2MakeCredentialResponse = quicwire.TPM2MakeCredentialResponse
 
 // TPM2ActivateCredentialRequest represents a TPM2_ActivateCredential request.
-type TPM2ActivateCredentialRequest struct {
-	CredentialBlob  []byte `codec:"credential_blob"`
-	EncryptedSecret []byte `codec:"encrypted_secret"`
-}
+type TPM2ActivateCredentialRequest = quicwire.TPM2ActivateCredentialRequest
 
 // TPM2ActivateCredentialResponse represents a TPM2_ActivateCredential response.
-type TPM2ActivateCredentialResponse struct {
-	Secret    []byte `codec:"secret"`
-	Timestamp int64  `codec:"timestamp"`
-}
+type TPM2ActivateCredentialResponse = quicwire.TPM2ActivateCredentialResponse
 
 // TPM2ImportEKCertRequest represents an EK certificate import request.
 type TPM2ImportEKCertRequest struct {
@@ -285,27 +281,19 @@ type TPM2ReadPCRsResponse struct {
 type TPM2ExtendPCRRequest = quicwire.TPM2ExtendPCRRequest
 
 // TPM2EventLogResponse represents an event log response.
-type TPM2EventLogResponse struct {
-	EventLog   []byte `codec:"event_log"`
-	Format     string `codec:"format"`
-	EventCount uint64 `codec:"event_count"`
-	Timestamp  int64  `codec:"timestamp"`
-}
+type TPM2EventLogResponse = quicwire.TPM2EventLogResponse
 
 // TPM2RandomRequest represents a random bytes request.
-type TPM2RandomRequest struct {
-	NumBytes uint32 `codec:"num_bytes"`
-}
+type TPM2RandomRequest = quicwire.TPM2RandomRequest
 
 // TPM2RandomResponse represents a random bytes response.
-type TPM2RandomResponse struct {
-	RandomBytes []byte `codec:"random_bytes"`
-	Timestamp   int64  `codec:"timestamp"`
-}
+type TPM2RandomResponse = quicwire.TPM2RandomResponse
 
 // TPM2SealRequest represents a TPM seal request.
 type TPM2SealRequest struct {
-	Data []byte `codec:"data"`
+	Data     []byte `codec:"data"`
+	CN       string `codec:"cn"`
+	Password string `codec:"password"`
 }
 
 // TPM2SealResponse represents a TPM seal response.
@@ -316,7 +304,8 @@ type TPM2SealResponse struct {
 
 // TPM2UnsealRequest represents a TPM unseal request.
 type TPM2UnsealRequest struct {
-	CN string `codec:"cn"`
+	CN       string `codec:"cn"`
+	Password string `codec:"password"`
 }
 
 // TPM2UnsealResponse represents a TPM unseal response.
@@ -458,6 +447,7 @@ func (h *TPM2Handler) handleProvision(ctx context.Context, payload []byte) *quic
 		if err != nil {
 			return h.errorResponse(quicwire.StatusInternalError, err)
 		}
+		defer held.Clear()
 		ownerPwd = held
 	}
 
@@ -501,6 +491,10 @@ func (h *TPM2Handler) handleClear(ctx context.Context, payload []byte) *quicwire
 func (h *TPM2Handler) handleGetEK(ctx context.Context, payload []byte) *quicwire.Response {
 	ekAttrs, err := h.tpm.EKAttributes()
 	if err != nil {
+		return h.tpmErrorResponse(err)
+	}
+	// A TPM2_Clear leaves the SDK's cached EK: check it is still resident.
+	if err := tpmattrs.ResidentKey(h.tpm, "EK", ekAttrs); err != nil {
 		return h.tpmErrorResponse(err)
 	}
 
@@ -729,6 +723,10 @@ func (h *TPM2Handler) handleGetIAK(ctx context.Context, payload []byte) *quicwir
 	if err != nil {
 		return h.tpmErrorResponse(err)
 	}
+	// A TPM2_Clear leaves the SDK's cached IAK: check it is still resident.
+	if err := tpmattrs.ResidentKey(h.tpm, "IAK", iakAttrs); err != nil {
+		return h.tpmErrorResponse(err)
+	}
 
 	pubKey, iakErr := h.tpm.IAK()
 	if iakErr != nil {
@@ -746,6 +744,7 @@ func (h *TPM2Handler) handleGetIAK(ctx context.Context, payload []byte) *quicwir
 		PublicKey: iakAttrs.TPMAttributes.PublicKeyBytes,
 		Algorithm: iakAttrs.KeyAlgorithm.String(),
 		Timestamp: time.Now().Unix(),
+		Name:      iakAttrs.TPMAttributes.Name.Buffer,
 	})
 }
 
@@ -985,8 +984,28 @@ func (h *TPM2Handler) handleEventLog(ctx context.Context, payload []byte) *quicw
 
 	events, parseErr := h.tpm.ParsedEventLog()
 	var eventCount uint64
+	var entries []quicwire.TPM2EventLogEntry
 	if parseErr == nil {
 		eventCount = uint64(len(events))
+		entries = make([]quicwire.TPM2EventLogEntry, 0, len(events))
+		for _, ev := range events {
+			digests := make([]quicwire.TPM2EventDigest, 0, len(ev.Digests))
+			for _, d := range ev.Digests {
+				digests = append(digests, quicwire.TPM2EventDigest{
+					AlgorithmID: d.AlgorithmId,
+					Digest:      d.Digest,
+				})
+			}
+			entries = append(entries, quicwire.TPM2EventLogEntry{
+				EventNum:    uint32(ev.EventNum),
+				PCRIndex:    uint32(ev.PCRIndex),
+				EventType:   ev.EventType,
+				DigestCount: uint32(ev.DigestCount),
+				Digests:     digests,
+				EventSize:   uint32(ev.EventSize),
+				EventString: ev.EventString,
+			})
+		}
 	}
 
 	return h.encodeResponse(&TPM2EventLogResponse{
@@ -994,6 +1013,7 @@ func (h *TPM2Handler) handleEventLog(ctx context.Context, payload []byte) *quicw
 		Format:     "tcg2",
 		EventCount: eventCount,
 		Timestamp:  time.Now().Unix(),
+		Entries:    entries,
 	})
 }
 
@@ -1036,7 +1056,20 @@ func (h *TPM2Handler) handleSeal(ctx context.Context, payload []byte) *quicwire.
 		return h.errorResponse(quicwire.StatusInvalidArgument, ErrTPM2MissingData)
 	}
 
-	sealed, err := h.tpm.Seal(ctx, req.Data, nil)
+	held, err := holdTPMPassword(req.Password)
+	if err != nil {
+		return h.tpmErrorResponse(err)
+	}
+	if held != nil {
+		defer held.Clear()
+	}
+
+	opts, err := tpmSealOptions(h.tpm, req.CN, held)
+	if err != nil {
+		return h.tpmErrorResponse(err)
+	}
+
+	sealed, err := h.tpm.Seal(ctx, req.Data, opts)
 	if err != nil {
 		return h.tpmErrorResponse(err)
 	}
@@ -1059,10 +1092,24 @@ func (h *TPM2Handler) handleUnseal(ctx context.Context, payload []byte) *quicwir
 	}
 
 	sealed := &xkmssdk.SealedData{
-		KeyID: req.CN,
+		Backend: xkmssdk.BackendTypeTPM2,
+		KeyID:   req.CN,
 	}
 
-	data, err := h.tpm.Unseal(ctx, sealed, nil)
+	held, err := holdTPMPassword(req.Password)
+	if err != nil {
+		return h.tpmErrorResponse(err)
+	}
+	if held != nil {
+		defer held.Clear()
+	}
+
+	opts, err := tpmUnsealOptions(h.tpm, req.CN, held)
+	if err != nil {
+		return h.tpmErrorResponse(err)
+	}
+
+	data, err := h.tpm.Unseal(ctx, sealed, opts)
 	if err != nil {
 		return h.tpmErrorResponse(err)
 	}
@@ -1071,6 +1118,68 @@ func (h *TPM2Handler) handleUnseal(ctx context.Context, payload []byte) *quicwir
 		Data:      data,
 		Timestamp: time.Now().Unix(),
 	})
+}
+
+// tpmSealOptions builds the seal options as the gRPC path's
+// buildSealOptions does: the key named cn (default
+// "platform-sealing-key") under the SSRK, the password held when given.
+// No PCR policy: the QUIC seal request carries none.
+func tpmSealOptions(tpm xkmssdk.TrustedPlatformModule, cn string, held xkmssdk.Password) (*xkmssdk.SealOptions, error) {
+	if cn == "" {
+		cn = "platform-sealing-key"
+	}
+	keyAttrs, err := tpmSealingKeyAttributes(tpm, cn, held)
+	if err != nil {
+		return nil, err
+	}
+	return &xkmssdk.SealOptions{KeyAttributes: keyAttrs}, nil
+}
+
+// tpmUnsealOptions builds the unseal options as the gRPC path's
+// buildUnsealOptions does.
+func tpmUnsealOptions(tpm xkmssdk.TrustedPlatformModule, cn string, held xkmssdk.Password) (*xkmssdk.UnsealOptions, error) {
+	keyAttrs, err := tpmSealingKeyAttributes(tpm, cn, held)
+	if err != nil {
+		return nil, err
+	}
+	opts := &xkmssdk.UnsealOptions{KeyAttributes: keyAttrs}
+	if held != nil {
+		opts.Password = held
+	}
+	return opts, nil
+}
+
+// tpmSealingKeyAttributes names the sealing key cn and holds its password
+// when one is given. It parents the key on the SSRK, as buildSealOptions and
+// buildUnsealOptions in pkg/api/daemon/tpm_grpc_service.go do for operator
+// seals, so an object sealed over QUIC unseals over gRPC or REST and the
+// reverse, and objects already stored under the SSRK still load.
+func tpmSealingKeyAttributes(tpm xkmssdk.TrustedPlatformModule, cn string, held xkmssdk.Password) (*xkmssdk.KeyAttributes, error) {
+	parent, err := tpm.SSRKAttributes()
+	if err != nil {
+		return nil, fmt.Errorf("read SSRK attributes: %w", err)
+	}
+	keyAttrs := &xkmssdk.KeyAttributes{
+		CN:     cn,
+		Parent: parent,
+	}
+	if held != nil {
+		keyAttrs.Password = held
+	}
+	return keyAttrs, nil
+}
+
+// holdTPMPassword moves a request password into locked memory. It returns
+// nil for an empty password; the caller MUST Clear a non-nil result.
+func holdTPMPassword(password string) (xkmssdk.Password, error) {
+	if password == "" {
+		return nil, nil
+	}
+	held, err := xkmssdk.NewPassword([]byte(password))
+	if err != nil {
+		return nil, fmt.Errorf("hold the TPM password: %w", err)
+	}
+	return held, nil
 }
 
 // handleCapabilities returns TPM supported algorithms, commands, and ECC curves.
@@ -1215,7 +1324,10 @@ func (h *TPM2Handler) handleCreateLDevIDCSR(ctx context.Context, payload []byte)
 
 // handlePlatformAttributes returns platform-level TPM attributes.
 func (h *TPM2Handler) handlePlatformAttributes(ctx context.Context, payload []byte) *quicwire.Response {
-	platform := tpmattrs.ReadPlatform(h.tpm)
+	platform, err := tpmattrs.ReadPlatform(h.tpm)
+	if err != nil {
+		return h.tpmErrorResponse(err)
+	}
 	return h.encodeResponse(&TPM2PlatformAttributesResponse{
 		Device:       platform.Device,
 		IsFIPS:       platform.IsFIPS,

@@ -53,6 +53,8 @@ import {
   ShieldCheck,
 } from "lucide-react";
 import { useTPM, useToast } from "@/hooks";
+import { useCapabilities } from "@/hooks/use-capabilities";
+import { Gated } from "@/components/features/capabilities/gated";
 import { checkQuoteBinding } from "trusted-platform-sdk";
 import type { QuoteResponse, VerifyQuoteResponse } from "trusted-platform-sdk";
 import { errorMessage } from "@/utils/errors";
@@ -118,6 +120,10 @@ const looksBase64 = (s: string): boolean => {
 export default function TPMQuotePage() {
   const { toast } = useToast();
   const tpm = useTPM();
+  // #2033 item 5: each button follows the op the server offers.
+  const { capability } = useCapabilities();
+  const quoteCap = capability("POST /api/v1/tpm/quote");
+  const verifyCap = capability("POST /api/v1/tpm/quote/verify");
 
   const [selectedPCRs, setSelectedPCRs] = React.useState<number[]>([...GOLDEN_PCRS]);
   const [nonce, setNonce] = React.useState<string>(() => randomHex(32));
@@ -158,6 +164,9 @@ export default function TPMQuotePage() {
         pcrIndices: selectedPCRs,
         nonce: nonceB64,
       });
+      // The SDK reports a refusal in the response, not by throwing; without
+      // this the binding check below reports a missing binding instead.
+      if (resp.error !== undefined) throw new Error(resp.error.message);
       const payload = resp.data ?? null;
       // Refuse a quote not bound to SHA-256(nonce || channelBinding).
       await checkQuoteBinding(payload?.quote ?? "", nonceB64, payload?.channelBinding);
@@ -211,6 +220,9 @@ export default function TPMQuotePage() {
         // The signature is checked under the scheme the quote declared.
         signatureAlgorithm: verifyScheme,
       });
+      // The SDK reports a refusal in the response, not by throwing: a
+      // refused verify is an error, not an INVALID quote.
+      if (resp.error !== undefined) throw new Error(resp.error.message);
       const payload = resp.data ?? null;
       setVerifyResult(payload);
       toast({
@@ -307,18 +319,25 @@ export default function TPMQuotePage() {
               </div>
             </div>
 
-            <Button
-              onClick={handleQuote}
-              disabled={quoting || selectedPCRs.length === 0}
-              className="w-full"
-            >
-              {quoting ? (
-                <RefreshCw className="mr-2 h-4 w-4 animate-spin" />
-              ) : (
-                <Shield className="mr-2 h-4 w-4" />
-              )}
-              {quoting ? "Generating quote…" : "Generate Quote"}
-            </Button>
+            <Gated op="POST /api/v1/tpm/quote">
+              <Button
+                onClick={handleQuote}
+                disabled={quoting || selectedPCRs.length === 0}
+                className="w-full"
+              >
+                {quoting ? (
+                  <RefreshCw className="mr-2 h-4 w-4 animate-spin" />
+                ) : (
+                  <Shield className="mr-2 h-4 w-4" />
+                )}
+                {quoting ? "Generating quote…" : "Generate Quote"}
+              </Button>
+            </Gated>
+            {!quoteCap.enabled && (
+              <p data-testid="quote-not-enabled" className="text-xs text-muted-foreground">
+                {quoteCap.reason}
+              </p>
+            )}
 
             {quoteError && (
               <div className="flex items-center gap-2 p-3 bg-destructive/10 border border-destructive rounded">
@@ -440,19 +459,26 @@ export default function TPMQuotePage() {
               />
             </div>
 
-            <Button
-              onClick={handleVerify}
-              disabled={verifying || !verifyQuote || !verifySignature}
-              className="w-full"
-              variant="outline"
-            >
-              {verifying ? (
-                <RefreshCw className="mr-2 h-4 w-4 animate-spin" />
-              ) : (
-                <ShieldCheck className="mr-2 h-4 w-4" />
-              )}
-              {verifying ? "Verifying…" : "Verify Quote"}
-            </Button>
+            <Gated op="POST /api/v1/tpm/quote/verify">
+              <Button
+                onClick={handleVerify}
+                disabled={verifying || !verifyQuote || !verifySignature}
+                className="w-full"
+                variant="outline"
+              >
+                {verifying ? (
+                  <RefreshCw className="mr-2 h-4 w-4 animate-spin" />
+                ) : (
+                  <ShieldCheck className="mr-2 h-4 w-4" />
+                )}
+                {verifying ? "Verifying…" : "Verify Quote"}
+              </Button>
+            </Gated>
+            {!verifyCap.enabled && (
+              <p data-testid="verify-not-enabled" className="text-xs text-muted-foreground">
+                {verifyCap.reason}
+              </p>
+            )}
 
             {verifyError && (
               <div className="flex items-center gap-2 p-3 bg-destructive/10 border border-destructive rounded">

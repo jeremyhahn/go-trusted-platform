@@ -40,11 +40,15 @@ type Lease struct {
 	WireGuardPublicKey []byte `json:"wireguard_public_key,omitempty"`
 	// ClientCertificateSHA256 is the fingerprint the MASQUE plane binds a
 	// session by.
-	ClientCertificateSHA256 []byte                 `json:"client_certificate_sha256,omitempty"`
-	IssuedAt                time.Time              `json:"issued_at"`
-	ExpiresAt               time.Time              `json:"expires_at"`
-	Renewals                int                    `json:"renewals,omitempty"`
-	Verdict                 vpncore.VerdictSummary `json:"verdict"`
+	ClientCertificateSHA256 []byte    `json:"client_certificate_sha256,omitempty"`
+	IssuedAt                time.Time `json:"issued_at"`
+	ExpiresAt               time.Time `json:"expires_at"`
+	// ClientExpiresAt is the deadline the client last received while the
+	// gateway host still owes an extension to ExpiresAt; the gateway's
+	// Restore rebuilds the renew bypass from it. Zero when nothing is owed.
+	ClientExpiresAt time.Time              `json:"client_expires_at,omitzero"`
+	Renewals        int                    `json:"renewals,omitempty"`
+	Verdict         vpncore.VerdictSummary `json:"verdict"`
 }
 
 // EntityID implements entities.KeyValueEntity.
@@ -154,10 +158,14 @@ func (s *LeaseStore) Delete(ctx context.Context, gatewayID, tenantID, leaseID st
 	return nil
 }
 
-// List returns the tenant's leases, or every tenant's when tenantID is empty,
-// ordered by issue time.
+// List returns the tenant's leases ordered by issue time. The tenant is
+// required: an empty tenant is refused with ErrInvalidArgument, never read as
+// every tenant.
 func (s *LeaseStore) List(ctx context.Context, tenantID string) ([]*Lease, error) {
-	return s.list(ctx, func(l *Lease) bool { return tenantID == "" || l.TenantID == tenantID })
+	if err := validateID("tenant_id", tenantID); err != nil {
+		return nil, err
+	}
+	return s.list(ctx, func(l *Lease) bool { return l.TenantID == tenantID })
 }
 
 // ListByGateway returns the leases gatewayID issued, ordered by issue time:

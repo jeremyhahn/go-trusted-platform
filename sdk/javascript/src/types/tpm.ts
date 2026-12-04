@@ -537,6 +537,53 @@ export interface TPMInfoResponse {
 }
 
 /**
+ * TPM capabilities response
+ */
+export interface TPMCapabilitiesResponse {
+  /** Algorithm names (TPM2_GetCapability) */
+  algorithms?: string[];
+  /** Command names */
+  commands?: string[];
+  /** ECC curve names */
+  eccCurves?: string[];
+}
+
+/**
+ * A provisioned key named by its persistent handle and algorithm
+ */
+export interface TPMKeyRef {
+  /** Persistent handle */
+  handle?: number;
+  /** Algorithm name */
+  algorithm?: string;
+}
+
+/**
+ * TPM platform attributes response. An attribute the TPM cannot report is
+ * false or empty; a key that is not provisioned is absent.
+ */
+export interface TPMPlatformAttributesResponse {
+  /** TPM device path */
+  device?: string;
+  /** FIPS mode */
+  isFips?: boolean;
+  /** PCRs extended */
+  pcrExtended?: boolean;
+  /** Sealing available */
+  canSeal?: boolean;
+  /** Is simulator */
+  isSimulator?: boolean;
+  /** Manufacturer */
+  manufacturer?: string;
+  /** Endorsement key */
+  ek?: TPMKeyRef;
+  /** Storage root key */
+  srk?: TPMKeyRef;
+  /** Initial attestation key */
+  iak?: TPMKeyRef;
+}
+
+/**
  * TPM provision response
  */
 export interface TPMProvisionResponse {
@@ -666,6 +713,8 @@ export interface GetAKResponse {
   handle: number;
   /** Algorithm */
   algorithm: KeyAlgorithm;
+  /** TPM name of the AK (base64) */
+  name?: string;
 }
 
 /**

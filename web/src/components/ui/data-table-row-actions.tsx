@@ -11,6 +11,7 @@ import {
   DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu"
+import { Gated } from "@/components/features/capabilities/gated"
 
 interface DataTableRowActionsProps<TData> {
   row: TData
@@ -19,7 +20,22 @@ interface DataTableRowActionsProps<TData> {
     onClick: (row: TData) => void
     variant?: "default" | "destructive"
     separator?: boolean
+    /** Disables the item, e.g. when the server does not offer its op. */
+    disabled?: boolean
+    /** The item's tooltip, e.g. the reason it is disabled. */
+    title?: string
+    /**
+     * The server op the item calls ("METHOD /api/v1/path"). When set, the
+     * item is gated on it: an op the server does not enable disables the
+     * item with the reason as its title.
+     */
+    op?: string
   }[]
+}
+
+/** gateItem wraps item in the capability gate of op, when there is one. */
+function gateItem(op: string | undefined, item: React.ReactElement<{ disabled?: boolean; title?: string }>) {
+  return op ? <Gated op={op}>{item}</Gated> : item
 }
 
 /**
@@ -77,16 +93,23 @@ export function DataTableRowActions<TData>({
           {actions.map((action, index) => (
             <React.Fragment key={index}>
               {action.separator && <DropdownMenuSeparator />}
-              <DropdownMenuItem
-                onClick={() => action.onClick(row)}
-                className={
-                  action.variant === "destructive"
-                    ? "text-destructive focus:text-destructive"
-                    : ""
-                }
-              >
-                {action.label}
-              </DropdownMenuItem>
+              {gateItem(
+                action.op,
+                <DropdownMenuItem
+                  // onSelect, not onClick: Radix withholds it from a disabled
+                  // item, where a bare onClick still fires on a click.
+                  onSelect={() => action.onClick(row)}
+                  disabled={action.disabled}
+                  title={action.title}
+                  className={
+                    action.variant === "destructive"
+                      ? "text-destructive focus:text-destructive"
+                      : ""
+                  }
+                >
+                  {action.label}
+                </DropdownMenuItem>
+              )}
             </React.Fragment>
           ))}
         </DropdownMenuContent>

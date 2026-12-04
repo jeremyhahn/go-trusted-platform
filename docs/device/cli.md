@@ -65,6 +65,7 @@ in-process and is the only way to use them with no daemon listening.
 | `update` | `<id>` | Change a device's model and key material, §2.10 |
 | `delete` | `<id>` | Delete a device by id |
 | `attest` | `<id>` | Submit attestation evidence for a device, §2.6 |
+| `attest-challenge` | `<id>` | Issue a single-use attestation challenge for a device, §2.6.1 |
 | `attest-cert` | — | Sub-group (`record <id>`): the attestation certificate on a device record, §2.7 |
 | `boot` | — | Sub-group (`certificate`, `delivery`), §2.8 |
 | `disable` | `<id>` | Block the device's switch port and record it suspended, §2.9 |
@@ -174,6 +175,34 @@ read evidence file <path>: <reason>`) and an empty one (`device attest:
 evidence file <path> is empty`). An unknown device fails with the `NOT_FOUND`
 error of §2; evidence that cannot be evaluated fails with `device attest:
 failed to attest device <id>: <reason>`.
+
+`--challenge-id <challenge_id>` sends a server-issued challenge (§2.6.1): the
+evidence's `nonce` must be that challenge's nonce. Without it no challenge is
+sent.
+
+```bash
+platformctl device attest 123 --evidence-file quote.json --challenge-id <challenge_id>
+```
+
+#### 2.6.1 `device attest-challenge <id>`
+
+Asks the server for a single-use attestation challenge for a registered device
+(`IssueAttestationChallenge`). The device quotes with the challenge's nonce as
+qualifying data; the evidence then goes to `device attest <id>
+--challenge-id <challenge_id>`.
+
+```bash
+platformctl device attest-challenge 123 --output json
+```
+
+The output keys are `device_id`, `challenge_id`, `nonce` (base64) and
+`expires_at` (RFC 3339, UTC). A challenge is single-use: the first attest that
+names it consumes it, whatever the result. It expires at `expires_at`, and an
+attest after that is refused. A non-numeric or zero id fails before
+connecting. The server looks the device up before it issues a challenge, so
+an unknown device gets no nonce and fails with the `NOT_FOUND` error of §2; any other
+server failure fails with `device attest-challenge: failed to issue a challenge
+for device <id>: <reason>`.
 
 ### 2.7 `device attest-cert record <id> [--reissue] [--clear-on-refusal]`
 
@@ -446,6 +475,10 @@ failed to find config: <reason>`.
 | `--match-mac-prefix` | string | | Match rule: MAC address prefix (e.g. `52:54:00`) |
 | `--match-serial-prefix` | string | | Match rule: serial number prefix |
 | `--match-model` | string | | Match rule: exact device model |
+| `--match-model-pattern` | string | | Match rule: device model, exact match (legacy `model_pattern` field), for example `r650` |
+| `--match-serial-pattern` | string | | Match rule: literal serial number prefix (legacy `serial_pattern` field), for example `SN12` |
+| `--match-manufacturer` | string | | Match rule: device manufacturer (`manufacturer_match`) |
+| `--match-tpm-vendor` | string | | Match rule: TPM vendor, e.g. `IFX` (`tpm_vendor`) |
 
 **The match-rule flags set only the rules given.** On `update` every other
 stored rule keeps its value; `match` (§3.0a) and boot-time profile lookup read
@@ -600,9 +633,7 @@ its columns are not a stable interface.
 
 **No CLI verb covers**: the separate by-MAC / by-serial profile lookups
 (`match` covers both) or device activation. Reach those
-through the transports in [api.md](api.md). The match-rule flags (§3.1) set
-the MAC prefix, serial prefix and model rules only; the pattern, manufacturer
-and TPM-vendor rules are rendered but have no flag.
+through the transports in [api.md](api.md).
 
 **Parity gap.** `conventions/feature-docs.md` §4 requires every verb here to
 have a matching `CommandDefinition` in the integration parity suite. **This

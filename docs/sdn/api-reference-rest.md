@@ -62,11 +62,11 @@ service) `503`, and anything else `500`. The daemon's error body is
 | `POST /vlans` | `CreateVLANRequest` | `CreateVLANResponse` | both |
 | `GET /vlans?bridge_id=` | `ListVLANsRequest` (optional) | `ListVLANsResponse` | both |
 | `POST`, `GET` `/bridges/{bridge_id}/vlans` | as `/vlans` | as `/vlans` | webservice |
-| `DELETE /vlans/{vlan_id}?bridge_id=` | — | `DeleteVLANResponse` | daemon |
+| `DELETE /vlans/{vlan_id}?bridge_id=` | — | `DeleteVLANResponse` | both |
 | `POST /policies` | `ApplyPolicyRequest` | `ApplyPolicyResponse` | both (webservice answers `201`) |
 | `GET /policies` | `ListPoliciesRequest` (optional) | `ListPoliciesResponse` | both |
 | `GET /policies/{policy_id}` | — | `GetPolicyResponse` | both |
-| `DELETE /policies/{policy_id}` | — | `DeletePolicyResponse` | daemon |
+| `DELETE /policies/{policy_id}` | — | `DeletePolicyResponse` | both |
 
 ### Scopes (daemon stack, #997)
 
@@ -185,7 +185,7 @@ carries the VLAN ID.
     "enabled": true,
     "rules": [
       {"ruleId": "r1", "priority": 1,
-       "match": {"sourceIp": "10.0.0.0/24", "destinationPort": 22, "protocol": "tcp"},
+       "match": {"sourceIp": "198.18.0.0/24", "destinationPort": 22, "protocol": "tcp"},
        "action": "POLICY_RULE_ACTION_DENY", "log": true}
     ],
     "targets": [{"type": "POLICY_TARGET_TYPE_BRIDGE", "id": "br0", "direction": "ingress"}]
@@ -194,7 +194,10 @@ carries the VLAN ID.
 ```
 
 List takes the optional `type` (`acl`, `qos`, ...) and `target_id` query
-parameters. Get and delete take the policy ID or name. Errors: `400` for a
+parameters. Get and delete take the policy ID or name; delete with
+`?match=id` removes only the policy whose ID is exactly the segment (the
+console's row delete), and any other `match` value is a `400`. A policy ID
+containing `/` is sent percent-encoded (`%2F`). Errors: `400` for a
 missing `name`; `404` for an unknown policy; `409` when a policy with the
 same name exists.
 

@@ -54,6 +54,7 @@ func buildHandlerMap(reg *ServiceRegistry) map[string]handlerFunc {
 	registerNTPHandlers(m, reg)
 	registerLUKSHandlers(m, reg)
 	registerBarrierHandlers(m, reg)
+	registerVPNHandlers(m, reg)
 	registerSwitchHandlers(m, reg)
 	registerCacheHandlers(m, reg)
 	registerSchedulerHandlers(m, reg)
@@ -1029,6 +1030,21 @@ func registerTenantHandlers(m map[string]handlerFunc, reg *ServiceRegistry) {
 	m[platformv1.TenantService_GetTenantDEKStatus_FullMethodName] = func(ctx context.Context, req interface{}) (interface{}, error) {
 		return svc.GetTenantDEKStatus(ctx, req.(*platformv1.GetTenantDEKStatusRequest))
 	}
+	m[platformv1.TenantService_InitTenantBarrier_FullMethodName] = func(ctx context.Context, req interface{}) (interface{}, error) {
+		return svc.InitTenantBarrier(ctx, req.(*platformv1.InitTenantBarrierRequest))
+	}
+	m[platformv1.TenantService_UnsealTenantBarrier_FullMethodName] = func(ctx context.Context, req interface{}) (interface{}, error) {
+		return svc.UnsealTenantBarrier(ctx, req.(*platformv1.UnsealTenantBarrierRequest))
+	}
+	m[platformv1.TenantService_SealTenantBarrier_FullMethodName] = func(ctx context.Context, req interface{}) (interface{}, error) {
+		return svc.SealTenantBarrier(ctx, req.(*platformv1.SealTenantBarrierRequest))
+	}
+	m[platformv1.TenantService_GetTenantBarrierStatus_FullMethodName] = func(ctx context.Context, req interface{}) (interface{}, error) {
+		return svc.GetTenantBarrierStatus(ctx, req.(*platformv1.GetTenantBarrierStatusRequest))
+	}
+	m[platformv1.TenantService_CreateInitialAdminInvitation_FullMethodName] = func(ctx context.Context, req interface{}) (interface{}, error) {
+		return svc.CreateInitialAdminInvitation(ctx, req.(*platformv1.CreateInitialAdminInvitationRequest))
+	}
 }
 
 // registerPXEHandlers registers PXEService handlers.
@@ -1580,6 +1596,38 @@ func registerBarrierHandlers(m map[string]handlerFunc, reg *ServiceRegistry) {
 	}
 	m[platformv1.BarrierService_Rekey_FullMethodName] = func(ctx context.Context, req interface{}) (interface{}, error) {
 		return svc.Rekey(ctx, req.(*platformv1.BarrierRekeyRequest))
+	}
+}
+
+func registerVPNHandlers(m map[string]handlerFunc, reg *ServiceRegistry) {
+	if reg.VPN == nil {
+		return
+	}
+	svc := reg.VPN
+
+	m[platformv1.VPNService_EnrolPeer_FullMethodName] = func(ctx context.Context, req interface{}) (interface{}, error) {
+		return svc.EnrolPeer(ctx, req.(*platformv1.EnrolVPNPeerRequest))
+	}
+	m[platformv1.VPNService_ListPeers_FullMethodName] = func(ctx context.Context, req interface{}) (interface{}, error) {
+		return svc.ListPeers(ctx, req.(*platformv1.ListVPNPeersRequest))
+	}
+	m[platformv1.VPNService_RevokePeer_FullMethodName] = func(ctx context.Context, req interface{}) (interface{}, error) {
+		return svc.RevokePeer(ctx, req.(*platformv1.RevokeVPNPeerRequest))
+	}
+	m[platformv1.VPNService_GetStatus_FullMethodName] = func(ctx context.Context, req interface{}) (interface{}, error) {
+		return svc.GetStatus(ctx, req.(*platformv1.GetVPNStatusRequest))
+	}
+	m[platformv1.VPNService_GetPosturePolicy_FullMethodName] = func(ctx context.Context, req interface{}) (interface{}, error) {
+		return svc.GetPosturePolicy(ctx, req.(*platformv1.GetVPNPosturePolicyRequest))
+	}
+	m[platformv1.VPNService_SetPosturePolicy_FullMethodName] = func(ctx context.Context, req interface{}) (interface{}, error) {
+		return svc.SetPosturePolicy(ctx, req.(*platformv1.SetVPNPosturePolicyRequest))
+	}
+	m[platformv1.VPNService_DeletePosturePolicy_FullMethodName] = func(ctx context.Context, req interface{}) (interface{}, error) {
+		return svc.DeletePosturePolicy(ctx, req.(*platformv1.DeleteVPNPosturePolicyRequest))
+	}
+	m[platformv1.VPNService_ListPosturePolicies_FullMethodName] = func(ctx context.Context, req interface{}) (interface{}, error) {
+		return svc.ListPosturePolicies(ctx, req.(*platformv1.ListVPNPosturePoliciesRequest))
 	}
 }
 

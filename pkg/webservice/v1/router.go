@@ -27,6 +27,7 @@ import (
 	"github.com/jeremyhahn/go-trusted-platform/pkg/ca/issuance"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/common"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/logging"
+	bmcwebsvc "github.com/jeremyhahn/go-trusted-platform/pkg/webservice/v1/bmc"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/webservice/v1/device"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/webservice/v1/middleware"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/webservice/v1/response"
@@ -43,6 +44,7 @@ import (
 	"github.com/jeremyhahn/go-trusted-platform/pkg/webservice/v1/rest/kms"
 	restntp "github.com/jeremyhahn/go-trusted-platform/pkg/webservice/v1/rest/ntp"
 	restoverlay "github.com/jeremyhahn/go-trusted-platform/pkg/webservice/v1/rest/overlay"
+	restproxy "github.com/jeremyhahn/go-trusted-platform/pkg/webservice/v1/rest/proxy"
 	restpxe "github.com/jeremyhahn/go-trusted-platform/pkg/webservice/v1/rest/pxe"
 	restregistry "github.com/jeremyhahn/go-trusted-platform/pkg/webservice/v1/rest/registry"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/webservice/v1/rest/sdn"
@@ -69,6 +71,11 @@ type Router struct {
 	// gatedGroups memoises one protected route group per role set. See
 	// gated() in authz.go.
 	gatedGroups map[string]*mux.Router
+	// stubRoutes are the placeholder routes quicbaasStubRoutes adds; the
+	// capabilities listing reports them blocked on integration.
+	stubRoutes map[*mux.Route]struct{}
+	// rootRoutes are the OCI Distribution routes RegisterRootRoutes mounts on the root router; the capabilities listing reports them too (#2063).
+	rootRoutes map[*mux.Route]struct{}
 	router.WebServiceRouter
 }
 
@@ -128,8 +135,12 @@ func (v1Router *Router) RegisterRootRoutes(root *mux.Router) error {
 		Read:  func(next http.Handler) http.Handler { return gate.Wrap(next, operator) },
 		Write: func(next http.Handler) http.Handler { return gate.Wrap(next, operator) },
 	}
-	return restregistry.RegisterOCIDistRoutes(root, v1Router.logger, backend, gates,
-		restregistry.DefaultOCIDistLimits())
+	var err error
+	v1Router.rootRoutes = recordNewRoutes(root, func() {
+		err = restregistry.RegisterOCIDistRoutes(root, v1Router.logger, backend, gates,
+			restregistry.DefaultOCIDistLimits())
+	})
+	return err
 }
 
 // RegisterEdgeRoutes mounts on root the one API group a public edge
@@ -215,6 +226,8 @@ func (v1Router *Router) RegisterRoutes(router *mux.Router) {
 	v1Router.overlayRoutes()
 	v1Router.ntpRoutes()
 	v1Router.vpnRoutes()
+	v1Router.bmcRoutes()
+	v1Router.proxyRoutes()
 	v1Router.appServiceRoutes()
 	v1Router.pxeRoutes()
 	v1Router.sdnRoutes()
@@ -222,7 +235,9 @@ func (v1Router *Router) RegisterRoutes(router *mux.Router) {
 	v1Router.tenantRoutes()
 	v1Router.tpmRoutes()
 	v1Router.vtpmRoutes()
-	v1Router.quicbaasStubRoutes()
+	// The quicbaas placeholders are recorded as they register so the
+	// capabilities listing reports them blocked on integration.
+	v1Router.stubRoutes = recordNewRoutes(v1Router.router, v1Router.quicbaasStubRoutes)
 
 	// Always mount /platform/service-registry last so it observes the
 	// full set of *Routes() outcomes recorded above. The endpoint is
@@ -232,6 +247,13 @@ func (v1Router *Router) RegisterRoutes(router *mux.Router) {
 	if v1Router.serviceRegistry != nil {
 		v1Router.serviceRegistry.RegisterStatusEndpoint(v1Router.router)
 	}
+
+	// GET /capabilities lists what this table offers (#2033); it walks
+	// the table per request, so it sees every route registered above.
+	// Any authenticated caller may read it.
+	registerCapabilitiesEndpoint(v1Router.router, v1Router.serviceRegistry,
+		v1Router.stubRoutes, v1Router.responseWriter, v1Router.authenticatedOnly(),
+		func() map[*mux.Route]struct{} { return v1Router.rootRoutes })
 }
 
 // quicbaasStubRoutes registers placeholder GET handlers for QuicBaaS
@@ -816,34 +838,54 @@ func (v1Router *Router) invitationRoutes() {
 
 func (v1Router *Router) overlayRoutes() {
 	server := v1Router.restHandlerRegistry.OverlayServiceServer()
+	// A daemon without an overlay controller still builds the service;
+	// its routes go dark (503, not-configured) rather than listing live.
+	var svc any = server
 	if server == nil {
-		v1Router.logger.Debug("Overlay service server is nil - overlay routes not registered")
-		return
+		svc = nil
+	} else if c, ok := server.(interface{ Configured() bool }); ok && !c.Configured() {
+		svc = nil
 	}
-	r := restoverlay.NewOverlayRouter(
-		v1Router.logger,
-		server,
-		v1Router.responseWriter)
-	// VXLAN overlay: VNI create and delete, VTEP and tunnel inventory.
-	// A VNI is a tenant's layer-2 isolation boundary.
-	r.RegisterRoutes(v1Router.gated(common.ROLE_ADMIN))
+	v1Router.serviceRegistry.requireService(
+		v1Router.router, "overlay", "/overlay", svc,
+		func() {
+			r := restoverlay.NewOverlayRouter(
+				v1Router.logger,
+				server,
+				v1Router.responseWriter)
+			// VXLAN overlay: VNI create and delete, VTEP and tunnel inventory.
+			// A VNI is a tenant's layer-2 isolation boundary.
+			r.RegisterRoutes(v1Router.gated(common.ROLE_ADMIN))
+		},
+	)
 }
 
 func (v1Router *Router) ntpRoutes() {
 	server := v1Router.restHandlerRegistry.NTPServiceServer()
+	// The daemon always builds the NTP service; without an `ntp:` section it
+	// has no backend and answers every RPC with Unavailable. Its routes go
+	// dark (503, not-configured) so the capabilities listing does not offer
+	// ops the node cannot serve.
+	var svc any = server
 	if server == nil {
-		v1Router.logger.Debug("NTP service server is nil - NTP routes not registered")
-		return
+		svc = nil
+	} else if c, ok := server.(interface{ Configured() bool }); ok && !c.Configured() {
+		svc = nil
 	}
-	r := restntp.NewNTPRouter(
-		v1Router.logger,
-		server,
-		v1Router.responseWriter)
-	// POST /ntp/step forces a clock correction. A node whose clock is
-	// wrong fails attestation, ACME issuance and token validation without
-	// any of those failures naming the clock (docs/ntp/user.md), which
-	// makes an anonymous stepper a denial-of-service primitive.
-	r.RegisterRoutes(v1Router.gated(common.ROLE_ADMIN))
+	v1Router.serviceRegistry.requireService(
+		v1Router.router, "ntp", "/ntp", svc,
+		func() {
+			r := restntp.NewNTPRouter(
+				v1Router.logger,
+				server,
+				v1Router.responseWriter)
+			// POST /ntp/step forces a clock correction. A node whose clock is
+			// wrong fails attestation, ACME issuance and token validation without
+			// any of those failures naming the clock (docs/ntp/user.md), which
+			// makes an anonymous stepper a denial-of-service primitive.
+			r.RegisterRoutes(v1Router.gated(common.ROLE_ADMIN))
+		},
+	)
 }
 
 func (v1Router *Router) vpnRoutes() {
@@ -866,6 +908,81 @@ func (v1Router *Router) vpnRoutes() {
 	r.RegisterRoutes(v1Router.gated(common.ROLE_ADMIN))
 }
 
+// bmcRoutes mounts /api/v1/bmc over the daemon's BMC REST handler (#2039),
+// with the route table the daemon REST listener serves. Power, boot, media,
+// provisioning, certificate and user control of bare metal is operator work
+// behind the admin gate, then each route's bmc: scope, as on gRPC, QUIC and
+// MCP; without a scope authorizer every route answers 403.
+func (v1Router *Router) bmcRoutes() {
+	handler := v1Router.restHandlerRegistry.BMCRestHandler()
+	if handler == nil {
+		v1Router.logger.Debug("BMC REST handler is nil - BMC routes not registered")
+		return
+	}
+	_, sessions, err := v1Router.authorization()
+	if err != nil {
+		v1Router.logger.Error(err,
+			"BMC routes not registered: the RBAC guard could not be built")
+		return
+	}
+	scopes := scopeRouteGuard{}
+	if scoped, ok := v1Router.authMiddleware().(middleware.ScopeAuthorizer); ok {
+		scopes.authorizer = scoped
+	}
+	// BMC profiles carry no tenant: they are system resources, so only
+	// sessions of the system tenant reach them.
+	guard := systemTenantScopeGuard{
+		scopes:       scopes,
+		systemTenant: sessions.RequireTenant(v1Router.restHandlerRegistry.TenantID()),
+	}
+	provisionRoutes := bmcwebsvc.RegisterRoutes(v1Router.gated(common.ROLE_ADMIN), handler, guard)
+	// The provision handlers answer 503 until a bare metal backend is
+	// wired, so capabilities must not list those routes as enabled.
+	if !handler.ProvisioningConfigured() && v1Router.serviceRegistry != nil {
+		v1Router.serviceRegistry.recordUnavailable("baremetal", provisionRoutes...)
+	}
+}
+
+// proxyRoutes mounts the ProxyService routes on /api/v1/proxy (#2061), the
+// surface the web SDK's client.proxy calls.
+func (v1Router *Router) proxyRoutes() {
+	server := v1Router.restHandlerRegistry.ProxyServiceServer()
+	if server == nil {
+		v1Router.logger.Debug("Proxy service server is nil - proxy routes not registered")
+		return
+	}
+	_, guard, err := v1Router.authorization()
+	if err != nil {
+		v1Router.logger.Error(err,
+			"Proxy routes not registered: the RBAC guard could not be built")
+		return
+	}
+	r := restproxy.NewRouter(
+		v1Router.logger,
+		server,
+		v1Router.responseWriter)
+	scoped, hasScopes := v1Router.authMiddleware().(middleware.ScopeAuthorizer)
+	if hasScopes {
+		r.SetScopeAuthorizer(scoped)
+	}
+	// The reverse-proxy routes, pools and zone matrix decide what reaches
+	// which backend and are one platform-wide store with no tenant filter:
+	// operator work behind the admin gate, then the system tenant, then
+	// proxy:read, proxy:write or proxy:delete per route, as on gRPC, QUIC
+	// and MCP.
+	r.SetSystemTenantGuard(guard.RequireTenant(v1Router.restHandlerRegistry.TenantID()))
+	group := v1Router.gated(common.ROLE_ADMIN)
+	routes := recordNewRoutes(group, func() { r.RegisterRoutes(group) })
+	// Without the platform token middleware no scope authorizer is set and
+	// every proxy route fails closed with 403 (requireScope), so the
+	// capabilities listing must not offer them as enabled.
+	if !hasScopes && v1Router.serviceRegistry != nil {
+		for route := range routes {
+			v1Router.serviceRegistry.recordUnavailable("platform-token", route)
+		}
+	}
+}
+
 // appServiceRoutes mounts /cache, /scheduler, /messaging and /object-storage
 // over the daemon's Cache, Scheduler, Messaging and ObjectStorage servers,
 // with the route table the daemon REST listener serves. Like the VPN routes
@@ -886,18 +1003,36 @@ func (v1Router *Router) appServiceRoutes() {
 }
 
 // scopeRouteGuard checks an application service route's scope with the
-// platform token middleware. Without one the routes stay on the role gate
-// alone, as the VPN routes do under the legacy JWT handler: its sessions
-// carry roles, not scopes.
+// platform token middleware. Without one the guard fails closed: every
+// guarded route answers 403, since a role-only session (the legacy JWT
+// handler) carries no scopes to check (#1990).
 type scopeRouteGuard struct {
 	authorizer middleware.ScopeAuthorizer
 }
 
 func (g scopeRouteGuard) Require(scope string, next http.HandlerFunc) http.HandlerFunc {
 	if g.authorizer == nil {
-		return next
+		return func(w http.ResponseWriter, _ *http.Request) {
+			http.Error(w, http.StatusText(http.StatusForbidden), http.StatusForbidden)
+		}
 	}
 	return g.authorizer.RequireScope(scope)(next).ServeHTTP
+}
+
+// systemTenantScopeGuard checks the system tenant, then the route's scope.
+// Without a tenant check it fails closed: every guarded route answers 403.
+type systemTenantScopeGuard struct {
+	scopes       scopeRouteGuard
+	systemTenant func(http.Handler) http.Handler
+}
+
+func (g systemTenantScopeGuard) Require(scope string, next http.HandlerFunc) http.HandlerFunc {
+	if g.systemTenant == nil {
+		return func(w http.ResponseWriter, _ *http.Request) {
+			http.Error(w, http.StatusText(http.StatusForbidden), http.StatusForbidden)
+		}
+	}
+	return g.systemTenant(g.scopes.Require(scope, next)).ServeHTTP
 }
 
 func (v1Router *Router) pxeRoutes() {
@@ -1044,6 +1179,11 @@ func (v1Router *Router) iamRoutes() {
 		v1Router.logger.Error(err, "IAM routes not registered")
 		return
 	}
+	// The console builds its own IAM router, so it needs the daemon's
+	// token verifier too; without one the verify route answers 503.
+	if v := v1Router.restHandlerRegistry.IAMTokenVerifier(); v != nil {
+		iamRouter.SetTokenVerifier(v)
+	}
 	iamRouter.RegisterRoutes(v1Router.router)
 }
 
@@ -1149,5 +1289,10 @@ func (v1Router *Router) platformRoutes() {
 	platformRouter.RegisterRoutes(v1Router.gated(common.ROLE_ADMIN))
 	if v1Router.serviceRegistry != nil {
 		v1Router.serviceRegistry.markConfigured("platform", "/platform")
+		// The writes that answer 503 without a backend are listed
+		// not-configured, so the console does not offer them.
+		for route, name := range platformRouter.UnavailableRoutes() {
+			v1Router.serviceRegistry.recordUnavailable(name, route)
+		}
 	}
 }

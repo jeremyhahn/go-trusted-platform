@@ -6,9 +6,10 @@ import type { ReactNode } from "react";
 // (network boundary, mocked here), formats match/actions/bytes/duration in
 // the table cells and adds or deletes flows.
 
-const { sdn, toast } = vi.hoisted(() => ({
+const { sdn, toast, capability } = vi.hoisted(() => ({
   sdn: { listBridges: vi.fn(), listFlows: vi.fn(), addFlow: vi.fn(), deleteFlow: vi.fn() },
   toast: vi.fn(),
+  capability: vi.fn(),
 }));
 
 vi.mock("@/hooks", async (importOriginal) => ({
@@ -17,6 +18,9 @@ vi.mock("@/hooks", async (importOriginal) => ({
 }));
 
 vi.mock("@/hooks/use-toast", () => ({ useToast: () => ({ toast }) }));
+
+// #2033 item 5: Gated reads the server's capabilities through this hook.
+vi.mock("@/hooks/use-capabilities", () => ({ useCapabilities: () => ({ loading: false, error: undefined, capability }) }));
 
 type Row = Record<string, unknown> & { id: string };
 type Column = { id?: string; accessorKey?: string; cell?: (ctx: { row: { getValue: (k: string) => unknown; original: Row } }) => ReactNode };
@@ -68,7 +72,7 @@ const flowWeb = {
   config: {
     metadata: { name: "web", cookie: "0x1" },
     priority: 200,
-    match: { inPort: "1", ethType: "0x0800", ipDst: "10.0.0.5", tcpDst: 443 },
+    match: { inPort: "1", ethType: "0x0800", ipDst: "198.51.100.5", tcpDst: 443 },
     actions: [
       { type: "FLOW_ACTION_OUTPUT", port: 2 },
       { type: "FLOW_ACTION_SET_FIELD", vlanId: 100 },
@@ -100,6 +104,8 @@ function withFlows(flows: unknown[]) {
 beforeEach(() => {
   for (const fn of Object.values(sdn)) fn.mockReset();
   toast.mockReset();
+  capability.mockReset();
+  capability.mockImplementation(() => ({ enabled: true }));
 });
 
 afterEach(() => {
@@ -117,7 +123,7 @@ describe("OpenFlowsPage", () => {
     expect(cell("f1", "switch")).toBe("br-int");
     expect(cell("f1", "table")).toBe("T0");
     expect(cell("f1", "priority")).toBe("200");
-    expect(cell("f1", "match")).toBe("in_port=1, eth_type=0x0800, ip_dst=10.0.0.5, tcp_dst=443");
+    expect(cell("f1", "match")).toBe("in_port=1, eth_type=0x0800, ip_dst=198.51.100.5, tcp_dst=443");
     expect(cell("f1", "actions")).toBe("output(2), set_field(vlan:100), goto_table(table:3), set_field(ip_dscp=46), drop");
     expect(cell("f1", "status")).toBe("active");
     expect(cell("f1", "packets")).toBe((1500000).toLocaleString());
@@ -230,6 +236,19 @@ describe("OpenFlowsPage", () => {
     );
   });
 
+  it("toasts a delete the SDK answers with success: false (a 404), not Flow Deleted", async () => {
+    withFlows([flowWeb]);
+    sdn.deleteFlow.mockResolvedValue({ success: false, error: { code: "NOT_FOUND", message: "flow not found" } });
+    render(<OpenFlowsPage />);
+    const row = await screen.findByTestId("row-f1");
+
+    fireEvent.click(within(row).getByText("Delete"));
+    await waitFor(() =>
+      expect(toast).toHaveBeenCalledWith({ title: "Error deleting flow", description: "flow not found", variant: "destructive" }),
+    );
+    expect(toast).not.toHaveBeenCalledWith(expect.objectContaining({ title: "Flow Deleted" }));
+  });
+
   it("bulk-deletes the selected flows", async () => {
     withFlows([flowWeb, flowBare]);
     sdn.deleteFlow.mockResolvedValue({});
@@ -318,5 +337,41 @@ describe("OpenFlowsPage", () => {
       expect(toast).toHaveBeenCalledWith({ title: "Failed to add flow", description: "table full", variant: "destructive" }),
     );
     expect(screen.getByRole("button", { name: "Cancel" })).toBeTruthy();
+  });
+
+  it("withholds Add Flow Rule with the server's reason when POST /api/v1/sdn/bridges/{name}/flows is not offered", async () => {
+    capability.mockImplementation((op: string) =>
+      op === "POST /api/v1/sdn/bridges/{name}/flows" ? { enabled: false, reason: "not-configured: sdn" } : { enabled: true },
+    );
+    withFlows([]);
+    render(<OpenFlowsPage />);
+    await waitFor(() => expect(sdn.listFlows).toHaveBeenCalledTimes(1));
+
+    const add = screen.getByText("Add Flow Rule").closest("button") as HTMLButtonElement;
+    expect(add.disabled).toBe(true);
+    expect(add.getAttribute("title")).toBe("not-configured: sdn");
+    expect(add.getAttribute("data-capability-op")).toBe("POST /api/v1/sdn/bridges/{name}/flows");
+    expect(add.getAttribute("data-capability-enabled")).toBe("false");
+
+    fireEvent.click(add);
+    expect(screen.queryByText(/forwards traffic on bridge/)).toBeNull();
+    expect(sdn.addFlow).not.toHaveBeenCalled();
+  });
+
+  it("asks the gate for POST /api/v1/sdn/bridges/{name}/flows and leaves Add Flow Rule enabled when the server offers it", async () => {
+    withFlows([]);
+    render(<OpenFlowsPage />);
+    await waitFor(() => expect(sdn.listFlows).toHaveBeenCalledTimes(1));
+
+    expect(capability).toHaveBeenCalledWith("POST /api/v1/sdn/bridges/{name}/flows");
+    const add = screen.getByText("Add Flow Rule").closest("button") as HTMLButtonElement;
+    expect(add.getAttribute("data-capability-enabled")).toBe("true");
+    expect(add.disabled).toBe(false);
+
+    fireEvent.click(add);
+    await screen.findByText(/forwards traffic on bridge br-int/);
+    expect(screen.getByRole("button", { name: "Add" }).getAttribute("data-capability-op")).toBe(
+      "POST /api/v1/sdn/bridges/{name}/flows",
+    );
   });
 });

@@ -86,6 +86,11 @@ func (m *mockFlowController) DeleteFlow(bridgeName string, match string) error {
 	return nil
 }
 
+func (m *mockFlowController) DeleteFlowsByPortKeepHold(bridgeName, portID string) error {
+	return m.DeleteFlowsByPort(bridgeName, portID)
+}
+func (m *mockFlowController) DeleteHoldFlow(string, string) error { return nil }
+
 func (m *mockFlowController) DeleteFlowsByPort(bridgeName string, portID string) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -461,7 +466,8 @@ func TestEngine_AuthenticatePort(t *testing.T) {
 
 		cert := createTestCertificate(t, x509.Certificate{
 			Subject: pkix.Name{
-				Organization: []string{"tenant-1"},
+				OrganizationalUnit: []string{"tenant-1"},
+				Organization:       []string{"tenant-1"},
 			},
 		})
 
@@ -708,7 +714,8 @@ func createZoneCert(t *testing.T, tenantID, zoneName string) *x509.Certificate {
 	require.NoError(t, err)
 	return createTestCertificate(t, x509.Certificate{
 		Subject: pkix.Name{
-			Organization: []string{tenantID},
+			OrganizationalUnit: []string{tenantID},
+			Organization:       []string{tenantID},
 		},
 		ExtraExtensions: []pkix.Extension{ext},
 	})

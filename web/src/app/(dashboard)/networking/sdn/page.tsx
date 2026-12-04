@@ -5,9 +5,11 @@
  *
  * Displays virtual networks, topology, and flow rules.
  * Uses the trusted-platform-sdk for API interactions.
+ * Create Network and the dialog's Create are gated on the server's
+ * POST /api/v1/sdn/bridges capability (#2033).
  */
 
-import { useMemo, useState } from 'react';
+import { useMemo, useRef, useState } from 'react';
 import { Loader2, Plus, RefreshCw, Network as NetworkIcon } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
@@ -38,6 +40,7 @@ import {
 } from '@/components/ui/table';
 import { Badge } from '@/components/ui/badge';
 import { SDNTopology } from '@/components/features/networking/sdn-topology';
+import { Gated } from '@/components/features/capabilities/gated';
 import { useSDN, useApi, useToast } from '@/hooks';
 import type { FlowRule } from '@/types/infrastructure';
 import type { BridgeType } from 'trusted-platform-sdk';
@@ -50,6 +53,10 @@ import {
   type SDNBridgeRow,
 } from '@/lib/sdn-wire';
 
+// The routes the bridge actions call (routes.golden), each a capability gate.
+const GET_BRIDGE = 'GET /api/v1/sdn/bridges/{name}';
+const DELETE_BRIDGE = 'DELETE /api/v1/sdn/bridges/{name}';
+
 export default function SDNPage() {
   const { toast } = useToast();
   const sdn = useSDN();
@@ -57,6 +64,15 @@ export default function SDNPage() {
   const [createName, setCreateName] = useState('');
   const [createType, setCreateType] = useState<BridgeType>('BRIDGE_TYPE_OVS');
   const [createSubmitting, setCreateSubmitting] = useState(false);
+  // Details reads one bridge (GetBridge); the dialog shows it or the refusal.
+  const [detailName, setDetailName] = useState<string | null>(null);
+  const [detail, setDetail] = useState<SDNBridgeRow | null>(null);
+  const [detailError, setDetailError] = useState<string | null>(null);
+  const detailRequest = useRef(0);
+  // Delete asks first, then calls DeleteBridge and lists again.
+  const [deleteName, setDeleteName] = useState<string | null>(null);
+  const [deleteError, setDeleteError] = useState<string | null>(null);
+  const [deleting, setDeleting] = useState(false);
 
   // Fetch bridges using SDK
   const {
@@ -98,6 +114,62 @@ export default function SDNPage() {
 
   const fetchData = () => {
     refetchBridges();
+  };
+
+  // Each open takes a new request number and a close invalidates it, so an
+  // answer for a dialog closed meanwhile never shows under another bridge.
+  const openDetails = async (name: string) => {
+    const req = ++detailRequest.current;
+    setDetailName(name);
+    setDetail(null);
+    setDetailError(null);
+    try {
+      const res = await sdn.getBridge(name);
+      if (req !== detailRequest.current) return;
+      if (res?.error) {
+        setDetailError(res.error.message);
+        return;
+      }
+      const bridge = res?.data?.bridge;
+      if (!bridge) {
+        setDetailError(`bridge ${name} not returned`);
+        return;
+      }
+      setDetail(readBridge(bridge));
+    } catch (err) {
+      if (req !== detailRequest.current) return;
+      setDetailError(err instanceof Error ? err.message : String(err));
+    }
+  };
+
+  const closeDetails = () => {
+    detailRequest.current += 1;
+    setDetailName(null);
+  };
+
+  const openDelete = (name: string) => {
+    setDeleteName(name);
+    setDeleteError(null);
+  };
+
+  const confirmDelete = async () => {
+    if (!deleteName) return;
+    setDeleting(true);
+    setDeleteError(null);
+    try {
+      const res = await sdn.deleteBridge(deleteName);
+      if (res?.error) {
+        setDeleteError(res.error.message);
+        return;
+      }
+      toast({ title: `Bridge ${deleteName} deleted`, variant: 'success' });
+      setDeleteName(null);
+      refetchBridges();
+    } catch (err) {
+      setDeleteError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setDeleting(false);
+    }
   };
 
   // One row per bridge of the ListBridgesResponse (protojson, #445).
@@ -169,17 +241,19 @@ export default function SDNPage() {
         <div>
           <h1 className="text-3xl font-bold">Software-Defined Networking</h1>
           <p className="text-muted-foreground mt-1">
-            Manage virtual networks and flow rules
+            Manage SDN bridges, topology and flow rules
           </p>
         </div>
         <div className="flex gap-2">
           <Button variant="outline" size="icon" onClick={fetchData} disabled={loading}>
             <RefreshCw className={`h-4 w-4 ${loading ? 'animate-spin' : ''}`} />
           </Button>
-          <Button onClick={() => setCreateOpen(true)}>
-            <Plus className="mr-2 h-4 w-4" />
-            Create Network
-          </Button>
+          <Gated op="POST /api/v1/sdn/bridges">
+            <Button onClick={() => setCreateOpen(true)}>
+              <Plus className="mr-2 h-4 w-4" />
+              Create Network
+            </Button>
+          </Gated>
         </div>
       </div>
 
@@ -214,32 +288,93 @@ export default function SDNPage() {
           </div>
           <DialogFooter>
             <Button variant="outline" onClick={() => setCreateOpen(false)}>Cancel</Button>
-            <Button
-              disabled={!createName || createSubmitting}
-              onClick={async () => {
-                setCreateSubmitting(true);
-                try {
-                  await sdn.createBridge({
-                    config: { name: createName, type: createType },
-                  });
-                  toast({ title: 'Network created', variant: 'success' });
-                  setCreateOpen(false);
-                  setCreateName('');
-                  refetchBridges();
-                } catch (err) {
-                  toast({
-                    title: 'Failed to create network',
-                    description: err instanceof Error ? err.message : 'Unknown error',
-                    variant: 'destructive',
-                  });
-                } finally {
-                  setCreateSubmitting(false);
-                }
-              }}
-            >
-              {createSubmitting && <Loader2 className="mr-2 h-4 w-4 animate-spin" />}
-              Create
-            </Button>
+            <Gated op="POST /api/v1/sdn/bridges">
+              <Button
+                disabled={!createName || createSubmitting}
+                onClick={async () => {
+                  setCreateSubmitting(true);
+                  try {
+                    await sdn.createBridge({
+                      config: { name: createName, type: createType },
+                    });
+                    toast({ title: 'Network created', variant: 'success' });
+                    setCreateOpen(false);
+                    setCreateName('');
+                    refetchBridges();
+                  } catch (err) {
+                    toast({
+                      title: 'Failed to create network',
+                      description: err instanceof Error ? err.message : 'Unknown error',
+                      variant: 'destructive',
+                    });
+                  } finally {
+                    setCreateSubmitting(false);
+                  }
+                }}
+              >
+                {createSubmitting && <Loader2 className="mr-2 h-4 w-4 animate-spin" />}
+                Create
+              </Button>
+            </Gated>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
+      <Dialog open={detailName !== null} onOpenChange={(open) => !open && closeDetails()}>
+        <DialogContent>
+          <DialogHeader>
+            <DialogTitle>Bridge {detailName}</DialogTitle>
+            <DialogDescription>The bridge as the SDN service reports it.</DialogDescription>
+          </DialogHeader>
+          {detailError ? (
+            <p data-testid="sdn-bridge-detail-error" className="text-sm text-destructive">
+              {detailError}
+            </p>
+          ) : detail ? (
+            <dl data-testid="sdn-bridge-detail" className="grid grid-cols-2 gap-2 text-sm">
+              <dt className="text-muted-foreground">Name</dt>
+              <dd className="font-medium">{detail.name}</dd>
+              <dt className="text-muted-foreground">ID</dt>
+              <dd className="font-mono">{detail.id}</dd>
+              <dt className="text-muted-foreground">Type</dt>
+              <dd>{bridgeKindLabels[detail.kind]}</dd>
+              <dt className="text-muted-foreground">Status</dt>
+              <dd>{detail.status}</dd>
+              <dt className="text-muted-foreground">Created</dt>
+              <dd>{detail.createdAt || '-'}</dd>
+            </dl>
+          ) : (
+            <div className="flex justify-center py-4">
+              <Loader2 className="h-5 w-5 animate-spin text-muted-foreground" />
+            </div>
+          )}
+          <DialogFooter>
+            <Button variant="outline" onClick={() => closeDetails()}>Close</Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
+      <Dialog open={deleteName !== null} onOpenChange={(open) => !open && setDeleteName(null)}>
+        <DialogContent>
+          <DialogHeader>
+            <DialogTitle>Delete bridge {deleteName}?</DialogTitle>
+            <DialogDescription>
+              The bridge and its configuration are removed from the SDN service.
+            </DialogDescription>
+          </DialogHeader>
+          {deleteError && (
+            <p data-testid="sdn-bridge-delete-error" className="text-sm text-destructive">
+              {deleteError}
+            </p>
+          )}
+          <DialogFooter>
+            <Button variant="outline" onClick={() => setDeleteName(null)}>Cancel</Button>
+            <Gated op={DELETE_BRIDGE}>
+              <Button variant="destructive" disabled={deleting} onClick={confirmDelete}>
+                {deleting && <Loader2 className="mr-2 h-4 w-4 animate-spin" />}
+                Delete
+              </Button>
+            </Gated>
           </DialogFooter>
         </DialogContent>
       </Dialog>
@@ -284,13 +419,14 @@ export default function SDNPage() {
                   <TableHead>Name</TableHead>
                   <TableHead>Type</TableHead>
                   <TableHead>Status</TableHead>
+                  <TableHead className="text-right">Actions</TableHead>
                 </TableRow>
               </TableHeader>
               <TableBody>
                 {networks.length === 0 ? (
                   <TableRow>
                     <TableCell
-                      colSpan={3}
+                      colSpan={4}
                       className="text-center text-muted-foreground"
                     >
                       No networks found
@@ -316,6 +452,32 @@ export default function SDNPage() {
                         >
                           {network.status}
                         </Badge>
+                      </TableCell>
+                      <TableCell className="text-right">
+                        <div className="flex justify-end gap-2">
+                          <Gated op={GET_BRIDGE}>
+                            <Button
+                              type="button"
+                              variant="outline"
+                              size="sm"
+                              aria-label={`Details ${network.name}`}
+                              onClick={() => openDetails(network.name)}
+                            >
+                              Details
+                            </Button>
+                          </Gated>
+                          <Gated op={DELETE_BRIDGE}>
+                            <Button
+                              type="button"
+                              variant="outline"
+                              size="sm"
+                              aria-label={`Delete ${network.name}`}
+                              onClick={() => openDelete(network.name)}
+                            >
+                              Delete
+                            </Button>
+                          </Gated>
+                        </div>
                       </TableCell>
                     </TableRow>
                   ))
