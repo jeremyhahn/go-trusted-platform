@@ -770,6 +770,27 @@ func (v1Router *Router) gatewayRoutes() {
 			server,
 			v1Router.responseWriter)
 		ipamRouter.RegisterRoutes(v1Router.gated(common.ROLE_ADMIN))
+
+		// Load balancer VIPs, NAT64 status and datapath perf under
+		// /sdn/gateway/{lb,nat64,perf}, the daemon transport's paths and
+		// wire types (#2052). They act on one shared gateway whose keys
+		// carry no tenant: the admin gate first, then the system tenant,
+		// as proxyRoutes does. Without the guard they answer 403.
+		lbRouter := restgateway.NewLBRouter(v1Router.logger, server, v1Router.responseWriter)
+		nat64Router := restgateway.NewNAT64Router(v1Router.logger, server, v1Router.responseWriter)
+		perfRouter := restgateway.NewPerfRouter(v1Router.logger, server, v1Router.responseWriter)
+		if _, guard, err := v1Router.authorization(); err != nil {
+			v1Router.logger.Error(err,
+				"Gateway load balancer, NAT64 and perf routes fail closed: the RBAC guard could not be built")
+		} else {
+			systemTenant := guard.RequireTenant(v1Router.restHandlerRegistry.TenantID())
+			lbRouter.SetSystemTenantGuard(systemTenant)
+			nat64Router.SetSystemTenantGuard(systemTenant)
+			perfRouter.SetSystemTenantGuard(systemTenant)
+		}
+		lbRouter.RegisterRoutes(v1Router.gated(common.ROLE_ADMIN))
+		nat64Router.RegisterRoutes(v1Router.gated(common.ROLE_ADMIN))
+		perfRouter.RegisterRoutes(v1Router.gated(common.ROLE_ADMIN))
 	} else {
 		v1Router.logger.Debug("Gateway service server is nil - gateway service routes not registered")
 	}
