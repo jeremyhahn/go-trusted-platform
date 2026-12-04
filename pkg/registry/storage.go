@@ -368,12 +368,12 @@ func (s *QuicBaaSStorage) ListManifests(ctx context.Context, opts ListOptions) (
 	}
 
 	// Build prefix for listing
-	prefix := s.namespace
+	// Keys are stored as <ns>/manifests/<repo>:<tag> (see manifestKey).
+	// Ending the prefix at "<repo>:" keeps "apps/web" from matching
+	// "apps/webx"; a tag prefix only narrows a named repository.
+	prefix := s.namespace + "/manifests/"
 	if opts.Repository != "" {
-		prefix = s.namespace + "/" + opts.Repository
-	}
-	if opts.Prefix != "" {
-		prefix = prefix + "/" + opts.Prefix
+		prefix += opts.Repository + ":" + opts.Prefix
 	}
 
 	limit := opts.Limit
