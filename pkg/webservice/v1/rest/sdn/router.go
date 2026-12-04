@@ -47,6 +47,9 @@ func NewSDNRouter(
 func (r *SDNRouter) RegisterRoutes(router *mux.Router) {
 	// Create subrouter for SDN endpoints
 	sdnRouter := router.PathPrefix(basePath).Subrouter()
+	// Match on the escaped path so an ID holding a slash, sent as %2F,
+	// stays one path segment; pathVars unescapes the variables.
+	sdnRouter.UseEncodedPath()
 
 	// Register all route groups
 	r.registerBridgeRoutes(sdnRouter)
