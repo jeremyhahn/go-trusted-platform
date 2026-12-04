@@ -54,7 +54,7 @@ describe('useTenantBarrier', () => {
     expect(ascii.success).toBe(true);
     expect(utf8.success).toBe(true);
     expect(sent).toContainEqual({ method: 'POST', path: '/api/v1/tenants/t1/barrier/unseal', body: { key: 'a2V5' } });
-    expect(sent).toContainEqual({ method: 'POST', path: '/api/v1/tenants/t1/barrier/unseal', body: { key: 'cMOkc3N3w7ZyZCDinJM=' } });
+    expect(sent).toContainEqual({ method: 'POST', path: '/api/v1/tenants/t1/barrier/unseal', body: { key: Buffer.from('pässwörd ✓', 'utf8').toString('base64') } });
   });
 
   it('seals with an empty body', async () => {

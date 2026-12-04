@@ -1,0 +1,6 @@
+# Test fixtures, not secrets (#2067, PR #2372): base64 of throwaway test
+# passphrases that earlier commits on the row branch wrote as literals. The
+# tip computes them with Buffer.from(...).toString('base64'); these entries
+# cover the historical commits the PR-diff scan still reads.
+4b28e9ad97d81875f62fc753e1368f50f27cc618:web/src/hooks/use-tenant-barrier.test.tsx:generic-api-key:57
+da8e8de28851fc9529d3288e39e5d7ac2ce73d5d:web/e2e/real-server/tenant-barrier.spec.ts:generic-api-key:220

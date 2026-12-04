@@ -216,8 +216,8 @@ test.describe('Tenant barrier (real server)', () => {
     // server refuses every barrier verb for a prefix tenant.
     const verbs: Array<[string, string, Record<string, unknown>]> = [
       [INIT_OP, '/init', { passphrase: 'e2e-barrier-pass' }],
-      // base64 of e2e-barrier-pass: the proto key field is bytes.
-      [UNSEAL_OP, '/unseal', { key: 'ZTJlLWJhcnJpZXItcGFzcw==' }],
+      // The proto key field is bytes: base64 of the passphrase's UTF-8 bytes.
+      [UNSEAL_OP, '/unseal', { key: Buffer.from('e2e-barrier-pass', 'utf8').toString('base64') }],
       [SEAL_OP, '/seal', {}],
     ];
     for (const [op, suffix, data] of verbs) {
