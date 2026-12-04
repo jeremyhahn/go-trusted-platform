@@ -276,6 +276,7 @@ func runSel(t *testing.T, script string, replies map[string]selReply, e selEnv) 
 		"REF=" + e.ref,
 		"PRIVATE=" + fmt.Sprint(e.private),
 		"WAIT_LIMIT=600",
+		"OW=90",
 	}
 	for k, v := range map[string]string{"HS": "12", "C1": "4", "C2": "4", "POOL": "balanced", "ML": "", "MLD": "", "QL": ""} {
 		if slices.Contains(e.unset, k) {
@@ -323,12 +324,12 @@ func runSel(t *testing.T, script string, replies map[string]selReply, e selEnv) 
 func TestRunnerSelectionStepEnv(t *testing.T) {
 	got := readSelStep(t, readCI(t)).env
 	sort.Strings(got)
-	want := []string{"API", "C1", "C2", "EVENT", "HEAD_REPO", "HS", "JOB_TOKEN", "ML", "MLD", "POOL", "PRIVATE", "QL", "REF", "REPO", "RUN_ID", "SERVER", "WAIT_LIMIT"}
+	want := []string{"API", "C1", "C2", "EVENT", "HEAD_REPO", "HS", "JOB_TOKEN", "ML", "MLD", "OW", "POOL", "PRIVATE", "QL", "REF", "REPO", "RUN_ID", "SERVER", "WAIT_LIMIT"}
 	if !slices.Equal(got, want) {
 		t.Fatalf("the selection step's env keys are %v; this test sets %v", got, want)
 	}
 	body := string(readCI(t))
-	for _, v := range []string{"HS: ${{ vars.CI_HOSTED_SHARE }}", "C1: ${{ vars.CI_SELF_HOSTED_BIGDISK }}", "C2: ${{ vars.CI_SELF_HOSTED_BIGDISK_DOCKER }}", "PRIVATE: ${{ github.event.repository.private }}", "WAIT_LIMIT: 600",
+	for _, v := range []string{"HS: ${{ vars.CI_HOSTED_SHARE }}", "C1: ${{ vars.CI_SELF_HOSTED_BIGDISK }}", "C2: ${{ vars.CI_SELF_HOSTED_BIGDISK_DOCKER }}", "PRIVATE: ${{ github.event.repository.private }}", "WAIT_LIMIT: 600", "OW: 90",
 		// ci-template v1.64 (the hosted default) and v1.63 (main-only labels).
 		"POOL: ${{ vars.CI_RUNNER_POOL }}", "ML: ${{ vars.CI_MAIN_RUNNER_LABEL }}", "MLD: ${{ vars.CI_MAIN_RUNNER_LABEL_DOCKER }}",
 		// ci-template v1.67 (the queue runner label).
@@ -474,14 +475,22 @@ func TestRunnerSelectionScript(t *testing.T) {
 		{name: "a push to another branch, hosted full", env: gh("push", "refs/heads/topic", ""), jobs: hostedFull, want: hosted, notice: refused, noCalls: true},
 		{name: "a push takes no fork check", env: gh("push", main, "someone/repo"), jobs: hostedFull, want: selfPool},
 		{name: "off github.com, hosted full", env: selEnv{server: "https://gitea.example", event: "push", ref: main}, jobs: hostedFull, want: hosted, noCalls: true},
-		// v1.62 overflow: in a public repository a self-hosted job queued past
-		// WAIT_LIMIT (600s) sends the run hosted while hosted has a free slot.
-		// Without the wait each of these picks self-hosted (a use tie).
-		{name: "a bigdisk job queued 700s, hosted free", env: push, jobs: slices.Concat(self, h(3, "in_progress"), selJobs(1, 8, "queued", selSelfHosted, 700*time.Second)), want: hosted, notice: "overflow:"},
-		{name: "a bigdisk-docker job queued 700s, hosted free", env: push, jobs: slices.Concat(self, h(3, "in_progress"), selJobs(1, 8, "queued", selDocker, 700*time.Second)), want: hosted, notice: "overflow:"},
+		// v1.79 two-way overflow: in a public repository a self-hosted job
+		// queued past OW (90s) with no hosted job queued past it sends the run
+		// hosted whatever the share says; a hosted job queued past OW with no
+		// self-hosted one (and self-hosted not full) sends it self-hosted; a
+		// private repository keeps the use rule.
+		{name: "a bigdisk job queued 700s, hosted free", env: push, jobs: slices.Concat(self, h(3, "in_progress"), selJobs(1, 8, "queued", selSelfHosted, 700*time.Second)), want: hosted, notice: "two-way overflow (v1.79), self-hosted backlogged"},
+		{name: "a bigdisk-docker job queued 700s, hosted free", env: push, jobs: slices.Concat(self, h(3, "in_progress"), selJobs(1, 8, "queued", selDocker, 700*time.Second)), want: hosted, notice: "two-way overflow (v1.79), self-hosted backlogged"},
 		{name: "a private repository does not overflow", env: private, jobs: slices.Concat(self, h(3, "in_progress"), selJobs(1, 8, "queued", selSelfHosted, 700*time.Second)), want: selfPool, notice: "use hosted 3/12, bigdisk 1/4"},
-		{name: "a 500s wait does not overflow", env: push, jobs: slices.Concat(self, h(3, "in_progress"), selJobs(1, 8, "queued", selSelfHosted, 500*time.Second)), want: selfPool, notice: "use hosted 3/12, bigdisk 1/4"},
+		{name: "a bigdisk job queued 60s does not overflow", env: push, jobs: slices.Concat(self, h(3, "in_progress"), selJobs(1, 8, "queued", selSelfHosted, 60*time.Second)), want: selfPool, notice: "use hosted 3/12, bigdisk 1/4"},
 		{name: "a queued job of this run does not overflow", env: push, jobs: slices.Concat(self, h(1, "in_progress"), selJobs(2, selRunID, "queued", selDocker, time.Hour)), want: selfPool, notice: "use hosted 1/12, bigdisk 0/4, bigdisk-docker 0/4"},
+		{name: "a self-hosted backlog overflows past a full hosted share", env: push, jobs: slices.Concat(hostedFull, selJobs(1, 8, "queued", selSelfHosted, 120*time.Second)), want: hosted, notice: "self-hosted backlogged"},
+		{name: "a hosted job queued 120s goes self-hosted", env: push, jobs: slices.Concat(self, h(1, "in_progress"), selJobs(1, 7, "queued", selUbuntu, 120*time.Second)), want: selfPool, notice: "hosted backlogged"},
+		// Both backlogged: the use rule, 1/12 hosted below 1/4 bigdisk.
+		{name: "both backlogged: the v1.62 choice", env: push, jobs: slices.Concat(self, selJobs(1, 7, "queued", selUbuntu, 120*time.Second), selJobs(1, 8, "queued", selSelfHosted, 120*time.Second)), want: hosted, notice: "use hosted 1/12, bigdisk 1/4"},
+		// Private: no two-way overflow, the use rule picks self-hosted.
+		{name: "a private repository: no hosted-backlog overflow", env: private, jobs: slices.Concat(self, h(3, "in_progress"), selJobs(1, 7, "queued", selUbuntu, 120*time.Second)), want: selfPool, notice: "use hosted 4/12, bigdisk 0/4"},
 		// The listing.
 		{name: "a second jobs page read in full", env: push, jobs: paged, want: selfPool, notice: "the hosted pool is full (12 of 12)"},
 		{name: "a failed second jobs page", env: push, jobs: paged,

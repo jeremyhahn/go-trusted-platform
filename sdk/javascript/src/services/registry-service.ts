@@ -40,6 +40,76 @@ export interface RegistryTagList {
   tags: string[];
 }
 
+/** One image of GET /v1/compute/images (snake_case, as the REST handler writes it). */
+export interface RegistryImageSummary {
+  repository: string;
+  tag: string;
+  digest?: string;
+  media_type?: string;
+  size: number;
+  layers: number;
+  annotations?: Record<string, string> | null;
+  created_at?: string;
+  updated_at?: string;
+}
+
+/** Response of GET /v1/compute/images. */
+export interface RegistryImageList {
+  images: RegistryImageSummary[];
+  total: number;
+}
+
+/** Query of GET /v1/compute/images; the server defaults limit to 200. */
+export interface ListImagesOptions {
+  repository?: string;
+  limit?: number;
+  offset?: number;
+}
+
+/** The artifact inside an inspect response (the Go struct, no json tags). */
+export interface RegistryArtifact {
+  ID?: string;
+  Repository: string;
+  Tag: string;
+  Digest?: string;
+  Size?: number;
+  Labels?: Record<string, string> | null;
+  Annotations?: Record<string, string> | null;
+  OS?: string;
+  Architecture?: string;
+  Author?: string;
+  [key: string]: unknown;
+}
+
+/** One signature of an inspected artifact. */
+export interface RegistryArtifactSignature {
+  KeyID?: string;
+  Algorithm?: string;
+  /** Base64 signature bytes. */
+  Signature?: string;
+  SignedAt?: string;
+  Signer?: string;
+}
+
+/** The vulnerability scan of an inspected artifact. */
+export interface RegistryScanResult {
+  Scanner?: string;
+  ScannedAt?: string;
+  Vulnerabilities?: Array<Record<string, unknown>> | null;
+  LowCount?: number;
+  MediumCount?: number;
+  HighCount?: number;
+  CriticalCount?: number;
+}
+
+/** Response of GET /v1/compute/images/{repository}:{tag} (the Go struct, no json tags). */
+export interface RegistryArtifactDetail {
+  Artifact?: RegistryArtifact | null;
+  Signatures?: RegistryArtifactSignature[] | null;
+  ScanResult?: RegistryScanResult | null;
+  Tags?: string[] | null;
+}
+
 /** OCI distribution base path. */
 const OCI_BASE = '/v2';
 
@@ -92,5 +162,36 @@ export class RegistryService extends BaseService {
    */
   async getStatus(): Promise<ApiResponse<RegistryStatus>> {
     return this.client.get<RegistryStatus>(this.buildUrl('/status'));
+  }
+
+  /**
+   * List the stored images, optionally of one repository.
+   *
+   * @param options - repository, limit and offset query keys
+   */
+  async listImages(options: ListImagesOptions = {}): Promise<ApiResponse<RegistryImageList>> {
+    const filters: Record<string, string | number> = {};
+    if (options.repository) {
+      filters.repository = options.repository;
+    }
+    if (options.limit !== undefined) {
+      filters.limit = options.limit;
+    }
+    if (options.offset !== undefined) {
+      filters.offset = options.offset;
+    }
+    return this.client.get<RegistryImageList>(this.buildUrl('', { filters }));
+  }
+
+  /**
+   * Inspect one image: its artifact, signatures, scan result and tags.
+   *
+   * @param repository - Repository name
+   * @param tag - Tag
+   */
+  async inspectImage(repository: string, tag: string): Promise<ApiResponse<RegistryArtifactDetail>> {
+    return this.client.get<RegistryArtifactDetail>(
+      this.buildUrl(`/${this.encodeRepository(repository)}:${this.encodePathSegment(tag)}`)
+    );
   }
 }

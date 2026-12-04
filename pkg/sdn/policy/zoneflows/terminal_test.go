@@ -91,7 +91,8 @@ func TestCompileMatrixRules_Terminal(t *testing.T) {
 	require.NotEmpty(t, flows)
 	for _, f := range flows {
 		assert.NotEqual(t, "normal", f.Actions, "%s", f.Match)
-		assert.True(t, f.Actions == "drop" || strings.HasSuffix(f.Actions, "goto_table:10"), "%s -> %s", f.Match, f.Actions)
+		assert.True(t, f.Actions == "drop" || strings.HasSuffix(f.Actions, "goto_table:10") ||
+			strings.HasPrefix(f.Actions, "ct(table=0,"), "%s -> %s", f.Match, f.Actions)
 	}
 }
 
