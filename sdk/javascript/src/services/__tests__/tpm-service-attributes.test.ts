@@ -44,7 +44,7 @@ describe('TPMService capabilities and platform attributes', () => {
     const result = await service.getCapabilities();
 
     expect(mockClient.get).toHaveBeenCalledTimes(1);
-    expect(mockClient.get).toHaveBeenCalledWith('/v1/tpm/capabilities');
+    expect(mockClient.get).toHaveBeenCalledWith('/v1/tpm/capabilities', undefined);
     expect(result).toEqual(response);
   });
 
