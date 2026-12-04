@@ -291,6 +291,20 @@ describe("APIGatewayPage", () => {
     expect(screen.queryByTestId("gateway-mode-card")).toBeNull();
   });
 
+  // The real server serves IPAM from platformd without gatewayd: a status
+  // 503 next to an answered pools read is not an absent gateway service, so
+  // the BGP and IPAM cards stay (real-server/gateway.spec.ts).
+  it("keeps the local cards when the status is not configured but the pools read answers", async () => {
+    gateway.getStatus.mockResolvedValue(notConfigured);
+    gateway.getBGPStatus.mockResolvedValue(notConfigured);
+    gateway.listAnnouncedPrefixes.mockResolvedValue(notConfigured);
+    gateway.listIPAMPools.mockResolvedValue({ data: { pools: [{ id: "pool-a", cidr: "192.0.2.0/25", available: 200 }] } });
+    render(<APIGatewayPage />);
+
+    expect(await screen.findByText("192.0.2.0/25")).toBeTruthy();
+    expect(screen.queryByText(/This node does not run gatewayd/)).toBeNull();
+  });
+
   // Real-server E2E items 3/4: the SDK retries a 503 for several seconds, so
   // the status answer decides alone; the other three may still be in flight.
   it("shows the gatewayd-absent state from a not-configured status alone", async () => {
