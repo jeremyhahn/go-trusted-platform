@@ -18,8 +18,6 @@ import (
 	"encoding/base64"
 	"encoding/hex"
 	"fmt"
-
-	platformv1 "github.com/jeremyhahn/go-trusted-platform/sdk/go/gen"
 	"io"
 	"os"
 	"strings"
@@ -28,6 +26,7 @@ import (
 	"golang.org/x/term"
 
 	"github.com/jeremyhahn/go-trusted-platform/pkg/cli"
+	platformv1 "github.com/jeremyhahn/go-trusted-platform/sdk/go/gen"
 	sdktenant "github.com/jeremyhahn/go-trusted-platform/sdk/go/services/tenant"
 )
 
