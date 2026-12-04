@@ -98,7 +98,8 @@ headers, 4096 connections per listener and 50 requests/s per source (burst
 `GET /api/v1/devices/config` needs no credentials, so no full or edge listener
 serves it (#177). Add a second webservice with `surface: provisioning` bound to
 an address in the provisioning VLAN. Usually that is the provisioning zone's
-gateway: `192.0.2.1` with environment 4 (`platformctl sdn zone list` shows it).
+gateway (`platformctl sdn zone list` shows it); the example numbers the
+provisioning zone 192.0.2.0/24, so its gateway is `192.0.2.1`.
 The provisioning zone's flows admit HTTPS on 443, 8443 and 9443 only. Choose
 one that no wildcard listener on the node already holds:
 
@@ -106,7 +107,7 @@ one that no wildcard listener on the node already holds:
 webservices:
   - name: provisioning
     surface: provisioning
-    bind-host: 192.0.2.1     # the provisioning zone's gateway, environment 4
+    bind-host: 192.0.2.1     # the provisioning zone's gateway
     port: 0
     tls-port: 9443
     key:                    # this listener's own TLS key
