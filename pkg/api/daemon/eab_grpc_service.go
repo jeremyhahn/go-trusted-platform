@@ -225,13 +225,19 @@ func (s *EABGRPCService) authorizeEABTenant(ctx context.Context, requestTenant, 
 	if !bound {
 		return authorizeUnboundCaller(ctx, s.pepClient, requestTenant)
 	}
-	// scopeTenant ran first: requestTenant is empty here only for the
-	// system tenant, which may span every tenant's store.
 	if caller.tenantID == "" {
 		return status.Error(codes.PermissionDenied, ErrIAMTenantForbidden{Requested: requestTenant}.Error())
 	}
 	if s.pepClient == nil {
 		return status.Error(codes.PermissionDenied, ErrPEPClientNotAvailable{}.Error())
+	}
+	// scopeTenant ran first: requestTenant is empty here only for the
+	// system tenant spanning every tenant's store. The PEP decides a
+	// request in a named tenant, so that request is decided in the
+	// caller's own (system) tenant.
+	decisionTenant := requestTenant
+	if decisionTenant == "" {
+		decisionTenant = caller.tenantID
 	}
 	if caller.identity != nil {
 		resolved, err := s.resolveEABMTLSCaller(ctx, caller)
@@ -248,7 +254,7 @@ func (s *EABGRPCService) authorizeEABTenant(ctx context.Context, requestTenant, 
 		},
 		Action:   action,
 		Resource: "eab",
-		TenantID: requestTenant,
+		TenantID: decisionTenant,
 	})
 	if err != nil {
 		if s.logger != nil {
