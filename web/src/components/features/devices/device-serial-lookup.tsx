@@ -77,7 +77,7 @@ export function DeviceSerialLookup() {
 
   return (
     <div className="flex items-center gap-2" data-testid="device-serial-lookup">
-      {countEnabled && count !== undefined && <span data-testid="device-count">{count} devices</span>}
+      {countEnabled && count !== undefined && <span data-testid="device-serial-lookup-count">{count} devices</span>}
       <Input
         aria-label="Find by serial"
         placeholder="Serial number"
