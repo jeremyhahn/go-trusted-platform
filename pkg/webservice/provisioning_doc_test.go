@@ -1,10 +1,13 @@
 package webservice
 
 import (
+	"net/netip"
 	"os"
 	"strings"
 	"testing"
 
+	"github.com/jeremyhahn/go-trusted-platform/pkg/sdn/netplan"
+	"github.com/jeremyhahn/go-trusted-platform/pkg/sdn/zone"
 	v1 "github.com/jeremyhahn/go-trusted-platform/pkg/webservice/v1"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -55,5 +58,20 @@ func TestProvisioningSurface_DocumentedExampleLoads(t *testing.T) {
 	assert.NotZero(t, attrs.KeyAlgorithm)
 	assert.NotNil(t, attrs.Password, "the key has no password reference")
 	assert.NotEmpty(t, ws.Certificate.Subject.CommonName, "the certificate has no CN")
-	assert.NoError(t, ValidateProvisioningSurface(ws, testPlan(t)))
+	assert.NoError(t, ValidateProvisioningSurface(ws, documentedPlan(t)))
+}
+
+// documentedPlan is the address plan the doc's example names: environment 18
+// on base 198.0.0.0/8, so its provisioning zone (VLAN 1805) is 198.18.5.0/24.
+// The doc may not use an RFC 1918 address (#2350), so it cannot name the
+// default base's environment 4.
+func documentedPlan(t *testing.T) *netplan.Plan {
+	t.Helper()
+	plan, err := netplan.New(netplan.Environment{
+		ID:   18,
+		Base: netip.MustParsePrefix("198.0.0.0/8"),
+		ULA:  netip.MustParsePrefix("fd12:3456:789a::/48"),
+	}, zone.Defaults())
+	require.NoError(t, err)
+	return plan
 }
