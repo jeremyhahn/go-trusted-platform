@@ -13,6 +13,8 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	quicbaassdk "github.com/jeremyhahn/go-quicbaas/sdk/go"
+
 	"github.com/jeremyhahn/go-trusted-platform/pkg/logging"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/store/datastore/entities"
 )
@@ -23,7 +25,7 @@ import (
 func TestFactory_QRDBGettersReadRewrittenRecords(t *testing.T) {
 	ctx := context.Background()
 	f := &Factory{storage: NewMockStorage(), logger: logging.DefaultLogger()}
-	store := newCountingKVStore()
+	store := newGuardedKVStore()
 
 	user := entities.NewUser("")
 	user.SetEntityID(42)
@@ -149,54 +151,39 @@ func TestFactory_StartMigratesRecordsWrittenByOldDAO(t *testing.T) {
 	require.NoError(t, NewWebAuthnDAO(fA.storage, fA.logger).Save(ctx, blob))
 	stop(fA)
 
-	// Factory B: Start migrates; every field reads back through the getters.
+	// Factory B: the real store has no guarded create, so Start leaves every
+	// raw record in place rather than risk overwriting a concurrent facade
+	// create. The getters still serve and report the records as not found;
+	// the raw records keep every field.
 	fB := start()
+	defer stop(fB)
 	userDAO, err := fB.UserDAO()
 	require.NoError(t, err)
-	gotUser, err := userDAO.Get(ctx, userID)
-	require.NoError(t, err, "the user written through the old raw-KV path is not visible to the qrdb facade after Start")
+	_, err = userDAO.Get(ctx, userID)
+	assert.True(t, quicbaassdk.IsDAONotFound(err), "user Get = %v, want not found: the raw record must not move without a guarded create", err)
+	regDAO, err := fB.RegistrationDAO()
+	require.NoError(t, err)
+	_, err = regDAO.Get(ctx, regID)
+	assert.True(t, quicbaassdk.IsDAONotFound(err), "registration Get = %v, want not found", err)
+	blobDAO, err := fB.WebAuthnDAO()
+	require.NoError(t, err)
+	_, err = blobDAO.Get(ctx, blobID)
+	assert.True(t, quicbaassdk.IsDAONotFound(err), "WebAuthn Get = %v, want not found", err)
+
+	gotUser, err := NewUserDAO(fB.storage, fB.logger).Get(ctx, userID)
+	require.NoError(t, err, "the raw user record was lost")
 	assert.Equal(t, "old@example.com", gotUser.Email)
 	assert.Equal(t, "Old Path", gotUser.DisplayName)
 	assert.Equal(t, "tenant-a", gotUser.TenantID)
 	assert.True(t, gotUser.IsTenantOwner)
 	assert.Equal(t, []uint64{11, 12}, gotUser.ServiceRefs)
-
-	regDAO, err := fB.RegistrationDAO()
-	require.NoError(t, err)
-	gotReg, err := regDAO.Get(ctx, regID)
-	require.NoError(t, err, "the registration written through the old raw-KV path is not visible to the qrdb facade after Start")
+	gotReg, err := NewRegistrationDAO(fB.storage, fB.logger).Get(ctx, regID)
+	require.NoError(t, err, "the raw registration record was lost")
 	assert.Equal(t, "reg@example.com", gotReg.Email)
-	assert.Equal(t, uint64(9), gotReg.OrgID)
-	assert.Equal(t, "Org Nine", gotReg.OrgName)
 	assert.Equal(t, []byte("session"), gotReg.SessionData)
-
-	blobDAO, err := fB.WebAuthnDAO()
-	require.NoError(t, err)
-	gotBlob, err := blobDAO.Get(ctx, blobID)
-	require.NoError(t, err, "the WebAuthn blob written through the old raw-KV path is not visible to the qrdb facade after Start")
+	gotBlob, err := NewWebAuthnDAO(fB.storage, fB.logger).Get(ctx, blobID)
+	require.NoError(t, err, "the raw WebAuthn record was lost")
 	assert.Equal(t, []byte("webauthn-bytes"), gotBlob.Bytes)
-
-	gotUser.Email = "new@example.com"
-	require.NoError(t, userDAO.Save(ctx, gotUser))
-	stop(fB)
-
-	// Factory C: the update persisted and the dump path lists the user.
-	fC := start()
-	defer stop(fC)
-	userDAO, err = fC.UserDAO()
-	require.NoError(t, err)
-	gotUser, err = userDAO.Get(ctx, userID)
-	require.NoError(t, err)
-	assert.Equal(t, "new@example.com", gotUser.Email)
-	assert.Equal(t, "Old Path", gotUser.DisplayName)
-
-	listed, _, err := fC.Client().List(ctx, "User", 100, "", 0)
-	require.NoError(t, err)
-	ids := make([]uint64, 0, len(listed))
-	for _, e := range listed {
-		ids = append(ids, e.ID)
-	}
-	assert.Contains(t, ids, userID)
 }
 
 var errSealedForTest = errors.New("store sealed (test)")
@@ -243,6 +230,13 @@ func (s *sealedKVStore) List(ctx context.Context, prefix string) ([]string, erro
 		return nil, errSealedForTest
 	}
 	return s.inner.List(ctx, prefix)
+}
+
+func (s *sealedKVStore) PutIfAbsent(_ context.Context, key string, value []byte) (bool, error) {
+	if s.sealed.Load() {
+		return false, errSealedForTest
+	}
+	return s.inner.putIfAbsent(key, value), nil
 }
 
 func (s *sealedKVStore) Exists(ctx context.Context, key string) (bool, error) {

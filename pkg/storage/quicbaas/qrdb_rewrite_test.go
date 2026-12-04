@@ -47,10 +47,10 @@ func rawKVKey(t *testing.T, entityType string, id uint64) string {
 
 func TestRewriteRawKVKeys_SingleTenantReadBack(t *testing.T) {
 	ctx := context.Background()
-	store := newCountingKVStore()
+	store := newGuardedKVStore()
 	want := map[uint64]string{101: "one", 102: "two", 103: "three"}
 	for id, name := range want {
-		putRawKV(t, store, rawKVKey(t, "widgets", id), &qrdbTestEntity{ID: id, Name: name})
+		putRawKV(t, store.countingKVStore, rawKVKey(t, "widgets", id), &qrdbTestEntity{ID: id, Name: name})
 	}
 
 	moved, err := RewriteRawKVKeys(ctx, store, "widgets")
