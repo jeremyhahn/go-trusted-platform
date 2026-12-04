@@ -302,7 +302,10 @@ describe("APIGatewayPage", () => {
     render(<APIGatewayPage />);
 
     expect(await screen.findByText("192.0.2.0/25")).toBeTruthy();
-    expect(screen.queryByText(/This node does not run gatewayd/)).toBeNull();
+    // The status still says gatewayd is absent (real-server/gateway-ipam.spec.ts),
+    // as a notice above the cards, not as a load error.
+    expect(screen.getByTestId("gatewayd-absent-partial").textContent).toMatch(/This node does not run gatewayd/);
+    expect(screen.queryByText("Error loading local gateway service")).toBeNull();
   });
 
   // Real-server E2E items 3/4: the SDK retries a 503 for several seconds, so
