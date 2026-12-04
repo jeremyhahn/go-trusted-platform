@@ -6,8 +6,21 @@ import { cleanup, fireEvent, render, screen, within } from '@testing-library/rea
 import type { ReactNode } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-const { toast } = vi.hoisted(() => ({ toast: vi.fn() }));
+const { toast, sdn } = vi.hoisted(() => ({
+  toast: vi.fn(),
+  sdn: {
+    listNetworkZones: vi.fn(),
+    createNetworkZone: vi.fn(),
+    updateNetworkZone: vi.fn(),
+    deleteNetworkZone: vi.fn(),
+  },
+}));
 vi.mock('@/hooks/use-toast', () => ({ useToast: () => ({ toast }) }));
+// The page reaches the server through the SDK SDN client (#2043).
+vi.mock('@/hooks', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@/hooks')>()),
+  useSDN: () => sdn,
+}));
 
 const caps = vi.hoisted(() => ({ capability: vi.fn() }));
 vi.mock('@/hooks/use-capabilities', () => ({
@@ -88,7 +101,6 @@ function zone(name: string, offset: number) {
   };
 }
 
-let fetchMock: ReturnType<typeof vi.fn>;
 
 function offOnly(off: string) {
   caps.capability.mockImplementation((op: string) =>
@@ -100,28 +112,20 @@ function button(name: string, root: HTMLElement = document.body) {
   return within(root).getByRole('button', { name }) as HTMLButtonElement;
 }
 
-function methods(): string[] {
-  return fetchMock.mock.calls.map((c) => (c[1] as RequestInit | undefined)?.method ?? 'GET');
-}
-
 describe('ZonesPage capability gate', () => {
   beforeEach(() => {
     caps.capability.mockReset();
     caps.capability.mockImplementation(() => ({ enabled: true }));
     toast.mockReset();
-    fetchMock = vi.fn(
-      async () =>
-        new Response(JSON.stringify({ zones: [zone('transit', 0), zone('lab', 12)] }), {
-          status: 200,
-          headers: { 'Content-Type': 'application/json' },
-        }),
-    );
-    vi.stubGlobal('fetch', fetchMock);
+    vi.clearAllMocks();
+    sdn.listNetworkZones.mockResolvedValue({
+      success: true,
+      data: { zones: [zone('transit', 0), zone('lab', 12)] },
+    });
   });
 
   afterEach(() => {
     cleanup();
-    vi.unstubAllGlobals();
   });
 
   it('does not fetch the zones and shows the reason when the list op is off', async () => {
@@ -131,7 +135,7 @@ describe('ZonesPage capability gate', () => {
     const card = await screen.findByTestId('zones-not-enabled');
     expect(card.textContent).toContain(reason);
     await new Promise((r) => setTimeout(r, 20));
-    expect(fetchMock).not.toHaveBeenCalled();
+    expect(sdn.listNetworkZones).not.toHaveBeenCalled();
     expect(screen.queryByTestId('zones-table')).toBeNull();
     expect(screen.queryByTestId('row-lab')).toBeNull();
     const refresh = button('Refresh');
@@ -178,14 +182,14 @@ describe('ZonesPage capability gate', () => {
     expect(del.getAttribute('title')).toBe(reason);
     fireEvent.click(del);
     expect(screen.queryByText('Delete Zone: lab')).toBeNull();
-    expect(methods()).not.toContain('DELETE');
+    expect(sdn.deleteNetworkZone).not.toHaveBeenCalled();
   });
 
   it('offers every control when the server does', async () => {
     render(<ZonesPage />);
 
     const row = await screen.findByTestId('row-lab');
-    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(sdn.listNetworkZones).toHaveBeenCalledTimes(1);
     expect(screen.getByTestId('zones-table')).toBeTruthy();
     for (const b of [
       button('Refresh'),
