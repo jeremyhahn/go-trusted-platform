@@ -74,7 +74,7 @@ func (a *QuicBaaSIAMAdapter) SupportsOperation(ctx context.Context, op string) b
 	default:
 		return true
 	}
-	supported := !(isUnknownMethod(err) || status.Code(err) == codes.Unimplemented)
+	supported := !isUnknownMethod(err) && status.Code(err) != codes.Unimplemented
 	a.support.Store(op, supported)
 	return supported
 }
