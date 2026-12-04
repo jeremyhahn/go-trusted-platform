@@ -270,6 +270,16 @@ func TestPXEGRPCService_NewPXEGRPCService(t *testing.T) {
 	assert.NotNil(t, svc.pxeService)
 }
 
+// TestPXEGRPCService_Configured: the REST router reads Configured to list
+// the PXE routes not-configured on a node without a PXE backend (#2062).
+func TestPXEGRPCService_Configured(t *testing.T) {
+	logger := logging.DefaultLogger()
+	assert.True(t, NewPXEGRPCService(logger, newMockPXEService()).Configured())
+	assert.False(t, NewPXEGRPCService(logger, nil).Configured())
+	var nilSvc *PXEGRPCService
+	assert.False(t, nilSvc.Configured())
+}
+
 // TestPXEGRPCService_RegisterDevice tests device registration.
 func TestPXEGRPCService_RegisterDevice(t *testing.T) {
 	logger := logging.DefaultLogger()
