@@ -1,0 +1,67 @@
+# toolchain-image: v1 (ci-template v1.77, 2026-12-02, owner order 21:45Z via
+# the Tenant Agent). Copy to .github/workflows/toolchain-image.yml beside
+# ci.yml v1.77 and scripts/ci-image-cache.sh v5.
+#
+# The toolchain image cache on github.com. On a push to main (and a dispatch
+# on main), this workflow builds the toolchain image once per content hash
+# (`make -s toolchain-image`: the Dockerfile, the tool pin file and every
+# devcontainer module's go.mod and go.sum) and pushes it to ghcr.io under the
+# repository, ghcr.io/<owner>/<repo>/toolchain:<hash>-main, with the
+# workflow's own GITHUB_TOKEN (packages: write, on this job only). No other
+# credential exists for it. When ghcr.io already holds the hash it does
+# nothing. ci.yml's pull_request, merge_group and push jobs resolve that tag
+# to its digest, pull by digest and build nothing; a pull request that changes
+# a toolchain input misses and builds its own image, as before.
+#
+# Before the push, ci-image-cache.sh v5 scans the image with `trivy image`
+# (fixed CRITICAL and HIGH refuse the push) and checks its history and config
+# for a private address (ruling 901). It is not a required check and not in CI
+# Gate's needs: a registry fault never turns main red, and every consumer falls
+# back to a local build.
+#
+# CUSTOMIZE: none. The job runs on ubuntu-latest, never on a `release` runner
+# (ruling 633 applies to the label, and this job does not take it).
+name: Toolchain image
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  publish:
+    name: Publish the toolchain image
+    runs-on: ubuntu-latest
+    if: ${{ github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch') }}
+    timeout-minutes: 60       # CUSTOMIZE: ceil(1.5 x a cold toolchain build's p95)
+    permissions:
+      contents: read
+      packages: write         # the push to ghcr.io, with GITHUB_TOKEN alone
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+
+      - name: Publish the toolchain image when ghcr.io lacks its hash
+        env:
+          GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          IN_IMAGE_NETWORK: bridge   # the scan reads the trivy database
+        run: |
+          # The module credentials the runner injects (dependency-resolution.md
+          # §6), by name into a private file, as ci.yml's build steps do.
+          ( umask 077; : > "$RUNNER_TEMP/gomodauth.env"
+            for v in GOPRIVATE GIT_CONFIG_COUNT GIT_CONFIG_KEY_0 GIT_CONFIG_VALUE_0; do
+              if [ -n "${!v:-}" ]; then printf '%s=%s\n' "$v" "${!v}" >> "$RUNNER_TEMP/gomodauth.env"; fi
+            done )
+          scripts/ci-image-cache.sh publish MODULE_ENV_FILE="$RUNNER_TEMP/gomodauth.env"
+
+      - name: Tear down
+        if: always()
+        run: rm -f "$RUNNER_TEMP/gomodauth.env"
