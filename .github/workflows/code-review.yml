@@ -1,4 +1,4 @@
-# code-review-template: v5.15.1 -- the code review in Gitea or GitHub CI for a pull request
+# code-review-template: v5.15.2 -- the code review in Gitea or GitHub CI for a pull request
 # that carries `code-review` and `task:ready`, routed by its labels through
 # route-labels (labels.md §2). Codex on the `codex` runner reviews every such
 # PR; the local model (the opencode job on the `qwen` runner) adds an
@@ -36,6 +36,25 @@
 #                             who may opt a PR in and approve it
 #   REVIEWED_PATHS            v5.14.7: paths never read as no-code
 #
+# v5.15.2 (2026-12-04, Tenant Agent order 19:25Z): EVERY LABEL REMOVAL
+# KEEPS THE REQUIRED CHECK (go-xkms PR #2518, Codex round 4 P1; review
+# round 2 found the template missing it on go-luks2 #548). v5.14.7 took
+# `unlabeled` but skipped every job on a removal other than `needs-owner`,
+# so the newest check suite on the head had no `Code Review (codex)`, a
+# required check, and the head could not merge. Now on GitHub, for a head
+# in this repository, every non-draft removal runs the codex job under
+# the required name; a removal other than `needs-owner` runs its gate
+# steps only (the guard step's `if:` takes the removal clause, so no
+# review round and no codex pass) in the `code-review-gate-codex-<pr>-<sha>`
+# group, as an unrelated `labeled` event does, and never replaces a
+# pending review. The scope job and the hosted gate (a fork head on
+# GitHub, every head on Gitea) run on every removal as on an unrelated
+# `labeled` event, so their suite carries the required check too. Only the
+# removal of `needs-owner` starts a review round; on Gitea the clause
+# sits in the codex job's `if:` beside the `labeled` clause, so a Gitea
+# removal still starts no review. Tests: testdata/code-review-v5152-tests.py,
+# code-review-v5130-tests.py G1, code-review-v5147-tests.py U4 and
+# code-review-v51210-tests.py P2/P3.
 # v5.15.1 (2026-12-04, Tenant Agent order 12:40Z, ci-template v1.81; was
 # v5.14.9 on PR #209, merged onto v5.15.0): the
 # workflow's cancel-in-progress is an expression, false on merge_group, so a
@@ -163,12 +182,14 @@
 # change InfoSec's guard clears (skip=true) still starts no Codex round;
 # it passes on the config-only approval.
 # (2) `needs-owner` REMOVED RESTARTS THE REVIEW. pull_request_target
-# takes `unlabeled`; only the removal of `needs-owner` starts a job (each
-# job's `if:` and name), and it takes the path of a fresh request on the
+# takes `unlabeled`; only the removal of `needs-owner` starts a review
+# round (any other removal keeps `Code Review (codex)` as a gate, PR
+# #2518, v5.15.2), and it takes the path of a fresh request on the
 # live head: the guard reviews it when code-review and task:ready are on,
 # or reuses a standing approval of the head (skip=reviewed), and the gate
-# reads the verdict. Any other removal starts no job and takes no runner;
-# its run, like a `labeled` run, is alone in its run-id group. Tests:
+# reads the verdict. Any other removal starts no review round (v5.14.7
+# started no job; v5.15.2 runs the required gate, header above); its run,
+# like a `labeled` run, is alone in its run-id group. Tests:
 # testdata/code-review-v5147-tests.py.
 #
 # v5.14.6 (2026-12-02, owner order and decisions of 12-02): GPT-6.2 AND
@@ -1257,7 +1278,8 @@ on:
   # v5.10.12 (2026-11-12, Tenant Agent m2586 (1)): `ready_for_review` too, so
   # a draft marked ready is reviewed without a push or a reopen.
   # v5.14.7: `unlabeled` too; only the removal of `needs-owner` starts a
-  # job (each job's `if:`), the review the hold stopped.
+  # review round (the guard's `if:`), the review the hold stopped; any
+  # other removal runs the required gate alone (v5.15.2, go-xkms #2518).
   pull_request_target:
     types: [opened, reopened, synchronize, labeled, unlabeled, ready_for_review]
   # v5.14.0 (header): the merge queue. Only the `queue` job runs on it.
@@ -1648,11 +1670,12 @@ jobs:
     # included; the review still skips on skip=true.
     # v5.13.0 (header): on GitHub a fork head only; a head in this
     # repository runs these steps in the codex job.
-    # v5.14.7: an `unlabeled` event only when `needs-owner` comes off.
+    # v5.14.7 ran it on an `unlabeled` event only when `needs-owner` came
+    # off; since v5.15.2 (go-xkms #2518) every removal runs it, as an
+    # unrelated `labeled`.
     if: >-
       github.event.pull_request.draft != true
       && github.event.pull_request.state == 'open'
-      && (github.event.action != 'unlabeled' || github.event.label.name == 'needs-owner')
       && (github.server_url != 'https://github.com'
       || github.event.pull_request.head.repo.full_name != github.repository)
     # v5.12.3: no concurrency group. Cancelling an older run's scope job
@@ -1827,8 +1850,9 @@ jobs:
           # CUSTOMIZE (per repository; keep everything below this block verbatim).
           # PROTECTED: the workflow file names (stems) that always take a review round
           # (InfoSec Y-3): the review workflow(s), the automerge workflow and every
-          # release, publish or nightly workflow in .github/workflows/.
-          PROTECTED = ["code-review", "qwen-review", "automerge", "release", "nightly"]
+          # release, publish or nightly workflow in .github/workflows/, and pr-closed
+          # (ci-template v1.81), whose cancel job holds actions: write.
+          PROTECTED = ["code-review", "qwen-review", "automerge", "release", "nightly", "pr-closed"]
           # CI_FILE and GATE_JOB: the CI workflow and its gate job, whose `needs` list
           # on main must still name jobs that exist at the head (InfoSec Y-4).
           CI_FILE = ".github/workflows/ci.yml"
@@ -2195,7 +2219,6 @@ jobs:
       ${{ github.server_url == 'https://github.com'
       && github.event.pull_request.draft != true
       && github.event.pull_request.head.repo.full_name == github.repository
-      && (github.event.action != 'unlabeled' || github.event.label.name == 'needs-owner')
       && 'Code Review (codex)' || 'Codex review' }}
     # v5.12.1: after InfoSec's guard; a change it clears takes no round.
     needs: scope
@@ -2222,14 +2245,15 @@ jobs:
     # guard step's `if:`, so an event that requests no review is a few API
     # calls and the gate step. On Gitea the job's `if:` is v5.12.9's, after
     # the scope job (needs.scope.result).
-    # v5.14.7: an `unlabeled` event only when `needs-owner` comes off; any
-    # other removal skips this job under the name `Codex review`, never the
-    # required name (above).
+    # v5.14.7 skipped this job on any removal but `needs-owner`, so the
+    # newest suite lost the required check (Codex P1 on go-xkms #2518).
+    # v5.15.2: on GitHub every removal runs it under the required name with
+    # the gate steps only (the guard's `if:` takes the removal clause); on
+    # Gitea the clause sits in the `if:` beside the `labeled` clause.
     if: >-
       !cancelled()
       && github.event.pull_request.draft != true
       && github.event.pull_request.head.repo.full_name == github.repository
-      && (github.event.action != 'unlabeled' || github.event.label.name == 'needs-owner')
       && (github.server_url == 'https://github.com'
       || (needs.scope.result == 'success'
       && github.event.pull_request.draft != true
@@ -2241,6 +2265,7 @@ jobs:
       || startsWith(github.event.label.name, 'effort:'))
       && github.event.pull_request.state == 'open'
       && github.event.pull_request.head.repo.full_name == github.repository
+      && (github.event.action != 'unlabeled' || github.event.label.name == 'needs-owner')
       && (github.event.action != 'labeled'
       || github.event.label.name == 'code-review'
       || github.event.label.name == 'task:ready'
@@ -2274,14 +2299,18 @@ jobs:
     # `code-review-gate-codex-<pr>-<sha>`, so it never replaces a pending
     # requested review in the review's group (v5.9.4's hazard); every other
     # event keeps v5.12.2's group. Never cancel-in-progress: a codex job is
-    # the head's required context.
+    # the head's required context. v5.15.2: a removal other than
+    # `needs-owner` (gate steps only) joins the gate-codex group too.
     concurrency:
       group: >-
         ${{ format('code-review-{0}{1}-{2}',
-        github.server_url == 'https://github.com' && github.event.action == 'labeled'
+        github.server_url == 'https://github.com'
+        && ((github.event.action == 'labeled'
         && github.event.label.name != 'code-review' && github.event.label.name != 'task:ready'
         && !startsWith(github.event.label.name, 'agent:') && !startsWith(github.event.label.name, 'model:')
-        && !startsWith(github.event.label.name, 'effort:') && 'gate-codex-' || '',
+        && !startsWith(github.event.label.name, 'effort:'))
+        || (github.event.action == 'unlabeled' && github.event.label.name != 'needs-owner'))
+        && 'gate-codex-' || '',
         github.event.pull_request.number, github.event.pull_request.head.sha) }}
       cancel-in-progress: false
     # v5.13.0: the folded supersede, scope and gate steps' token. The gate
@@ -2542,8 +2571,9 @@ jobs:
           # CUSTOMIZE (per repository; keep everything below this block verbatim).
           # PROTECTED: the workflow file names (stems) that always take a review round
           # (InfoSec Y-3): the review workflow(s), the automerge workflow and every
-          # release, publish or nightly workflow in .github/workflows/.
-          PROTECTED = ["code-review", "qwen-review", "automerge", "release", "nightly"]
+          # release, publish or nightly workflow in .github/workflows/, and pr-closed
+          # (ci-template v1.81), whose cancel job holds actions: write.
+          PROTECTED = ["code-review", "qwen-review", "automerge", "release", "nightly", "pr-closed"]
           # CI_FILE and GATE_JOB: the CI workflow and its gate job, whose `needs` list
           # on main must still name jobs that exist at the head (InfoSec Y-4).
           CI_FILE = ".github/workflows/ci.yml"
@@ -2909,9 +2939,11 @@ jobs:
         # v5.13.0: v5.9.4's job conditions (v5.12.9's job `if:` after its
         # shared condition), on this job's scope steps on GitHub and on the
         # scope job's outputs on Gitea. A skipped guard skips every review
-        # step; on GitHub the gate steps still run.
+        # step; on GitHub the gate steps still run. v5.15.2 (go-xkms #2518):
+        # the removal clause, so only `needs-owner` coming off reviews.
         if: >-
           github.event.pull_request.state == 'open'
+          && (github.event.action != 'unlabeled' || github.event.label.name == 'needs-owner')
           && (github.event.action != 'labeled'
           || github.event.label.name == 'code-review'
           || github.event.label.name == 'task:ready'
@@ -6578,16 +6610,16 @@ jobs:
     name: >-
       ${{ github.event_name != 'merge_group'
       && github.event.pull_request.draft != true
-      && (github.event.action != 'unlabeled' || github.event.label.name == 'needs-owner')
       && (github.server_url != 'https://github.com'
       || github.event.pull_request.head.repo.full_name != github.repository)
       && 'Code Review (codex)' || 'Code Review (not requested)' }}
     needs: [scope, review]
-    # v5.14.7: an `unlabeled` event only when `needs-owner` comes off.
+    # v5.14.7 ran it on an `unlabeled` event only when `needs-owner` came
+    # off; since v5.15.2 (go-xkms #2518) every removal keeps the required
+    # check here.
     if: >-
       always() && github.event_name != 'merge_group'
       && github.event.pull_request.draft != true
-      && (github.event.action != 'unlabeled' || github.event.label.name == 'needs-owner')
       && (github.server_url != 'https://github.com'
       || github.event.pull_request.head.repo.full_name != github.repository)
     # v5.12.2: one gate per head. A newer event's gate cancels an older one,

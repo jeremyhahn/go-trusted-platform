@@ -2,7 +2,7 @@
 # closed by the workflow's next green run. Copy to
 # .github/workflows/failure-issue.yml.
 # v1 (2026-12-04, ci-template v1.81, Tenant Agent order 12:40Z; reworked on
-# review of handbook #209 to the ruling "one failure issue per failed
+# review of the template to the ruling "one failure issue per failed
 # workflow per repository, not one per job"): a failed nightly or scheduled
 # run is never silent. The template workflows that run on a schedule or on
 # main without a person watching (ci.yml's nightly schedule run, nightly.yml

@@ -1,4 +1,18 @@
-# ci-template: v1.81 — canonical CI for all first-party Go repos.
+# ci-template: v1.81.1 — canonical CI for all first-party Go repos.
+# v1.81.1 (2026-12-04, Tenant Agent order 19:35Z, defect fix found on
+# trusted-firmware #1388, #1400 and #1402): ci.yml's pull_request trigger
+# never takes `labeled` or `unlabeled`, and CI Gate's `name:` is the literal
+# `CI Gate`, never an expression. trusted-firmware kept v1.70's `unlabeled`
+# customization (the type, an `unlabeled` clause in the preflight,
+# Signatures and CI Gate `if:`s and the concurrency group, and the gate
+# named `CI Gate` or `CI Gate (not run)` by an expression). Removing any
+# label but needs-owner started a run that skipped every job; a skipped job
+# never evaluates its name expression, so the newest run on the head carried
+# no `CI Gate` check and the merge queue said "Required status check CI Gate
+# is expected". A held run restarts by a re-run (v1.67 (1)). The template's
+# workflow text is unchanged; testdata/ci-trigger-gate-name-tests.py now
+# refuses either form, in the template and, given a path, in a
+# repository's own ci.yml.
 # v1.81 (2026-12-04, Tenant Agent order 12:40Z): (1) govulncheck returns to
 # the lint job on a pull request whose diff changes a go.mod or go.sum (the
 # v1.74 step, restored): step `govulncheck (go.mod or go.sum changed,
@@ -623,7 +637,7 @@ on:
 # queue ref (gh-readonly-queue/main/pr-<n>-<sha>): one group per queue entry,
 # so no queue run cancels another; the queue itself removes entries.
 # v1.81 (Tenant Agent order 2026-12-04 12:40Z; schedule added on review of
-# handbook #209): cancel-in-progress is false on a push, on merge_group and
+# the template): cancel-in-progress is false on a push, on merge_group and
 # on schedule, so none is ever cancelled, and true on every other event (a
 # pull request's newer head cancels the older run). A schedule run keeps
 # `schedule-{repository}`: a second one waits for the first (ruling 255)
