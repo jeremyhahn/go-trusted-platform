@@ -1,0 +1,342 @@
+"use client";
+
+/**
+ * Device lookup page (#2049, DeviceService slice 4)
+ *
+ * - CountDevices / CountProfiles: the counts row
+ * - FindDeviceBySerial + FindProfileBySerial: "Find by serial"
+ * - FindProfileByMACAddress: "Find profile by MAC"
+ * - FindMatchingProfile: "Match profile" (MAC, serial, model)
+ *
+ * Every read and control is gated on the server's capabilities listing: a
+ * read whose op is off is not fetched, and its control is disabled with the
+ * server's reason as its title.
+ */
+import * as React from "react";
+import Link from "next/link";
+import type { ApiResponse, Device, DeviceProfile } from "trusted-platform-sdk";
+import {
+  Card,
+  CardContent,
+  CardDescription,
+  CardHeader,
+  CardTitle,
+} from "@/components/ui/card";
+import { Button } from "@/components/ui/button";
+import { Input } from "@/components/ui/input";
+import { Label } from "@/components/ui/label";
+import { Loader2 } from "lucide-react";
+import { Gated } from "@/components/features/capabilities/gated";
+import { useCapabilities } from "@/hooks/use-capabilities";
+import { useApi, useDevice } from "@/hooks";
+
+const OP_COUNT_DEVICES = "GET /api/v1/devices/count";
+const OP_COUNT_PROFILES = "GET /api/v1/device/profiles/count";
+const OP_DEVICE_SERIAL = "GET /api/v1/devices/serial/{serial}";
+const OP_PROFILE_SERIAL = "GET /api/v1/device/profiles/serial/{serial}";
+const OP_PROFILE_MAC = "GET /api/v1/device/profiles/mac/{mac}";
+const OP_PROFILE_MATCH = "POST /api/v1/device/profiles/match";
+
+/** One lookup's outcome: what the server found, or why it found nothing. */
+type Lookup<T> =
+  | { state: "found"; value: T }
+  | { state: "not-found" }
+  | { state: "failed"; message: string };
+
+function errorMessage(err: unknown): string {
+  if (err instanceof Error) return err.message;
+  if (err !== null && typeof err === "object" && typeof (err as { message?: unknown }).message === "string") {
+    return (err as { message: string }).message;
+  }
+  return String(err);
+}
+
+/**
+ * settle turns an SDK answer into a Lookup. The handlers return the device
+ * or profile itself as the payload; the SDK types wrap it under key, so both
+ * shapes are read.
+ */
+async function settle<T>(call: Promise<ApiResponse<unknown>>, key: "device" | "profile"): Promise<Lookup<T>> {
+  try {
+    const resp = await call;
+    if (!resp.success) {
+      if (isNotFound(resp.error)) return { state: "not-found" };
+      return { state: "failed", message: resp.error?.message ?? "request failed" };
+    }
+    const data = resp.data as Record<string, unknown> | undefined;
+    const value = (data && typeof data[key] === "object" ? data[key] : data) as T | undefined;
+    if (!value || typeof value !== "object") return { state: "not-found" };
+    return { state: "found", value };
+  } catch (err) {
+    if (isNotFound(err)) return { state: "not-found" };
+    return { state: "failed", message: errorMessage(err) };
+  }
+}
+
+/**
+ * isNotFound reports whether an SDK error is a miss: the HTTP 404 status, or
+ * the NOT_FOUND code when no status came with it. The message text never
+ * decides, so a 500 or 503 whose message says "not found" stays a failure.
+ */
+function isNotFound(err: unknown): boolean {
+  if (err === null || typeof err !== "object") return false;
+  const { status, code } = err as { status?: unknown; code?: unknown };
+  if (typeof status === "number") return status === 404;
+  return code === "NOT_FOUND";
+}
+
+function LookupResult<T>({
+  testId,
+  lookup,
+  render,
+}: {
+  testId: string;
+  lookup: Lookup<T> | undefined;
+  render: (value: T) => React.ReactNode;
+}) {
+  if (!lookup) return null;
+  return (
+    <div data-testid={testId} className="text-sm">
+      {lookup.state === "found" && render(lookup.value)}
+      {lookup.state === "not-found" && <span className="text-muted-foreground">not found</span>}
+      {lookup.state === "failed" && <span className="text-destructive">{lookup.message}</span>}
+    </div>
+  );
+}
+
+function DeviceLine({ device }: { device: Device }) {
+  return (
+    <span>
+      Device{" "}
+      <Link href={`/devices/${encodeURIComponent(device.id)}`} className="font-mono underline">
+        {device.id}
+      </Link>
+      {device.model ? ` (${device.model})` : null}
+    </span>
+  );
+}
+
+function ProfileLine({ profile, testId }: { profile: DeviceProfile; testId: string }) {
+  return (
+    <span>
+      Profile{" "}
+      <span data-testid={testId} className="font-medium">
+        {profile.name}
+      </span>
+    </span>
+  );
+}
+
+function useCount(op: string, client: unknown, read: () => Promise<ApiResponse<{ count: number }>>) {
+  const { capability } = useCapabilities();
+  const answer = capability(op);
+  // useApi clears the previous error when a read starts, so a count that
+  // answers after a failed read shows the count (docs/web/engineering.md).
+  const { data, error } = useApi(read, [client, answer.enabled], { enabled: answer.enabled });
+  return { answer, count: error ? undefined : data?.count, error: error?.message };
+}
+
+function CountCard({
+  title,
+  testId,
+  state,
+}: {
+  title: string;
+  testId: string;
+  state: ReturnType<typeof useCount>;
+}) {
+  const { answer, count, error } = state;
+  let shown: string;
+  if (!answer.enabled) shown = "—";
+  else if (error) shown = error;
+  else if (count === undefined) shown = "…";
+  else shown = String(count);
+  return (
+    <Card>
+      <CardHeader className="pb-2">
+        <CardDescription>{title}</CardDescription>
+        <CardTitle
+          className="text-2xl"
+          data-testid={testId}
+          title={answer.enabled ? undefined : answer.reason}
+        >
+          {shown}
+        </CardTitle>
+      </CardHeader>
+    </Card>
+  );
+}
+
+export default function DeviceLookupPage() {
+  const device = useDevice();
+
+  const devicesCount = useCount(OP_COUNT_DEVICES, device, () => device.countDevices());
+  const profilesCount = useCount(OP_COUNT_PROFILES, device, () => device.countProfiles());
+
+  const [serial, setSerial] = React.useState("");
+  const [serialBusy, setSerialBusy] = React.useState(false);
+  const [serialDevice, setSerialDevice] = React.useState<Lookup<Device>>();
+  const [serialProfile, setSerialProfile] = React.useState<Lookup<DeviceProfile>>();
+
+  const [mac, setMac] = React.useState("");
+  const [macBusy, setMacBusy] = React.useState(false);
+  const [macProfile, setMacProfile] = React.useState<Lookup<DeviceProfile>>();
+
+  const [matchMac, setMatchMac] = React.useState("");
+  const [matchSerial, setMatchSerial] = React.useState("");
+  const [matchModel, setMatchModel] = React.useState("");
+  const [matchBusy, setMatchBusy] = React.useState(false);
+  const [matchProfile, setMatchProfile] = React.useState<Lookup<DeviceProfile>>();
+
+  const { capability } = useCapabilities();
+
+  const onFindSerial = async () => {
+    const value = serial.trim();
+    if (!value) return;
+    setSerialBusy(true);
+    const [d, p] = await Promise.all([
+      capability(OP_DEVICE_SERIAL).enabled
+        ? settle<Device>(device.findDeviceBySerial(value), "device")
+        : Promise.resolve(undefined),
+      capability(OP_PROFILE_SERIAL).enabled
+        ? settle<DeviceProfile>(device.findProfileBySerial(value), "profile")
+        : Promise.resolve(undefined),
+    ]);
+    setSerialDevice(d);
+    setSerialProfile(p);
+    setSerialBusy(false);
+  };
+
+  const onFindMac = async () => {
+    const value = mac.trim();
+    if (!value) return;
+    setMacBusy(true);
+    setMacProfile(await settle<DeviceProfile>(device.findProfileByMACAddress(value), "profile"));
+    setMacBusy(false);
+  };
+
+  const onMatch = async () => {
+    setMatchBusy(true);
+    setMatchProfile(
+      await settle<DeviceProfile>(
+        device.findMatchingProfile({
+          macAddress: matchMac.trim() || undefined,
+          serial: matchSerial.trim() || undefined,
+          model: matchModel.trim() || undefined,
+        }),
+        "profile",
+      ),
+    );
+    setMatchBusy(false);
+  };
+
+  const busy = serialBusy || macBusy || matchBusy;
+
+  return (
+    <div className="space-y-6">
+      <div>
+        <h1 className="text-3xl font-bold tracking-tight">Device Lookup</h1>
+        <p className="text-muted-foreground">
+          Count devices and profiles, find them by serial or MAC address, and match a profile
+        </p>
+      </div>
+
+      <div className="grid gap-4 md:grid-cols-2">
+        <CountCard title="Devices" testId="device-count" state={devicesCount} />
+        <CountCard title="Profiles" testId="profile-count" state={profilesCount} />
+      </div>
+
+      <Card>
+        <CardHeader>
+          <CardTitle>Find by serial</CardTitle>
+          <CardDescription>The device and the profile for a serial number</CardDescription>
+        </CardHeader>
+        <CardContent className="space-y-4">
+          <div className="space-y-2">
+            <Label htmlFor="lookup-serial">Serial number</Label>
+            <Input id="lookup-serial" value={serial} onChange={(e) => setSerial(e.target.value)} />
+          </div>
+          <Gated op={OP_DEVICE_SERIAL}>
+            <Button onClick={onFindSerial} disabled={!serial.trim() || serialBusy}>
+              {serialBusy && <Loader2 className="mr-2 h-4 w-4 animate-spin" />}
+              Find by serial
+            </Button>
+          </Gated>
+          <LookupResult
+            testId="serial-device-result"
+            lookup={serialDevice}
+            render={(d) => <DeviceLine device={d} />}
+          />
+          <LookupResult
+            testId="serial-profile-result"
+            lookup={serialProfile}
+            render={(p) => <ProfileLine profile={p} testId="serial-profile-name" />}
+          />
+        </CardContent>
+      </Card>
+
+      <Card>
+        <CardHeader>
+          <CardTitle>Find profile by MAC</CardTitle>
+          <CardDescription>The profile for a MAC address</CardDescription>
+        </CardHeader>
+        <CardContent className="space-y-4">
+          <div className="space-y-2">
+            <Label htmlFor="lookup-mac">MAC address</Label>
+            <Input id="lookup-mac" value={mac} onChange={(e) => setMac(e.target.value)} />
+          </div>
+          <Gated op={OP_PROFILE_MAC}>
+            <Button onClick={onFindMac} disabled={!mac.trim() || macBusy}>
+              {macBusy && <Loader2 className="mr-2 h-4 w-4 animate-spin" />}
+              Find by MAC
+            </Button>
+          </Gated>
+          <LookupResult
+            testId="mac-profile-result"
+            lookup={macProfile}
+            render={(p) => <ProfileLine profile={p} testId="mac-profile-name" />}
+          />
+        </CardContent>
+      </Card>
+
+      <Card>
+        <CardHeader>
+          <CardTitle>Match profile</CardTitle>
+          <CardDescription>The profile the server assigns to a MAC address, serial and model</CardDescription>
+        </CardHeader>
+        <CardContent className="space-y-4">
+          <div className="grid gap-4 md:grid-cols-3">
+            <div className="space-y-2">
+              <Label htmlFor="match-mac">Match MAC address</Label>
+              <Input id="match-mac" value={matchMac} onChange={(e) => setMatchMac(e.target.value)} />
+            </div>
+            <div className="space-y-2">
+              <Label htmlFor="match-serial">Match serial number</Label>
+              <Input id="match-serial" value={matchSerial} onChange={(e) => setMatchSerial(e.target.value)} />
+            </div>
+            <div className="space-y-2">
+              <Label htmlFor="match-model">Model</Label>
+              <Input id="match-model" value={matchModel} onChange={(e) => setMatchModel(e.target.value)} />
+            </div>
+          </div>
+          <Gated op={OP_PROFILE_MATCH}>
+            <Button
+              onClick={onMatch}
+              disabled={(!matchMac.trim() && !matchSerial.trim() && !matchModel.trim()) || matchBusy}
+            >
+              {matchBusy && <Loader2 className="mr-2 h-4 w-4 animate-spin" />}
+              Match profile
+            </Button>
+          </Gated>
+          <LookupResult
+            testId="match-profile-result"
+            lookup={matchProfile}
+            render={(p) => <ProfileLine profile={p} testId="match-profile-name" />}
+          />
+        </CardContent>
+      </Card>
+
+      {busy && <span data-testid="lookup-loading" className="sr-only">Loading</span>}
+    </div>
+  );
+}
