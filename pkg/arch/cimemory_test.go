@@ -455,6 +455,24 @@ func TestToolchainScriptTakesTheStepsGOMEMLIMIT(t *testing.T) {
 	require.Contains(t, create, "--env GOMEMLIMIT=18GiB")
 }
 
+// TestToolchainScriptMountsTheModuleCacheVolume pins v6 of the script: the
+// toolchain image carries no module cache (trivy's secret scan refused one), so
+// a network=none stage mounts it read-only from a volume keyed by go.sum, and a
+// bridge stage keeps its writable cache under /gocache instead.
+func TestToolchainScriptMountsTheModuleCacheVolume(t *testing.T) {
+	out, calls, err := runToolchainScript(t)
+	require.NoError(t, err, out)
+	create := dockerCreateCall(t, calls)
+	require.Regexp(t, `-v go-trusted-platform-ci-mod-[0-9a-f]{16}:/gomodcache:ro `, create)
+	require.Contains(t, create, "--network none")
+
+	out, calls, err = runToolchainScript(t, "IN_IMAGE_NETWORK=bridge")
+	require.NoError(t, err, out)
+	create = dockerCreateCall(t, calls)
+	require.NotContains(t, create, ":/gomodcache")
+	require.Contains(t, create, "GOMODCACHE=/gocache/mod")
+}
+
 func TestToolchainScriptRejectsABadLimit(t *testing.T) {
 	cases := map[string]struct {
 		env    string

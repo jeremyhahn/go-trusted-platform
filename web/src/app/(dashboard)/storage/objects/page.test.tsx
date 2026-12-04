@@ -36,6 +36,15 @@ vi.mock("@/hooks", async (importOriginal) => ({
   useToast: () => toastResult,
 }));
 
+vi.mock("@/hooks/use-capabilities", () => ({
+  useCapabilities: () => ({
+    loading: false,
+    error: undefined,
+    capability: () => ({ enabled: true }),
+    reload: () => {},
+  }),
+}));
+
 // The Radix menu's portal does not settle in jsdom, so row menus render inline.
 vi.mock("@/components/ui/dropdown-menu", async (importOriginal) => {
   const Pass = ({ children }: { children?: React.ReactNode }) => <>{children}</>;

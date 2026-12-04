@@ -5,6 +5,9 @@
 # Inputs (environment):
 #   UBOOT_VERSION     upstream release, e.g. 2026.07
 #   UBOOT_SHA256      sha256 of u-boot-$UBOOT_VERSION.tar.bz2 (fail-closed)
+#   UBOOT_FALLBACK_SHA256
+#                     sha256 of the GitHub tag archive v$UBOOT_VERSION.tar.gz,
+#                     fetched only when the release tarball cannot be (fail-closed)
 #   UBOOT_CACHE_KEY   the key the caller derived from every build input; it is
 #                     recorded in the manifest so a later run can prove the
 #                     output matches its inputs without rebuilding
@@ -17,17 +20,23 @@
 #   /patches  U-Boot patches, copied in
 #   /output   per-board artifacts + manifest.json, copied out when the build succeeds
 #   /build/src  tarball cache, a named docker volume
+#   /build/work scratch tree the source is unpacked into
+# Test overrides (pkg/diskimage/uboot script test only; the container uses the
+# defaults above): UBOOT_OUT_DIR, UBOOT_KEYS_DIR, UBOOT_CONFIGS_DIR,
+# UBOOT_SRC_DIR and UBOOT_WORK_DIR replace those directories, and
+# UBOOT_STOP_AFTER_SOURCE=1 ends the run once the verified source is unpacked.
 set -euo pipefail
 
 : "${UBOOT_VERSION:?UBOOT_VERSION is required}"
 : "${UBOOT_SHA256:?UBOOT_SHA256 is required}"
+: "${UBOOT_FALLBACK_SHA256:?UBOOT_FALLBACK_SHA256 is required}"
 : "${UBOOT_CACHE_KEY:?UBOOT_CACHE_KEY is required}"
 : "${UBOOT_OWNER_GUID:?UBOOT_OWNER_GUID is required}"
 BOARDS="${UBOOT_BOARDS:-rpi_arm64 qemu_arm64}"
-OUT=/output
-KEYS=/keys
-CFG=/configs
-SRC=/build/src
+OUT="${UBOOT_OUT_DIR:-/output}"
+KEYS="${UBOOT_KEYS_DIR:-/keys}"
+CFG="${UBOOT_CONFIGS_DIR:-/configs}"
+SRC="${UBOOT_SRC_DIR:-/build/src}"
 
 EFI_GLOBAL_VARIABLE_GUID=8be4df61-93ca-11d2-aa0d-00e098032b8c
 EFI_IMAGE_SECURITY_DATABASE_GUID=d719b2cb-3d3a-4596-a3bc-dad00e67656f
@@ -40,20 +49,45 @@ for f in common-efi.config rpi_arm64-tpm.config qemu_arm64-tpm.config tpm-soft-s
 done
 
 mkdir -p "$SRC" "$OUT"
+# fetch URL DEST: bounded so a hanging mirror cannot eat the job.
+fetch() {
+    rm -f "$2.part"
+    if wget -q --timeout=60 --tries=3 -O "$2.part" "$1"; then
+        mv "$2.part" "$2"
+    else
+        rm -f "$2.part"
+        return 1
+    fi
+}
+
+# Source: the release tarball first; if it cannot be downloaded, the GitHub
+# tag archive for the same release. Each is verified fail-closed against
+# its own pin; both unpack to u-boot-$UBOOT_VERSION/.
 tarball="u-boot-${UBOOT_VERSION}.tar.bz2"
+fallback="u-boot-${UBOOT_VERSION}-github.tar.gz"
+src_sha="$UBOOT_SHA256"
+tar_flags=-xjf
 if [ ! -f "$SRC/$tarball" ]; then
     echo "downloading $tarball"
-    wget -q -O "$SRC/$tarball.part" "https://ftp.denx.de/pub/u-boot/$tarball"
-    mv "$SRC/$tarball.part" "$SRC/$tarball"
+    if ! fetch "https://ftp.denx.de/pub/u-boot/$tarball" "$SRC/$tarball"; then
+        echo "release tarball unavailable; falling back to the GitHub tag archive v${UBOOT_VERSION}"
+        if [ ! -f "$SRC/$fallback" ]; then
+            fetch "https://github.com/u-boot/u-boot/archive/refs/tags/v${UBOOT_VERSION}.tar.gz" "$SRC/$fallback"
+        fi
+        tarball="$fallback"
+        src_sha="$UBOOT_FALLBACK_SHA256"
+        tar_flags=-xzf
+    fi
 fi
-echo "$UBOOT_SHA256  $SRC/$tarball" | sha256sum -c - >/dev/null
+echo "$src_sha  $SRC/$tarball" | sha256sum -c - >/dev/null
 echo "verified $tarball"
 
-work=/build/work
+work="${UBOOT_WORK_DIR:-/build/work}"
 rm -rf "$work"; mkdir -p "$work"
-tar -C "$work" -xjf "$SRC/$tarball"
+tar -C "$work" "$tar_flags" "$SRC/$tarball"
 srctree="$work/u-boot-${UBOOT_VERSION}"
 cd "$srctree"
+if [ "${UBOOT_STOP_AFTER_SOURCE:-0}" = 1 ]; then echo "source ready: $srctree"; exit 0; fi
 
 # --- Local patches --------------------------------------------------------
 # Applied in name order; each is a cache-key input (see the Makefile beside
@@ -140,7 +174,7 @@ done
 cat > "$OUT/manifest.json" <<JSON
 {
   "uboot_version": "$UBOOT_VERSION",
-  "tarball_sha256": "$UBOOT_SHA256",
+  "tarball_sha256": "$src_sha",
   "cache_key": "$UBOOT_CACHE_KEY",
   "owner_guid": "$UBOOT_OWNER_GUID",
   "boards": [$boards_json],

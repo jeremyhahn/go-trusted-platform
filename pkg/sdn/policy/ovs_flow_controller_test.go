@@ -15,6 +15,7 @@ package policy
 
 import (
 	"context"
+	"errors"
 	"testing"
 	"time"
 
@@ -36,6 +37,11 @@ func (m *MockOVSClient) AddFlow(ctx context.Context, bridgeName string, flow *ov
 
 func (m *MockOVSClient) DeleteFlow(ctx context.Context, bridgeName string, match string) error {
 	args := m.Called(ctx, bridgeName, match)
+	return args.Error(0)
+}
+
+func (m *MockOVSClient) DeleteFlowStrict(ctx context.Context, bridgeName string, flow *ovs.FlowMod) error {
+	args := m.Called(ctx, bridgeName, flow)
 	return args.Error(0)
 }
 
@@ -190,6 +196,68 @@ func TestOVSFlowController_DeleteFlowsByPort(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// holdDeleteClient records the deletes the controller sends; the embedded
+// interface is nil, so any other call panics.
+type holdDeleteClient struct {
+	ovsClient
+	matches []string
+	strict  []*ovs.FlowMod
+}
+
+func (c *holdDeleteClient) DeleteFlow(_ context.Context, _ string, match string) error {
+	c.matches = append(c.matches, match)
+	return nil
+}
+
+func (c *holdDeleteClient) DeleteFlowStrict(_ context.Context, _ string, flow *ovs.FlowMod) error {
+	c.strict = append(c.strict, flow)
+	return nil
+}
+
+// TestOVSFlowController_PortHold checks the per-port delete of a rule swap
+// skips the hold cookie bit and the release deletes exactly the hold drop
+// (#1694 Codex P1).
+func TestOVSFlowController_PortHold(t *testing.T) {
+	client := &holdDeleteClient{}
+	c := &OVSFlowController{client: client, timeout: 5 * time.Second}
+
+	if err := c.DeleteFlowsByPortKeepHold("br0", "7"); err != nil {
+		t.Fatalf("DeleteFlowsByPortKeepHold: %v", err)
+	}
+	want := "in_port=7,cookie=0/" + zoneflows.PortHoldCookie
+	if len(client.matches) != 1 || client.matches[0] != want {
+		t.Fatalf("keep-hold delete matches = %q, want [%q]", client.matches, want)
+	}
+
+	if err := c.DeleteHoldFlow("br0", "7"); err != nil {
+		t.Fatalf("DeleteHoldFlow: %v", err)
+	}
+	if len(client.strict) != 1 {
+		t.Fatalf("strict deletes = %d, want 1", len(client.strict))
+	}
+	got := client.strict[0]
+	if got.Table != 0 || got.Priority != portBlockPriority || got.Match != "in_port=7" ||
+		got.Cookie != zoneflows.PortHoldCookie {
+		t.Fatalf("hold delete = %+v, want table 0 priority %d in_port=7 cookie %s",
+			got, portBlockPriority, zoneflows.PortHoldCookie)
+	}
+
+	for _, err := range []error{
+		c.DeleteFlowsByPortKeepHold("", "7"), c.DeleteHoldFlow("", "7"),
+	} {
+		if !errors.Is(err, ErrInvalidBridgeName) {
+			t.Errorf("empty bridge: err = %v, want ErrInvalidBridgeName", err)
+		}
+	}
+	for _, err := range []error{
+		c.DeleteFlowsByPortKeepHold("br0", ""), c.DeleteHoldFlow("br0", ""),
+	} {
+		if !errors.Is(err, ErrInvalidPortID) {
+			t.Errorf("empty port: err = %v, want ErrInvalidPortID", err)
+		}
 	}
 }
 
@@ -442,11 +510,45 @@ func TestOVSFlowController_InstallFlows(t *testing.T) {
 type portUpdateRecorder struct {
 	updates map[string]interface{}
 	err     error
+	ports   map[string][]*ovs.Port
+	listErr error
 }
 
-func (r *portUpdateRecorder) AddFlow(context.Context, string, *ovs.FlowMod) error       { return nil }
-func (r *portUpdateRecorder) AddFlows(context.Context, string, []*ovs.FlowMod) error    { return nil }
-func (r *portUpdateRecorder) DeleteFlow(context.Context, string, string) error          { return nil }
+func (r *portUpdateRecorder) ListPorts(_ context.Context, bridge string) ([]*ovs.Port, error) {
+	if r.listErr != nil {
+		return nil, r.listErr
+	}
+	return r.ports[bridge], nil
+}
+
+func TestOVSFlowController_PortOnBridge(t *testing.T) {
+	ctx := context.Background()
+	rec := &portUpdateRecorder{ports: map[string][]*ovs.Port{
+		"br0": {{Name: "tap0"}},
+		"br1": {{Name: "tap9"}},
+	}}
+	c := &OVSFlowController{client: rec}
+
+	on, err := c.PortOnBridge(ctx, "br0", "tap0")
+	assert.NoError(t, err)
+	assert.True(t, on)
+
+	on, err = c.PortOnBridge(ctx, "br0", "tap9")
+	assert.NoError(t, err)
+	assert.False(t, on)
+
+	failing := &OVSFlowController{client: &portUpdateRecorder{listErr: assert.AnError}}
+	on, err = failing.PortOnBridge(ctx, "br0", "tap0")
+	assert.Error(t, err)
+	assert.False(t, on)
+}
+
+func (r *portUpdateRecorder) AddFlow(context.Context, string, *ovs.FlowMod) error    { return nil }
+func (r *portUpdateRecorder) AddFlows(context.Context, string, []*ovs.FlowMod) error { return nil }
+func (r *portUpdateRecorder) DeleteFlow(context.Context, string, string) error       { return nil }
+func (r *portUpdateRecorder) DeleteFlowStrict(context.Context, string, *ovs.FlowMod) error {
+	return nil
+}
 func (r *portUpdateRecorder) ListFlows(context.Context, string) ([]*ovs.Flow, error)    { return nil, nil }
 func (r *portUpdateRecorder) SetPortState(context.Context, string, ovs.PortState) error { return nil }
 func (r *portUpdateRecorder) GetOFPort(context.Context, string) (int32, error)          { return 1, nil }

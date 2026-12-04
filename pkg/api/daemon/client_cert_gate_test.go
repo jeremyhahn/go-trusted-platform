@@ -134,7 +134,7 @@ func serveDeviceGated(t *testing.T, pki gatePKI, devices platformv1.DeviceServic
 	config.TLSCertificate = &pki.server
 	config.EnableMTLS = true
 	config.MTLSClientCAPool = pki.pool
-	opts, err := grpcTCPServerTLS(config, logging.DefaultLogger())
+	opts, err := grpcTCPServerTLS(config, logging.DefaultLogger(), nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -226,14 +226,14 @@ func TestGRPCTCPServerTLS_RefusesWhatItCannotEnforce(t *testing.T) {
 	logger := logging.DefaultLogger()
 
 	config := DefaultConfig()
-	if opts, err := grpcTCPServerTLS(config, logger); err != nil || len(opts) != 0 {
+	if opts, err := grpcTCPServerTLS(config, logger, nil); err != nil || len(opts) != 0 {
 		t.Errorf("no TLS material = %d options, %v; want none", len(opts), err)
 	}
 
 	config.TLSCertificate = &pki.server
 	config.EnableMTLS = true
 	var required ErrTransportAuthRequired
-	if _, err := grpcTCPServerTLS(config, logger); !errors.As(err, &required) {
+	if _, err := grpcTCPServerTLS(config, logger, nil); !errors.As(err, &required) {
 		t.Errorf("mTLS with no client CA pool = %v, want ErrTransportAuthRequired", err)
 	}
 
@@ -241,7 +241,7 @@ func TestGRPCTCPServerTLS_RefusesWhatItCannotEnforce(t *testing.T) {
 	config.GRPCTLSCertFile = t.TempDir() + "/missing.crt"
 	config.GRPCTLSKeyFile = t.TempDir() + "/missing.key"
 	var tlsFailed ErrTLSConfigFailed
-	if _, err := grpcTCPServerTLS(config, logger); !errors.As(err, &tlsFailed) {
+	if _, err := grpcTCPServerTLS(config, logger, nil); !errors.As(err, &tlsFailed) {
 		t.Errorf("unloadable key pair = %v, want ErrTLSConfigFailed", err)
 	}
 }

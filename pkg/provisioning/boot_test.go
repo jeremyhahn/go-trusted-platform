@@ -14,6 +14,7 @@
 package provisioning
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"crypto"
@@ -238,6 +239,55 @@ func TestBootChannelNonce_RefusesAnUnboundChannel(t *testing.T) {
 			require.ErrorAs(t, err, &unbound)
 		})
 	}
+}
+
+// Owner ruling 369 d: a resumed TLS 1.3 session must yield its own exporter
+// value, or session resumption would have to be disabled on the boot
+// listeners. RFC 8446 section 7.5 derives the exporter from each
+// connection's own handshake, so resumption keeps a fresh nonce.
+func TestBootChannelNonce_ResumedSessionHasItsOwnValue(t *testing.T) {
+	bundle := testutil.GenerateTestTLSBundle(t)
+	server := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = io.WriteString(w, "ok")
+	}))
+	server.TLS = &tls.Config{
+		Certificates: []tls.Certificate{bundle.ServerCert},
+		MinVersion:   tls.VersionTLS13,
+	}
+	server.StartTLS()
+	t.Cleanup(server.Close)
+
+	clientConfig := &tls.Config{
+		RootCAs:            bundle.CAPool,
+		MinVersion:         tls.VersionTLS13,
+		ClientSessionCache: tls.NewLRUClientSessionCache(1),
+	}
+	connect := func() tls.ConnectionState {
+		conn, err := tls.Dial("tcp", server.Listener.Addr().String(), clientConfig)
+		require.NoError(t, err)
+		defer conn.Close()
+		// One request and its response: the read takes in the session
+		// ticket the server sends after the handshake.
+		req, err := http.NewRequest(http.MethodGet, server.URL, nil)
+		require.NoError(t, err)
+		require.NoError(t, req.Write(conn))
+		resp, err := http.ReadResponse(bufio.NewReader(conn), req)
+		require.NoError(t, err)
+		_, _ = io.Copy(io.Discard, resp.Body)
+		_ = resp.Body.Close()
+		return conn.ConnectionState()
+	}
+
+	first := connect()
+	second := connect()
+	require.False(t, first.DidResume)
+	require.True(t, second.DidResume, "the second connection must resume the first session")
+
+	firstNonce, err := BootChannelNonce(&first)
+	require.NoError(t, err)
+	secondNonce, err := BootChannelNonce(&second)
+	require.NoError(t, err)
+	assert.NotEqual(t, firstNonce, secondNonce, "a resumed session must have its own exporter value")
 }
 
 func newProofKey(t *testing.T) *ecdsa.PrivateKey {

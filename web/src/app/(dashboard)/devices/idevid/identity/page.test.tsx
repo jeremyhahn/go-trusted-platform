@@ -15,9 +15,10 @@ const ATTRIBUTES_PATH = 'GET /api/v1/idevid/attributes';
 const INSTALL_PATH = 'POST /api/v1/idevid/certificate';
 const FLUSH_PATH = 'POST /api/v1/idevid/flush';
 const ACTIVATE_PATH = 'POST /api/v1/idevid/activate-credential';
+const LDEVID_PATH = 'POST /api/v1/idevid/ldevid';
 const CAPS_PATH = 'GET /api/v1/capabilities';
 
-const IDENTITY_OPS = [EXISTS_PATH, ATTRIBUTES_PATH, INSTALL_PATH, FLUSH_PATH, ACTIVATE_PATH];
+const IDENTITY_OPS = [EXISTS_PATH, ATTRIBUTES_PATH, INSTALL_PATH, FLUSH_PATH, ACTIVATE_PATH, LDEVID_PATH];
 
 const CERT_PEM = '-----BEGIN CERTIFICATE-----\nMIIC\n-----END CERTIFICATE-----';
 
@@ -233,6 +234,51 @@ describe('IDevIDIdentityPage', () => {
     expect(screen.queryByTestId('decrypted-secret')).toBeNull();
   });
 
+  it('creates the LDevID through POST /idevid/ldevid and shows the issued certificate', async () => {
+    const sent = stubControlPlane({
+      [CAPS_PATH]: caps(),
+      ...present,
+      [LDEVID_PATH]: ok({
+        status: 'IDEVID_STATUS_SUCCESS',
+        certificate: { subjectCn: 'ldev-1', issuerCn: 'Device CA', serialNumber: '0A1B2C' },
+      }),
+    });
+    renderPage();
+
+    fireEvent.change(screen.getByLabelText('LDevID common name'), { target: { value: 'ldev-1' } });
+    await waitEnabled('Create LDevID');
+    await click('Create LDevID');
+
+    await waitFor(() =>
+      expect(sent).toContainEqual({
+        method: 'POST',
+        path: '/api/v1/idevid/ldevid',
+        body: { template: { commonName: 'ldev-1' } },
+      }),
+    );
+    const block = (await screen.findByTestId('ldevid-certificate')).textContent ?? '';
+    expect(block).toContain('ldev-1');
+    expect(block).toContain('0A1B2C');
+  });
+
+  it('shows an LDevID refusal as an error line', async () => {
+    stubControlPlane({
+      [CAPS_PATH]: caps(),
+      ...present,
+      [LDEVID_PATH]: refused(409, 'LDevID handle occupied'),
+    });
+    renderPage();
+
+    fireEvent.change(screen.getByLabelText('LDevID common name'), { target: { value: 'ldev-1' } });
+    await waitEnabled('Create LDevID');
+    await click('Create LDevID');
+
+    expect((await screen.findByTestId('identity-action-error')).textContent).toBe(
+      'CreateLDevID failed: LDevID handle occupied',
+    );
+    expect(screen.queryByTestId('ldevid-certificate')).toBeNull();
+  });
+
   it('withholds the controls and reads the server does not offer', async () => {
     const confirm = vi.spyOn(window, 'confirm').mockReturnValue(true);
     const sent = stubControlPlane({
@@ -241,13 +287,21 @@ describe('IDevIDIdentityPage', () => {
       [INSTALL_PATH]: ok({}),
       [FLUSH_PATH]: ok({ flushedCount: 1 }),
       [ACTIVATE_PATH]: ok({ decryptedSecret: 'czM=' }),
+      [LDEVID_PATH]: ok({}),
     });
     renderPage();
 
     fireEvent.change(screen.getByLabelText('IDevID certificate (PEM)'), { target: { value: CERT_PEM } });
     fillActivation();
+    fireEvent.change(screen.getByLabelText('LDevID common name'), { target: { value: 'ldev-1' } });
 
-    for (const name of ['Refresh', 'Install certificate', 'Flush transient contexts', 'Activate credential']) {
+    for (const name of [
+      'Refresh',
+      'Install certificate',
+      'Flush transient contexts',
+      'Activate credential',
+      'Create LDevID',
+    ]) {
       await waitFor(() => {
         const button = screen.getByRole('button', { name }) as HTMLButtonElement;
         expect(button.getAttribute('data-capability-enabled')).toBe('false');

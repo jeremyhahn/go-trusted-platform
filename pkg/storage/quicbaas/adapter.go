@@ -16,6 +16,7 @@ package quicbaas
 import (
 	"context"
 	"encoding/json"
+	"sync/atomic"
 	"time"
 
 	"github.com/jeremyhahn/go-trusted-platform/pkg/logging"
@@ -107,16 +108,37 @@ func (d *GenericDAO[E]) checkContext(ctx context.Context, operation string) erro
 	return nil
 }
 
+// lastAutoID is the last ID handed out by nextAutoID.
+var lastAutoID atomic.Uint64
+
+// nextAutoID returns a time-ordered ID that is unique across goroutines:
+// the current time in nanoseconds, or last+1 when the clock has not moved
+// past the last ID handed out (two saves in one clock tick).
+func nextAutoID() uint64 {
+	for {
+		last := lastAutoID.Load()
+		next := uint64(time.Now().UnixNano())
+		if next <= last {
+			next = last + 1
+		}
+		if lastAutoID.CompareAndSwap(last, next) {
+			return next
+		}
+	}
+}
+
 // Save stores or updates an entity in QuicBaaS.
-// If the entity's ID is 0, a new ID is generated based on the current timestamp.
+// If the entity's ID is 0, it is given a new ID from nextAutoID: the current
+// timestamp in nanoseconds, strictly increasing and unique across concurrent
+// saves in this process.
 func (d *GenericDAO[E]) Save(ctx context.Context, entity E) error {
 	if err := d.checkContext(ctx, "Save"); err != nil {
 		return err
 	}
 
-	// Assign ID if not set (using timestamp as in the original storage implementation)
+	// Assign a unique, time-ordered ID if not set
 	if entity.EntityID() == 0 {
-		entity.SetEntityID(uint64(time.Now().UnixNano()))
+		entity.SetEntityID(nextAutoID())
 	}
 
 	// Serialize entity to JSON
