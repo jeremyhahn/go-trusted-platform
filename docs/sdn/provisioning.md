@@ -154,7 +154,7 @@ Device                             Platform Server
    │       "admittedNetwork": {          │
    │         "vlan": 100,                │
    │         "useDHCP": true,            │
-   │         "gateway": "10.0.1.1"       │
+   │         "gateway": "198.18.1.1"     │
    │       },                            │
    │       "acls": [...]                 │
    │     }                               │
@@ -228,8 +228,8 @@ Retrieves device profile using mTLS with IDevID.
   "admittedNetwork": {
     "vlan": 100,
     "useDHCP": true,
-    "gateway": "10.0.1.1",
-    "dns": ["10.0.1.53"]
+    "gateway": "198.18.1.1",
+    "dns": ["198.18.1.53"]
   },
   "provisioningNetwork": {
     "vlan": 405,
@@ -239,7 +239,7 @@ Retrieves device profile using mTLS with IDevID.
     {
       "name": "allow-internal",
       "priority": 100,
-      "match": {"dst_network": "10.0.0.0/8"},
+      "match": {"dst_network": "198.18.0.0/15"},
       "action": "permit"
     }
   ],

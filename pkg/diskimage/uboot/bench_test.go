@@ -20,7 +20,7 @@ func BenchmarkCacheKey(b *testing.B) {
 	}
 	b.ResetTimer()
 	for i := 0; i < b.N; i++ {
-		if _, err := CacheKey(builder, keys, DefaultVersion, DefaultOwnerGUID); err != nil {
+		if _, err := CacheKey(builder, keys, DefaultVersion, DefaultOwnerGUID, "", ""); err != nil {
 			b.Fatal(err)
 		}
 	}

@@ -972,7 +972,8 @@ func (v1Router *Router) proxyRoutes() {
 		v1Router.logger,
 		server,
 		v1Router.responseWriter)
-	if scoped, ok := v1Router.authMiddleware().(middleware.ScopeAuthorizer); ok {
+	scoped, hasScopes := v1Router.authMiddleware().(middleware.ScopeAuthorizer)
+	if hasScopes {
 		r.SetScopeAuthorizer(scoped)
 	}
 	// The reverse-proxy routes, pools and zone matrix decide what reaches
@@ -981,7 +982,16 @@ func (v1Router *Router) proxyRoutes() {
 	// proxy:read, proxy:write or proxy:delete per route, as on gRPC, QUIC
 	// and MCP.
 	r.SetSystemTenantGuard(guard.RequireTenant(v1Router.restHandlerRegistry.TenantID()))
-	r.RegisterRoutes(v1Router.gated(common.ROLE_ADMIN))
+	group := v1Router.gated(common.ROLE_ADMIN)
+	routes := recordNewRoutes(group, func() { r.RegisterRoutes(group) })
+	// Without the platform token middleware no scope authorizer is set and
+	// every proxy route fails closed with 403 (requireScope), so the
+	// capabilities listing must not offer them as enabled.
+	if !hasScopes && v1Router.serviceRegistry != nil {
+		for route := range routes {
+			v1Router.serviceRegistry.recordUnavailable("platform-token", route)
+		}
+	}
 }
 
 // appServiceRoutes mounts /cache, /scheduler, /messaging and /object-storage
