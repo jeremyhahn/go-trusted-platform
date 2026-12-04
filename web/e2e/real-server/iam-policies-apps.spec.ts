@@ -1,3 +1,5 @@
+import type { Locator } from '@playwright/test';
+
 import { expect, test } from './fixtures';
 
 /**
@@ -7,7 +9,9 @@ import { expect, test } from './fixtures';
  * GetPolicy, ValidatePolicy, UpdatePolicy (description only: the server
  * refuses a spec on update), GetApp and UpdateApp through the console against
  * the real server: no page.route, every answer comes from the API. Each gated
- * control is checked to be enabled by the server's capabilities.
+ * control follows the server's capabilities: a verb the pinned transport does
+ * not serve is advertised "unimplemented", its control must be disabled and
+ * the resource must stay unchanged.
  *
  * The pinned server's GetPolicy may return no spec; the validate card then
  * takes a pasted spec, so Validate always sends a real POST that must answer
@@ -25,6 +29,22 @@ function unique(prefix: string): string {
 function unwrap(data: unknown, key: string): Record<string, unknown> {
   const raw = (data ?? {}) as Record<string, unknown>;
   return ((raw[key] as Record<string, unknown> | undefined) ?? raw) as Record<string, unknown>;
+}
+
+/**
+ * Waits until the gated control carries the server's answer, past the
+ * console's "checking server capabilities" state, and reports whether it is
+ * enabled. A route the backend does not serve is advertised "unimplemented"
+ * in /capabilities and the console disables its control (#2551).
+ */
+async function capabilityEnabled(control: Locator): Promise<boolean> {
+  let enabled = false;
+  await expect(async () => {
+    enabled = (await control.getAttribute('data-capability-enabled')) === 'true';
+    const reason = await control.getAttribute('title');
+    expect(enabled || reason === 'unimplemented', `capability reason: ${reason}`).toBe(true);
+  }).toPass({ timeout: 15_000 });
+  return enabled;
 }
 
 test.describe('IAM policies and apps (real server)', () => {
@@ -81,23 +101,36 @@ test.describe('IAM policies and apps (real server)', () => {
       );
     }
     const validate = adminPage.getByRole('button', { name: 'Validate', exact: true });
-    await expect(validate).toHaveAttribute('data-capability-enabled', 'true');
-    const validated = adminPage.waitForResponse(
-      (r) =>
-        r.request().method() === 'POST' &&
-        new URL(r.url()).pathname === `/api/v1/iam/tenants/${tenant.id}/policies/validate`,
-      { timeout: 15_000 },
-    );
-    await validate.click();
-    const validation = await validated;
-    expect(validation.status(), await validation.text()).toBe(200);
-    await expect(adminPage.getByText('Policy is valid', { exact: true })).toBeVisible({ timeout: 15_000 });
+    // A transport that does not serve ValidatePolicy advertises it
+    // unimplemented in /capabilities and the console disables the button.
+    if (!(await capabilityEnabled(validate))) {
+      await expect(validate).toBeDisabled();
+    } else {
+      const validated = adminPage.waitForResponse(
+        (r) =>
+          r.request().method() === 'POST' &&
+          new URL(r.url()).pathname === `/api/v1/iam/tenants/${tenant.id}/policies/validate`,
+        { timeout: 15_000 },
+      );
+      await validate.click();
+      const validation = await validated;
+      expect(validation.status(), await validation.text()).toBe(200);
+      await expect(adminPage.getByText('Policy is valid', { exact: true })).toBeVisible({ timeout: 15_000 });
+    }
 
-    // UpdatePolicy: the edit must answer 200 and persist (page text and SDK read).
+    // UpdatePolicy: the edit must answer 200 and persist (page text and SDK
+    // read), unless the transport advertises it unimplemented: then Save is
+    // disabled and the policy keeps its description.
     await adminPage.getByRole('button', { name: 'Edit' }).click();
     await adminPage.getByLabel('Description', { exact: true }).fill('edited by the real-server spec');
     const save = adminPage.getByRole('button', { name: 'Save', exact: true });
-    await expect(save).toHaveAttribute('data-capability-enabled', 'true');
+    if (!(await capabilityEnabled(save))) {
+      await expect(save).toBeDisabled();
+      const kept = await sdk.iam.getPolicy(tenant.id, name);
+      expect(kept.success).toBe(true);
+      expect(unwrap(kept.data, 'policy').description).toBe(description);
+      return;
+    }
     const put = adminPage.waitForResponse(
       (r) =>
         r.request().method() === 'PUT' &&
@@ -137,9 +170,17 @@ test.describe('IAM policies and apps (real server)', () => {
     const renamed = `${name}-renamed`;
     await adminPage.getByLabel('Application name').fill(renamed);
     const save = adminPage.getByRole('button', { name: 'Save', exact: true });
-    await expect(save).toHaveAttribute('data-capability-enabled', 'true');
-    // The rename answers 200 and persists, or 501 (the pinned server lacks
-    // App update) and the page shows the refusal while the name stays.
+    // A transport that does not serve App update advertises it unimplemented
+    // in /capabilities: Save is disabled and the name stays.
+    if (!(await capabilityEnabled(save))) {
+      await expect(save).toBeDisabled();
+      const kept = await sdk.iam.getApp(tenant.id, clientId);
+      expect(kept.success).toBe(true);
+      expect(unwrap(kept.data, 'app').name).toBe(name);
+      return;
+    }
+    // The rename answers 200 and persists, or 501 and the page shows the
+    // refusal while the name stays.
     const put = adminPage.waitForResponse(
       (r) =>
         r.request().method() === 'PUT' &&
