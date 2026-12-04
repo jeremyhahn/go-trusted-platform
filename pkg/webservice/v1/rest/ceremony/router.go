@@ -24,7 +24,6 @@ import (
 	"strings"
 
 	"github.com/gorilla/mux"
-	"github.com/jeremyhahn/go-qrdb/pkg/auth"
 	"google.golang.org/protobuf/proto"
 
 	"github.com/jeremyhahn/go-trusted-platform/pkg/logging"
@@ -106,9 +105,6 @@ func (r *Router) route(scope string, handler http.HandlerFunc) http.Handler {
 	scoped := r.requireScope(scope, handler)
 	return http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
 		w.Header().Set("Cache-Control", "no-store")
-		if req.TLS != nil {
-			req = req.WithContext(auth.WithTLSState(req.Context(), req.TLS))
-		}
 		scoped.ServeHTTP(w, req)
 	})
 }
