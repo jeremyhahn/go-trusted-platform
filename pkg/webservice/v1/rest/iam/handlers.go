@@ -325,6 +325,13 @@ func (h *IAMHandlers) handleError(w http.ResponseWriter, r *http.Request, err er
 	if isUnknownMethod(err) && status.Code(err) != codes.Unimplemented {
 		err = status.Error(codes.Unimplemented, err.Error())
 	}
+	// The transport refusing the request type its own SDK hands it (the
+	// pinned embedded PEP/Check: *iam.checkRequestInternal) cannot serve the
+	// operation for any caller: 501, never the 400 its "invalid" text read as.
+	var badType *embedded.InvalidRequestTypeError
+	if errors.As(err, &badType) {
+		err = status.Error(codes.Unimplemented, err.Error())
+	}
 	if st, ok := status.FromError(err); ok && st.Code() == codes.Unimplemented {
 		// An operation the IAM service does not implement (e.g. policy
 		// simulation over the embedded transport) is 501, never 500.
