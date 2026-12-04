@@ -1243,6 +1243,30 @@ func TestService_ListDevices_FilterByVLAN(t *testing.T) {
 	assert.Len(t, devices, 0)
 }
 
+// seedUnenforcedDevice publishes a device straight into the state manager of
+// a service with no working enforcement (registration itself is refused
+// there), so the state-change checks can be exercised.
+func seedUnenforcedDevice(t *testing.T, svc *service, state ProvisioningState) *DeviceInfo {
+	t.Helper()
+	mac, err := net.ParseMAC("00:11:22:33:44:55")
+	require.NoError(t, err)
+	now := time.Now()
+	device := &DeviceInfo{
+		ID:             generateDeviceID(mac),
+		MACAddress:     mac,
+		PortID:         "port-1",
+		State:          state,
+		CreatedAt:      now,
+		UpdatedAt:      now,
+		StateChangedAt: now,
+		Events:         make([]*ProvisioningEvent, 0),
+	}
+	require.NoError(t, svc.stateManager.Register(device))
+	return device
+}
+
+// Codex r17 P1: with no VLAN integration, registration is refused and no
+// state of the live workflow (booting included) can be recorded.
 func TestService_ApplyVLANForState_NoVLANManager(t *testing.T) {
 	cfg := createTestConfig()
 
@@ -1258,12 +1282,16 @@ func TestService_ApplyVLANForState_NoVLANManager(t *testing.T) {
 
 	ctx := context.Background()
 
-	device, err := svc.RegisterDevice(ctx, "00:11:22:33:44:55", "port-1")
-	require.NoError(t, err)
+	_, err := svc.RegisterDevice(ctx, "00:11:22:33:44:55", "port-1")
+	var enforceErr ErrNetworkEnforcementRequired
+	require.True(t, errors.As(err, &enforceErr), "register: err = %v", err)
 
-	// Should succeed even without VLAN manager
+	device := seedUnenforcedDevice(t, svc, StateDiscovered)
 	err = svc.UpdateDeviceState(ctx, device.ID, StateBooting, "booting")
-	assert.NoError(t, err)
+	require.True(t, errors.As(err, &enforceErr), "booting: err = %v", err)
+	got, err := svc.GetDevice(ctx, device.ID)
+	require.NoError(t, err)
+	assert.Equal(t, StateDiscovered, got.State)
 }
 
 func TestService_AuthorizeDevice_NoVLANManager(t *testing.T) {
@@ -1281,26 +1309,11 @@ func TestService_AuthorizeDevice_NoVLANManager(t *testing.T) {
 
 	ctx := context.Background()
 
-	device, err := svc.RegisterDevice(ctx, "00:11:22:33:44:55", "port-1")
-	require.NoError(t, err)
-
-	// Progress to authorizing state
-	err = svc.UpdateDeviceState(ctx, device.ID, StateBooting, "booting")
-	require.NoError(t, err)
-	err = svc.UpdateDeviceState(ctx, device.ID, StateInstalling, "installing")
-	require.NoError(t, err)
-	err = svc.UpdateDeviceState(ctx, device.ID, StateInstallComplete, "complete")
-	require.NoError(t, err)
-	err = svc.UpdateDeviceState(ctx, device.ID, StateEnrolling, "enrolling")
-	require.NoError(t, err)
-	err = svc.SetDeviceEnrolled(ctx, device.ID, "serial-123")
-	require.NoError(t, err)
-	err = svc.UpdateDeviceState(ctx, device.ID, StateAuthorizing, "authorizing")
-	require.NoError(t, err)
+	device := seedUnenforcedDevice(t, svc, StateAuthorizing)
 
 	// Authorized moves the port; with no VLAN integration to enforce it the
 	// call is refused and the device stays authorizing.
-	err = svc.AuthorizeDevice(ctx, device.ID, testControlPlaneVLAN)
+	err := svc.AuthorizeDevice(ctx, device.ID, testControlPlaneVLAN)
 	var enforceErr ErrNetworkEnforcementRequired
 	require.True(t, errors.As(err, &enforceErr), "err = %v, want ErrNetworkEnforcementRequired", err)
 
@@ -1325,11 +1338,10 @@ func TestService_QuarantineDevice_NoVLANManager(t *testing.T) {
 
 	ctx := context.Background()
 
-	device, err := svc.RegisterDevice(ctx, "00:11:22:33:44:55", "port-1")
-	require.NoError(t, err)
+	device := seedUnenforcedDevice(t, svc, StateDiscovered)
 
 	// Codex r12: a quarantine nothing enforces must not report success.
-	err = svc.QuarantineDevice(ctx, device.ID, "test quarantine")
+	err := svc.QuarantineDevice(ctx, device.ID, "test quarantine")
 	var enforceErr ErrNetworkEnforcementRequired
 	require.True(t, errors.As(err, &enforceErr), "err = %v, want ErrNetworkEnforcementRequired", err)
 
@@ -1338,9 +1350,11 @@ func TestService_QuarantineDevice_NoVLANManager(t *testing.T) {
 	assert.Equal(t, StateDiscovered, got.State)
 }
 
-// Codex r14 P1: neither configuration without a working enforcement
+// Codex r14/r17 P1: neither configuration without a working enforcement
 // backend (no VLAN integration, or a wrapper with no flow manager) may
-// publish a VLAN assignment or report an isolation the switch never made.
+// publish a device, report an isolation the switch never made, or let a
+// device progress through booting, installing or enrolling on an
+// unrestricted port.
 func TestService_NoEnforcementBackend_PublishesNoVLANOrIsolation(t *testing.T) {
 	backends := map[string]VLANIntegration{
 		"no integration":                 nil,
@@ -1357,24 +1371,26 @@ func TestService_NoEnforcementBackend_PublishesNoVLANOrIsolation(t *testing.T) {
 			svc.initialized.Store(true)
 			ctx := context.Background()
 
-			device, err := svc.RegisterDevice(ctx, "00:11:22:33:44:55", "port-1")
-			require.NoError(t, err)
-			assert.Zero(t, device.CurrentVLAN, "registration publishes no VLAN assignment")
-
 			var enforceErr ErrNetworkEnforcementRequired
+			registered, err := svc.RegisterDevice(ctx, "00:11:22:33:44:55", "port-1")
+			require.True(t, errors.As(err, &enforceErr), "register: err = %v", err)
+			assert.Nil(t, registered)
+			_, err = svc.GetDeviceByMAC(ctx, "00:11:22:33:44:55")
+			require.Error(t, err, "nothing is published")
+
+			device := seedUnenforcedDevice(t, svc, StateDiscovered)
 			err = svc.QuarantineDevice(ctx, device.ID, "test quarantine")
 			require.True(t, errors.As(err, &enforceErr), "quarantine: err = %v", err)
-			err = svc.requireEnforcement(device.ID, StateAuthorized)
-			require.True(t, errors.As(err, &enforceErr), "authorize: err = %v", err)
+			for _, state := range []ProvisioningState{StateAuthorized, StateBooting, StateInstalling, StateEnrolling, StateFailed} {
+				err = svc.requireEnforcement(device.ID, state)
+				require.True(t, errors.As(err, &enforceErr), "%s: err = %v", state, err)
+			}
 
-			require.NoError(t, svc.UpdateDeviceState(ctx, device.ID, StateBooting, "pxe boot"))
+			err = svc.UpdateDeviceState(ctx, device.ID, StateBooting, "pxe boot")
+			require.True(t, errors.As(err, &enforceErr), "booting: err = %v", err)
 			got, err := svc.GetDevice(ctx, device.ID)
 			require.NoError(t, err)
-			assert.Equal(t, StateBooting, got.State)
-			assert.Zero(t, got.CurrentVLAN, "a provisioning state publishes no VLAN either")
-
-			err = svc.UpdateDeviceState(ctx, device.ID, StateFailed, "boot failed")
-			require.True(t, errors.As(err, &enforceErr), "failed: err = %v", err)
+			assert.Equal(t, StateDiscovered, got.State, "the device does not progress")
 		})
 	}
 }
@@ -1427,18 +1443,27 @@ func TestService_RegisterDevice_ClosedVLANControllerRefuses(t *testing.T) {
 	assert.Error(t, err, "nothing is published")
 }
 
-// TestService_RegisterDevice_UnconfiguredWrapperRegistersWithoutVLAN: a
-// wrapper built without a flow manager is an intentionally absent
-// integration: the device is registered with no VLAN assignment.
-func TestService_RegisterDevice_UnconfiguredWrapperRegistersWithoutVLAN(t *testing.T) {
+// TestService_RegisterDevice_UnconfiguredWrapperRefuses: a wrapper built
+// without a flow manager changes nothing on the switch, so registration is
+// refused rather than publishing a device no quarantine restricts (Codex
+// r17 P1). The explicit simulated integration registers in quarantine.
+func TestService_RegisterDevice_UnconfiguredWrapperRefuses(t *testing.T) {
 	svc, _ := initializeTestService(t)
 	impl, ok := svc.(*service)
 	require.True(t, ok)
 	impl.vlanManager = NewVLANIntegrationWrapper()
 
 	device, err := svc.RegisterDevice(context.Background(), "00:11:22:33:44:57", "port-3")
+	var enfErr ErrNetworkEnforcementRequired
+	require.True(t, errors.As(err, &enfErr), "err = %v, want ErrNetworkEnforcementRequired", err)
+	var noFM ErrNoFlowManager
+	assert.True(t, errors.As(err, &noFM))
+	assert.Nil(t, device)
+
+	impl.vlanManager = NewNoopVLANIntegration(testNetPlan)
+	device, err = svc.RegisterDevice(context.Background(), "00:11:22:33:44:57", "port-3")
 	require.NoError(t, err)
-	assert.Zero(t, device.CurrentVLAN)
+	assert.NotZero(t, device.CurrentVLAN, "the simulated integration registers in quarantine")
 }
 
 // externalVLANIntegration hides every method but the exported interface's.

@@ -17,7 +17,6 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
-	"errors"
 	"fmt"
 	"net"
 	"sync"
@@ -498,28 +497,23 @@ func (s *service) RegisterDevice(ctx context.Context, macAddress, portID string)
 	// A device the switch never quarantined must not be reported as
 	// registered in quarantine: the flows are applied before the device
 	// is published, so a failure publishes nothing and rolls back nothing.
-	// With no VLAN integration configured (none at all, or a wrapper built
-	// without a flow manager) no flow is applied and the device is
-	// published with no VLAN assignment (CurrentVLAN 0). A configured
-	// integration that has failed (closed) refuses the registration: it
-	// would otherwise publish an unquarantined device as registered.
+	// A service with no working VLAN integration (none at all, a wrapper
+	// built without a flow manager, or one that has failed) refuses the
+	// registration: it would otherwise publish an unquarantined device as
+	// registered.
 	if enfErr := s.enforcementError(); enfErr != nil {
-		if !enforcementAbsent(enfErr) {
-			return nil, ErrNetworkEnforcementRequired{
-				DeviceID: deviceID,
-				State:    string(StateDiscovered),
-				Cause:    enfErr,
-			}
+		return nil, ErrNetworkEnforcementRequired{
+			DeviceID: deviceID,
+			State:    string(StateDiscovered),
+			Cause:    enfErr,
 		}
-		device.CurrentVLAN = 0
-	} else {
-		if vlanErr := s.vlanManager.ApplyQuarantineFlows(ctx, portID, mac); vlanErr != nil {
-			return nil, ErrVLANTransitionFailed{
-				DeviceID: deviceID,
-				ToVLAN:   s.config.QuarantineVLAN,
-				Reason:   "failed to apply quarantine VLAN on registration",
-				Cause:    vlanErr,
-			}
+	}
+	if vlanErr := s.vlanManager.ApplyQuarantineFlows(ctx, portID, mac); vlanErr != nil {
+		return nil, ErrVLANTransitionFailed{
+			DeviceID: deviceID,
+			ToVLAN:   s.config.QuarantineVLAN,
+			Reason:   "failed to apply quarantine VLAN on registration",
+			Cause:    vlanErr,
 		}
 	}
 
@@ -1039,21 +1033,15 @@ var reservedStateOperations = map[ProvisioningState]string{
 	StateDiscovered: "RetryDevice (it checks and counts MaxRetries)",
 }
 
-// isolationStates are the states whose meaning is a network isolation the
-// switch must enforce: recording one without a VLAN integration would
-// report an isolation nothing applied.
-var isolationStates = map[ProvisioningState]bool{
-	StateQuarantined: true,
-	StateFailed:      true,
-	StateAuthorized:  true,
-}
-
-// requireEnforcement refuses a move to an isolation state when the service
-// has no operational VLAN integration to enforce it.
+// requireEnforcement refuses any state change when the service has no
+// operational VLAN integration. Every state of the live workflow has a
+// network meaning the switch must enforce: quarantine, failure and
+// authorization are isolations, and booting, installing and enrolling are
+// the enrollment-only access the provisioning architecture requires; a
+// device that reports progress while nothing restricts its port would be
+// an untrusted machine on an unrestricted port. Tests that need no switch
+// use an explicit simulated integration (NewNoopVLANIntegration).
 func (s *service) requireEnforcement(deviceID string, state ProvisioningState) error {
-	if !isolationStates[state] {
-		return nil
-	}
 	if err := s.enforcementError(); err != nil {
 		return ErrNetworkEnforcementRequired{DeviceID: deviceID, State: string(state), Cause: err}
 	}
@@ -1072,15 +1060,6 @@ func (s *service) enforcementError() error {
 		return c.EnforcementReady()
 	}
 	return nil
-}
-
-// enforcementAbsent reports whether an enforcementError means no VLAN
-// integration was configured (an intentional absence), rather than a
-// configured integration that has failed.
-func enforcementAbsent(err error) bool {
-	var none ErrNoVLANIntegration
-	var noFM ErrNoFlowManager
-	return errors.As(err, &none) || errors.As(err, &noFM)
 }
 
 // vlanForState returns the VLAN applyVLANForState puts a device's port on
