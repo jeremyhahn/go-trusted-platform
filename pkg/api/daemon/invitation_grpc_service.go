@@ -42,6 +42,68 @@ type InvitationGRPCService struct {
 
 	logger *logging.Logger
 	svc    platformservice.InvitationServicer
+
+	// inviters resolves a login-email caller subject to its IAM user id
+	// (#2362); nil leaves only numeric subjects resolvable.
+	inviters inviterResolver
+}
+
+// SetInviterResolver wires the IAM lookup that turns a non-numeric caller
+// subject into the user id recorded as the inviter or revoker.
+func (s *InvitationGRPCService) SetInviterResolver(r inviterResolver) {
+	s.inviters = r
+}
+
+// callerActorID returns the verified caller's IAM user id: a decimal
+// subject is that id; a login email is resolved through the wired resolver.
+func (s *InvitationGRPCService) callerActorID(ctx context.Context) (uint64, error) {
+	if id, ok := callerUserID(ctx); ok {
+		return id, nil
+	}
+	if s.inviters != nil {
+		for _, email := range callerEmails(ctx) {
+			user, err := s.inviters.GetByEmail(ctx, email)
+			if err != nil {
+				var notFound platformservice.ErrUserNotFound
+				if errors.As(err, &notFound) {
+					continue
+				}
+				var unusable ErrInviterIDNotUsable
+				if errors.As(err, &unusable) {
+					return 0, status.Error(codes.FailedPrecondition, unusable.Error())
+				}
+				return 0, status.Error(codes.Internal, "invitation: failed to resolve the caller")
+			}
+			if user != nil && user.ID != 0 {
+				return user.ID, nil
+			}
+		}
+	}
+	return 0, status.Error(codes.PermissionDenied, "invitation: the caller is not a known IAM user")
+}
+
+// verifiedActor is the user recorded as the inviter or revoker: always the
+// verified caller, never a request value. A request value naming another
+// user is refused with PermissionDenied. Only the local Unix-socket
+// operator (no tenant binding, admitted by peer credentials, no IAM user)
+// may name the actor itself, as the CLI does.
+func (s *InvitationGRPCService) verifiedActor(ctx context.Context, requested uint64, field string) (uint64, error) {
+	if _, bound := callerTenant(ctx); !bound {
+		if _, ok := callerUserID(ctx); !ok {
+			if err := admitUnboundCaller(ctx); err != nil {
+				return 0, err
+			}
+			return requested, nil
+		}
+	}
+	id, err := s.callerActorID(ctx)
+	if err != nil {
+		return 0, err
+	}
+	if requested != 0 && requested != id {
+		return 0, status.Errorf(codes.PermissionDenied, "invitation: %s is not the caller", field)
+	}
+	return id, nil
 }
 
 // NewInvitationGRPCService creates a new Invitation gRPC service instance.
@@ -174,11 +236,15 @@ func (s *InvitationGRPCService) CreateInvitation(
 	if err := authorizeIAMTenant(ctx, req.TenantId); err != nil {
 		return nil, err
 	}
+	inviterID, err := s.verifiedActor(ctx, req.InvitedById, "invited_by_id")
+	if err != nil {
+		return nil, err
+	}
 	createReq := &platformservice.CreateInvitationRequest{
 		TenantID:    req.TenantId,
 		Email:       req.Email,
 		Role:        req.Role,
-		InvitedByID: req.InvitedById,
+		InvitedByID: inviterID,
 	}
 	if req.ExpiresInSeconds > 0 {
 		createReq.ExpiresIn = time.Duration(req.ExpiresInSeconds) * time.Second
@@ -309,7 +375,11 @@ func (s *InvitationGRPCService) RevokeInvitation(
 			return nil, err
 		}
 	}
-	if err := s.svc.Revoke(ctx, req.InvitationId, req.RevokerId); err != nil {
+	revokerID, err := s.verifiedActor(ctx, req.RevokerId, "revoker_id")
+	if err != nil {
+		return nil, err
+	}
+	if err := s.svc.Revoke(ctx, req.InvitationId, revokerID); err != nil {
 		return nil, s.toGRPCError("RevokeInvitation", err)
 	}
 	return &platformv1.RevokeInvitationResponse{
