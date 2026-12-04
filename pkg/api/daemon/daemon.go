@@ -480,7 +480,9 @@ func New(config *Config, opts ...DaemonOption) (*Daemon, error) {
 	// gRPC/Unix zone RPCs remain available.
 	if config.OVSSocketPath != "" {
 		var sdnErr error
-		sdnService, sdnErr = NewSDNService(config.OVSSocketPath)
+		var sdnOpts []SDNServiceOption
+		sdnOpts = append(sdnOpts, WithSDNSystemTenant(config.PlatformTenantID))
+		sdnService, sdnErr = NewSDNService(config.OVSSocketPath, sdnOpts...)
 		if sdnErr != nil {
 			logger.Warn("SDN service creation failed; falling back to zone-only stub", "error", sdnErr)
 			sdnService = &SDNService{}
@@ -2169,23 +2171,24 @@ func pxeGRPCServiceFromConfig(ctx context.Context, logger *logging.Logger, a *ap
 	// host address rather than the provisioning gateway; a loopback or
 	// unresolvable address still falls back to the provisioning zone's own
 	// addresses, so an inter-zone deny still wins on them.
-	bootServer := ""
+	bindHost := ""
+	var advertised net.IP
 	if cfg.IPXEConfig != nil {
-		bootServer = cfg.IPXEConfig.BindHost
+		bindHost = cfg.IPXEConfig.BindHost
 		if ip, err := cfg.IPXEConfig.GetServerIP(); err == nil {
-			bootServer = ip
+			advertised = net.ParseIP(ip)
 		}
 	}
 	if cfg.IPXEConfig != nil && cfg.IPXEConfig.HTTPPort > 0 {
 		if err := refuseProvisioningHTTPPort(cfg.IPXEConfig.HTTPPort); err != nil {
 			return nil, err
 		}
-		flows.AllowProvisioningBootPorts(bootServer,
+		flows.AllowProvisioningBootPorts(bindHost, advertised,
 			uint16(cfg.IPXEConfig.HTTPPort),
 			uint16(cfg.IPXEConfig.HTTPPort+provisioningDeviceScriptPortOffset),
 		)
 	}
-	flows.AllowProvisioningBootPorts(bootServer, provisioningNBDPort)
+	flows.AllowProvisioningBootPorts(bindHost, advertised, provisioningNBDPort)
 	// The pxe: section's acme-servers and dns-servers scope the provisioning
 	// template's TCP 443 and port 53 allowances; ACME defaults to the boot
 	// servers resolved above, and DNS to the per-VRF host-services address

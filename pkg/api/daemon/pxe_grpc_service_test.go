@@ -1516,6 +1516,8 @@ func (p *pxeRecordingPort) InstallFlows(_ string, rules []zoneflows.FlowRule) er
 }
 func (p *pxeRecordingPort) DeleteFlow(string, string) error                              { return nil }
 func (p *pxeRecordingPort) DeleteFlowsByPort(string, string) error                       { return nil }
+func (p *pxeRecordingPort) DeleteFlowsByPortKeepHold(string, string) error               { return nil }
+func (p *pxeRecordingPort) DeleteHoldFlow(string, string) error                          { return nil }
 func (p *pxeRecordingPort) ListFlows(string) ([]string, error)                           { return nil, nil }
 func (p *pxeRecordingPort) SetPortTrunk(context.Context, string, []uint16, uint16) error { return nil }
 func (p *pxeRecordingPort) SetPortState(context.Context, string, ovs.PortState) error    { return nil }
