@@ -1,6 +1,7 @@
-import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { cleanup, fireEvent, render, renderHook, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
+import { dismissToast, useToast } from '@/hooks/use-toast';
 import { ok, refused, stubControlPlane, withControlPlane, type Answer } from '@/test/control-plane-fetch';
 import PXEDeviceClient from './pxe-device-client';
 
@@ -96,6 +97,10 @@ function count(sent: { method: string; path: string }[], key: string) {
 
 describe('PXEDeviceClient', () => {
   afterEach(() => {
+    // The toast store is module state: drop every toast a test left so the
+    // next test's "no State updated toast" checks see only its own toasts.
+    const { result } = renderHook(() => useToast());
+    for (const t of result.current.toasts) dismissToast(t.id);
     cleanup();
     vi.unstubAllGlobals();
   });
