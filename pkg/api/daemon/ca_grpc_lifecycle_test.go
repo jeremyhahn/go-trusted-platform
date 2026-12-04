@@ -659,6 +659,34 @@ func TestAppCAInitializer_QuicBaaSRefusalGoesThroughActivateCA(t *testing.T) {
 	assert.Equal(t, 2, rec.calls)
 }
 
+// uninitialisedCA reports IsInitialized false, the result InitCA refuses.
+type uninitialisedCA struct {
+	quicbaasca.CACertificateAuthority
+}
+
+func (uninitialisedCA) IsInitialized() bool { return false }
+
+// Codex round 9 P1: InitCA refuses a CA that is not initialised. That refusal
+// must come before the embedded QuicBaaS ceremony CA, App.CA or the CA holder
+// see the CA, so a refused InitCA leaves no CA a ceremony can use.
+func TestAppCAInitializer_UninitialisedCAReachesNoCeremony(t *testing.T) {
+	rec := &quicBaaSCARecorder{}
+	rec.install(t)
+	before := uninitialisedCA{CACertificateAuthority: lifecycleCA(t)}
+	a := &app.App{CAConfig: &trustedca.CAConfig{}, CA: before}
+	holder := NewCAHolder(nil)
+	svc := NewCAGRPCService(nil, nil, nil).WithCAHolder(holder).WithCAInitializer(AppCAInitializer(a))
+
+	_, err := svc.InitCA(context.Background(), &platformv1.InitCARequest{})
+	require.Error(t, err)
+	assert.Equal(t, codes.Internal, status.Code(err))
+	assert.Equal(t, 0, rec.calls, "the embedded QuicBaaS ceremony CA saw a CA InitCA refused")
+	assert.Nil(t, rec.ca)
+	assert.Nil(t, svc.authority(), "a refused CA was swapped in")
+	assert.Nil(t, holder.Get(), "a refused CA was published to the CA holder")
+	assert.Equal(t, before, a.CurrentCA(), "a refusal changed the CA published before InitCA")
+}
+
 func TestNew_NoStartupCAMountsTheQUICCAHandler(t *testing.T) {
 	config := testConfig("/tmp/test-quic-ca-holder.sock")
 	config.EnableQUIC = true
