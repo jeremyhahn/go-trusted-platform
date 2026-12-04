@@ -155,21 +155,31 @@ func TestEABGRPCService_RESTSessionTenantIsEnforced(t *testing.T) {
 }
 
 func TestEABGRPCService_SystemTenantAndOperatorSeeEveryTenant(t *testing.T) {
-	for name, ctx := range map[string]context.Context{
-		"system tenant": tokenCallerContext("system"),
-		"operator":      operatorContext(),
-	} {
-		t.Run(name, func(t *testing.T) {
-			service, _, _, credB := newEABTwoTenantFixture(t)
-			tenants := listedEABTenants(t, service, ctx)
-			if tenants["tenant-a"] != 1 || tenants["tenant-b"] != 1 {
-				t.Fatalf("unfiltered list = %v, want both tenants", tenants)
-			}
-			if _, err := service.GetCredential(ctx, &platformv1.GetEABCredentialRequest{CredentialId: credB.ID}); err != nil {
-				t.Fatalf("get tenant-b: %v", err)
-			}
-		})
-	}
+	t.Run("system tenant", func(t *testing.T) {
+		ctx := tokenCallerContext("system")
+		service, _, _, credB := newEABTwoTenantFixture(t)
+		tenants := listedEABTenants(t, service, ctx)
+		if tenants["tenant-a"] != 1 || tenants["tenant-b"] != 1 {
+			t.Fatalf("unfiltered list = %v, want both tenants", tenants)
+		}
+		if _, err := service.GetCredential(ctx, &platformv1.GetEABCredentialRequest{CredentialId: credB.ID}); err != nil {
+			t.Fatalf("get tenant-b: %v", err)
+		}
+	})
+	// The unbound Unix operator is decided by the PEP in a named tenant
+	// (authorizeUnboundCaller): a store-wide list names none and is refused
+	// (docs/plans/2008.md slice 9), while a credential read still passes.
+	t.Run("operator", func(t *testing.T) {
+		ctx := operatorContext()
+		service, _, _, credB := newEABTwoTenantFixture(t)
+		_, err := service.ListCredentials(ctx, &platformv1.ListEABCredentialsRequest{})
+		if status.Code(err) != codes.PermissionDenied {
+			t.Fatalf("store-wide ListCredentials = %v, want PermissionDenied", err)
+		}
+		if _, err := service.GetCredential(ctx, &platformv1.GetEABCredentialRequest{CredentialId: credB.ID}); err != nil {
+			t.Fatalf("get tenant-b: %v", err)
+		}
+	})
 }
 
 // TestEABGRPCService_UnboundCallerWithoutPeerCredentialsRefused checks that a
