@@ -43,7 +43,10 @@ export function stubControlPlane(routes: Record<string, Answer>): SentRequest[] 
       const body = typeof init?.body === 'string' ? JSON.parse(init.body) : undefined;
       sent.push({ method, path: url.pathname, body });
 
-      const answer = routes[`${method} ${url.pathname}`] ?? refused(404, `no route for ${method} ${url.pathname}`);
+      // A route keyed with its query string matches that exact request
+      // first; a key without one matches any query.
+      const answer = (url.search ? routes[`${method} ${url.pathname}${url.search}`] : undefined)
+        ?? routes[`${method} ${url.pathname}`] ?? refused(404, `no route for ${method} ${url.pathname}`);
       return new Response(JSON.stringify(answer.body), {
         status: answer.status,
         headers: { 'Content-Type': 'application/json' },

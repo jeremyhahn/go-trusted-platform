@@ -61,8 +61,8 @@ describe('DeviceModelCard', () => {
       path: '/api/v1/devices/7',
       body: { device: { id: '7', model: 'X11' } },
     });
-    const toast = await screen.findByTestId('toast');
-    expect(toast.getAttribute('data-variant')).not.toBe('destructive');
+    const toast = (await screen.findByText(/The model was saved/)).closest('[data-testid="toast"]');
+    expect(toast?.getAttribute('data-variant')).not.toBe('destructive');
   });
 
   it('never sends state in the PUT body', async () => {
@@ -84,9 +84,10 @@ describe('DeviceModelCard', () => {
 
     await editAndSave('X11');
 
-    const toast = await screen.findByTestId('toast');
-    expect(toast.getAttribute('data-variant')).toBe('destructive');
-    expect(toast.textContent).toContain('model too long');
+    // The toast store is global and a toast lives 5 s, so an earlier test's
+    // "Device updated" toast may still be listed: pick the refusal's own toast.
+    const toast = (await screen.findByText(/model too long/)).closest('[data-testid="toast"]');
+    expect(toast?.getAttribute('data-variant')).toBe('destructive');
     expect(onSaved).not.toHaveBeenCalled();
   });
 

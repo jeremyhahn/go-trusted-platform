@@ -111,4 +111,14 @@ assert.match(
   'registry-seeded.spec.ts asserts the GET /v2/{name:.+}/tags/list gate',
 );
 
+// The device lookup spec (#2049) must not pass on server errors: an enabled
+// lookup answers exactly 200 or 404, and a seeded device and profile are found.
+const lookup = fs.readFileSync(path.join(import.meta.dirname, 'device-lookup.spec.ts'), 'utf8');
+assert.ok(!lookup.includes("not.toHaveText('')"), "device-lookup.spec.ts has no not.toHaveText('') fallback");
+assert.ok(lookup.includes('sdk.device.createProfile('), 'device-lookup.spec.ts seeds a profile');
+assert.ok(lookup.includes('sdk.device.createDevice('), 'device-lookup.spec.ts seeds a device');
+assert.ok(lookup.includes('toBe(404)'), 'device-lookup.spec.ts requires a 404 for an unknown key');
+assert.ok(lookup.includes('toBe(200)'), 'device-lookup.spec.ts requires a 200 for an enabled read');
+assert.doesNotMatch(lookup, /page\.route\(/, 'device-lookup.spec.ts mocks no route with page.route(');
+
 console.log('specs.check: ok');

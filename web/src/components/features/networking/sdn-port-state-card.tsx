@@ -33,7 +33,7 @@ import type { Port } from 'trusted-platform-sdk';
 
 /** "PORT_STATUS_UP" -> "UP"; "" or undefined -> "UNKNOWN"; any other string is returned without the "PORT_STATUS_" prefix. */
 export function portStatusLabel(status: string | undefined): string {
-  if (!status) return 'UNKNOWN';
+  if (!status || status === 'PORT_STATUS_UNSPECIFIED') return 'UNKNOWN';
   return status.startsWith('PORT_STATUS_') ? status.slice('PORT_STATUS_'.length) : status;
 }
 
@@ -64,12 +64,20 @@ export function SDNPortStateCard({ bridgeId, portId }: SDNPortStateCardProps) {
   const ops = useSDNPortState(bridgeId, portId);
   const [port, setPort] = useState<Port | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
+  // Null until a read answers, so Apply cannot send a guessed admin state.
+  const [adminState, setAdminState] = useState<PortAdminState | null>(null);
 
   const reload = useCallback(async () => {
     try {
       const res = await ops.getPort();
       if (res.success && res.data) {
         setPort(res.data.port);
+        // Only a reported up or down seeds the selector; an unspecified or
+        // other status stays unknown until the operator picks one.
+        const status = String(res.data.port?.status);
+        setAdminState(
+          status === 'PORT_STATUS_DOWN' ? 'down' : status === 'PORT_STATUS_UP' || status === 'PORT_STATUS_FORWARDING' ? 'up' : null,
+        );
         setLoadError(null);
       } else {
         setLoadError(res.error?.message ?? 'Get port failed');
@@ -84,7 +92,6 @@ export function SDNPortStateCard({ bridgeId, portId }: SDNPortStateCardProps) {
   }, [reload]);
 
   const { toast } = useToast();
-  const [adminState, setAdminState] = useState<PortAdminState>('up');
   const [ingressRate, setIngressRate] = useState('');
   const [ingressBurst, setIngressBurst] = useState('');
   const [egressRate, setEgressRate] = useState('');
@@ -93,6 +100,7 @@ export function SDNPortStateCard({ bridgeId, portId }: SDNPortStateCardProps) {
   const [confirmDown, setConfirmDown] = useState(false);
 
   const parsedInput = (): PortStateInput | null => {
+    if (adminState === null) return null;
     const rates = {
       ingressRate: parseRate(ingressRate),
       ingressBurst: parseRate(ingressBurst),
@@ -127,11 +135,13 @@ export function SDNPortStateCard({ bridgeId, portId }: SDNPortStateCardProps) {
   };
 
   const apply = () => {
+    if (adminState === null) return;
     if (!parsedInput()) {
       toast({ title: 'Invalid rate', description: 'rates are whole numbers of bits per second', variant: 'destructive' });
       return;
     }
-    if (adminState === 'down') {
+    // Ask only when this Apply takes an up port down; a port already down stays down.
+    if (adminState === 'down' && String(port?.status) !== 'PORT_STATUS_DOWN') {
       setConfirmDown(true);
       return;
     }
@@ -183,9 +193,13 @@ export function SDNPortStateCard({ bridgeId, portId }: SDNPortStateCardProps) {
           <select
             aria-label="Admin state"
             className="h-9 rounded-md border border-input bg-background px-2 text-sm"
-            value={adminState}
+            value={adminState ?? ''}
+            disabled={!port}
             onChange={(e) => setAdminState(e.target.value as PortAdminState)}
           >
+            <option value="" disabled>
+              Unknown
+            </option>
             <option value="up">Up</option>
             <option value="down">Down</option>
           </select>
@@ -202,7 +216,7 @@ export function SDNPortStateCard({ bridgeId, portId }: SDNPortStateCardProps) {
             ))}
           </div>
           <Gated op="PUT /api/v1/sdn/bridges/{name}/ports/{port}/state">
-            <Button onClick={apply} disabled={busy}>
+            <Button onClick={apply} disabled={busy || adminState === null}>
               Apply
             </Button>
           </Gated>

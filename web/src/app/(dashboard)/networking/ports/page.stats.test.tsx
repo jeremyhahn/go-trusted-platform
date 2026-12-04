@@ -39,7 +39,6 @@ vi.mock('@/components/ui/data-table', () => ({
   ),
 }));
 
-const STATS_OP = 'GET /api/v1/sdn/bridges/{name}/ports/{port}/stats';
 
 // Ops the capability gate withholds; every other op is enabled.
 const { off } = vi.hoisted(() => ({ off: new Set<string>() }));
@@ -112,14 +111,16 @@ describe('SDNPortsPage port statistics', () => {
     render(withControlPlane(<PortsPage />));
     await screen.findByText('eth0');
     const action = screen.getByRole('button', { name: 'Port Statistics' }) as HTMLButtonElement;
-    expect(action.getAttribute('data-op')).toBe(STATS_OP);
     expect(action.disabled).toBe(false);
-    cleanup();
+  });
 
-    off.add(STATS_OP);
+  it('withholds Port Statistics when the server does not offer it', async () => {
+    off.add('GET /api/v1/sdn/bridges/{name}/ports/{port}/stats');
+    stubControlPlane(routes(ok({ stats: {} })));
     render(withControlPlane(<PortsPage />));
     await screen.findByText('eth0');
-    expect((screen.getByRole('button', { name: 'Port Statistics' }) as HTMLButtonElement).disabled).toBe(true);
+    const action = screen.getByRole('button', { name: 'Port Statistics' }) as HTMLButtonElement;
+    expect(action.disabled).toBe(true);
   });
 
   it("reads a port's counters through GET /sdn/bridges/{name}/ports/{port}/stats", async () => {

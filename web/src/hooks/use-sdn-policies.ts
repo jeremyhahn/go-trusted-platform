@@ -3,7 +3,8 @@
 /**
  * useSDNPolicies reads and writes the SDN policies through the SDK
  * SDNService on `/api/v1/sdn/policies`
- * (pkg/webservice/v1/rest/sdn/handlers.go: POST applies, GET lists with the
+ * (pkg/webservice/v1/rest/sdn/handlers.go: POST applies, POST /create creates
+ * a new policy and answers 409 when the ID is taken, GET lists with the
  * optional ?type= and ?target_id= filters, GET and DELETE on /{id} read and
  * delete one policy). Without an SDN service the server answers 503.
  */
@@ -21,6 +22,8 @@ export type SDNPolicy = SDNPolicyList['policies'][number];
 export type SDNPolicyFilter = NonNullable<Parameters<SDNService['listPolicies']>[0]>;
 /** SDNApplyPolicyRequest is the apply request body. */
 export type SDNApplyPolicyRequest = Parameters<SDNService['applyPolicy']>[0];
+/** SDNCreatePolicyRequest is the create request body. */
+export type SDNCreatePolicyRequest = Parameters<SDNService['createPolicy']>[0];
 
 export interface UseSDNPoliciesResult {
   policies: SDNPolicy[];
@@ -31,8 +34,8 @@ export interface UseSDNPoliciesResult {
   refetch: () => Promise<void>;
   get: (id: string) => Promise<SDNPolicy | undefined>;
   apply: (request: SDNApplyPolicyRequest) => Promise<SDNPolicy | undefined>;
-  // Create-only: rejects with a 409 ApiFailure when the id already exists.
-  create: (request: SDNApplyPolicyRequest) => Promise<SDNPolicy | undefined>;
+  /** create adds a new policy; a taken ID is refused with HTTP 409, never replaced. */
+  create: (request: SDNCreatePolicyRequest) => Promise<SDNPolicy | undefined>;
   remove: (id: string) => Promise<void>;
 }
 
@@ -114,10 +117,8 @@ export function useSDNPolicies(filter: SDNPolicyFilter = {}): UseSDNPoliciesResu
     [sdn, refetch]
   );
 
-  // Create-only: POST /api/v1/sdn/policies/create answers 409 when the id
-  // exists, so a policy created concurrently is never overwritten.
   const create = React.useCallback(
-    async (request: SDNApplyPolicyRequest) => {
+    async (request: SDNCreatePolicyRequest) => {
       const res = await sdn.createPolicy(request);
       if (res.error) throw apiFailure(res.error);
       await refetch();
@@ -128,7 +129,8 @@ export function useSDNPolicies(filter: SDNPolicyFilter = {}): UseSDNPoliciesResu
 
   const remove = React.useCallback(
     async (id: string) => {
-      const res = await sdn.deletePolicy(id);
+      // A row names its policy by ID: exact-ID matching, never by name.
+      const res = await sdn.deletePolicy(id, { exactId: true });
       if (res.error) throw apiFailure(res.error);
       await refetch();
     },

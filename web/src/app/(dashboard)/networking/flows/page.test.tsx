@@ -236,6 +236,19 @@ describe("OpenFlowsPage", () => {
     );
   });
 
+  it("toasts a delete the SDK answers with success: false (a 404), not Flow Deleted", async () => {
+    withFlows([flowWeb]);
+    sdn.deleteFlow.mockResolvedValue({ success: false, error: { code: "NOT_FOUND", message: "flow not found" } });
+    render(<OpenFlowsPage />);
+    const row = await screen.findByTestId("row-f1");
+
+    fireEvent.click(within(row).getByText("Delete"));
+    await waitFor(() =>
+      expect(toast).toHaveBeenCalledWith({ title: "Error deleting flow", description: "flow not found", variant: "destructive" }),
+    );
+    expect(toast).not.toHaveBeenCalledWith(expect.objectContaining({ title: "Flow Deleted" }));
+  });
+
   it("bulk-deletes the selected flows", async () => {
     withFlows([flowWeb, flowBare]);
     sdn.deleteFlow.mockResolvedValue({});

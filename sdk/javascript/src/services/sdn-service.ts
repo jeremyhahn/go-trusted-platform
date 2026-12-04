@@ -51,10 +51,13 @@ import type {
 import type {
   ApplyPolicyRequest,
   ApplyPolicyResponse,
+  CreatePolicyRequest,
+  CreatePolicyResponse,
   GetPolicyResponse,
   ListPoliciesRequest,
   ListPoliciesResponse,
   DeletePolicyResponse,
+  PolicyConfig,
 } from '../types/sdn-policies.js';
 import type {
   ListSDNIPAMAllocationsRequest,
@@ -65,6 +68,26 @@ import type {
   SDNIPAMPool,
   SDNIPAMPoolRequest,
 } from '../types/sdn-ipam.js';
+import { unenforcedPolicyMatchField } from '../types/sdn-policies.js';
+
+/**
+ * Thrown before any request when a policy rule names a match field the
+ * daemon's policy flows do not enforce (direction, interface, DSCP or
+ * application): the rule would match more traffic than asked.
+ */
+export class UnenforcedPolicyMatchError extends Error {
+  constructor(readonly field: string) {
+    super(`${field} is not enforced by SDN policy flows; leave it empty`);
+    this.name = 'UnenforcedPolicyMatchError';
+  }
+}
+
+function refuseUnenforcedMatch(config: PolicyConfig | undefined): void {
+  const field = unenforcedPolicyMatchField(config);
+  if (field) {
+    throw new UnenforcedPolicyMatchError(field);
+  }
+}
 
 /**
  * Builds the query parameters of an SDN list request under the proto field
@@ -320,9 +343,12 @@ export class SDNService extends BaseService {
    * @returns Deletion result
    */
   async deleteFlow(bridgeId: string, flowId: string): Promise<ApiResponse<DeleteFlowResponse>> {
-    return this.client.delete<DeleteFlowResponse>(
-      this.buildUrl(`/bridges/${this.encodePathSegment(bridgeId)}/flows/${this.encodePathSegment(flowId)}`)
-    );
+    // Both REST listeners serve DELETE /sdn/flows with the bridge and flow
+    // IDs in the body (DeleteFlowRequest); there is no nested flow route.
+    return this.client.delete<DeleteFlowResponse>(this.buildUrl('/flows'), undefined, {
+      bridge_id: bridgeId,
+      flow_id: flowId,
+    });
   }
 
   /**
@@ -451,16 +477,17 @@ export class SDNService extends BaseService {
    * Apply a policy: POST /api/v1/sdn/policies.
    */
   async applyPolicy(request: ApplyPolicyRequest): Promise<ApiResponse<ApplyPolicyResponse>> {
+    refuseUnenforcedMatch(request.config);
     return this.client.post<ApplyPolicyResponse>(this.buildUrl('/policies'), request);
   }
 
   /**
-   * Create a policy: POST /api/v1/sdn/policies/create. Create-only: the
-   * server answers 201 on create and 409 when the policy id already exists,
-   * so a policy created concurrently is never overwritten.
+   * Create a policy: POST /api/v1/sdn/policies/create. The server refuses an
+   * ID that is already taken with 409 instead of replacing that policy.
    */
-  async createPolicy(request: ApplyPolicyRequest): Promise<ApiResponse<ApplyPolicyResponse>> {
-    return this.client.post<ApplyPolicyResponse>(this.buildUrl('/policies/create'), request);
+  async createPolicy(request: CreatePolicyRequest): Promise<ApiResponse<CreatePolicyResponse>> {
+    refuseUnenforcedMatch(request.config);
+    return this.client.post<CreatePolicyResponse>(this.buildUrl('/policies/create'), request);
   }
 
   /**
@@ -486,12 +513,17 @@ export class SDNService extends BaseService {
   }
 
   /**
-   * Delete a policy: DELETE /api/v1/sdn/policies/{id}.
+   * Delete a policy: DELETE /api/v1/sdn/policies/{id}. The server takes the
+   * segment as a policy ID or name; with `exactId` it sends `match=id`, so
+   * only the policy whose ID is exactly `id` is removed (a console row
+   * delete, which must never remove a policy named after a missing ID).
    */
-  async deletePolicy(id: string): Promise<ApiResponse<DeletePolicyResponse>> {
-    return this.client.delete<DeletePolicyResponse>(
-      this.buildUrl(`/policies/${this.encodePathSegment(id)}`)
-    );
+  async deletePolicy(
+    id: string,
+    options?: { exactId?: boolean }
+  ): Promise<ApiResponse<DeletePolicyResponse>> {
+    const url = this.buildUrl(`/policies/${this.encodePathSegment(id)}`);
+    return this.client.delete<DeletePolicyResponse>(options?.exactId ? `${url}?match=id` : url);
   }
 
   // ========================================================================

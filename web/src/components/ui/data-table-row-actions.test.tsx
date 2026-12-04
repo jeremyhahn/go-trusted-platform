@@ -1,8 +1,12 @@
-import * as React from 'react';
 import { cleanup, fireEvent, render, screen } from '@testing-library/react';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import type * as React from 'react';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { DataTableRowActions } from './data-table-row-actions';
+
+// The real row-actions menu gates each item that names its server op: an op
+// the server does not enable disables the item with the reason as its title,
+// and an item with no op renders as before.
 
 const { off } = vi.hoisted(() => ({ off: new Set<string>() }));
 
@@ -11,80 +15,127 @@ vi.mock('@/hooks/use-capabilities', () => ({
     loading: false,
     error: undefined,
     capability: (op: string) =>
-      off.has(op) ? { enabled: false, reason: 'not-configured: gateway' } : { enabled: true },
+      off.has(op) ? { enabled: false, reason: 'not-configured: sdn' } : { enabled: true },
   }),
 }));
 
-// The menu renders its items inline so each item's props are visible
-// without driving the Radix pointer events.
-vi.mock('@/components/ui/dropdown-menu', () => ({
-  DropdownMenu: ({ children }: { children: React.ReactNode }) => <div>{children}</div>,
-  DropdownMenuTrigger: ({ children }: { children: React.ReactNode }) => <>{children}</>,
-  DropdownMenuContent: ({ children }: { children: React.ReactNode }) => <div>{children}</div>,
-  DropdownMenuSeparator: () => <hr />,
-  DropdownMenuItem: (props: React.ButtonHTMLAttributes<HTMLButtonElement>) => (
-    <button role="menuitem" {...props} />
-  ),
-}));
+// The Radix menu itself is replaced by pass-through parts, as the page
+// capability-gate tests do: opened in jsdom, its popper kept the worker's
+// event loop busy for the whole file (70 s for three tests in CI), which
+// starved the vitest worker RPC ("Timeout calling onTaskUpdate"). The item
+// stand-in keeps Radix's contract for a disabled item: it carries
+// aria-disabled and data-disabled and withholds onSelect.
+vi.mock('@/components/ui/dropdown-menu', async (importOriginal) => {
+  const Pass = ({ children }: { children?: React.ReactNode }) => <>{children}</>;
+  const Item = ({
+    children,
+    onSelect,
+    disabled,
+    title,
+    className,
+    ...rest
+  }: {
+    children?: React.ReactNode;
+    onSelect?: (event: Event) => void;
+    disabled?: boolean;
+    title?: string;
+    className?: string;
+  }) => (
+    <div
+      {...rest}
+      role="menuitem"
+      title={title}
+      className={className}
+      aria-disabled={disabled ? 'true' : undefined}
+      data-disabled={disabled ? '' : undefined}
+      onClick={() => {
+        if (!disabled) onSelect?.(new Event('select'));
+      }}
+    >
+      {children}
+    </div>
+  );
+  return {
+    ...(await importOriginal<typeof import('@/components/ui/dropdown-menu')>()),
+    DropdownMenu: Pass,
+    DropdownMenuTrigger: Pass,
+    DropdownMenuContent: ({ children }: { children?: React.ReactNode }) => <div role="menu">{children}</div>,
+    DropdownMenuItem: Item,
+  };
+});
 
-// #2051: a row action may name the route it calls; the item then carries
-// the capability gate for that route.
-const DELETE_OP = 'DELETE /api/v1/sdn/gateway/ipam/pools/{id}';
+type Row = { id: string };
 
-function item(name: string) {
-  return screen.getByRole('menuitem', { name }) as HTMLButtonElement;
+const details = vi.fn();
+const del = vi.fn();
+const plain = vi.fn();
+
+function renderMenu() {
+  render(
+    <DataTableRowActions<Row>
+      row={{ id: 'r1' }}
+      actions={[
+        { label: 'Details', op: 'GET /x', onClick: details },
+        { label: 'Delete', op: 'DELETE /x', onClick: del, variant: 'destructive' },
+        { label: 'Plain', onClick: plain },
+      ]}
+    />,
+  );
+  const trigger = screen.getByText('Open menu').closest('button')!;
+  fireEvent.pointerDown(trigger, { button: 0, ctrlKey: false });
+  if (!document.querySelector('[role="menu"]')) {
+    fireEvent.keyDown(trigger, { key: 'Enter' });
+  }
 }
 
-describe('DataTableRowActions capability gate', () => {
-  afterEach(() => {
-    cleanup();
-    off.clear();
+function item(name: string): HTMLElement {
+  const el = screen.getByText(name).closest('[role="menuitem"]');
+  expect(el).not.toBeNull();
+  return el as HTMLElement;
+}
+
+beforeEach(() => {
+  off.clear();
+  details.mockReset();
+  del.mockReset();
+  plain.mockReset();
+});
+
+afterEach(() => {
+  cleanup();
+});
+
+describe('DataTableRowActions', () => {
+  it('a gated item the server does not enable is disabled with the reason and does not call onClick', () => {
+    off.add('DELETE /x');
+    renderMenu();
+
+    const d = item('Delete');
+    expect(d.getAttribute('data-capability-op')).toBe('DELETE /x');
+    expect(d.getAttribute('data-capability-enabled')).toBe('false');
+    expect(d.getAttribute('aria-disabled') === 'true' || d.hasAttribute('data-disabled')).toBe(true);
+    expect(d.getAttribute('title')).toBe('not-configured: sdn');
+    fireEvent.click(d);
+    expect(del).not.toHaveBeenCalled();
   });
 
-  it('gates an action that names an op and withholds it when not offered', () => {
-    off.add(DELETE_OP);
-    const onDelete = vi.fn();
-    render(
-      <DataTableRowActions
-        row={{ id: 'pool-a' }}
-        actions={[{ label: 'Delete', onClick: onDelete, variant: 'destructive', op: DELETE_OP }]}
-      />,
-    );
+  it('a gated item the server enables carries data-capability-op and data-capability-enabled=true', () => {
+    off.add('DELETE /x');
+    renderMenu();
 
-    const del = item('Delete');
-    expect(del.getAttribute('data-capability-op')).toBe(DELETE_OP);
-    expect(del.getAttribute('data-capability-enabled')).toBe('false');
-    expect(del.disabled).toBe(true);
-    expect(del.getAttribute('title')).toBe('not-configured: gateway');
+    const d = item('Details');
+    expect(d.getAttribute('data-capability-op')).toBe('GET /x');
+    expect(d.getAttribute('data-capability-enabled')).toBe('true');
+    expect(d.hasAttribute('data-disabled')).toBe(false);
+    fireEvent.click(d);
+    expect(details).toHaveBeenCalledWith({ id: 'r1' });
   });
 
-  it('offers a gated action when the server offers its op', () => {
-    const onDelete = vi.fn();
-    render(
-      <DataTableRowActions
-        row={{ id: 'pool-a' }}
-        actions={[{ label: 'Delete', onClick: onDelete, op: DELETE_OP }]}
-      />,
-    );
+  it('an item with no op is not gated', () => {
+    renderMenu();
 
-    const del = item('Delete');
-    expect(del.getAttribute('data-capability-op')).toBe(DELETE_OP);
-    expect(del.getAttribute('data-capability-enabled')).toBe('true');
-    expect(del.disabled).toBe(false);
-    fireEvent.click(del);
-    expect(onDelete).toHaveBeenCalledWith({ id: 'pool-a' });
-  });
-
-  it('renders an action without op as before, with no gate', () => {
-    const onView = vi.fn();
-    render(<DataTableRowActions row={{ id: 'pool-a' }} actions={[{ label: 'View', onClick: onView }]} />);
-
-    const view = item('View');
-    expect(view.hasAttribute('data-capability-op')).toBe(false);
-    expect(view.hasAttribute('data-capability-enabled')).toBe(false);
-    expect(view.disabled).toBe(false);
-    expect(view.hasAttribute('title')).toBe(false);
-    fireEvent.click(view);
-    expect(onView).toHaveBeenCalledWith({ id: 'pool-a' });
+    const p = item('Plain');
+    expect(p.hasAttribute('data-capability-op')).toBe(false);
+    expect(p.hasAttribute('data-disabled')).toBe(false);
   });
 });

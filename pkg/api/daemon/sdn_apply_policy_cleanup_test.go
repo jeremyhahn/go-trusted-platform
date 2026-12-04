@@ -190,6 +190,37 @@ func TestSDNService_ApplyPolicy_UnencodableActionIsInvalidArgument(t *testing.T)
 	assert.Empty(t, svc.policies)
 }
 
+// An enabled policy whose rule action the switch cannot enforce (unset,
+// rate-limit, mirror, an unknown value, or a redirect with no port) is
+// refused before any install: it is never installed as a plain "normal"
+// (allow) flow. A disabled policy installs nothing, so it is kept.
+func TestSDNService_ApplyPolicy_UnsupportedActionRefused(t *testing.T) {
+	unsupported := map[string]*platformv1.PolicyRule{
+		"unspecified": {RuleId: "r", Action: platformv1.PolicyRuleAction_POLICY_RULE_ACTION_UNSPECIFIED},
+		"rate-limit":  {RuleId: "r", Action: platformv1.PolicyRuleAction_POLICY_RULE_ACTION_RATE_LIMIT, ActionValue: "1mbit"},
+		"mirror":      {RuleId: "r", Action: platformv1.PolicyRuleAction_POLICY_RULE_ACTION_MIRROR, ActionValue: "2"},
+		"unknown":     {RuleId: "r", Action: platformv1.PolicyRuleAction(99)},
+		"redirect":    {RuleId: "r", Action: platformv1.PolicyRuleAction_POLICY_RULE_ACTION_REDIRECT},
+	}
+	for name, rule := range unsupported {
+		t.Run(name, func(t *testing.T) {
+			rule.Match = &platformv1.PolicyRuleMatch{SourceIp: "192.0.2.30"}
+			svc, fake := newBridgeFailFixture(t)
+			cfg := enforcePolicyConfig(true, bridgeTarget("br0"))
+			cfg.Rules = []*platformv1.PolicyRule{rule}
+			_, err := svc.ApplyPolicy(context.Background(), &platformv1.ApplyPolicyRequest{PolicyId: "p1", Config: cfg})
+			assert.Equal(t, codes.InvalidArgument, status.Code(err))
+			assert.Equal(t, 0, fake.addCalls)
+			assert.Empty(t, svc.policies)
+
+			cfg = enforcePolicyConfig(false, bridgeTarget("br0"))
+			cfg.Rules = []*platformv1.PolicyRule{rule}
+			_, err = svc.ApplyPolicy(context.Background(), &platformv1.ApplyPolicyRequest{PolicyId: "p1", Config: cfg})
+			assert.NoError(t, err, "a disabled policy installs nothing")
+		})
+	}
+}
+
 func TestSDNService_ApplyPolicy_UnencodableReapplyKeepsPrior(t *testing.T) {
 	svc, fake := newBridgeFailFixture(t)
 	ctx := context.Background()

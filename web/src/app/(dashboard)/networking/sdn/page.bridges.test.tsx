@@ -1,4 +1,4 @@
-import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 // #2064: the SDN page lists bridges through useSDN (network boundary, mocked
@@ -47,6 +47,13 @@ const brInt = {
   config: { name: 'br-int', type: 'BRIDGE_TYPE_OVS' },
   status: 'BRIDGE_STATUS_ACTIVE',
   createdAt: '2026-11-01T00:00:00Z',
+};
+
+const brExt = {
+  id: 'br-ext',
+  config: { name: 'br-ext', type: 'BRIDGE_TYPE_OVS' },
+  status: 'BRIDGE_STATUS_ACTIVE',
+  createdAt: '2026-11-02T00:00:00Z',
 };
 
 beforeEach(() => {
@@ -142,5 +149,51 @@ describe('SDN page bridge actions', () => {
     fireEvent.click(within(dialog).getByRole('button', { name: 'Delete' }));
     expect((await within(dialog).findByText('HTTP 409: bridge has ports')).textContent).toBe('HTTP 409: bridge has ports');
     expect(screen.getByRole('dialog')).toBeTruthy();
+  });
+
+  // Codex round 5 on #2553: a getBridge answer for a dialog that was closed
+  // must not replace the details of the bridge whose dialog is open now.
+  async function openThenSwitch() {
+    sdn.listBridges.mockResolvedValue({ success: true, data: { bridges: [brInt, brExt] } });
+    await renderPage();
+    const pending: Record<string, (v: unknown) => void> = {};
+    const failing: Record<string, (e: Error) => void> = {};
+    sdn.getBridge.mockImplementation(
+      (name: string) =>
+        new Promise((resolve, reject) => {
+          pending[name] = resolve;
+          failing[name] = reject;
+        }),
+    );
+    fireEvent.click(screen.getByLabelText('Details br-int'));
+    await waitFor(() => expect(document.querySelector('[role="dialog"]')).not.toBeNull());
+    fireEvent.click(screen.getAllByText('Close')[0].closest('button')!);
+    await waitFor(() => expect(document.querySelector('[role="dialog"]')).toBeNull());
+    fireEvent.click(screen.getByLabelText('Details br-ext'));
+    await act(async () => {
+      pending['br-ext']({ success: true, data: { bridge: brExt } });
+    });
+    expect((await screen.findByTestId('sdn-bridge-detail')).textContent).toContain('br-ext');
+    return { pending, failing };
+  }
+
+  it('shows only the details of the bridge whose dialog is open', async () => {
+    const { pending } = await openThenSwitch();
+    await act(async () => {
+      pending['br-int']({ success: true, data: { bridge: brInt } });
+    });
+    const detail = screen.getByTestId('sdn-bridge-detail').textContent ?? '';
+    expect(detail).toContain('br-ext');
+    expect(detail).not.toContain('br-int');
+    expect(document.querySelector('[role="dialog"]')?.textContent).toContain('Bridge br-ext');
+  });
+
+  it('drops a late refusal of a closed bridge dialog', async () => {
+    const { failing } = await openThenSwitch();
+    await act(async () => {
+      failing['br-int'](new Error('HTTP 404: not found'));
+    });
+    expect(screen.queryByTestId('sdn-bridge-detail-error')).toBeNull();
+    expect(screen.getByTestId('sdn-bridge-detail').textContent).toContain('br-ext');
   });
 });

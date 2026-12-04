@@ -51,6 +51,11 @@ func (m *MockOVSPortController) DeleteFlow(bridgeName string, match string) erro
 	return args.Error(0)
 }
 
+func (m *MockOVSPortController) DeleteFlowsByPortKeepHold(bridgeName, portID string) error {
+	return m.DeleteFlowsByPort(bridgeName, portID)
+}
+func (m *MockOVSPortController) DeleteHoldFlow(string, string) error { return nil }
+
 func (m *MockOVSPortController) DeleteFlowsByPort(bridgeName string, portID string) error {
 	args := m.Called(bridgeName, portID)
 	return args.Error(0)
@@ -505,6 +510,11 @@ func (m *MockFlowController) DeleteFlow(bridgeName string, match string) error {
 	args := m.Called(bridgeName, match)
 	return args.Error(0)
 }
+
+func (m *MockFlowController) DeleteFlowsByPortKeepHold(bridgeName, portID string) error {
+	return m.DeleteFlowsByPort(bridgeName, portID)
+}
+func (m *MockFlowController) DeleteHoldFlow(string, string) error { return nil }
 
 func (m *MockFlowController) DeleteFlowsByPort(bridgeName string, portID string) error {
 	args := m.Called(bridgeName, portID)
