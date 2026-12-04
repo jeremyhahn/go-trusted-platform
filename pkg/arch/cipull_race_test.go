@@ -837,6 +837,7 @@ func TestCIRegistryPullRetriesTransientContainerdErrors(t *testing.T) {
 	pull := ciStepRun(t, ciLegJob, "pull")
 	load := ciStepRun(t, ciLegJob, "Load the integration image")
 	const lease = `failed to prepare extraction snapshot "extract-1": lease does not exist: not found`
+	const commitRef = `failed commit on ref "layer-sha256:9998": commit failed: rename /var/lib/containerd/io.containerd.content.v1.content/ingest/1/data /var/lib/containerd/io.containerd.content.v1.content/blobs/sha256/9998: no such file or directory`
 	t.Run("lease does not exist once", func(t *testing.T) {
 		// The Load step runs only when the pull leased no image.
 		r := runRegistrySteps(t, nil, []string{"FAKE_PULL_ERRS=" + lease}, pull)
@@ -848,13 +849,26 @@ func TestCIRegistryPullRetriesTransientContainerdErrors(t *testing.T) {
 		require.Contains(t, r.env, "IT_LEASE_ID=sha256:1111\n", r.log)
 		require.NotContains(t, r.log, "building this leg's image", r.log)
 	})
+	t.Run("commit failed on ref once", func(t *testing.T) {
+		// containerd's content store loses the ingest file to a
+		// concurrent pull on the shared daemon; a retry succeeds.
+		r := runRegistrySteps(t, nil, []string{"FAKE_PULL_ERRS=" + commitRef}, pull)
+		require.NoError(t, r.err, r.log)
+		require.Equal(t, 2, strings.Count(r.read("pull-context")+"\n", "\n"), "pull attempts:\n%s", r.log)
+		require.Equal(t, "5", r.read("sleeps"), r.log)
+		require.Contains(t, r.log, commitRef, "the pull's output is not in the log:\n%s", r.log)
+		require.Contains(t, r.output, "leased=true", r.log)
+		require.Contains(t, r.env, "IT_LEASE_ID=sha256:1111\n", r.log)
+		require.NotContains(t, r.log, "building this leg's image", r.log)
+	})
 	for name, tc := range map[string]struct {
 		errs     string
 		attempts int
 		sleeps   string
 	}{
-		"transient every attempt": {errs: "failed to extract layer sha256:aaaa;failed to commit snapshot extract-2;failed to cleanup extract", attempts: 3, sleeps: "5\n15"},
-		"unrelated error":         {errs: "manifest unknown", attempts: 1},
+		"transient every attempt":            {errs: "failed to extract layer sha256:aaaa;failed to commit snapshot extract-2;failed to cleanup extract", attempts: 3, sleeps: "5\n15"},
+		"unrelated error":                    {errs: "manifest unknown", attempts: 1},
+		"commit failed on ref every attempt": {errs: commitRef + ";" + commitRef + ";" + commitRef, attempts: 3, sleeps: "5\n15"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			r := runRegistrySteps(t, nil, []string{"FAKE_PULL_ERRS=" + tc.errs}, pull, load)
