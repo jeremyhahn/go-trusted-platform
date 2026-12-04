@@ -52,14 +52,16 @@ func TestBMCToggle_TokenCallerTenantRule(t *testing.T) {
 		{"QUIC token in the system tenant", quic.ContextWithToken(quic.ContextWithAuthorizedContext(bg, toggleGrant(toggleSystemTenant)), "tok"), true},
 		{"QUIC token in another tenant", quic.ContextWithToken(quic.ContextWithAuthorizedContext(bg, toggleGrant("tenant-b")), "tok"), false},
 		{"QUIC legacy token with no verified tenant", quic.ContextWithToken(bg, "tok"), false},
-		{"QUIC operator certificate of another OU", quic.ContextWithAuthorizedContext(bg, toggleGrant("operators")), true},
+		{"QUIC certificate of another OU", quic.ContextWithAuthorizedContext(bg, toggleGrant("operators")), false},
+		{"QUIC operator certificate in the system tenant", quic.ContextWithAuthorizedContext(bg, toggleGrant(toggleSystemTenant)), true},
 
 		{"MCP token in the system tenant", mcp.ContextWithToken(mcp.ContextWithAuthorizedContext(bg, toggleGrant(toggleSystemTenant)), "tok"), true},
 		{"MCP token in another tenant", mcp.ContextWithToken(mcp.ContextWithAuthorizedContext(bg, toggleGrant("tenant-b")), "tok"), false},
 		{"MCP legacy token with no verified tenant", mcp.ContextWithToken(bg, "tok"), false},
 		{"MCP legacy PEP token in the system tenant", mcp.ContextWithPEPTenant(mcp.ContextWithToken(bg, "tok"), toggleSystemTenant), true},
 		{"MCP legacy PEP token in another tenant", mcp.ContextWithPEPTenant(mcp.ContextWithToken(bg, "tok"), "tenant-b"), false},
-		{"MCP operator certificate of another OU", mcp.ContextWithAuthorizedContext(bg, toggleGrant("operators")), true},
+		{"MCP certificate of another OU", mcp.ContextWithAuthorizedContext(bg, toggleGrant("operators")), false},
+		{"MCP operator certificate in the system tenant", mcp.ContextWithAuthorizedContext(bg, toggleGrant(toggleSystemTenant)), true},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
