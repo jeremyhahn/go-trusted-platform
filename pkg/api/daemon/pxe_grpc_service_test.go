@@ -2560,7 +2560,7 @@ func TestDaemon_ForceStopReleasesAStuckGracefulPXEClose(t *testing.T) {
 	locked := make(chan struct{})
 	go func() {
 		d.mu.Lock()
-		d.mu.Unlock()
+		defer d.mu.Unlock()
 		close(locked)
 	}()
 	select {
