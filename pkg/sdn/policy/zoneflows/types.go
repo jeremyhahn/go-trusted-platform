@@ -56,8 +56,17 @@ type FlowRule struct {
 }
 
 // ZoneFlowConfig is the aggregate configuration for the zone flow generators.
-// All IP slices default to "allow all" when empty, matching the provisioning
-// and quarantine generator conventions.
+// The provisioning server address lists are allowlists: an empty list opens
+// no allowance (fail closed), the same rule as the boot ports, because a
+// destination-unrestricted allow would outrank the inter-zone denies.
+// PlatformReturnCTZone is the conntrack zone platformd's shared zone flow
+// manager gives both its templates and its matrix (ZoneFlowConfig and
+// MatrixRuleConfig ReturnCTZone), so a template permit commits a connection
+// in the zone the matrix's return rules look it up in (#2541). It sits at
+// the top of the 16-bit zone space, away from the low zones the gateway's
+// NAT and load-balancer services are configured with.
+const PlatformReturnCTZone uint16 = 65000
+
 type ZoneFlowConfig struct {
 	// BridgeName is the OVS bridge that receives the flows.
 	BridgeName string
@@ -68,6 +77,15 @@ type ZoneFlowConfig struct {
 	// a platformd allow-rule hands the packet to the gateway's table-10
 	// gates instead of punching straight through them (#567).
 	Terminal Terminal
+
+	// ReturnCTZone is the conntrack zone the matrix rules track
+	// service-scoped pairs in (MatrixRuleConfig.ReturnCTZone). Non-zero,
+	// the provisioning and quarantine templates commit their server
+	// permits to it and pass established/related replies above their
+	// default drop, so the template permits, which outrank the matrix
+	// conntrack gate, do not cut the matrix's return traffic (#2541).
+	// Zero leaves the templates without conntrack rules.
+	ReturnCTZone uint16
 
 	// Provisioning configures the provisioning-zone template generator.
 	Provisioning ProvisioningConfig
@@ -81,13 +99,13 @@ type ZoneFlowConfig struct {
 
 // ProvisioningConfig configures the provisioning zone flow generator.
 type ProvisioningConfig struct {
-	// ACMEServerIPs are the allowed ACME/CA server addresses. Empty = allow all.
+	// ACMEServerIPs are the allowed ACME/CA server addresses. Empty = no allowance (fail closed).
 	ACMEServerIPs []net.IP
 
-	// DNSServerIPs are the allowed DNS server addresses. Empty = allow all.
+	// DNSServerIPs are the allowed DNS server addresses. Empty = no allowance (fail closed).
 	DNSServerIPs []net.IP
 
-	// PackageRepoIPs are the allowed package repository addresses. Empty = allow all.
+	// PackageRepoIPs are the allowed package repository addresses. Empty = no allowance (fail closed).
 	PackageRepoIPs []net.IP
 
 	// Gateway is the gateway for the provisioning network.
@@ -95,6 +113,15 @@ type ProvisioningConfig struct {
 
 	// AllowICMP enables ICMP within the provisioning zone.
 	AllowICMP bool
+
+	// BootHTTPPorts are the TCP ports the PXE boot server serves boot
+	// scripts and payloads on (the iPXE HTTP port); each is allowed at
+	// TFTP priority, both families, like the TFTP rule.
+	BootHTTPPorts []uint16
+
+	// BootServerIPs are the only destinations the boot ports
+	// (BootHTTPPorts) are open to; empty means the boot ports stay closed.
+	BootServerIPs []net.IP
 }
 
 // QuarantineConfig configures the quarantine zone flow generator.
@@ -223,6 +250,24 @@ type MatrixRuleConfig struct {
 	// else (including the empty string) drops. CompileMatrixRules ignores
 	// this field.
 	DefaultPolicy string
+
+	// ReturnCTZone is the conntrack zone CompileMatrixRules tracks
+	// service-scoped zone pairs in, so the replies of a permitted request
+	// pass the reverse pair's destination deny (#1694). Both directions of
+	// a connection must share one zone; zero is the datapath's default
+	// zone. CompileStatefulMatrixRules ignores it: it takes a zone per
+	// source zone.
+	ReturnCTZone uint16
+
+	// TemplateServers maps a zone to the server addresses its template
+	// permits, and commits in ReturnCTZone, above the matrix denies: the
+	// provisioning boot, DNS, ACME and package repository servers, the
+	// quarantine DNS server (GeneratorSet.TemplateServers). A server inside
+	// another zone's subnet answers from that zone, so CompileMatrixRules
+	// tracks the replies from that address to the template zone above the
+	// pair's deny, as it does a service-scoped reverse pair (#1694). Only
+	// replies pass: a connection the server opens still meets the deny.
+	TemplateServers map[zone.Zone][]net.IP
 }
 
 // Terminal is the action a platformd allow rule terminates in.
