@@ -197,8 +197,16 @@ func (h *Handlers) CreateInvitation(w http.ResponseWriter, r *http.Request) {
 		h.respWriter.Error403(w, r, errors.New("invitation: tenant_id is not the caller's tenant"), nil)
 		return
 	}
-	if req.InvitedById == 0 {
-		req.InvitedById = resolveUserID(r)
+	// The inviter is the verified session's user, never a body value: a
+	// body invited_by_id naming anyone else is refused. A non-numeric
+	// subject leaves the body value for the invitation server, which
+	// resolves the caller and refuses a mismatch the same way.
+	if userID := resolveUserID(r); userID != 0 {
+		if req.InvitedById != 0 && req.InvitedById != userID {
+			h.respWriter.Error403(w, r, errors.New("invitation: invited_by_id is not the caller"), nil)
+			return
+		}
+		req.InvitedById = userID
 	}
 	resp, err := h.server.CreateInvitation(r.Context(), req)
 	if err != nil {
