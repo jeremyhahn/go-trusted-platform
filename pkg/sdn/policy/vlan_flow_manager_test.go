@@ -80,6 +80,14 @@ func (c *zoneTestController) InstallFlows(bridge string, rules []zoneflows.FlowR
 	c.installBatches = append(c.installBatches, len(rules))
 	c.mu.Unlock()
 	for _, rule := range rules {
+		if rule.Cookie == zoneflows.PortHoldCookie {
+			// installErr fails the zone rules a test targets; the port
+			// hold drop installed before the swap is recorded as is.
+			c.mu.Lock()
+			c.flows[bridge] = append(c.flows[bridge], fmt.Sprintf("p=%d %s -> %s", rule.Priority, rule.Match, rule.Actions))
+			c.mu.Unlock()
+			continue
+		}
 		if err := c.InstallFlow(bridge, rule.Priority, rule.Match, rule.Actions); err != nil {
 			return err
 		}
@@ -95,6 +103,11 @@ func (c *zoneTestController) DeleteFlow(bridge, _ string) error {
 	}
 	return nil
 }
+
+func (c *zoneTestController) DeleteFlowsByPortKeepHold(bridgeName, portID string) error {
+	return c.DeleteFlowsByPort(bridgeName, portID)
+}
+func (c *zoneTestController) DeleteHoldFlow(string, string) error { return nil }
 
 func (c *zoneTestController) DeleteFlowsByPort(bridge, _ string) error {
 	c.mu.Lock()
@@ -537,7 +550,7 @@ func TestApplyPortClassFlows_HypervisorTrunk(t *testing.T) {
 	joined := fmt.Sprint(flows)
 	// Tagged zones match their VLAN; the native zone (405) arrives untagged
 	// in the flow tables, so its template matches untagged frames instead.
-	for _, vid := range []string{"dl_vlan=401", "dl_vlan=404", "dl_vlan=406", "in_port=eth0,vlan_tci=0x0000/0x1fff"} {
+	for _, vid := range []string{"dl_vlan=401", "dl_vlan=404", "dl_vlan=406", "in_port=1,vlan_tci=0x0000/0x1fff"} {
 		assert.Contains(t, joined, vid)
 	}
 	assert.NotContains(t, joined, "dl_vlan=405", "the native zone never arrives tagged")
@@ -613,10 +626,12 @@ func TestZoneFlowManager_ApplyZoneFlows_BatchesTemplateFlows(t *testing.T) {
 	installed := len(ctrl.flows["br0"])
 	ctrl.mu.Unlock()
 
-	// One batch for template flows and one (empty) batch for matrix rules.
-	require.Len(t, batches, 2)
-	assert.Equal(t, installed, batches[0], "template batch must contain every generated flow")
-	assert.Zero(t, batches[1], "matrix batch must be empty without a zone set")
+	// The port hold drop, then one batch for template flows and one
+	// (empty) batch for matrix rules.
+	require.Len(t, batches, 3)
+	assert.Equal(t, 1, batches[0], "the port hold drop is installed alone before the swap")
+	assert.Equal(t, installed, batches[1], "template batch must contain every generated flow")
+	assert.Zero(t, batches[2], "matrix batch must be empty without a zone set")
 	assert.Positive(t, installed)
 }
 
@@ -670,7 +685,8 @@ func TestApplyZoneFlows_AccessPortMatchesUntagged(t *testing.T) {
 	// Each recorded flow reads "p=<priority> <match> -> <actions>".
 	var portTemplate, portMatrix int
 	for _, f := range flows {
-		if !strings.Contains(f, " in_port=eth0,") {
+		// The fake's GetOFPort numbers every port 1.
+		if !strings.Contains(f, " in_port=1,") {
 			continue
 		}
 		assert.Contains(t, f, "vlan_tci=0x0000/0x1fff", f)
