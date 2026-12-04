@@ -4,6 +4,7 @@ import (
 	"context"
 	"log/slog"
 	"os"
+	"strconv"
 	"testing"
 
 	quicbaassdk "github.com/jeremyhahn/go-quicbaas/sdk/go"
@@ -130,7 +131,10 @@ func TestUnboundTenantCallers(t *testing.T) {
 		}, "tenant-a", "tenant", "read"},
 	}
 
-	creds := peercred.UnixCredentials{PID: 7, UID: 1000, GID: 100}
+	// The peer is the daemon's own service account: admitUnboundCaller refuses
+	// any other unbound UID but root before the PEP is asked.
+	creds := peercred.UnixCredentials{PID: 7, UID: uint32(os.Geteuid()), GID: 100}
+	wantSubject := "unix:uid:" + strconv.Itoa(os.Geteuid())
 	peerIn := func(method string) context.Context {
 		return withGRPCMethod(peercred.ContextWithUnixCredentials(context.Background(), creds), method)
 	}
@@ -176,8 +180,8 @@ func TestUnboundTenantCallers(t *testing.T) {
 				t.Fatalf("PEP checks = %d, want 1", len(seen))
 			}
 			req := seen[0]
-			if req.Subject.ID != "unix:uid:1000" || req.Subject.TenantID != c.tenant {
-				t.Fatalf("subject = %+v, want unix:uid:1000 in %q", req.Subject, c.tenant)
+			if req.Subject.ID != wantSubject || req.Subject.TenantID != c.tenant {
+				t.Fatalf("subject = %+v, want %s in %q", req.Subject, wantSubject, c.tenant)
 			}
 			if len(req.Subject.Roles) != 1 || req.Subject.Roles[0] != "unix:gid:100" {
 				t.Fatalf("roles = %v, want [unix:gid:100]", req.Subject.Roles)
@@ -206,15 +210,20 @@ func TestUnboundTenantCallers(t *testing.T) {
 				t.Fatalf("PEP checks = %d, want 0", len(seen))
 			}
 		})
-		t.Run(name+" refuses a peer that is neither the service account nor root", func(t *testing.T) {
-			ctx := peercred.ContextWithUnixCredentials(context.Background(),
-				peercred.UnixCredentials{UID: uint32(os.Geteuid()) + 1})
-			if code := status.Code(check(ctx)); code != codes.PermissionDenied {
+		t.Run(c.name+" refuses a peer that is neither the service account nor root, without a PEP call", func(t *testing.T) {
+			var seen []*sdkiam.CheckRequest
+			ctx := withGRPCMethod(peercred.ContextWithUnixCredentials(context.Background(),
+				peercred.UnixCredentials{UID: uint32(os.Geteuid()) + 1}), c.method)
+			if code := status.Code(c.call(ctx, allowAllPEP(&seen))); code != codes.PermissionDenied {
 				t.Fatalf("code = %v, want PermissionDenied", code)
 			}
+			if len(seen) != 0 {
+				t.Fatalf("PEP checks = %d, want 0", len(seen))
+			}
 		})
-		t.Run(name+" admits the daemon's own uid", func(t *testing.T) {
-			if err := check(peercred.ContextWithProcessCredentials(context.Background())); err != nil {
+		t.Run(c.name+" admits the daemon's own uid the PEP allows", func(t *testing.T) {
+			ctx := withGRPCMethod(peercred.ContextWithProcessCredentials(context.Background()), c.method)
+			if err := c.call(ctx, allowAllPEP(nil)); err != nil {
 				t.Fatalf("err = %v, want nil", err)
 			}
 		})
@@ -385,7 +394,7 @@ func TestAuthorizeIAMTenant(t *testing.T) {
 	})
 
 	t.Run("tenant-less token with no requested tenant is refused", func(t *testing.T) {
-		err := authorizeIAMTenant(tokenCallerContext(""), "")
+		err := authorizeIAMTenant(tokenCallerContext(""), nil, "")
 		if status.Code(err) != codes.PermissionDenied {
 			t.Fatalf("code = %v, want PermissionDenied (err %v)", status.Code(err), err)
 		}

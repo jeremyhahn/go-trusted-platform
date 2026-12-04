@@ -26,7 +26,6 @@ import (
 	"google.golang.org/protobuf/proto"
 
 	grpcapi "github.com/jeremyhahn/go-trusted-platform/pkg/api/grpc"
-	"github.com/jeremyhahn/go-trusted-platform/pkg/auth"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/logging"
 	platformservice "github.com/jeremyhahn/go-trusted-platform/pkg/platform/service"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/store/datastore/entities"
