@@ -146,8 +146,6 @@ not in.
 - **It does not establish trust.** It gets a machine to the point where
   attestation can.
 - **It does not put a Secure Boot signing key on the machine.**
-- **It does not keep PXE device administration API-only.** The
-  `platformctl pxe` group ([cli.md](cli.md) §5) registers, removes, looks up
-  by MAC, lists and inspects devices, sets their state and enrolment,
-  authorizes, quarantines and retries them, reads their events, and shows,
-  starts and stops the PXE service.
+- **It has no CLI.** PXE device administration (register, remove, look up
+  by MAC, list, inspect, set state, authorize, quarantine, retry, read
+  events) is API-only: `platformctl` has no `pxe` group.
