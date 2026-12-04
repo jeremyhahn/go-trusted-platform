@@ -161,16 +161,17 @@ describe('TenantQuotasPage UpdateQuotas', () => {
 
     await openEditor();
     const readsBefore = quotaReads(sent);
-    // The toast store outlives a test; count the success toasts already there.
+    // The toast store outlives a test and its toasts expire on a timer, so an
+    // earlier test's success toast may vanish mid-test: look only for new ones.
     const successToasts = () =>
-      screen.queryAllByTestId('toast').filter((t) => t.textContent?.startsWith('Quotas updated')).length;
+      screen.queryAllByTestId('toast').filter((t) => t.textContent?.startsWith('Quotas updated'));
     const successBefore = successToasts();
     setLimit('Max VMs', '37');
     await click('Save limits');
 
     const toast = await screen.findByText('Quota update failed: quota update denied for tenant t-1');
     expect(toast.closest('[data-testid="toast"]')?.getAttribute('data-variant')).toBe('destructive');
-    expect(successToasts()).toBe(successBefore);
+    expect(successToasts().filter((t) => !successBefore.includes(t))).toHaveLength(0);
     expect(screen.getByRole('button', { name: 'Save limits' })).toBeTruthy();
     expect(readsBefore).toBe(1);
     expect(quotaReads(sent)).toBe(1);
