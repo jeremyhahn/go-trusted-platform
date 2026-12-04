@@ -38,7 +38,7 @@ are ([docs/daemon/configuration.md](../daemon/configuration.md)).
 | `allow-internal-registration` | bool | `false` | `Register` into an internal zone (`service.go:440`) |
 | `default-ttl` | int | `0` | TTL of every record and zone the service creates without one: `Register`, the network sub-zone records, `CreateZone`, and an `AddRecord` with TTL 0 (`Config.RecordTTL`, `pkg/dns/config.go`). `0` means 3600. `dns.Run` refuses a value outside 0 to 2147483647 (RFC 2181 §8) with `ErrInvalidTTL` |
 | `private-ipv4`, `private-ipv6` | string | detected | `${PRIVATE_IPv4}` / `${PRIVATE_IPv6}`, and the internal-zone record each webservice registers. Empty means the host's detected address (`pkg/app/app.go:1234`) |
-| `public-ipv4`, `public-ipv6` | string | detected | `${PUBLIC_IPv4}` / `${PUBLIC_IPv6}`, and the public-zone record each webservice registers |
+| `public-ipv4`, `public-ipv6` | string | the platform `public-ipv4` / `public-ipv6` (see [daemon configuration](../daemon/configuration.md#public-addresses)); empty when neither is set | `${PUBLIC_IPv4}` / `${PUBLIC_IPv6}`, and the public-zone record each webservice registers |
 | `zone-subdomains` | bool | `false` | One internal sub-zone per SDN network zone; see [user.md](user.md) |
 | `quicbaas` | map | below | Zone storage |
 | `public`, `internal` | map | below | The two listeners and their zones |

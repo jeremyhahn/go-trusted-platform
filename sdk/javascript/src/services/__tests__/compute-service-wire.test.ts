@@ -127,6 +127,14 @@ describe('ComputeService wire shapes', () => {
     expect((postedBody(mockClient) as { pcrBank?: string }).pcrBank).toBeUndefined();
   });
 
+  it('attests a container on its encoded path with the nonce and the PCR bank enum name', async () => {
+    await service.attestContainer({ id: 'ct/1', nonce: 'bm9uY2U=', pcrIndices: [10], pcrBank: 'SHA256' });
+
+    const call = vi.mocked(mockClient.post).mock.calls[0];
+    expect(String(call?.[0])).toMatch(/\/v1\/compute\/containers\/ct%2F1\/attest$/);
+    expect(call?.[1]).toEqual({ nonce: 'bm9uY2U=', pcrIndices: [10], pcrBank: 'PCR_BANK_SHA256' });
+  });
+
   it('suspends and resumes a VM with an empty body on its encoded path', async () => {
     await service.suspendVM('vm/1');
     await service.resumeVM('vm/1');
