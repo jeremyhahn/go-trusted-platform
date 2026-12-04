@@ -24,6 +24,8 @@ import (
 	"google.golang.org/grpc/status"
 	"google.golang.org/protobuf/types/known/timestamppb"
 
+	"github.com/jeremyhahn/go-trusted-platform/pkg/api/mcp"
+	"github.com/jeremyhahn/go-trusted-platform/pkg/api/quic"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/bmc"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/device"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/provisioning/baremetal"
@@ -296,15 +298,17 @@ func (s *BMCGRPCService) SetSystemTenant(tenantID string) {
 func (s *BMCGRPCService) authorizeSystemTenant(ctx context.Context, method string) error {
 	caller, isToken, tenantKnown := tokenCaller(ctx)
 	if !isToken {
-		// A gRPC mTLS caller: the certificate's subject OU is its tenant.
-		// The operator certificate (OU = the system tenant) passes; a
-		// trusted certificate of any other tenant is refused. With no
-		// system tenant configured the certificate keeps operator access.
-		identity := IdentityFromContext(ctx)
-		if identity == nil || s.systemTenantID == "" {
+		// An mTLS caller: the certificate's subject OU is its tenant, from
+		// the gRPC identity or the QUIC or MCP peer grant. The operator
+		// certificate (OU = the system tenant) passes; a trusted
+		// certificate of any other tenant is refused. With no system
+		// tenant configured the certificate keeps operator access, and the
+		// embedded host or Unix-socket caller (no certificate) is admitted.
+		certTenant, hasCert := certCallerTenant(ctx)
+		if !hasCert || s.systemTenantID == "" {
 			return nil
 		}
-		if err := systemCallerDecision(s.systemTenantID, identity.TenantID, method); err != nil {
+		if err := systemCallerDecision(s.systemTenantID, certTenant, method); err != nil {
 			return status.Error(codes.PermissionDenied, err.Error())
 		}
 		return nil
@@ -316,6 +320,22 @@ func (s *BMCGRPCService) authorizeSystemTenant(ctx context.Context, method strin
 		return status.Error(codes.PermissionDenied, err.Error())
 	}
 	return nil
+}
+
+// certCallerTenant returns the tenant of a client-certificate caller with no
+// token: the gRPC mTLS identity, or the QUIC or MCP peer grant the transport
+// bound for a verified certificate. ok is false when ctx carries none.
+func certCallerTenant(ctx context.Context) (tenantID string, ok bool) {
+	if identity := IdentityFromContext(ctx); identity != nil {
+		return identity.TenantID, true
+	}
+	if authCtx, found := quic.AuthorizedContextFromContext(ctx); found && authCtx != nil {
+		return authCtx.TenantID, true
+	}
+	if authCtx, found := mcp.AuthorizedContextFromContext(ctx); found && authCtx != nil {
+		return authCtx.TenantID, true
+	}
+	return "", false
 }
 
 // Compile-time interface check.
