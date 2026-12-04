@@ -59,6 +59,11 @@ test.describe('Registry', () => {
       expect(res.status()).toBe(404);
       await expect(adminPage.getByText(/Failed to list tags/)).toBeVisible();
     }
-    await expect(adminPage.getByRole('button', { name: /^Inspect / })).toHaveCount(0);
+    // Only the Tags card: the Images card lists every image on the server
+    // (registry-seeded.spec.ts runs first and leaves its pushed tags), each
+    // with its own "Inspect <repository>:<tag>" button.
+    await expect(
+      adminPage.getByTestId('registry-tags').getByRole('button', { name: /^Inspect / }),
+    ).toHaveCount(0);
   });
 });
