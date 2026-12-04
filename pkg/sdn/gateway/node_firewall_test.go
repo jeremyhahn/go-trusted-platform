@@ -49,6 +49,11 @@ func (f *fakeFlowController) InstallFlows(bridgeName string, rules []zoneflows.F
 
 func (f *fakeFlowController) DeleteFlow(bridgeName string, match string) error { return nil }
 
+func (f *fakeFlowController) DeleteFlowsByPortKeepHold(bridgeName, portID string) error {
+	return f.DeleteFlowsByPort(bridgeName, portID)
+}
+func (f *fakeFlowController) DeleteHoldFlow(string, string) error { return nil }
+
 func (f *fakeFlowController) DeleteFlowsByPort(bridgeName string, portID string) error { return nil }
 
 func (f *fakeFlowController) ListFlows(bridgeName string) ([]string, error) { return nil, nil }

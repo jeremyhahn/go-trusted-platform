@@ -28,8 +28,8 @@ export interface EABCredential {
   keyId: string;
   /** HMAC key for signing */
   hmacKey: string;
-  /** Associated profile ID */
-  profileId: number;
+  /** Associated profile ID: a uint64 as a decimal string (protojson's encoding) */
+  profileId: string;
   /** Tenant identifier */
   tenantId: string;
   /** Expiration timestamp */
@@ -50,8 +50,8 @@ export interface EABCredentialSummary {
   id: number;
   /** Key identifier for ACME binding */
   keyId: string;
-  /** Associated profile ID */
-  profileId: number;
+  /** Associated profile ID: a uint64 as a decimal string (protojson's encoding) */
+  profileId: string;
   /** Tenant identifier */
   tenantId: string;
   /** Expiration timestamp */
@@ -72,8 +72,11 @@ export interface EABCredentialSummary {
  * Create EAB credential request
  */
 export interface CreateEABCredentialRequest {
-  /** Profile ID to associate with */
-  profileId: number;
+  /**
+   * Profile ID to associate with: a uint64 as a decimal string, so an ID
+   * above 2^53 - 1 is never rounded (docs/eab/engineering.md)
+   */
+  profileId: string;
   /** Tenant identifier */
   tenantId: string;
   /** Expiration time in seconds (optional) */
@@ -100,8 +103,12 @@ export interface GetEABCredentialByKeyIdRequest {
  * List EAB credentials request
  */
 export interface ListEABCredentialsRequest {
-  /** Filter by profile ID */
-  profileId?: number;
+  /**
+   * Filter by profile ID, as the decimal string of a uint64: a JavaScript
+   * number cannot hold every uint64 exactly. A value outside the uint64
+   * range, or not all digits, is refused before any request is sent.
+   */
+  profileId?: string;
   /** Filter by tenant ID */
   tenantId?: string;
   /** Filter by status */
@@ -154,6 +161,14 @@ export interface GetEABQRCodeRequest {
 export interface GetEnrollmentURLRequest {
   /** Credential ID */
   id: number;
+}
+
+/**
+ * Cleanup expired EAB credentials request
+ */
+export interface CleanupExpiredEABCredentialsRequest {
+  /** Only clean up this tenant's credentials; every tenant when omitted */
+  tenantId?: string;
 }
 
 // =============================================================================
@@ -238,18 +253,14 @@ export interface RevokeEABCredentialResponse {
  * Validate EAB credential response
  */
 export interface ValidateEABCredentialResponse {
-  /** Operation status */
-  status: EABStatus;
-  /** Whether credential is valid */
+  /** Whether the key ID and HMAC key match a usable credential */
   valid: boolean;
-  /** Validation details */
-  details?: {
-    keyId: string;
-    profileId: number;
-    tenantId: string;
-    expiresAt: string;
-    status: EABCredentialStatus;
-  };
+  /** The matched credential (without HMAC key) when valid */
+  credential?: EABCredentialSummary;
+  /** Why validation failed; empty when valid */
+  errorMessage?: string;
+  /** Server timestamp of the check */
+  timestamp?: string;
 }
 
 /**
@@ -266,10 +277,10 @@ export interface DeleteEABCredentialResponse {
 export interface GetEABQRCodeResponse {
   /** Base64-encoded QR code image */
   qrCode: string;
-  /** Image format (e.g., "png") */
-  format: string;
-  /** Image size in pixels */
-  size: number;
+  /** Image MIME type (e.g., "image/png") */
+  contentType: string;
+  /** Server timestamp */
+  timestamp?: string;
 }
 
 /**
@@ -278,6 +289,28 @@ export interface GetEABQRCodeResponse {
 export interface GetEnrollmentURLResponse {
   /** Enrollment URL */
   url: string;
-  /** URL expiration timestamp */
-  expiresAt: string;
+  /** Server timestamp */
+  timestamp?: string;
+}
+
+/**
+ * Mark EAB credential used response
+ */
+export interface MarkEABCredentialUsedResponse {
+  /** Operation status */
+  status?: EABStatus;
+  /** Server timestamp */
+  timestamp?: string;
+}
+
+/**
+ * Cleanup expired EAB credentials response
+ */
+export interface CleanupExpiredEABCredentialsResponse {
+  /** Number of credentials removed (protojson omits zero) */
+  deletedCount?: number;
+  /** Operation status */
+  status?: EABStatus;
+  /** Server timestamp */
+  timestamp?: string;
 }

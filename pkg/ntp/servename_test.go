@@ -75,7 +75,7 @@ func TestEvaluateServeNamesFlagsAnAddressTheAllowListRefuses(t *testing.T) {
 	// The message must carry all three facts an operator needs to
 	// reconcile: which name, which address, and what is allowed.
 	msg := f.String()
-	for _, want := range []string{"cp.example.internal", "198.51.100.140", "10.4.200.0/24", "192.0.2.0/24"} {
+	for _, want := range []string{"cp.example.internal", "198.51.100.140", "203.0.113.0/24", "192.0.2.0/24"} {
 		if !strings.Contains(msg, want) {
 			t.Errorf("message %q does not name %q", msg, want)
 		}
@@ -89,13 +89,13 @@ func TestEvaluateServeNamesAcceptsAnAllowedAddress(t *testing.T) {
 	cfg := servingConfig("cp.example.internal")
 
 	if findings := cfg.EvaluateServeNames(map[string]ServeNameResolution{
-		"cp.example.internal": {Addrs: addrs(t, "10.4.200.2")},
+		"cp.example.internal": {Addrs: addrs(t, "203.0.113.2")},
 	}); len(findings) != 0 {
 		t.Fatalf("findings = %+v, want none for an allowed address", findings)
 	}
 
 	if findings := cfg.EvaluateServeNames(map[string]ServeNameResolution{
-		"cp.example.internal": {Addrs: addrs(t, "198.51.100.140", "10.4.200.2")},
+		"cp.example.internal": {Addrs: addrs(t, "198.51.100.140", "203.0.113.2")},
 	}); len(findings) != 0 {
 		t.Fatalf("findings = %+v, want none when one address is allowed", findings)
 	}
@@ -111,7 +111,7 @@ func TestEvaluateServeNamesSeparatesUnresolvedFromRefused(t *testing.T) {
 
 	findings := cfg.EvaluateServeNames(map[string]ServeNameResolution{
 		// cp resolved and is allowed; time was never looked up.
-		"cp.example.internal": {Addrs: addrs(t, "10.4.200.2")},
+		"cp.example.internal": {Addrs: addrs(t, "203.0.113.2")},
 	})
 	if len(findings) != 0 {
 		t.Fatalf("findings = %+v, want none: an unresolved name is not a refused name", findings)
@@ -155,10 +155,10 @@ func TestEvaluateServeNamesNotApplicable(t *testing.T) {
 // on top of a real configuration bug.
 func TestEvaluateServeNamesSkipsUnparseableAllowEntries(t *testing.T) {
 	cfg := servingConfig("cp.example.internal")
-	cfg.Serve.ListenNetworks = []string{"not-a-cidr", "10.4.200.0/24"}
+	cfg.Serve.ListenNetworks = []string{"not-a-cidr", "203.0.113.0/24"}
 
 	if findings := cfg.EvaluateServeNames(map[string]ServeNameResolution{
-		"cp.example.internal": {Addrs: addrs(t, "10.4.200.2")},
+		"cp.example.internal": {Addrs: addrs(t, "203.0.113.2")},
 	}); len(findings) != 0 {
 		t.Fatalf("findings = %+v, want none: the parseable entry still covers the address", findings)
 	}
@@ -191,9 +191,9 @@ func TestEvaluateServeNamesIPv6(t *testing.T) {
 	}
 
 	// A v4-mapped v6 answer for an allowed v4 address is the same host.
-	cfg.Serve.ListenNetworks = []string{"10.4.200.0/24"}
+	cfg.Serve.ListenNetworks = []string{"203.0.113.0/24"}
 	if findings := cfg.EvaluateServeNames(map[string]ServeNameResolution{
-		"cp.example.internal": {Addrs: addrs(t, "::ffff:10.4.200.2")},
+		"cp.example.internal": {Addrs: addrs(t, "::ffff:203.0.113.2")},
 	}); len(findings) != 0 {
 		t.Fatalf("findings = %+v, want none: a v4-mapped answer is the same host", findings)
 	}
@@ -203,7 +203,7 @@ func TestEvaluateServeNamesIPv6(t *testing.T) {
 // readable when the allow list is empty rather than rendering an empty
 // parenthesis an operator cannot interpret.
 func TestServeNameFindingStringWithNoAllowList(t *testing.T) {
-	msg := ServeNameFinding{Name: "cp", Address: "10.0.0.1"}.String()
+	msg := ServeNameFinding{Name: "cp", Address: "203.0.113.1"}.String()
 	if !strings.Contains(msg, "none") {
 		t.Errorf("message %q does not say the allow list is empty", msg)
 	}
@@ -285,7 +285,7 @@ func TestCheckServeNamesClearsAReconciledZone(t *testing.T) {
 	}
 
 	good := &stubResolver{answers: map[string][]netip.Addr{
-		"cp.example.internal": addrs(t, "10.4.200.2"),
+		"cp.example.internal": addrs(t, "203.0.113.2"),
 	}}
 	if findings := service.CheckServeNames(context.Background(), good); len(findings) != 0 {
 		t.Fatalf("findings = %+v, want none after reconciliation", findings)
@@ -359,7 +359,7 @@ func TestCheckServeNamesUnresolvableClears(t *testing.T) {
 	}
 
 	if findings := service.CheckServeNames(context.Background(), &stubResolver{
-		answers: map[string][]netip.Addr{"cp.example.internal": addrs(t, "10.4.200.2")},
+		answers: map[string][]netip.Addr{"cp.example.internal": addrs(t, "203.0.113.2")},
 	}); len(findings) != 0 {
 		t.Fatalf("findings = %+v, want none once the resolver recovers", findings)
 	}
