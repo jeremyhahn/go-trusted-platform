@@ -66,6 +66,30 @@ func (s *InvitationGRPCService) callerUserID(ctx context.Context) (uint64, error
 	return resolveCallerUserID(ctx, s.inviters, logger)
 }
 
+// verifiedActor is the user recorded as the inviter or revoker: always the
+// verified caller, never a request value. A request value that names
+// another user is refused with PermissionDenied. The one caller without an
+// IAM user, the local Unix-socket operator (no tenant binding, admitted by
+// peer credentials), may name the actor itself, as the CLI does.
+func (s *InvitationGRPCService) verifiedActor(ctx context.Context, requested uint64, field string) (uint64, error) {
+	if _, bound := callerTenant(ctx); !bound && requested != 0 {
+		if _, ok := callerUserID(ctx); !ok {
+			if err := admitUnboundCaller(ctx); err != nil {
+				return 0, err
+			}
+			return requested, nil
+		}
+	}
+	id, err := s.callerUserID(ctx)
+	if err != nil {
+		return 0, err
+	}
+	if requested != 0 && requested != id {
+		return 0, status.Errorf(codes.PermissionDenied, "invitation: %s is not the caller", field)
+	}
+	return id, nil
+}
+
 // NewInvitationGRPCService creates a new Invitation gRPC service instance.
 // Pass a nil svc to retain the legacy "Unimplemented" stub behaviour.
 func NewInvitationGRPCService(logger *logging.Logger, svc platformservice.InvitationServicer) *InvitationGRPCService {
@@ -196,18 +220,15 @@ func (s *InvitationGRPCService) CreateInvitation(
 	if err := authorizeIAMTenant(ctx, req.TenantId); err != nil {
 		return nil, err
 	}
-	if req.InvitedById == 0 {
-		id, err := s.callerUserID(ctx)
-		if err != nil {
-			return nil, err
-		}
-		req.InvitedById = id
+	inviterID, err := s.verifiedActor(ctx, req.InvitedById, "invited_by_id")
+	if err != nil {
+		return nil, err
 	}
 	createReq := &platformservice.CreateInvitationRequest{
 		TenantID:    req.TenantId,
 		Email:       req.Email,
 		Role:        req.Role,
-		InvitedByID: req.InvitedById,
+		InvitedByID: inviterID,
 	}
 	if req.ExpiresInSeconds > 0 {
 		createReq.ExpiresIn = time.Duration(req.ExpiresInSeconds) * time.Second
@@ -338,13 +359,9 @@ func (s *InvitationGRPCService) RevokeInvitation(
 			return nil, err
 		}
 	}
-	revokerID := req.RevokerId
-	if revokerID == 0 {
-		id, err := s.callerUserID(ctx)
-		if err != nil {
-			return nil, err
-		}
-		revokerID = id
+	revokerID, err := s.verifiedActor(ctx, req.RevokerId, "revoker_id")
+	if err != nil {
+		return nil, err
 	}
 	if err := s.svc.Revoke(ctx, req.InvitationId, revokerID); err != nil {
 		return nil, s.toGRPCError("RevokeInvitation", err)
