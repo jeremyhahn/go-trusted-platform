@@ -11,6 +11,7 @@ import (
 	"testing"
 
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/client/objectstorage"
+	xkmssdk "github.com/jeremyhahn/go-quicbaas/sdk/go/xkms"
 	xkmsBackendPkg "github.com/jeremyhahn/go-quicbaas/sdk/go/xkms/backend"
 	quicbaasca "github.com/jeremyhahn/go-quicbaas/sdk/go/xkms/ca"
 	xkmsCertStorePkg "github.com/jeremyhahn/go-quicbaas/sdk/go/xkms/certstore"
@@ -18,7 +19,6 @@ import (
 	"github.com/jeremyhahn/go-trusted-platform/pkg/logging"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/store/object"
 	platformv1 "github.com/jeremyhahn/go-trusted-platform/sdk/go/gen"
-	xkmssdk "github.com/jeremyhahn/go-xkms/sdk/go"
 )
 
 type (
@@ -35,16 +35,16 @@ type (
 func newStoredRootCA(t *testing.T, storage objectStorageClient, keys, keyCerts xkmsStorage, platformDir string) quicbaasca.CACertificateAuthority {
 	t.Helper()
 	factory := app.NewCAStoreFactory(&app.App{Logger: logging.DefaultLogger(), PlatformDir: platformDir}, platformDir, storage, nil, nil)
+	key := &xkmssdk.KeyConfig{KeyAlgorithm: "ECDSA", Hash: "SHA-256", SignatureAlgorithm: "ECDSA-SHA256"}
+	// The ECC config type is not re-exported by the go-quicbaas seam;
+	// allocate it through the field's type.
+	key.ECCConfig = verifyTestNewOf(key.ECCConfig)
+	key.ECCConfig.Curve = "P-256"
 	root, _, err := quicbaasca.NewCA(context.Background(), &quicbaasca.Params{
 		Identity: []quicbaasca.CAIdentity{{
-			Subject: quicbaasca.CASubject{CommonName: "verify-test-root", Organization: "Test Org", Country: "US"},
-			Valid:   1,
-			Keys: []*xkmssdk.KeyConfig{{
-				KeyAlgorithm:       "ECDSA",
-				Hash:               "SHA-256",
-				SignatureAlgorithm: "ECDSA-SHA256",
-				ECCConfig:          &xkmssdk.KeyECCConfig{Curve: "P-256"},
-			}},
+			Subject:      quicbaasca.CASubject{CommonName: "verify-test-root", Organization: "Test Org", Country: "US"},
+			Valid:        1,
+			Keys:         []*xkmssdk.KeyConfig{key},
 			KeystoreType: xkmssdk.StoreSoftware,
 			IsRoot:       true,
 		}},
@@ -85,6 +85,9 @@ func newStoredRootCA(t *testing.T, storage objectStorageClient, keys, keyCerts x
 	}
 	return full
 }
+
+// verifyTestNewOf allocates a zero value of the type p points to.
+func verifyTestNewOf[T any](_ *T) *T { return new(T) }
 
 // signTestCSR has ca sign a fresh P-256 CSR for cn.
 func signTestCSR(t *testing.T, ca quicbaasca.CACertificateAuthority, cn string) *x509.Certificate {
