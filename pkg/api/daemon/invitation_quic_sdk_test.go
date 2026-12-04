@@ -31,7 +31,8 @@ import (
 func connectInvitationQUIC(t *testing.T, server platformv1.InvitationServiceServer, scopes ...string) grpc.ClientConnInterface {
 	t.Helper()
 	// The caller is bound to the tenant the parity requests name (#2009).
-	validator := &quicScopeValidator{scopes: scopes, tenant: "tenant-1"}
+	// Its subject is the verified user the requests name as inviter/revoker.
+	validator := &quicScopeValidator{scopes: scopes, tenant: "tenant-1", subject: "99"}
 	handler, err := NewQUICServiceHandler(logging.DefaultLogger(),
 		WithQUICAuthMiddleware(quic.NewAuthMiddleware(quic.WithQUICTokenValidator(validator))))
 	if err != nil {
