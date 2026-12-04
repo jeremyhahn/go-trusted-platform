@@ -1,10 +1,13 @@
 package webservice
 
 import (
+	"net/netip"
 	"os"
 	"strings"
 	"testing"
 
+	"github.com/jeremyhahn/go-trusted-platform/pkg/sdn/netplan"
+	"github.com/jeremyhahn/go-trusted-platform/pkg/sdn/zone"
 	v1 "github.com/jeremyhahn/go-trusted-platform/pkg/webservice/v1"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -55,5 +58,23 @@ func TestProvisioningSurface_DocumentedExampleLoads(t *testing.T) {
 	assert.NotZero(t, attrs.KeyAlgorithm)
 	assert.NotNil(t, attrs.Password, "the key has no password reference")
 	assert.NotEmpty(t, ws.Certificate.Subject.CommonName, "the certificate has no CN")
-	assert.NoError(t, ValidateProvisioningSurface(ws, testPlan(t)))
+	assert.NoError(t, ValidateProvisioningSurface(ws, documentedPlan(t)))
+}
+
+// documentedPlan is environment 4 with its provisioning zone numbered from
+// the RFC 5737 documentation range the doc's example binds to. The doc may
+// not quote the derived 10.4.5.0/24 (public hygiene, #2350 row 2), so the
+// plan carries the override an operator's would.
+func documentedPlan(t *testing.T) *netplan.Plan {
+	t.Helper()
+	plan, err := netplan.New(netplan.Environment{
+		ID:  4,
+		ULA: netip.MustParsePrefix("fd12:3456:789a::/48"),
+		Overrides: []netplan.Override{{
+			Zone:   zone.ZoneProvisioning,
+			Subnet: netip.MustParsePrefix("192.0.2.0/24"),
+		}},
+	}, zone.Defaults())
+	require.NoError(t, err)
+	return plan
 }
