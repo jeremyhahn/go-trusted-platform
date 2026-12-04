@@ -130,6 +130,87 @@ func TestRewriteRawKVKeys_ConflictFailsClosed(t *testing.T) {
 	}
 }
 
+// racingAtomicKVStore is a countingKVStore with a guarded create, whose
+// first Exists call for raceKey reports the key absent and then writes
+// raceValue to it, as a writer in another process would between the
+// rewrite's existence check and its create.
+type racingAtomicKVStore struct {
+	*countingKVStore
+	raceKey   string
+	raceValue []byte
+	raced     bool
+}
+
+func (s *racingAtomicKVStore) Exists(ctx context.Context, key string) (bool, error) {
+	if key == s.raceKey && !s.raced {
+		s.raced = true
+		if err := s.countingKVStore.Put(ctx, key, s.raceValue); err != nil {
+			return false, err
+		}
+		return false, nil
+	}
+	return s.countingKVStore.Exists(ctx, key)
+}
+
+func (s *racingAtomicKVStore) PutIfAbsent(_ context.Context, key string, value []byte) (bool, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if _, ok := s.data[key]; ok {
+		return false, nil
+	}
+	s.data[key] = append([]byte(nil), value...)
+	return true, nil
+}
+
+func TestRewriteRawKVKeys_ConcurrentFacadeWriteFailsClosed(t *testing.T) {
+	ctx := context.Background()
+	other, err := json.Marshal(&qrdbTestEntity{ID: 6, Name: "other writer"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	store := &racingAtomicKVStore{countingKVStore: newCountingKVStore(), raceKey: "widgets/6", raceValue: other}
+	putRawKV(t, store.countingKVStore, "widgets:6", &qrdbTestEntity{ID: 6, Name: "raw"})
+
+	if _, err := RewriteRawKVKeys(ctx, store, "widgets"); err == nil {
+		t.Fatal("concurrent facade write overwritten, want error")
+	}
+	if !store.raced {
+		t.Fatal("race hook never ran")
+	}
+	if _, ok := store.data["widgets:6"]; !ok {
+		t.Fatal("raw key deleted after concurrent facade write")
+	}
+	var got qrdbTestEntity
+	if err := json.Unmarshal(store.data["widgets/6"], &got); err != nil || got.Name != "other writer" {
+		t.Fatalf("facade record overwritten: %+v, %v", got, err)
+	}
+}
+
+func TestRewriteRawKVKeys_AtomicStoreIdenticalConcurrentWrite(t *testing.T) {
+	ctx := context.Background()
+	raw := &qrdbTestEntity{ID: 7, Name: "same"}
+	same, err := json.Marshal(raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	store := &racingAtomicKVStore{countingKVStore: newCountingKVStore(), raceKey: "widgets/7", raceValue: same}
+	putRawKV(t, store.countingKVStore, "widgets:7", raw)
+
+	if _, err := RewriteRawKVKeys(ctx, store, "widgets"); err != nil {
+		t.Fatalf("identical concurrent facade write: %v", err)
+	}
+	if !store.raced {
+		t.Fatal("race hook never ran")
+	}
+	if _, ok := store.data["widgets:7"]; ok {
+		t.Fatal("raw key kept after identical concurrent facade write")
+	}
+	var got qrdbTestEntity
+	if err := json.Unmarshal(store.data["widgets/7"], &got); err != nil || got.Name != "same" {
+		t.Fatalf("facade record: %+v, %v", got, err)
+	}
+}
+
 func TestRewriteRawKVKeys_UnrelatedKeysUntouched(t *testing.T) {
 	ctx := context.Background()
 	store := newCountingKVStore()
