@@ -21,7 +21,7 @@ func (l *lostResponseIAM) Delete(ctx context.Context, tenantID string) error {
 	if err := l.pendingCheckIAM.Delete(ctx, tenantID); err != nil {
 		return err
 	}
-	l.mockIAMClient.getErr = l.afterGet
+	l.getErr = l.afterGet
 	return sdkerrors.NewUnavailable("tenant.delete", "connection reset")
 }
 
@@ -95,7 +95,7 @@ func TestDeleteTenant_AmbiguousIAMDeleteKeepsPendingRecord(t *testing.T) {
 	}
 
 	// IAM answers again: the recorded cleanup reconciles with it.
-	inner.mockIAMClient.getErr = nil
+	inner.getErr = nil
 	if err := m.RetryPendingDEKCleanup(ctx); err != nil {
 		t.Fatalf("RetryPendingDEKCleanup: %v", err)
 	}
