@@ -34,7 +34,7 @@ import (
 // =============================================================================
 
 func newTestSDNService(mockClient *ConfigurableMockOVSClient) *SDNService {
-	return &SDNService{
+	svc := &SDNService{
 		ovsClient:      mockClient,
 		netlinkManager: nil, // Not used in mock tests
 		bridges:        make(map[string]*bridgeResource),
@@ -43,6 +43,10 @@ func newTestSDNService(mockClient *ConfigurableMockOVSClient) *SDNService {
 		vlans:          make(map[string]*vlanResource),
 		policies:       make(map[string]*policyResource),
 	}
+	if mockClient != nil {
+		mockClient.liveCache = svc
+	}
+	return svc
 }
 
 // =============================================================================
@@ -225,6 +229,42 @@ func TestSDNServiceUnit_DeleteBridge_Success(t *testing.T) {
 	assert.NotContains(t, svc.bridges, "br0")
 
 	// Verify mock was called
+	assert.Equal(t, 1, mockClient.GetCallCount("DeleteBridge"))
+}
+
+// An occupied bridge is refused without force and deleted with it; the
+// bridge's own internal port does not count as an attachment.
+func TestSDNServiceUnit_DeleteBridge_OccupiedNeedsForce(t *testing.T) {
+	mockClient := NewConfigurableMockOVSClient()
+	mockClient.OnListPorts(func(ctx context.Context, bridgeName string) ([]*ovs.Port, error) {
+		return []*ovs.Port{{Name: "br0"}, {Name: "vnet0"}}, nil
+	})
+	svc := newTestSDNService(mockClient)
+	svc.bridges["br0"] = &bridgeResource{id: "uuid-br0", name: "br0"}
+
+	_, err := svc.DeleteBridge(context.Background(), &platformv1.DeleteBridgeRequest{Id: "br0"})
+	require.Error(t, err)
+	assert.Equal(t, codes.FailedPrecondition, status.Code(err))
+	assert.Contains(t, err.Error(), "vnet0")
+	assert.Zero(t, mockClient.GetCallCount("DeleteBridge"))
+	assert.Contains(t, svc.bridges, "br0")
+
+	resp, err := svc.DeleteBridge(context.Background(), &platformv1.DeleteBridgeRequest{Id: "br0", Force: true})
+	require.NoError(t, err)
+	assert.True(t, resp.GetStatus().GetSuccess())
+	assert.Equal(t, 1, mockClient.GetCallCount("DeleteBridge"))
+}
+
+func TestSDNServiceUnit_DeleteBridge_OnlyInternalPort(t *testing.T) {
+	mockClient := NewConfigurableMockOVSClient()
+	mockClient.OnListPorts(func(ctx context.Context, bridgeName string) ([]*ovs.Port, error) {
+		return []*ovs.Port{{Name: "br0"}}, nil
+	})
+	svc := newTestSDNService(mockClient)
+	svc.bridges["br0"] = &bridgeResource{id: "uuid-br0", name: "br0"}
+
+	_, err := svc.DeleteBridge(context.Background(), &platformv1.DeleteBridgeRequest{Id: "br0"})
+	require.NoError(t, err)
 	assert.Equal(t, 1, mockClient.GetCallCount("DeleteBridge"))
 }
 
@@ -791,6 +831,22 @@ func TestSDNServiceUnit_SetPortState_IngressPolicingErrors(t *testing.T) {
 			assert.Equal(t, tt.wantCode, status.Code(err))
 		})
 	}
+}
+
+// A port whose admin_state update matched no Interface row (a bond has no
+// interface of its own name) is refused, never reported as set.
+func TestSDNServiceUnit_SetPortState_BondNotUpdatedRefused(t *testing.T) {
+	mockClient := NewConfigurableMockOVSClient()
+	mockClient.OnSetPortState(func(context.Context, string, ovs.PortState) error {
+		return ovs.ErrInterfaceNotFound
+	})
+	svc := newSetPortStateTestService(mockClient)
+
+	_, err := svc.SetPortState(context.Background(), &platformv1.SetPortStateRequest{
+		BridgeId: "br0", PortId: "port0", AdminState: "down",
+	})
+	assert.Equal(t, codes.FailedPrecondition, status.Code(err))
+	assert.Contains(t, status.Convert(err).Message(), "no interface")
 }
 
 func TestSDNServiceUnit_SetPortState_AppliesEgressShaping(t *testing.T) {
