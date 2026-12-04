@@ -25,7 +25,7 @@ import {
   Download,
   Loader2,
 } from "lucide-react";
-import { useApi, useAttestation, useToast } from "@/hooks";
+import { useApi, useAttestation, useCapabilities, useToast } from "@/hooks";
 import { AttestationQuoteCard } from "@/components/features/attestation/attestation-quote-card";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 
@@ -162,6 +162,11 @@ const columns: ColumnDef<TPMQuote>[] = [
 export default function QuotesPage() {
   const { toast } = useToast();
   const attestation = useAttestation();
+  const { loading: capsLoading, capability } = useCapabilities();
+  const listCap = capability("GET /api/v1/attestation/manifests");
+  // The server withholds ListManifests: no list request, its reason instead
+  // of the statistics and the table; the quote card stays usable.
+  const listOff = !capsLoading && !listCap.enabled;
 
   // Fetch manifests to extract quotes data
   const {
@@ -173,6 +178,7 @@ export default function QuotesPage() {
     () => attestation.listManifests({}),
     [],
     {
+      enabled: !capsLoading && listCap.enabled,
       onError: (err) => {
         toast({
           title: 'Error loading quotes',
@@ -260,7 +266,7 @@ export default function QuotesPage() {
     };
   }, [quotes]);
 
-  if (error) {
+  if (error && !listOff) {
     return (
       <div className="container mx-auto py-6">
         <Alert variant="destructive">
@@ -282,7 +288,7 @@ export default function QuotesPage() {
     );
   }
 
-  if (isLoading) {
+  if (!listOff && (isLoading || capsLoading)) {
     return (
       <div className="container mx-auto py-6">
         <Card>
@@ -305,7 +311,7 @@ export default function QuotesPage() {
             View cryptographically signed attestation quotes from device TPMs
           </p>
         </div>
-        <Button variant="outline" onClick={() => refetch()} disabled={isLoading}>
+        <Button variant="outline" onClick={() => refetch()} disabled={isLoading || listOff}>
           <RefreshCw
             className={`mr-2 h-4 w-4 ${isLoading ? "animate-spin" : ""}`}
           />
@@ -315,6 +321,17 @@ export default function QuotesPage() {
 
       <AttestationQuoteCard />
 
+      {listOff ? (
+        <Card data-testid="attestation-quotes-not-enabled">
+          <CardHeader>
+            <CardTitle>Quote history is not enabled on this server</CardTitle>
+          </CardHeader>
+          <CardContent>
+            <p className="text-sm text-muted-foreground">{listCap.reason}</p>
+          </CardContent>
+        </Card>
+      ) : (
+      <>
       {/* Statistics Cards */}
       <div className="grid gap-4 md:grid-cols-2 lg:grid-cols-4">
         <Card>
@@ -426,6 +443,8 @@ export default function QuotesPage() {
           />
         </CardContent>
       </Card>
+      </>
+      )}
     </div>
   );
 }
