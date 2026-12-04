@@ -1266,7 +1266,15 @@ owes, each with the place that shows the gap today:
 - **Tenant-bound policy evaluation through the SDK (F23; upstream).** The
   PEP imports go-qrdb's SDK and go-quicbaas `pkg/iam` directly
   (`pkg/api/daemon/iam_policy_engine_pep.go:21-22`) instead of evaluating
-  through the go-quicbaas SDK.
+  through the go-quicbaas SDK. Since main's layer guard
+  (`TestLayerBoundary_NoForbiddenUpstreamImports/go-qrdb`, `pkg/arch`) this
+  fails CI for the PEP and its test. The engine's RBAC authorizer reads the
+  target tenant only from go-qrdb's context key (`qrdbsdk.ContextWithTenant`
+  / `TenantFromContext`), and the pinned go-quicbaas re-exports neither: its
+  `sdk/go/transport`, `pkg/iam` and `pkg/orchestration` helpers use their own
+  keys, and `pkg/iam`'s qrdb binding (`withQRDBTenant`) is unexported. The
+  import goes once go-quicbaas `sdk/go` re-exports the two helpers and a
+  tagged bump lands here; the allow list is not widened meanwhile.
 - **KMS route tenant binding through the SDK (Codex round 6; upstream;
   awaiting the owner).** The daemon's mounted KMS router binds the caller's
   tenant into go-quicbaas `pkg/iam`'s context key as well as the SDK
