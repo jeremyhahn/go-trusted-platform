@@ -1,4 +1,3 @@
-#!/usr/bin/env python3
 """code-review-v51210-tests.py -- the regression tests for code-review.yml
 v5.12.10 (Codex's P1 on trusted-firmware #653: every non-draft suite carries
 the required context `Code Review (codex)`).
@@ -41,6 +40,11 @@ import sys
 
 HERE = pathlib.Path(__file__).resolve().parent
 WORKFLOW = pathlib.Path(sys.argv[1]) if len(sys.argv) > 1 else HERE.parent / "code-review.yml"
+_ENV = WORKFLOW.read_text()
+NON_CODE = re.search(r"\n  NON_CODE_PATHS: '([^']*)'\n", _ENV).group(1)
+ROW_BRANCH = re.search(r"\n  ROW_BRANCH: '([^']*)'\n", _ENV).group(1)
+TRUSTED_AUTHORS = re.search(r"\n  TRUSTED_AUTHORS: '([^']*)'\n", _ENV).group(1)
+TRUSTED_PR = re.search(r"\n  TRUSTED_PR: '([^']*)'\n", _ENV).group(1)
 FAILS = []
 REQUIRED = "Code Review (codex)"
 GH = "https://github.com"
@@ -228,6 +232,10 @@ class Expr:
 
     def call(self, name, args):
         n = name.lower()
+        # v5.13.0: the codex job's `if:` reads !cancelled(); no simulated run is cancelled.
+        if n == "cancelled":
+            self.used_status = True
+            return False
         if n == "always":
             self.used_status = True
             return True
@@ -241,6 +249,17 @@ class Expr:
             return str(needle).lower() in str(hay or "").lower()
         if n == "startswith":
             return str(args[0] or "").lower().startswith(str(args[1] or "").lower())
+        # v5.13.0: format(), for the codex job's group (code-review-v5130-tests.py).
+        if n == "format":
+            def show(v):
+                if v is True or v is False:
+                    return str(v).lower()
+                if v is None:
+                    return ""
+                if isinstance(v, float) and v.is_integer():
+                    return str(int(v))
+                return str(v)
+            return re.sub(r"\{(\d+)\}", lambda m: show(args[int(m.group(1)) + 1]), str(args[0]))
         raise ValueError(f"no function {name}")
 
 
@@ -266,7 +285,21 @@ def context(action, draft, labels, label=None, server=GH, state="open", agent=""
     if label is not None:
         event["label"] = {"name": label}
     return {"github": {"server_url": server, "repository": REPO, "event": event},
-            "needs": {"scope": {"outputs": {"skip": "false"}}, "review": {"outputs": {"agent": agent}}}}
+            "needs": {"scope": {"outputs": {"skip": "false", "code": "true", "row": "true"}}, "review": {"outputs": {"agent": agent}}}}
+
+
+# v5.13.0: the fold view (code-review-v5130-tests.py). On GitHub, for a head
+# in this repository, the codex job carries the supersede, scope and gate
+# steps and the required name; fold_ran maps its steps onto those jobs.
+def _load_v5130():
+    import importlib.util
+    spec = importlib.util.spec_from_file_location("code_review_v5130", HERE / "code-review-v5130-tests.py")
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+V5130 = _load_v5130()
 
 
 def simulate(jobs, ctx):
@@ -276,10 +309,23 @@ def simulate(jobs, ctx):
         ok_needs = all(ran.get(n, False) for n in needs)
         if cond is None:
             ran[jid] = ok_needs
-            continue
-        v, used = evaluate(cond, ctx, status=ok_needs)
-        ran[jid] = truthy(v) and (used or ok_needs)
-    return ran
+        else:
+            v, used = evaluate(cond, ctx, status=ok_needs)
+            ran[jid] = truthy(v) and (used or ok_needs)
+        # v5.13.0: needs.<job>.result, which the Gitea review `if:` reads.
+        V5130.with_results(ctx, jid, ran[jid])
+    # v5.13.0: the folded steps stand for the jobs they replace.
+    return V5130.fold_ran(_ENV, ctx, ran, evaluate, truthy)[0]
+
+
+def folded(ctx):
+    """v5.13.0: the codex job carries the required name (and the gate step)."""
+    return V5130.folded_name(_ENV, ctx, evaluate) == REQUIRED
+
+
+def gate_label(gate_name, ctx):
+    """v5.13.0: the required context's name: the codex job's when folded."""
+    return REQUIRED if folded(ctx) else job_name(gate_name, ctx)
 
 
 def cases():
@@ -298,6 +344,10 @@ UNRELATED = ("dept:software", "ci:full", "task:in-progress")
 
 def handoff_select(src):
     """The handoff step's jq filter over a run's jobs, verbatim."""
+    # v5.13.0: the codex job holds a byte-identical copy of the handoff step
+    # (code-review-v5130-tests.py F1); this reads the hosted gate's.
+    if "\n  gate:\n" in src and src.count("Re-run a newer twin's failed gate on this head") > 1:
+        src = job(src, "gate")
     # v5.12.11: the jobs are read into $jobs first, then selected.
     m = once(r"gate=\$\((?:api GET \"/actions/runs/\$id/jobs\?per_page=100\" \|\s*)?jq -r '(\[\.jobs\[\]\?.*?)'(?: <<<\"\$jobs\")?\)", src,
              "the handoff's jobs selector")
@@ -309,11 +359,19 @@ def jq(filt, doc):
     return out.stdout.strip()
 
 
-def suite_jobs(ids, ran, gate_name, gate_conclusion):
+def suite_jobs(ids, ran, gate_name, gate_conclusion, fold=False):
     jobs = []
     for i, j in enumerate(ids):
         name = gate_name if j == "gate" else j
-        if j == "gate" and ran[j]:
+        if fold and j == "review":
+            # v5.13.0: the codex job is the gate; its gate step decides.
+            jobs.append({"id": 100 + i, "name": REQUIRED, "status": "completed", "conclusion": gate_conclusion,
+                         "labels": ["codex"], "steps": [{"name": V5130.GATE_STEP, "conclusion": gate_conclusion}]})
+        elif fold and j == "gate":
+            jobs.append({"id": 100 + i, "name": gate_name, "status": "completed", "conclusion": "skipped"})
+        elif fold and j in ("supersede", "scope"):
+            jobs.append({"id": 100 + i, "name": name, "status": "completed", "conclusion": "skipped"})
+        elif j == "gate" and ran[j]:
             jobs.append({"id": 100 + i, "name": name, "status": "completed", "conclusion": gate_conclusion})
         elif ran[j]:
             jobs.append({"id": 100 + i, "name": name, "status": "completed", "conclusion": "success"})
@@ -329,7 +387,7 @@ def main():
     if not WORKFLOW.is_file():
         fatal(f"no workflow at {WORKFLOW}")
     src = WORKFLOW.read_text()
-    version = once(r"^# code-review-template: (v5\.12\.\d+)\b", src, "a v5.12 version")
+    version = once(r"^# code-review-template: (v5\.12\.\d+|v5\.(?:1[3-9]|[2-9]\d)\.\d+)\b", src, "a v5.12 or later version")
     body = src.split("\njobs:\n", 1)[1]
     ids = re.findall(r"\n  ([a-z][a-z0-9-]*):\n", "\n" + body)
     texts = {j: job(src, j) for j in ids}
@@ -347,14 +405,32 @@ def main():
     reviewers = ("review", "review-opencode") if v51211 else ("scope", "review", "review-opencode")
 
     # S. The text.
-    check(ids == ["supersede", "scope", "review", "review-opencode", "gate"], f"S1 the jobs are the five known ({ids})")
+    # v5.14.0: and the merge queue job.
+    known = ["supersede", "scope", "review", "review-opencode", "gate"]
+    if re.search(r"^# code-review-template: v5\.(1[4-9]|[2-9]\d)\.\d+\b", src, re.M) is not None:
+        known.append("queue")
+    check(ids == known, f"S1 the jobs are the known ({ids})")
+    # v5.13.0: the review job keeps v5.12.9's `if:` on Gitea, after
+    # needs.scope.result; the hosted gate runs for a fork head or on Gitea.
+    v5130 = not version.startswith("v5.12.")
     for j in reviewers:
+        if j == "review" and v5130:
+            check("(needs.scope.result == 'success'\n&& " + SHARED + "\n&& " in block(texts[j], "if"),
+                  f"S2 {j}'s Gitea half keeps v5.12.9's shared condition")
+            continue
         check(block(texts[j], "if").startswith(SHARED + "\n&& "), f"S2 {j}'s if keeps v5.12.9's shared condition")
     if v51211:
         print("skip S2 scope's if keeps v5.12.9's shared condition (v5.12.11: code-review-v51211-tests.py)")
-    check(block(texts["gate"], "if") == "always() && " + DRAFT, "S3 the gate's if is always() && the draft clause")
-    check(block(texts["gate"], "name") == "${{ " + DRAFT + "\n&& 'Code Review (codex)' || 'Code Review (not requested)' }}",
-          "S4 the gate's name is the draft clause's expression")
+    hosted = ("\n&& (github.server_url != 'https://github.com'"
+              "\n|| github.event.pull_request.head.repo.full_name != github.repository)") if v5130 else ""
+    # v5.14.0: never on merge_group, ahead of the draft clause.
+    mg = "github.event_name != 'merge_group'\n&& " if re.search(r"^# code-review-template: v5\.(1[4-9]|[2-9]\d)\.\d+\b", src, re.M) is not None else ""
+    # v5.14.7: an `unlabeled` event runs the gate only when needs-owner comes off.
+    unl = "\n&& (github.event.action != 'unlabeled' || github.event.label.name == 'needs-owner')" if re.search(r"^# code-review-template: v5\.(14\.([7-9]|\d\d)|(1[5-9]|[2-9]\d)\.\d+)\b", src, re.M) is not None else ""
+    check(block(texts["gate"], "if") == "always() && " + mg + DRAFT + unl + hosted, "S3 the gate's if is always() && the draft clause"
+          + (" && (Gitea or a fork head)" if v5130 else ""))
+    check(block(texts["gate"], "name") == "${{ " + mg + DRAFT + unl + hosted + "\n&& 'Code Review (codex)' || 'Code Review (not requested)' }}",
+          "S4 the gate's name is the draft clause's expression" + (" (and Gitea or a fork head)" if v5130 else ""))
     check(re.search(r"\n    name: [^>\n]*Code Review \(codex\)", src) is None, "S5 no job has the literal required name")
     gate_steps = texts["gate"].split("\n    steps:\n", 1)[-1]
     # v5.12.12: the review check is a case that also fails a cancelled review.
@@ -372,7 +448,7 @@ def main():
     for server, action, draft, labels, lab in cases():
         ctx = context(action, draft, labels, lab, server, agent="opencode" if lab == "agent:opencode" else "")
         ran = simulate(jobs, ctx)
-        name = job_name(gate_name, ctx)
+        name = gate_label(gate_name, ctx)
         n += 1
         tag = f"{server.split('//')[1]} {action} draft={draft} label={lab} labels={','.join(labels)}"
         if not draft and not (ran["gate"] and name == REQUIRED):
@@ -387,14 +463,14 @@ def main():
         for server in (GH, GITEA):
             ctx = context("labeled", False, ("code-review", "task:ready", lab), lab, server)
             ran = simulate(jobs, ctx)
-            check(ran["gate"] and job_name(gate_name, ctx) == REQUIRED and not ran["review"]
+            check(ran["gate"] and gate_label(gate_name, ctx) == REQUIRED and not ran["review"]
                   and (v51211 or not ran["scope"]),
                   f"G1 labeled {lab} on {server.split('//')[1]}: the gate alone runs, as {REQUIRED}")
     check(not g_bad, f"G every non-draft event runs the gate as {REQUIRED}, a draft never ({len(g_bad)} bad: {g_bad[:2]})")
     check(not k_bad, f"K an unrelated label runs no {'/'.join(reviewers)} ({len(k_bad)} bad: {k_bad[:2]})")
     check(not b_bad, f"B a draft runs no job on any event ({len(b_bad)} bad: {b_bad[:2]})")
     ctx = context("labeled", False, ("code-review", "task:ready", "needs-owner"), "needs-owner")
-    check(simulate(jobs, ctx)["gate"] and job_name(gate_name, ctx) == REQUIRED, "H1 a hold re-runs `Code Review (codex)`")
+    check(simulate(jobs, ctx)["gate"] and gate_label(gate_name, ctx) == REQUIRED, "H1 a hold re-runs `Code Review (codex)`")
     print(f"     ({n} cases)")
 
     # P. The P1 scenario.
@@ -403,8 +479,9 @@ def main():
     ran1, ran2 = simulate(jobs, r1), simulate(jobs, r2)
     check(ran1["review"] and ran1["gate"], "P1 R1 (opened) reviews and gates")
     # R2's gate, if it runs, fails at once: R1's review of the head is in flight (v5.12.6).
-    suites = {1: suite_jobs(ids, ran1, job_name(gate_name, r1), "success"),
-              2: suite_jobs(ids, ran2, job_name(gate_name, r2), "failure")}
+    # v5.13.0: on a folded file the suites' required context is the codex job.
+    suites = {1: suite_jobs(ids, ran1, job_name(gate_name, r1) if folded(r1) else gate_label(gate_name, r1), "success", folded(r1)),
+              2: suite_jobs(ids, ran2, job_name(gate_name, r2) if folded(r2) else gate_label(gate_name, r2), "failure", folded(r2))}
     # R1's gate passes after the approval; its handoff runs the file's selector on every newer suite.
     rerun = {s: jq(sel, suites[s]) for s in suites if s > 1}
     for s, gid in rerun.items():

@@ -2,6 +2,7 @@ package daemon
 
 import (
 	"context"
+	"encoding/base64"
 	"testing"
 
 	sdkiam "github.com/jeremyhahn/go-quicbaas/sdk/go/client/iam"
@@ -154,7 +155,7 @@ func TestEABGRPCService_RESTSessionTenantIsEnforced(t *testing.T) {
 func TestEABGRPCService_SystemTenantAndOperatorSeeEveryTenant(t *testing.T) {
 	for name, ctx := range map[string]context.Context{
 		"system tenant": tokenCallerContext("system"),
-		"operator":      context.Background(),
+		"operator":      operatorContext(),
 	} {
 		t.Run(name, func(t *testing.T) {
 			service, _, _, credB := newEABTwoTenantFixture(t)
@@ -167,6 +168,46 @@ func TestEABGRPCService_SystemTenantAndOperatorSeeEveryTenant(t *testing.T) {
 			}
 		})
 	}
+}
+
+// TestEABGRPCService_UnboundCallerWithoutPeerCredentialsRefused checks that a
+// caller with neither a tenant binding nor kernel peer credentials is refused
+// by every EAB entry point and changes nothing.
+func TestEABGRPCService_UnboundCallerWithoutPeerCredentialsRefused(t *testing.T) {
+	service, svc, _, credB := newEABTwoTenantFixture(t)
+	ctx := context.Background()
+
+	_, err := service.ListCredentials(ctx, &platformv1.ListEABCredentialsRequest{})
+	requireEABCode(t, "list", err, codes.PermissionDenied)
+	_, err = service.GetCredential(ctx, &platformv1.GetEABCredentialRequest{CredentialId: credB.ID})
+	requireEABCode(t, "get tenant-b", err, codes.PermissionDenied)
+	_, err = service.CreateCredential(ctx, &platformv1.CreateEABCredentialRequest{ProfileId: 1, TenantId: "tenant-b"})
+	requireEABCode(t, "create tenant-b", err, codes.PermissionDenied)
+	_, err = service.RevokeCredential(ctx, &platformv1.RevokeEABCredentialRequest{CredentialId: credB.ID})
+	requireEABCode(t, "revoke tenant-b", err, codes.PermissionDenied)
+	_, err = service.CleanupExpiredCredentials(ctx, &platformv1.CleanupExpiredEABCredentialsRequest{})
+	requireEABCode(t, "cleanup", err, codes.PermissionDenied)
+
+	// Validation and reads are refused before the store answers: an unknown
+	// id and a wrong HMAC get the same refusal as an existing credential, and
+	// the store's Validate (which can save StatusExpired) is never reached.
+	badHMAC := base64.RawURLEncoding.EncodeToString([]byte{1, 2, 3})
+	_, err = service.ValidateCredential(ctx, &platformv1.ValidateEABCredentialRequest{KeyId: "missing", HmacKey: badHMAC})
+	requireEABCode(t, "validate unknown key", err, codes.PermissionDenied)
+	_, err = service.ValidateCredential(ctx, &platformv1.ValidateEABCredentialRequest{KeyId: credB.KeyID, HmacKey: badHMAC})
+	requireEABCode(t, "validate wrong hmac", err, codes.PermissionDenied)
+	if svc.lastValidateHMAC != nil {
+		t.Fatal("unbound caller reached the store's Validate")
+	}
+	_, err = service.GetCredential(ctx, &platformv1.GetEABCredentialRequest{CredentialId: 404})
+	requireEABCode(t, "get unknown", err, codes.PermissionDenied)
+	_, err = service.GetCredentialByKeyID(ctx, &platformv1.GetEABCredentialByKeyIDRequest{KeyId: "nope"})
+	requireEABCode(t, "get by unknown key id", err, codes.PermissionDenied)
+	_, err = service.GetCredentialQRCode(ctx, &platformv1.GetEABCredentialQRCodeRequest{CredentialId: 404})
+	requireEABCode(t, "qr unknown", err, codes.PermissionDenied)
+	_, err = service.GetEnrollmentURL(ctx, &platformv1.GetEABEnrollmentURLRequest{CredentialId: 404})
+	requireEABCode(t, "enrollment url unknown", err, codes.PermissionDenied)
+	requireEABUntouched(t, svc, credB.ID)
 }
 
 func TestEABCallerTenantScope(t *testing.T) {

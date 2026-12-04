@@ -224,6 +224,9 @@ func (s *EABGRPCService) GetCredential(
 	if err := s.requireService(); err != nil {
 		return nil, err
 	}
+	if err := admitEABCaller(ctx); err != nil {
+		return nil, err
+	}
 
 	cred, err := s.service.Get(ctx, req.GetCredentialId())
 	if err != nil {
@@ -246,6 +249,9 @@ func (s *EABGRPCService) GetCredentialByKeyID(
 	req *platformv1.GetEABCredentialByKeyIDRequest,
 ) (*platformv1.GetEABCredentialResponse, error) {
 	if err := s.requireService(); err != nil {
+		return nil, err
+	}
+	if err := admitEABCaller(ctx); err != nil {
 		return nil, err
 	}
 
@@ -443,6 +449,9 @@ func (s *EABGRPCService) ValidateCredential(
 	if err := s.requireService(); err != nil {
 		return nil, err
 	}
+	if err := admitEABCaller(ctx); err != nil {
+		return nil, err
+	}
 
 	hmacKey, err := decodeEABHMACKey(req.GetHmacKey())
 	if err != nil {
@@ -506,6 +515,9 @@ func (s *EABGRPCService) GetCredentialQRCode(
 		return nil, status.Error(codes.InvalidArgument,
 			ErrEABInvalidQRCodeSize{Size: int(req.GetSize())}.Error())
 	}
+	if err := admitEABCaller(ctx); err != nil {
+		return nil, err
+	}
 
 	cred, err := s.service.Get(ctx, req.GetCredentialId())
 	if err != nil {
@@ -539,6 +551,9 @@ func (s *EABGRPCService) GetEnrollmentURL(
 		return nil, err
 	}
 	if err := s.requireDelivery(); err != nil {
+		return nil, err
+	}
+	if err := admitEABCaller(ctx); err != nil {
 		return nil, err
 	}
 

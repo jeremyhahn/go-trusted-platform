@@ -5,11 +5,12 @@ import { unwrapPayload } from './fixtures/wire';
  * Overlay VNIs page against the real platformd (#2059, epic #1665).
  *
  * The page lists the VNIs (GET /api/v1/overlay/vnis) and gates Create Overlay
- * and Refresh on GET /api/v1/capabilities. The test daemon has no overlay
- * controller, so the overlay routes answer 503 and the capabilities list the
- * writes as not configured; with a controller the same assertions hold for a
- * 200. No spec here submits the create dialog: the daemon is shared by every
- * spec, so nothing is created.
+ * and Refresh on GET /api/v1/capabilities. The test daemon runs a loopback
+ * overlay controller (platformd.test.yaml `sdn.overlay`), so the overlay
+ * routes answer 200 with one VTEP and no VNI, tunnel or MAC; the refusal
+ * branches remain for a daemon without a controller (503). No spec here
+ * submits the create dialog: the daemon is shared by every spec, so nothing
+ * is created.
  */
 
 type AdminPage = Parameters<Parameters<typeof test>[2]>[0]['adminPage'];
@@ -82,9 +83,12 @@ test.describe('Overlay VNIs (real server)', () => {
 
     const [res] = await Promise.all([ownGet(adminPage, '/api/v1/capabilities'), adminPage.goto(PAGE)]);
     expect(res.ok(), `capabilities answered ${res.status()}`).toBeTruthy();
+    // The browser may already have dropped the page's response body, so the
+    // body is read again over the context's API request with the same session.
+    const caps = await adminPage.context().request.get(res.url());
     const { capabilities = [] } = unwrapPayload<{
       capabilities?: Array<{ op: string; enabled: boolean; reason?: string }>;
-    }>(await res.json());
+    }>(await caps.json());
     const answer = (op: string) => {
       const cap = capabilities.find((c) => c.op === op);
       return cap
