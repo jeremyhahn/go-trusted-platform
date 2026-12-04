@@ -22,7 +22,87 @@ import type {
   DeleteEABCredentialResponse,
   GetEABQRCodeResponse,
   GetEnrollmentURLResponse,
+  MarkEABCredentialUsedResponse,
+  CleanupExpiredEABCredentialsRequest,
+  CleanupExpiredEABCredentialsResponse,
+  EABCredentialStatus,
 } from '../types/eab.js';
+
+/** Thrown when an EAB profile ID is not a uint64 the server can read. */
+export class InvalidEABProfileIdError extends Error {
+  /** The rejected ID. */
+  public readonly profileId: string;
+
+  constructor(profileId: string) {
+    super(`eab profile id ${JSON.stringify(profileId)} is not an unsigned 64-bit integer`);
+    this.name = 'InvalidEABProfileIdError';
+    this.profileId = profileId;
+  }
+}
+
+/** The largest uint64, the server's profile ID type, in decimal. */
+const MAX_UINT64_DECIMAL = '18446744073709551615';
+
+/**
+ * Validates a uint64 profile ID and returns its canonical decimal digits.
+ * The ID stays a digit string, never a JS number, which holds integers
+ * exactly only up to 2^53 - 1; protojson reads a quoted uint64.
+ */
+function toEABProfileIdDigits(id: string): string {
+  if (typeof id !== 'string' || !/^\d+$/.test(id)) {
+    throw new InvalidEABProfileIdError(String(id));
+  }
+  const digits = id.replace(/^0+(?=\d)/, '');
+  const fits =
+    digits.length < MAX_UINT64_DECIMAL.length ||
+    (digits.length === MAX_UINT64_DECIMAL.length && digits <= MAX_UINT64_DECIMAL);
+  if (!fits) {
+    throw new InvalidEABProfileIdError(id);
+  }
+  return digits;
+}
+
+/** The prefix protojson puts on every EABCredentialStatus enum name. */
+const WIRE_STATUS_PREFIX = 'EAB_CREDENTIAL_STATUS_';
+
+/** A credential as it may arrive: its status in the full protojson name. */
+type WithStatus = { status: EABCredentialStatus };
+
+/**
+ * Rewrites a credential's protojson status (EAB_CREDENTIAL_STATUS_ACTIVE)
+ * to the short name EABCredentialStatus declares (ACTIVE).
+ */
+function decodeCredential<T extends WithStatus>(credential: T | undefined): T | undefined {
+  if (!credential || typeof credential.status !== 'string') {
+    return credential;
+  }
+  const status = credential.status as string;
+  if (!status.startsWith(WIRE_STATUS_PREFIX)) {
+    return credential;
+  }
+  return { ...credential, status: status.slice(WIRE_STATUS_PREFIX.length) as EABCredentialStatus };
+}
+
+/**
+ * Decodes the status of the credential (or credentials) in a response,
+ * returning the response unchanged when it or its data is missing.
+ */
+function fromWireStatus<D extends { credential?: WithStatus; credentials?: WithStatus[] }>(
+  response: ApiResponse<D>
+): ApiResponse<D> {
+  const data = response?.data;
+  if (!data) {
+    return response;
+  }
+  const decoded: { credential?: WithStatus; credentials?: WithStatus[] } = { ...data };
+  if (data.credential !== undefined) {
+    decoded.credential = decodeCredential(data.credential) as WithStatus;
+  }
+  if (Array.isArray(data.credentials)) {
+    decoded.credentials = data.credentials.map((c) => decodeCredential(c) as WithStatus);
+  }
+  return { ...response, data: decoded as D };
+}
 
 /**
  * EAB Service class
@@ -33,7 +113,7 @@ import type {
  *
  * // Create an EAB credential
  * const credential = await client.eab.create({
- *   profileId: 1,
+ *   profileId: '1',
  *   tenantId: 'tenant-123',
  *   expiresInSeconds: 86400, // 24 hours
  * });
@@ -72,7 +152,10 @@ export class EABService extends BaseService {
    * @returns Created credential with HMAC key
    */
   async create(request: CreateEABCredentialRequest): Promise<ApiResponse<CreateEABCredentialResponse>> {
-    return this.client.post<CreateEABCredentialResponse>(this.buildUrl('/credentials'), request);
+    const body: CreateEABCredentialRequest = { ...request, profileId: toEABProfileIdDigits(request.profileId) };
+    return fromWireStatus(
+      await this.client.post<CreateEABCredentialResponse>(this.buildUrl('/credentials'), body)
+    );
   }
 
   /**
@@ -82,8 +165,8 @@ export class EABService extends BaseService {
    * @returns Credential information (without HMAC key)
    */
   async get(id: number): Promise<ApiResponse<GetEABCredentialResponse>> {
-    return this.client.get<GetEABCredentialResponse>(
-      this.buildUrl(`/credentials/${id}`)
+    return fromWireStatus(
+      await this.client.get<GetEABCredentialResponse>(this.buildUrl(`/credentials/${id}`))
     );
   }
 
@@ -94,8 +177,10 @@ export class EABService extends BaseService {
    * @returns Credential information (without HMAC key)
    */
   async getByKeyId(keyId: string): Promise<ApiResponse<GetEABCredentialByKeyIdResponse>> {
-    return this.client.get<GetEABCredentialByKeyIdResponse>(
-      this.buildUrl(`/credentials/key/${this.encodePathSegment(keyId)}`)
+    return fromWireStatus(
+      await this.client.get<GetEABCredentialByKeyIdResponse>(
+        this.buildUrl(`/credentials/key/${this.encodePathSegment(keyId)}`)
+      )
     );
   }
 
@@ -106,21 +191,21 @@ export class EABService extends BaseService {
    * @returns List of credentials
    */
   async list(request?: ListEABCredentialsRequest): Promise<ApiResponse<ListEABCredentialsResponse>> {
-    const filters: Record<string, string | number | boolean | undefined> = {};
-    if (request?.profileId !== undefined) {
-      filters.profileId = request.profileId;
-    }
-    if (request?.tenantId !== undefined) {
-      filters.tenantId = request.tenantId;
-    }
-    if (request?.status !== undefined) {
-      filters.status = request.status;
-    }
-    return this.client.get<ListEABCredentialsResponse>(this.buildUrl('/credentials', {
+    // The list handler reads snake_case query keys (#2050); any other
+    // spelling is ignored and the list comes back unfiltered.
+    const filters: Record<string, string | number | boolean | undefined> = {
+      // A uint64 profile ID travels as its exact decimal string.
+      profile_id: request?.profileId === undefined ? undefined : toEABProfileIdDigits(request.profileId),
+      tenant_id: request?.tenantId,
+      // eabStatusFilterFromQuery accepts the lowercase names (and the full
+      // enum names); ACTIVE is a 400 "unknown status filter".
+      status: request?.status?.toLowerCase(),
       page: request?.page,
-      limit: request?.pageSize,
-      filters,
-    }));
+      page_size: request?.pageSize,
+    };
+    return fromWireStatus(
+      await this.client.get<ListEABCredentialsResponse>(this.buildUrl('/credentials', { filters }))
+    );
   }
 
   /**
@@ -143,9 +228,8 @@ export class EABService extends BaseService {
    * @returns Validation result
    */
   async validate(request: ValidateEABCredentialRequest): Promise<ApiResponse<ValidateEABCredentialResponse>> {
-    return this.client.post<ValidateEABCredentialResponse>(
-      this.buildUrl('/credentials/validate'),
-      request
+    return fromWireStatus(
+      await this.client.post<ValidateEABCredentialResponse>(this.buildUrl('/credentials/validate'), request)
     );
   }
 
@@ -186,11 +270,40 @@ export class EABService extends BaseService {
    * Get enrollment URL for an EAB credential
    *
    * @param id - Credential ID
-   * @returns Enrollment URL with expiration
+   * @returns Enrollment URL
    */
   async getEnrollmentURL(id: number): Promise<ApiResponse<GetEnrollmentURLResponse>> {
+    // The route is /credentials/{id}/url (#2050).
     return this.client.get<GetEnrollmentURLResponse>(
-      this.buildUrl(`/credentials/${id}/enrollment-url`)
+      this.buildUrl(`/credentials/${id}/url`)
+    );
+  }
+
+  /**
+   * Mark an EAB credential used
+   *
+   * @param id - Credential ID
+   * @returns Operation status
+   */
+  async markUsed(id: number): Promise<ApiResponse<MarkEABCredentialUsedResponse>> {
+    return this.client.post<MarkEABCredentialUsedResponse>(
+      this.buildUrl(`/credentials/${id}/used`),
+      {}
+    );
+  }
+
+  /**
+   * Delete expired EAB credentials
+   *
+   * @param request - Optional tenant to restrict the cleanup to
+   * @returns Number of credentials removed
+   */
+  async cleanupExpired(
+    request?: CleanupExpiredEABCredentialsRequest
+  ): Promise<ApiResponse<CleanupExpiredEABCredentialsResponse>> {
+    return this.client.post<CleanupExpiredEABCredentialsResponse>(
+      this.buildUrl('/credentials/cleanup'),
+      request?.tenantId ? { tenantId: request.tenantId } : {}
     );
   }
 }

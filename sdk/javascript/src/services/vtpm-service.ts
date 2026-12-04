@@ -575,13 +575,18 @@ export class VTPMService extends BaseService {
   /**
    * Clone a template to create a new bundle
    *
+   * A clone is never replayed after a lost response: each request creates a
+   * new bundle and a new CA-issued identity, so a replay would leave extra
+   * bundles behind that the caller never sees.
+   *
    * @param request - Clone request
    * @returns Cloned bundle
    */
   async cloneTemplate(request: CloneTemplateRequest): Promise<ApiResponse<CloneTemplateResponse>> {
     return this.client.post<CloneTemplateResponse>(
       this.buildUrl(`/templates/${this.encodePathSegment(request.options.templateId)}/clone`),
-      { hostname: request.options.hostname, labels: request.options.labels }
+      { hostname: request.options.hostname, labels: request.options.labels },
+      { retry: { enabled: false } }
     );
   }
 }
