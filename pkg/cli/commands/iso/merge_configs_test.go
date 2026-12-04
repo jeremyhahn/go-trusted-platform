@@ -148,6 +148,46 @@ func TestMergeConfigs_PlatformAPKDir(t *testing.T) {
 	assert.Equal(t, "/from/file", unflagged.PlatformAPKDir)
 }
 
+// TestMergeConfigs_DynamicConfigFlagsWin checks that the dynamic-configuration
+// flags override a config file's values and that empty flags keep them.
+func TestMergeConfigs_DynamicConfigFlagsWin(t *testing.T) {
+	base := &pkgiso.ISOBuildConfig{
+		ConfigServerURL:   "https://file.example",
+		BootstrapStrategy: "file-strategy",
+		BootstrapDNS:      "198.51.100.53",
+		BootstrapNoiseKey: "file-noise-key",
+		BootstrapSPKIPin:  "file-spki-pin",
+		CABundlePath:      "/from/file/ca.pem",
+		CAKeyAlgorithm:    "file-alg",
+	}
+
+	flagged := mergeConfigs(base, &pkgiso.ISOBuildConfig{
+		ConfigServerURL:   "https://config.example",
+		BootstrapStrategy: "flag-strategy",
+		BootstrapDNS:      "192.0.2.53",
+		BootstrapNoiseKey: "flag-noise-key",
+		BootstrapSPKIPin:  "flag-spki-pin",
+		CABundlePath:      "/from/flag/ca.pem",
+		CAKeyAlgorithm:    "flag-alg",
+	})
+	assert.Equal(t, "https://config.example", flagged.ConfigServerURL)
+	assert.Equal(t, "flag-strategy", flagged.BootstrapStrategy)
+	assert.Equal(t, "192.0.2.53", flagged.BootstrapDNS)
+	assert.Equal(t, "flag-noise-key", flagged.BootstrapNoiseKey)
+	assert.Equal(t, "flag-spki-pin", flagged.BootstrapSPKIPin)
+	assert.Equal(t, "/from/flag/ca.pem", flagged.CABundlePath)
+	assert.Equal(t, "flag-alg", flagged.CAKeyAlgorithm)
+
+	unflagged := mergeConfigs(base, &pkgiso.ISOBuildConfig{})
+	assert.Equal(t, "https://file.example", unflagged.ConfigServerURL)
+	assert.Equal(t, "file-strategy", unflagged.BootstrapStrategy)
+	assert.Equal(t, "198.51.100.53", unflagged.BootstrapDNS)
+	assert.Equal(t, "file-noise-key", unflagged.BootstrapNoiseKey)
+	assert.Equal(t, "file-spki-pin", unflagged.BootstrapSPKIPin)
+	assert.Equal(t, "/from/file/ca.pem", unflagged.CABundlePath)
+	assert.Equal(t, "file-alg", unflagged.CAKeyAlgorithm)
+}
+
 // =============================================================================
 // isTerminalFD
 // =============================================================================

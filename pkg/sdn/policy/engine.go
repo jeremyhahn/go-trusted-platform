@@ -804,7 +804,11 @@ func (e *Engine) installPolicyFlows(portID string, policy *PortPolicy) error {
 
 // installUnauthorizedFlows installs flows for unauthorized ports
 func (e *Engine) installUnauthorizedFlows(portID string) error {
-	rules := e.ruleGenerator.GenerateUnauthorizedRules(portID)
+	ofPort, err := e.flowPort(portID)
+	if err != nil {
+		return &SentinelCauseError{Sentinel: ErrFlowInstallFailed, Cause: err}
+	}
+	rules := e.ruleGenerator.GenerateUnauthorizedRules(ofPort)
 
 	for _, rule := range rules {
 		if err := e.flowController.InstallFlow(
@@ -827,8 +831,22 @@ func (e *Engine) installUnauthorizedFlows(portID string) error {
 // installBlockedFlows installs flows to block a port
 // This method uses both OpenFlow DROP rules AND OVSDB admin_state for defense in depth
 func (e *Engine) installBlockedFlows(portID string) error {
-	// Install DROP rules via OpenFlow
-	rules := e.ruleGenerator.GenerateBlockRules(portID)
+	ctx := context.Background()
+
+	// Install DROP rules via OpenFlow, matched on the port's OpenFlow number
+	// when admission used it.
+	ofPort, err := e.flowPort(portID)
+	if err != nil {
+		// The drop cannot be matched: still take the port down, and report
+		// that the block was not installed.
+		if serr := e.portController.SetPortState(ctx, portID, ovs.PortStateDown); serr != nil {
+			e.logger.Warn("failed to set port admin state to down",
+				slog.String("port_id", portID),
+				slog.String("error", serr.Error()))
+		}
+		return &SentinelCauseError{Sentinel: ErrFlowInstallFailed, Cause: err}
+	}
+	rules := e.ruleGenerator.GenerateBlockRules(ofPort)
 
 	for _, rule := range rules {
 		if err := e.flowController.InstallFlow(
@@ -842,7 +860,6 @@ func (e *Engine) installBlockedFlows(portID string) error {
 	}
 
 	// Additionally, set port admin state to DOWN via OVSDB for defense in depth
-	ctx := context.Background()
 	if err := e.portController.SetPortState(ctx, portID, ovs.PortStateDown); err != nil {
 		e.logger.Warn("failed to set port admin state to down",
 			slog.String("port_id", portID),
@@ -860,7 +877,11 @@ func (e *Engine) installBlockedFlows(portID string) error {
 
 // removeFlows removes all flows for a port
 func (e *Engine) removeFlows(portID string) error {
-	if err := e.flowController.DeleteFlowsByPort(e.bridgeName, portID); err != nil {
+	ofPort, err := e.flowPort(portID)
+	if err != nil {
+		return &SentinelCauseError{Sentinel: ErrFlowDeleteFailed, Cause: err}
+	}
+	if err := e.flowController.DeleteFlowsByPort(e.bridgeName, ofPort); err != nil {
 		return &SentinelCauseError{Sentinel: ErrFlowDeleteFailed, Cause: err}
 	}
 
@@ -868,4 +889,16 @@ func (e *Engine) removeFlows(portID string) error {
 		slog.String("port_id", portID))
 
 	return nil
+}
+
+// flowPort returns the in_port value the engine's OpenFlow rules use for
+// portID. With a ZoneFlowManager configured, admission installs the port's
+// rules by its OpenFlow number (the encoder accepts only numeric in_port),
+// so blocking and removal resolve and bridge-check the port the same way;
+// otherwise the port ID is used as given.
+func (e *Engine) flowPort(portID string) (string, error) {
+	if e.zoneFlowManager == nil || e.portController == nil {
+		return portID, nil
+	}
+	return resolveOpenFlowPort(context.Background(), e.portController, e.bridgeName, portID)
 }

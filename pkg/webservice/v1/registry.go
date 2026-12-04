@@ -1695,10 +1695,14 @@ func (registry *HandlerRegistry) DeviceBootHandler() device.BootHandler {
 	if devices == nil || profiles == nil {
 		return nil
 	}
+	service := device.NewBootService(devices, profiles, registry.params.DeviceServiceServer, registry.params.CA)
+	if service != nil && registry.params.WebServiceConfig != nil {
+		service.SetDeliverWindow(registry.params.WebServiceConfig.BootDeliverWindow)
+	}
 	return device.NewBootHandler(
 		registry.params.Logger,
 		registry.params.HTTPWriter,
-		device.NewBootService(devices, profiles, registry.params.DeviceServiceServer, registry.params.CA),
+		service,
 	)
 }
 

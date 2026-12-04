@@ -25,6 +25,7 @@ import (
 	tpmgo "github.com/google/go-tpm/tpm2"
 	xkmssdk "github.com/jeremyhahn/go-quicbaas/sdk/go/xkms"
 	quicbaasca "github.com/jeremyhahn/go-quicbaas/sdk/go/xkms/ca"
+	"github.com/jeremyhahn/go-trusted-platform/pkg/api/tpmlock"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/logging"
 	platformv1 "github.com/jeremyhahn/go-trusted-platform/sdk/go/gen"
 
@@ -57,6 +58,21 @@ func (s *IDevIDGRPCService) SetTPM2Service(svc xkmssdk.TrustedPlatformModule) {
 	s.tpm2Service = svc
 }
 
+// lockTPM takes the device's process-wide TPM command lock, the
+// tpmlock.Lock the TPM gRPC service, the MCP TPM tools and the QUIC TPM
+// handler share, so identity commands never interleave with theirs on the
+// one TPM command transport. A caller whose ctx ends before or while it
+// waits gets Canceled or DeadlineExceeded and never reaches the TPM. The
+// caller has checked that tpm2Service is set; the release must be called
+// exactly once.
+func (s *IDevIDGRPCService) lockTPM(ctx context.Context) (func(), error) {
+	unlock, err := tpmlock.For(s.tpm2Service).Acquire(ctx)
+	if err != nil {
+		return nil, status.FromContextError(err).Err()
+	}
+	return unlock, nil
+}
+
 // =============================================================================
 // IDevID Operations
 // =============================================================================
@@ -66,6 +82,11 @@ func (s *IDevIDGRPCService) GenerateIDevID(ctx context.Context, req *platformv1.
 	if s.tpm2Service == nil {
 		return nil, status.Error(codes.FailedPrecondition, "TPM2 service not initialized")
 	}
+	unlock, lockErr := s.lockTPM(ctx)
+	if lockErr != nil {
+		return nil, lockErr
+	}
+	defer unlock()
 
 	// Get EK attributes for IAK creation (needed before IDevID)
 	ekAttrs, err := s.tpm2Service.EKAttributes()
@@ -103,6 +124,11 @@ func (s *IDevIDGRPCService) GetIDevIDInfo(ctx context.Context, req *platformv1.G
 	if s.tpm2Service == nil {
 		return nil, status.Error(codes.FailedPrecondition, "TPM2 service not initialized")
 	}
+	unlock, lockErr := s.lockTPM(ctx)
+	if lockErr != nil {
+		return nil, lockErr
+	}
+	defer unlock()
 
 	attrs, err := s.tpm2Service.IDevIDAttributes()
 	if err != nil {
@@ -139,6 +165,11 @@ func (s *IDevIDGRPCService) HasIDevID(ctx context.Context, req *platformv1.HasID
 	if s.tpm2Service == nil {
 		return nil, status.Error(codes.FailedPrecondition, "TPM2 service not initialized")
 	}
+	unlock, lockErr := s.lockTPM(ctx)
+	if lockErr != nil {
+		return nil, lockErr
+	}
+	defer unlock()
 
 	_, err := s.tpm2Service.IDevIDAttributes()
 	exists := err == nil
@@ -165,6 +196,11 @@ func (s *IDevIDGRPCService) GenerateIAK(ctx context.Context, req *platformv1.Gen
 	if s.tpm2Service == nil {
 		return nil, status.Error(codes.FailedPrecondition, "TPM2 service not initialized")
 	}
+	unlock, lockErr := s.lockTPM(ctx)
+	if lockErr != nil {
+		return nil, lockErr
+	}
+	defer unlock()
 
 	// Get EK attributes for IAK creation
 	ekAttrs, err := s.tpm2Service.EKAttributes()
@@ -195,6 +231,11 @@ func (s *IDevIDGRPCService) GetIAKInfo(ctx context.Context, req *platformv1.GetI
 	if s.tpm2Service == nil {
 		return nil, status.Error(codes.FailedPrecondition, "TPM2 service not initialized")
 	}
+	unlock, lockErr := s.lockTPM(ctx)
+	if lockErr != nil {
+		return nil, lockErr
+	}
+	defer unlock()
 
 	attrs, err := s.tpm2Service.IAKAttributes()
 	if err != nil {
@@ -231,6 +272,11 @@ func (s *IDevIDGRPCService) HasIAK(ctx context.Context, req *platformv1.HasIAKRe
 	if s.tpm2Service == nil {
 		return nil, status.Error(codes.FailedPrecondition, "TPM2 service not initialized")
 	}
+	unlock, lockErr := s.lockTPM(ctx)
+	if lockErr != nil {
+		return nil, lockErr
+	}
+	defer unlock()
 
 	_, err := s.tpm2Service.IAKAttributes()
 	exists := err == nil
@@ -257,6 +303,11 @@ func (s *IDevIDGRPCService) CreateIDevIDCSR(ctx context.Context, req *platformv1
 	if s.tpm2Service == nil {
 		return nil, status.Error(codes.FailedPrecondition, "TPM2 service not initialized")
 	}
+	unlock, lockErr := s.lockTPM(ctx)
+	if lockErr != nil {
+		return nil, lockErr
+	}
+	defer unlock()
 
 	// Get IDevID attributes
 	idevidAttrs, err := s.tpm2Service.IDevIDAttributes()
@@ -309,6 +360,11 @@ func (s *IDevIDGRPCService) CreateIAKCSR(ctx context.Context, req *platformv1.Cr
 	if s.tpm2Service == nil {
 		return nil, status.Error(codes.FailedPrecondition, "TPM2 service not initialized")
 	}
+	unlock, lockErr := s.lockTPM(ctx)
+	if lockErr != nil {
+		return nil, lockErr
+	}
+	defer unlock()
 
 	// The TPM library's TCG CSR builder reads the IDevID configuration
 	// unconditionally; refuse here rather than let it dereference nil.
@@ -364,6 +420,11 @@ func (s *IDevIDGRPCService) InstallIDevIDCertificate(ctx context.Context, req *p
 	if s.tpm2Service == nil {
 		return nil, status.Error(codes.FailedPrecondition, "TPM2 service not initialized")
 	}
+	unlock, lockErr := s.lockTPM(ctx)
+	if lockErr != nil {
+		return nil, lockErr
+	}
+	defer unlock()
 
 	certPEM := req.GetCertificatePem()
 	if len(certPEM) == 0 {
@@ -402,6 +463,11 @@ func (s *IDevIDGRPCService) InstallIAKCertificate(ctx context.Context, req *plat
 	if s.tpm2Service == nil {
 		return nil, status.Error(codes.FailedPrecondition, "TPM2 service not initialized")
 	}
+	unlock, lockErr := s.lockTPM(ctx)
+	if lockErr != nil {
+		return nil, lockErr
+	}
+	defer unlock()
 
 	certPEM := req.GetCertificatePem()
 	if len(certPEM) == 0 {
@@ -440,6 +506,11 @@ func (s *IDevIDGRPCService) GetIDevIDCertificate(ctx context.Context, req *platf
 	if s.tpm2Service == nil {
 		return nil, status.Error(codes.FailedPrecondition, "TPM2 service not initialized")
 	}
+	unlock, lockErr := s.lockTPM(ctx)
+	if lockErr != nil {
+		return nil, lockErr
+	}
+	defer unlock()
 
 	cert, err := s.tpm2Service.IDevIDCertificate()
 	if err != nil {
@@ -457,6 +528,11 @@ func (s *IDevIDGRPCService) GetIAKCertificate(ctx context.Context, req *platform
 	if s.tpm2Service == nil {
 		return nil, status.Error(codes.FailedPrecondition, "TPM2 service not initialized")
 	}
+	unlock, lockErr := s.lockTPM(ctx)
+	if lockErr != nil {
+		return nil, lockErr
+	}
+	defer unlock()
 
 	cert, err := s.tpm2Service.IAKCertificate()
 	if err != nil {
@@ -474,6 +550,11 @@ func (s *IDevIDGRPCService) DeleteIDevIDCertificate(ctx context.Context, req *pl
 	if s.tpm2Service == nil {
 		return nil, status.Error(codes.FailedPrecondition, "TPM2 service not initialized")
 	}
+	unlock, lockErr := s.lockTPM(ctx)
+	if lockErr != nil {
+		return nil, lockErr
+	}
+	defer unlock()
 
 	if err := s.tpm2Service.DeleteIDevIDCertificate(); err != nil {
 		s.logger.Error(err, "Failed to delete IDevID certificate")
@@ -495,6 +576,11 @@ func (s *IDevIDGRPCService) DeleteIAKCertificate(ctx context.Context, req *platf
 	if s.tpm2Service == nil {
 		return nil, status.Error(codes.FailedPrecondition, "TPM2 service not initialized")
 	}
+	unlock, lockErr := s.lockTPM(ctx)
+	if lockErr != nil {
+		return nil, lockErr
+	}
+	defer unlock()
 
 	if err := s.tpm2Service.DeleteIAKCertificate(); err != nil {
 		s.logger.Error(err, "Failed to delete IAK certificate")
@@ -520,6 +606,11 @@ func (s *IDevIDGRPCService) GetDeviceAttributes(ctx context.Context, req *platfo
 	if s.tpm2Service == nil {
 		return nil, status.Error(codes.FailedPrecondition, "TPM2 service not initialized")
 	}
+	unlock, lockErr := s.lockTPM(ctx)
+	if lockErr != nil {
+		return nil, lockErr
+	}
+	defer unlock()
 
 	// Use go-xkms's platform discovery (package-level function)
 	platformAttrs := xkmssdk.DiscoverPlatformAttributes()
@@ -560,6 +651,11 @@ func (s *IDevIDGRPCService) FlushTransientContexts(ctx context.Context, req *pla
 	if s.tpm2Service == nil {
 		return nil, status.Error(codes.FailedPrecondition, "TPM2 service not initialized")
 	}
+	unlock, lockErr := s.lockTPM(ctx)
+	if lockErr != nil {
+		return nil, lockErr
+	}
+	defer unlock()
 
 	tr := s.tpm2Service.Transport()
 	if tr == nil {
@@ -632,6 +728,11 @@ func (s *IDevIDGRPCService) ActivateCredential(ctx context.Context, req *platfor
 	if s.tpm2Service == nil {
 		return nil, status.Error(codes.FailedPrecondition, "TPM2 service not initialized")
 	}
+	unlock, lockErr := s.lockTPM(ctx)
+	if lockErr != nil {
+		return nil, lockErr
+	}
+	defer unlock()
 
 	credentialBlob := req.GetCredentialBlob()
 	secret := req.GetSecret()
