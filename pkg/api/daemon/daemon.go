@@ -1491,11 +1491,20 @@ func New(config *Config, opts ...DaemonOption) (*Daemon, error) {
 			daemon.invitationService = svc
 			if daemon.invitationGRPCService != nil {
 				daemon.invitationGRPCService.SetService(svc)
-				// A login-email caller resolves to its IAM user id, so the
-				// revoker and inviter are the verified caller (#1965).
-				if iamService != nil && iamService.Client() != nil {
-					daemon.invitationGRPCService.SetInviterResolver(
-						newIAMInviterResolver(restiam.NewQuicBaaSIAMAdapter(iamService.Client()), config.PlatformTenantID))
+			}
+			// A login-email caller resolves to its IAM user id, so the
+			// revoker and inviter are the verified caller (#1965).
+			if iamService != nil && iamService.Client() != nil {
+				resolver := newIAMInviterResolver(restiam.NewQuicBaaSIAMAdapter(iamService.Client()), config.PlatformTenantID)
+				if daemon.invitationGRPCService != nil {
+					daemon.invitationGRPCService.SetInviterResolver(resolver)
+				}
+				// Revoke verifies the revoker in IAM, not the platform-local
+				// user store, which holds no IAM-only administrator.
+				if settable, ok := svc.(interface {
+					SetRevokerVerifier(platformservice.InvitationRevokerVerifier)
+				}); ok {
+					settable.SetRevokerVerifier(resolver)
 				}
 			}
 			// The owner-invitation path reaches the tenant server through
