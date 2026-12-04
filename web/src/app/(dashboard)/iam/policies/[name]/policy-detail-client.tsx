@@ -44,9 +44,9 @@ export default function PolicyDetailClient() {
   const iam = useIAM();
   const { toast } = useToast();
 
-  const policyName = decodeURIComponent(
-    resolveDynamicId(params, pathname, 'policies', 'name'),
-  );
+  // resolveDynamicId already decodes the URL segment; decoding again would
+  // throw on a bare "%" and turn an encoded "%2F" in the name into "/".
+  const policyName = resolveDynamicId(params, pathname, 'policies', 'name');
 
   const [editing, setEditing] = useState(false);
 
