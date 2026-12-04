@@ -1614,6 +1614,19 @@ func pxeFreePort(t *testing.T, network string) int {
 // started backend whose iPXE HTTP listener is on the returned port.
 func pxeStartedBackend(t *testing.T) (*PXEGRPCService, string) {
 	t.Helper()
+	svc, addr, backend := pxeInitializedBackend(t)
+	require.NoError(t, backend.Start(context.Background()))
+	conn, err := net.Dial("tcp", addr)
+	require.NoError(t, err, "the started backend is not listening")
+	_ = conn.Close()
+
+	return svc, addr
+}
+
+// pxeInitializedBackend builds an enabled pxe: section's backend as the
+// daemon does: initialized, not started. addr is its iPXE HTTP listener.
+func pxeInitializedBackend(t *testing.T) (*PXEGRPCService, string, pxe.Service) {
+	t.Helper()
 	section := pxeEnabledSection(t)
 	require.NoError(t, os.WriteFile(filepath.Join(section.FirmwareDir, "ipxe.efi"), []byte("test firmware"), 0o600))
 	zones, env := zoneServiceSeed(pxeSectionApp())
@@ -1631,17 +1644,44 @@ func pxeStartedBackend(t *testing.T) (*PXEGRPCService, string) {
 
 	backend := pxe.NewService(pxe.WithVLANIntegration(pxe.NewNoopVLANIntegration(plan)))
 	require.NoError(t, backend.Initialize(context.Background(), cfg))
-	require.NoError(t, backend.Start(context.Background()))
 	t.Cleanup(func() { _ = backend.Close() })
-
-	addr := net.JoinHostPort("127.0.0.1", strconv.Itoa(httpPort))
-	conn, err := net.Dial("tcp", addr)
-	require.NoError(t, err, "the started backend is not listening")
-	_ = conn.Close()
 
 	svc := NewPXEGRPCService(logging.DefaultLogger(), nil)
 	svc.SetPXEService(backend)
-	return svc, addr
+	return svc, net.JoinHostPort("127.0.0.1", strconv.Itoa(httpPort)), backend
+}
+
+// An enabled pxe: section's backend serves from daemon start: devices boot
+// after a restart without an operator StartService call (#2590 review r2).
+func TestDaemonStartStartsPXEBackend(t *testing.T) {
+	svc, addr, backend := pxeInitializedBackend(t)
+	d, err := New(testConfig("/tmp/test-daemon-start-pxe.sock"))
+	require.NoError(t, err)
+	d.pxeGRPCService = svc
+	t.Cleanup(func() { _ = d.ForceStop() })
+
+	require.NoError(t, d.Start(context.Background()))
+
+	assert.True(t, backend.IsRunning(), "the enabled PXE backend runs after Start")
+	conn, err := net.Dial("tcp", addr)
+	require.NoError(t, err, "the iPXE listener serves after Start")
+	_ = conn.Close()
+}
+
+// A PXE backend that cannot start fails daemon start, which rolls back.
+func TestDaemonStartFailsWhenPXEBackendCannotStart(t *testing.T) {
+	svc, addr, backend := pxeInitializedBackend(t)
+	busy, err := net.Listen("tcp", addr)
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = busy.Close() })
+	d, err := New(testConfig("/tmp/test-daemon-start-pxe-busy.sock"))
+	require.NoError(t, err)
+	d.pxeGRPCService = svc
+	t.Cleanup(func() { _ = d.ForceStop() })
+
+	require.Error(t, d.Start(context.Background()))
+	assert.False(t, d.IsRunning(), "a daemon whose PXE backend failed is not running")
+	assert.False(t, backend.IsRunning())
 }
 
 // TestDaemonStopStopsPXEBackend: Stop, ForceStop and startup rollback stop
