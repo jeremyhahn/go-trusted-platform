@@ -72,6 +72,11 @@ type EmbeddedServer struct {
 	// dispatches through it.
 	containerAttestor *ContainerAttestorAdapter
 
+	// adjustServerConfig, when set, edits the QuicBaaS native config Start
+	// builds before the server is created. Tests use it to start a real
+	// server with TLS disabled, where UpdateCA refuses every CA.
+	adjustServerConfig func(*quicbaassdk.ServerFullConfig)
+
 	started atomic.Bool
 	closed  atomic.Bool
 	mu      sync.RWMutex
@@ -128,6 +133,9 @@ func (s *EmbeddedServer) Start(ctx context.Context) error {
 
 	// Convert to QuicBaaS native config
 	dbConfig := s.config.ToQuicBaaSConfig()
+	if s.adjustServerConfig != nil {
+		s.adjustServerConfig(dbConfig)
+	}
 
 	// Log configuration for debugging
 	s.logger.Debug("QuicBaaS embedded server config",
