@@ -71,6 +71,24 @@ async function seed(sdk: PlatformClient, role = 'member'): Promise<Inv & { email
   return { ...inv, email, id: String(inv.id) };
 }
 
+// CreateInvitation checks the role against the tenant's IAM role list
+// (#1992) and answers InvalidArgument for a role it does not hold. qrdb's
+// built-in roles include admin and owner but not member, the page's default:
+// give the fresh owner's tenant a member role so the page's create succeeds.
+async function ensureMemberRole(sdk: PlatformClient, tenantId: string): Promise<void> {
+  const listed = await sdk.iam.listRoles({ tenantId });
+  expect(listed.success, `listRoles: ${JSON.stringify(listed.error)}`).toBe(true);
+  const roles = ((listed.data ?? {}) as { roles?: { name?: string }[] }).roles ?? [];
+  if (roles.some((r) => r.name === 'member')) return;
+  const created = await sdk.iam.createRole({
+    tenantId,
+    name: 'member',
+    description: 'e2e invitation role (the invitations page default)',
+    permissions: ['devices:*'],
+  });
+  expect(created.success, `createRole(member): ${JSON.stringify(created.error)}`).toBe(true);
+}
+
 type View = { kind: 'login' } | { kind: 'denied' } | { kind: 'owner'; listed: Inv[] };
 
 /**
@@ -203,6 +221,10 @@ test.describe('Invitations management, real server', () => {
   // registration session's JWT carries (the login ceremony's does not):
   // each test signs in a freshly registered tenant owner (Codex round 8 P1).
   test.use({ freshOwner: true });
+
+  test.beforeEach(async ({ sdk, tenant }) => {
+    await ensureMemberRole(sdk, tenant.id);
+  });
 
   test.afterEach(async ({ sdk }) => {
     const res = await sdk.invitation.list().catch(() => null);
