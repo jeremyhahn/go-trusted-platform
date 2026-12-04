@@ -49,6 +49,11 @@ func (s *PXEGRPCService) SetPXEService(svc pxe.Service) {
 	s.pxeService = svc
 }
 
+// Configured reports whether this node has a PXE backend. Without one every
+// RPC answers SERVICE_NOT_CONFIGURED, and the REST router lists the PXE
+// routes disabled with reason "not-configured: pxe".
+func (s *PXEGRPCService) Configured() bool { return s != nil && s.pxeService != nil }
+
 // requireService returns the canonical not-configured error when this
 // node has no PXE backend. PXE is served by the GATEWAY role, so on a
 // control plane an absent backend is the expected topology, not an
