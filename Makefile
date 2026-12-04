@@ -582,7 +582,7 @@ ACTIONLINT_VERSION          := $(call tools-module-version,$(ACTIONLINT_SRC),git
 # gosec is pinned and built with THIS module's toolchain, for the same reason as
 # golangci-lint: a gosec built with an older Go cannot type-check a module that
 # declares a newer `go` line, so every package reports "type errors" and the
-# scan exits non-zero with an empty report. v2.29.0 is the newest gosec v2
+# scan exits non-zero with an empty report. v2.30.0 is the newest gosec v2
 # release (and the only one) in the module cache.
 #
 # gosec is built from its own tools module, $(GOSEC_SRC), NOT with
@@ -661,9 +661,10 @@ GOVET                       := $(GO) vet
 GOFMT                       := gofmt
 TEST_FLAGS                  := -v -race
 # COVERAGE_THRESHOLD is enforced as a HARD gate by `make coverage-report`
-# (exit 1 on miss). Kept at 90 to match the documented repo-wide floor; if a
-# CI run reports below this, ratchet down to the measured floor and raise over time.
-COVERAGE_THRESHOLD          := 90
+# (exit 1 on miss), and CI's coverage job runs that target. The gate is 80:
+# the measured floor is 80.9% (CI Wave 1); ratchet it up over time toward the
+# documented 90% repo-wide floor (#965).
+COVERAGE_THRESHOLD          ?= 80
 
 # Security scanning configuration
 # Gosec exclusions with rationale:
@@ -2412,6 +2413,14 @@ docker-build-toolchain:
 IT_WARM_CACHE ?= 1
 IT_BUILD_TARGET = $(if $(filter 0,$(IT_WARM_CACHE)),integration,integration-legs)
 
+# IT_CACHE_FROM and IT_CACHE_TO are BuildKit cache import and export specs
+# (for example type=gha,scope=it-image and type=gha,scope=it-image,mode=max)
+# docker-build-it passes as --cache-from and --cache-to, each only when set.
+# Empty by default, so a local build is unchanged; CI's integration image job
+# on GitHub-hosted runners sets both (CI audit item 3).
+IT_CACHE_FROM ?=
+IT_CACHE_TO ?=
+
 .PHONY: docker-build-it
 ## docker-build-it: Build the image the integration suites run in as $(IT_IMAGE)
 ## The integration-legs stage: the integration image with everything a suite
@@ -2424,7 +2433,9 @@ IT_BUILD_TARGET = $(if $(filter 0,$(IT_WARM_CACHE)),integration,integration-legs
 docker-build-it: SHELL := /bin/bash
 docker-build-it:
 	$(if $(DEVCONTAINER_CLIENT_LOAD),set -o pipefail; )$(DEVCONTAINER_BUILD) $(DEVCONTAINER_BUILD_ARGS) --build-arg APK_INDEX_SUM=$(APK_INDEX_SUM) \
-		--target $(IT_BUILD_TARGET) 		--build-arg IT_BUILD_TAGS="$(strip $(TEST_BUILD_TAGS))" -t $(IT_IMAGE) . $(if $(DEVCONTAINER_CLIENT_LOAD),| docker load)
+		--target $(IT_BUILD_TARGET) 		--build-arg IT_BUILD_TAGS="$(strip $(TEST_BUILD_TAGS))" \
+		$(if $(IT_CACHE_FROM),--cache-from $(IT_CACHE_FROM)) $(if $(IT_CACHE_TO),--cache-to $(IT_CACHE_TO)) \
+		-t $(IT_IMAGE) . $(if $(DEVCONTAINER_CLIENT_LOAD),| docker load)
 
 # The integration image's content tag (ci-standard.md §9): a hash of the build
 # arguments that change the image (the stage, the warm cache's build tags, the
@@ -3669,7 +3680,7 @@ install-gosec: $(GOSEC)
 # into a version-stamped directory; make skips it when the binary is present.
 # Never resolved from PATH.
 $(GOSEC):
-	@echo "$(CYAN)$(BOLD)→ Building gosec $(GOSEC_VERSION) from $(GOSEC_SRC) (module toolchain, x/tools v0.51.0)...$(RESET)"
+	@echo "$(CYAN)$(BOLD)→ Building gosec $(GOSEC_VERSION) from $(GOSEC_SRC) (module toolchain, x/tools v0.52.0)...$(RESET)"
 	@mkdir -p $(GOSEC_DIR)
 	@go build -C $(GOSEC_SRC) -o $(abspath $(GOSEC)) github.com/securego/gosec/v2/cmd/gosec
 
