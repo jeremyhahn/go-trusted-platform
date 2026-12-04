@@ -383,10 +383,13 @@ func (c *Client) ValidatePolicyDomain(ctx context.Context, tenantID string, spec
 	}, nil
 }
 
-// TestPolicyDomain tests a policy and returns domain types.
-func (c *Client) TestPolicyDomain(ctx context.Context, tenantID, subjectID string, roles, groups []string, action, resource string, contextAttrs map[string]string) (*TestPolicyResult, error) {
+// TestPolicyDomain tests the named policy against one request and returns
+// domain types. The service runs test cases against one named policy, so
+// policyName is required.
+func (c *Client) TestPolicyDomain(ctx context.Context, tenantID, policyName, subjectID string, roles, groups []string, action, resource string, contextAttrs map[string]string) (*TestPolicyResult, error) {
 	resp, err := c.grpc.TestPolicy(ctx, &platformv1.TestIAMPolicyRequest{
 		TenantId:   tenantID,
+		PolicyName: policyName,
 		SubjectId:  subjectID,
 		Roles:      roles,
 		Groups:     groups,
