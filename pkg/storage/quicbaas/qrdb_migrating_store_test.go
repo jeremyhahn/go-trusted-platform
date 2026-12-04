@@ -76,7 +76,7 @@ type racingRealKVStore struct {
 func (s *racingRealKVStore) Exists(ctx context.Context, key string) (bool, error) {
 	exists, err := s.QRDBKVStore.Exists(ctx, key)
 	if err == nil && key == s.facadeKey {
-		s.once.Do(func() { err = s.QRDBKVStore.Put(ctx, key, s.value) })
+		s.once.Do(func() { err = s.Put(ctx, key, s.value) })
 	}
 	return exists, err
 }
