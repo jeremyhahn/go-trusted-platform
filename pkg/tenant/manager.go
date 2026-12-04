@@ -615,6 +615,15 @@ func (m *Manager) DeleteTenant(ctx context.Context, id string) error {
 		var nf ErrTenantNotFound
 		if errors.As(err, &nf) {
 			if pending, perr := m.pendingDEK.Has(ctx, id); perr == nil && pending {
+				// GetTenant reports any IAM failure as not found; only
+				// IAM's own not-found authorizes the key deletion.
+				gone, gerr := m.tenantGone(ctx, id)
+				if gerr != nil {
+					return gerr
+				}
+				if !gone {
+					return ErrStorageFailed{Operation: "DeleteTenant", Err: fmt.Errorf("tenant %s still present in IAM", id)}
+				}
 				return m.cleanupTenantDEK(ctx, id)
 			}
 		}
