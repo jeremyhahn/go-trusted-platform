@@ -187,6 +187,45 @@ describe('GroupDetailClient members', () => {
     expect(button('Add member').disabled).toBe(false);
   });
 
+  it('an add to a group whose members are unavailable says the member was added', async () => {
+    // The embedded SDK serves no Group ListMembers: GET group answers
+    // members_unavailable before and after a successful add, so the page
+    // names the added member next to the reason (real-server E2E on #2521).
+    const unlisted = { id: 'g1', tenant_id: 't-1', name: 'admins', members_unavailable: 'no listing' };
+    h.answer = unlisted;
+    h.refetch.mockImplementation(() => {
+      h.answer = { ...unlisted };
+    });
+    const { rerender } = render(<GroupDetailClient />);
+    expect(screen.queryByTestId('iam-group-member-added')).toBeNull();
+
+    fireEvent.change(screen.getByLabelText('User ID'), { target: { value: 'u-9' } });
+    fireEvent.submit(addForm());
+    await waitFor(() => expect(h.refetch).toHaveBeenCalled());
+    rerender(<GroupDetailClient />);
+
+    expect(screen.getByTestId('iam-group-members-listing-unavailable').textContent).toContain('no listing');
+    expect(screen.getByTestId('iam-group-member-added').textContent).toContain('u-9');
+    // The member is not listed, so no exact-text row and no Remove appear.
+    expect(screen.queryByText('u-9', { exact: true })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Remove' })).toBeNull();
+    expect(screen.queryByTestId('iam-group-add-unavailable')).toBeNull();
+    expect(button('Add member').disabled).toBe(false);
+  });
+
+  it('a failed add names no added member', async () => {
+    h.answer = { id: 'g1', tenant_id: 't-1', name: 'admins', members_unavailable: 'no listing' };
+    h.iam.addGroupMember.mockResolvedValue({ success: false, error: { status: 400, message: 'bad user' } });
+    render(<GroupDetailClient />);
+
+    fireEvent.change(screen.getByLabelText('User ID'), { target: { value: 'u-9' } });
+    fireEvent.submit(addForm());
+    await waitFor(() => expect(h.iam.addGroupMember).toHaveBeenCalled());
+    await new Promise((r) => setTimeout(r, 0));
+
+    expect(screen.queryByTestId('iam-group-member-added')).toBeNull();
+  });
+
   it('an empty User ID sends no add', async () => {
     render(<GroupDetailClient />);
     fireEvent.submit(addForm());
