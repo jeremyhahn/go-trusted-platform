@@ -18,8 +18,6 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-	"google.golang.org/grpc/codes"
-	"google.golang.org/grpc/status"
 
 	"github.com/jeremyhahn/go-trusted-platform/pkg/cli"
 	platformv1 "github.com/jeremyhahn/go-trusted-platform/sdk/go/gen"
@@ -85,33 +83,6 @@ func TestRunBridge_InProcess(t *testing.T) {
 		req := rec.request(t, "DeleteBridge").(*platformv1.DeleteBridgeRequest)
 		assert.Equal(t, "uuid-1", req.GetId())
 		assert.True(t, req.GetForce())
-	})
-}
-
-// TestRunBridgeDelete_DeletePortsForcesAndNeverFlushesFirst covers
-// `platformctl sdn bridge delete --delete-ports --delete-flows`: the port
-// flag reaches the server as force, and a refused delete removes no flows
-// (no FlushFlows ahead of the DeleteBridge the server may refuse).
-func TestRunBridgeDelete_DeletePortsForcesAndNeverFlushesFirst(t *testing.T) {
-	t.Run("delete-ports sends force", func(t *testing.T) {
-		rec, flags := startSDNServer(t, cli.OutputFormatJSON)
-		_, err := captureStdout(t, func() error { return runBridgeDelete(flags, "br0", false, true, true) })
-		require.NoError(t, err)
-		assert.True(t, rec.request(t, "DeleteBridge").(*platformv1.DeleteBridgeRequest).GetForce())
-	})
-
-	t.Run("a refused delete flushes nothing", func(t *testing.T) {
-		rec, flags := startSDNServer(t, cli.OutputFormatJSON)
-		rec.failOn("DeleteBridge", status.Error(codes.FailedPrecondition, "bridge br0 still has port vm1 attached"))
-		_, err := captureStdout(t, func() error { return runBridgeDelete(flags, "br0", false, false, true) })
-		require.Error(t, err)
-		assert.Contains(t, err.Error(), "still has port vm1")
-		assert.NotContains(t, err.Error(), "flush")
-		assert.False(t, rec.request(t, "DeleteBridge").(*platformv1.DeleteBridgeRequest).GetForce())
-		rec.mu.Lock()
-		_, flushed := rec.requests["FlushFlows"]
-		rec.mu.Unlock()
-		assert.False(t, flushed, "FlushFlows ran before the refused DeleteBridge")
 	})
 }
 

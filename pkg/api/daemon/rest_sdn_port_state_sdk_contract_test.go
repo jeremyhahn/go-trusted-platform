@@ -67,8 +67,6 @@ func sdkSDNAgainstRoutes(t *testing.T) (*ConfigurableMockOVSClient, *sdksdn.Clie
 	t.Helper()
 	mock := NewConfigurableMockOVSClient()
 	svc := newTestSDNService(mock)
-	// The operator is in the system tenant: host port writes are its own.
-	svc.systemTenantID = iamRESTTenantA
 	svc.bridges["br-int"] = &bridgeResource{id: "br-int", name: "br-int", createdAt: time.Now()}
 	svc.ports["eth0"] = &portResource{
 		id: "eth0", name: "eth0", bridgeID: "br-int",

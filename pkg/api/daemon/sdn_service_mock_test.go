@@ -37,25 +37,21 @@ type ConfigurableMockOVSClient struct {
 	calls map[string][]ConfigurableMockCall
 
 	// Configurable return values and errors per method
-	connectFunc            func(ctx context.Context) error
-	disconnectFunc         func() error
-	isConnectedFunc        func() bool
-	closeFunc              func() error
-	createBridgeFunc       func(ctx context.Context, name string) (*ovs.Bridge, error)
-	deleteBridgeFunc       func(ctx context.Context, name string) error
-	getBridgeFunc          func(ctx context.Context, name string) (*ovs.Bridge, error)
-	listBridgesFunc        func(ctx context.Context) ([]*ovs.Bridge, error)
-	updateBridgeFunc       func(ctx context.Context, name string, updates map[string]interface{}) error
-	setBridgeFailModeFunc  func(ctx context.Context, name string, failMode string) error
-	setBridgeProtocolsFunc func(ctx context.Context, name string, protocols []string) error
-	addPortFunc            func(ctx context.Context, bridgeName, portName string) (*ovs.Port, error)
-	deletePortFunc         func(ctx context.Context, bridgeName, portName string) error
-	getPortFunc            func(ctx context.Context, name string) (*ovs.Port, error)
-	listPortsFunc          func(ctx context.Context, bridgeName string) ([]*ovs.Port, error)
-	// liveCache, when set and no listPortsFunc is, makes ListPorts answer
-	// with the ports the service's cache holds on the bridge: the fixture's
-	// switch carries exactly the ports a test seeded.
-	liveCache                *SDNService
+	connectFunc              func(ctx context.Context) error
+	disconnectFunc           func() error
+	isConnectedFunc          func() bool
+	closeFunc                func() error
+	createBridgeFunc         func(ctx context.Context, name string) (*ovs.Bridge, error)
+	deleteBridgeFunc         func(ctx context.Context, name string) error
+	getBridgeFunc            func(ctx context.Context, name string) (*ovs.Bridge, error)
+	listBridgesFunc          func(ctx context.Context) ([]*ovs.Bridge, error)
+	updateBridgeFunc         func(ctx context.Context, name string, updates map[string]interface{}) error
+	setBridgeFailModeFunc    func(ctx context.Context, name string, failMode string) error
+	setBridgeProtocolsFunc   func(ctx context.Context, name string, protocols []string) error
+	addPortFunc              func(ctx context.Context, bridgeName, portName string) (*ovs.Port, error)
+	deletePortFunc           func(ctx context.Context, bridgeName, portName string) error
+	getPortFunc              func(ctx context.Context, name string) (*ovs.Port, error)
+	listPortsFunc            func(ctx context.Context, bridgeName string) ([]*ovs.Port, error)
 	updatePortFunc           func(ctx context.Context, name string, updates map[string]interface{}) error
 	setPortVLANFunc          func(ctx context.Context, portName string, tag int64) error
 	setPortTrunksFunc        func(ctx context.Context, portName string, trunks []int64) error
@@ -292,28 +288,7 @@ func (m *ConfigurableMockOVSClient) ListPorts(ctx context.Context, bridgeName st
 	if m.listPortsFunc != nil {
 		return m.listPortsFunc(ctx, bridgeName)
 	}
-	if m.liveCache != nil {
-		return m.liveCache.cachedPortsOn(bridgeName), nil
-	}
 	return []*ovs.Port{}, nil
-}
-
-// cachedPortsOn lists the cached ports whose bridge is bridgeName (by the
-// bridge's name or its cached UUID): test fixtures only.
-func (s *SDNService) cachedPortsOn(bridgeName string) []*ovs.Port {
-	s.mu.RLock()
-	defer s.mu.RUnlock()
-	out := []*ovs.Port{}
-	for name, p := range s.ports {
-		on := p.bridgeID == bridgeName
-		if br, ok := s.bridges[bridgeName]; ok && p.bridgeID != "" && p.bridgeID == br.id {
-			on = true
-		}
-		if on {
-			out = append(out, &ovs.Port{UUID: p.id, Name: name, ExternalIDs: map[string]string{}})
-		}
-	}
-	return out
 }
 
 func (m *ConfigurableMockOVSClient) UpdatePort(ctx context.Context, name string, updates map[string]interface{}) error {

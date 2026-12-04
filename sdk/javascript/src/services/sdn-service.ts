@@ -40,45 +40,6 @@ import type {
   GetFlowStatsResponse,
   SDNLabelSelector,
 } from '../types/sdn.js';
-import type {
-  CreateNetworkZoneRequest,
-  ListNetworkZonesRequest,
-  ListNetworkZonesResponse,
-  NetworkZone,
-  NetworkZoneDeleteResponse,
-  UpdateNetworkZoneRequest,
-} from '../types/sdn-zones.js';
-import type {
-  ApplyPolicyRequest,
-  ApplyPolicyResponse,
-  CreatePolicyRequest,
-  CreatePolicyResponse,
-  GetPolicyResponse,
-  ListPoliciesRequest,
-  ListPoliciesResponse,
-  DeletePolicyResponse,
-  PolicyConfig,
-} from '../types/sdn-policies.js';
-import { unenforcedPolicyMatchField } from '../types/sdn-policies.js';
-
-/**
- * Thrown before any request when a policy rule names a match field the
- * daemon's policy flows do not enforce (direction, interface, DSCP or
- * application): the rule would match more traffic than asked.
- */
-export class UnenforcedPolicyMatchError extends Error {
-  constructor(readonly field: string) {
-    super(`${field} is not enforced by SDN policy flows; leave it empty`);
-    this.name = 'UnenforcedPolicyMatchError';
-  }
-}
-
-function refuseUnenforcedMatch(config: PolicyConfig | undefined): void {
-  const field = unenforcedPolicyMatchField(config);
-  if (field) {
-    throw new UnenforcedPolicyMatchError(field);
-  }
-}
 
 /**
  * Builds the query parameters of an SDN list request under the proto field
@@ -334,12 +295,9 @@ export class SDNService extends BaseService {
    * @returns Deletion result
    */
   async deleteFlow(bridgeId: string, flowId: string): Promise<ApiResponse<DeleteFlowResponse>> {
-    // Both REST listeners serve DELETE /sdn/flows with the bridge and flow
-    // IDs in the body (DeleteFlowRequest); there is no nested flow route.
-    return this.client.delete<DeleteFlowResponse>(this.buildUrl('/flows'), undefined, {
-      bridge_id: bridgeId,
-      flow_id: flowId,
-    });
+    return this.client.delete<DeleteFlowResponse>(
+      this.buildUrl(`/bridges/${this.encodePathSegment(bridgeId)}/flows/${this.encodePathSegment(flowId)}`)
+    );
   }
 
   /**
@@ -410,107 +368,5 @@ export class SDNService extends BaseService {
     return this.client.delete<DeleteVLANResponse>(
       this.buildUrl(`/bridges/${this.encodePathSegment(bridgeId)}/vlans/${vlanId}`)
     );
-  }
-
-  // =========================================================================
-  // Network Zone Operations
-  // =========================================================================
-
-  /**
-   * List network zones: GET /api/v1/sdn/zones, optionally narrowed by
-   * the `lifecycle_role` query parameter.
-   */
-  async listNetworkZones(
-    request: ListNetworkZonesRequest = {}
-  ): Promise<ApiResponse<ListNetworkZonesResponse>> {
-    return this.client.get<ListNetworkZonesResponse>(
-      this.buildUrl('/zones', { filters: { lifecycle_role: request.lifecycleRole } })
-    );
-  }
-
-  /**
-   * Create a network zone: POST /api/v1/sdn/zones.
-   */
-  async createNetworkZone(zone: CreateNetworkZoneRequest): Promise<ApiResponse<NetworkZone>> {
-    return this.client.post<NetworkZone>(this.buildUrl('/zones'), zone);
-  }
-
-  /**
-   * Update a network zone: PUT /api/v1/sdn/zones/{name}.
-   */
-  async updateNetworkZone(
-    name: string,
-    zone: UpdateNetworkZoneRequest
-  ): Promise<ApiResponse<NetworkZone>> {
-    return this.client.put<NetworkZone>(
-      this.buildUrl(`/zones/${this.encodePathSegment(name)}`),
-      zone
-    );
-  }
-
-  /**
-   * Delete a network zone: DELETE /api/v1/sdn/zones/{name}.
-   */
-  async deleteNetworkZone(name: string): Promise<ApiResponse<NetworkZoneDeleteResponse>> {
-    return this.client.delete<NetworkZoneDeleteResponse>(
-      this.buildUrl(`/zones/${this.encodePathSegment(name)}`)
-    );
-  }
-
-  // =========================================================================
-  // Policy Operations
-  // =========================================================================
-
-  /**
-   * Apply a policy: POST /api/v1/sdn/policies.
-   */
-  async applyPolicy(request: ApplyPolicyRequest): Promise<ApiResponse<ApplyPolicyResponse>> {
-    refuseUnenforcedMatch(request.config);
-    return this.client.post<ApplyPolicyResponse>(this.buildUrl('/policies'), request);
-  }
-
-  /**
-   * Create a policy: POST /api/v1/sdn/policies/create. The server refuses an
-   * ID that is already taken with 409 instead of replacing that policy.
-   */
-  async createPolicy(request: CreatePolicyRequest): Promise<ApiResponse<CreatePolicyResponse>> {
-    refuseUnenforcedMatch(request.config);
-    return this.client.post<CreatePolicyResponse>(this.buildUrl('/policies/create'), request);
-  }
-
-  /**
-   * List policies: GET /api/v1/sdn/policies, optionally narrowed by `type` and `target_id`.
-   */
-  async listPolicies(
-    request: ListPoliciesRequest = {}
-  ): Promise<ApiResponse<ListPoliciesResponse>> {
-    return this.client.get<ListPoliciesResponse>(
-      this.buildUrl('/policies', {
-        filters: { type: request.type, target_id: request.targetId },
-      })
-    );
-  }
-
-  /**
-   * Get one policy: GET /api/v1/sdn/policies/{id}.
-   */
-  async getPolicy(id: string): Promise<ApiResponse<GetPolicyResponse>> {
-    return this.client.get<GetPolicyResponse>(
-      this.buildUrl(`/policies/${this.encodePathSegment(id)}`)
-    );
-  }
-
-  /**
-   * Delete a policy: DELETE /api/v1/sdn/policies/{id}. The server takes the
-   * segment as a policy ID or name; with `exactId` it sends `match=id`, so
-   * only the policy whose ID is exactly `id` is removed (a console row
-   * delete, which must never remove a policy named after a missing ID).
-   */
-  async deletePolicy(
-    id: string,
-    options?: { exactId?: boolean }
-  ): Promise<ApiResponse<DeletePolicyResponse>> {
-    const url = this.buildUrl(`/policies/${this.encodePathSegment(id)}`);
-    return this.client.delete<DeletePolicyResponse>(options?.exactId ? `${url}?match=id` : url);
   }
 }

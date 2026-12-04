@@ -35,14 +35,14 @@ func (c *Client) ListBridgesDomain(ctx context.Context, selector *LabelSelector,
 	return c.ListBridges(ctx, LabelSelectorToProto(selector), PaginationToProto(pageSize))
 }
 
-// DeleteBridgeDomain deletes a bridge. A bridge's flows go with it, so
-// flushFlows needs no separate FlushFlows call: flushing first would remove
-// the forwarding state of a bridge whose deletion the server then refuses
-// (an occupied bridge without force), leaving its workloads attached and
-// unforwarded. The server decides deletion eligibility before anything is
-// removed.
+// DeleteBridgeDomain deletes a bridge, optionally flushing flows first.
 func (c *Client) DeleteBridgeDomain(ctx context.Context, bridgeID string, force bool, flushFlows bool) error {
-	_ = flushFlows
+	if flushFlows {
+		_, flushErr := c.FlushFlows(ctx, bridgeID, platformv1.FlowTable_FLOW_TABLE_UNSPECIFIED)
+		if flushErr != nil {
+			return &ErrFlushFlowsFailed{BridgeID: bridgeID, Cause: flushErr}
+		}
+	}
 	return c.DeleteBridge(ctx, bridgeID, force)
 }
 

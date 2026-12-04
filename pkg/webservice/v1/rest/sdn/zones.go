@@ -248,7 +248,7 @@ func (h *SDNHandlers) ListZones(w http.ResponseWriter, r *http.Request) {
 
 // UpdateZone handles PUT /api/v1/sdn/zones/{name}
 func (h *SDNHandlers) UpdateZone(w http.ResponseWriter, r *http.Request) {
-	name := pathVars(r)["name"]
+	name := mux.Vars(r)["name"]
 	if name == "" {
 		h.respWriter.Error400(w, r, ErrMissingZoneName{})
 		return
@@ -284,7 +284,7 @@ func (h *SDNHandlers) UpdateZone(w http.ResponseWriter, r *http.Request) {
 
 // DeleteZone handles DELETE /api/v1/sdn/zones/{name}
 func (h *SDNHandlers) DeleteZone(w http.ResponseWriter, r *http.Request) {
-	name := pathVars(r)["name"]
+	name := mux.Vars(r)["name"]
 	if name == "" {
 		h.respWriter.Error400(w, r, ErrMissingZoneName{})
 		return

@@ -15,9 +15,7 @@ package ovs
 
 import (
 	"context"
-	"errors"
 	"math"
-	"net"
 	"path/filepath"
 	"testing"
 
@@ -402,46 +400,14 @@ func TestClient_SetPortState(t *testing.T) {
 	_, err := client.AddPort(ctx, "br-port-test", "eth-state")
 	require.NoError(t, err)
 
-	type portModCall struct {
-		bridge string
-		portNo uint32
-		mac    string
-		down   bool
-	}
-	var calls []portModCall
-	client.portMod = func(_ context.Context, bridge string, portNo uint32, mac net.HardwareAddr, down bool) error {
-		calls = append(calls, portModCall{bridge, portNo, mac.String(), down})
-		return nil
-	}
-
-	t.Run("no OpenFlow port: down is refused, up has nothing to undo", func(t *testing.T) {
-		require.Error(t, client.SetPortState(ctx, "eth-state", PortStateDown))
-		require.NoError(t, client.SetPortState(ctx, "eth-state", PortStateUp))
-		assert.Empty(t, calls, "no PORT_MOD without an OpenFlow port number")
+	t.Run("set port state up", func(t *testing.T) {
+		err := client.SetPortState(ctx, "eth-state", PortStateUp)
+		require.NoError(t, err)
 	})
 
-	_, err = client.Transact(ctx, NewUpdateOperation(interfaceTable,
-		[]Condition{NewCondition("name", "==", "eth-state")},
-		map[string]interface{}{"ofport": 7, "mac_in_use": "02:00:00:00:00:07"}))
-	require.NoError(t, err)
-
-	t.Run("down sends a confirmed PORT_MOD, not an admin_state write", func(t *testing.T) {
-		require.NoError(t, client.SetPortState(ctx, "eth-state", PortStateDown))
-		require.Len(t, calls, 1)
-		assert.Equal(t, portModCall{"br-port-test", 7, "02:00:00:00:00:07", true}, calls[0])
-	})
-
-	t.Run("up clears the port-down bit", func(t *testing.T) {
-		require.NoError(t, client.SetPortState(ctx, "eth-state", PortStateUp))
-		require.Len(t, calls, 2)
-		assert.False(t, calls[1].down)
-	})
-
-	t.Run("a switch refusal is reported", func(t *testing.T) {
-		client.portMod = func(context.Context, string, uint32, net.HardwareAddr, bool) error {
-			return errors.New("OFPET_PORT_MOD_FAILED")
-		}
-		require.Error(t, client.SetPortState(ctx, "eth-state", PortStateDown))
+	t.Run("set port state down", func(t *testing.T) {
+		err := client.SetPortState(ctx, "eth-state", PortStateDown)
+		require.NoError(t, err)
 	})
 
 	t.Run("set port state with empty name", func(t *testing.T) {
@@ -455,49 +421,6 @@ func TestClient_SetPortState(t *testing.T) {
 		require.Error(t, err)
 		assert.ErrorIs(t, err, ErrPortNotFound)
 	})
-
-	// A bond is a Port whose interfaces are its members: no Interface row
-	// carries the bond's name, so the admin_state update matches nothing and
-	// must not be reported as done.
-	t.Run("bond with no interface of its own name is not reported set", func(t *testing.T) {
-		_, err := client.AddBond(ctx, "br-port-test", "bond-state", []string{"eth-m1", "eth-m2"}, "active-backup", "off")
-		require.NoError(t, err)
-		err = client.SetPortState(ctx, "bond-state", PortStateDown)
-		assert.ErrorIs(t, err, ErrInterfaceNotFound)
-	})
-}
-
-// GetInterface decodes the counters ovs-vswitchd writes to the
-// statistics column, so a busy port does not read as zero.
-func TestClient_GetInterfaceDecodesStatistics(t *testing.T) {
-	client, server := setupPortTest(t)
-	defer server.Close()
-	defer client.Close()
-	ctx := context.Background()
-
-	_, err := client.AddPort(ctx, "br-port-test", "eth-stats")
-	require.NoError(t, err)
-	_, err = client.Transact(ctx, NewUpdateOperation(interfaceTable,
-		[]Condition{NewCondition("name", "==", "eth-stats")},
-		map[string]interface{}{"statistics": []interface{}{"map", []interface{}{
-			[]interface{}{"rx_bytes", 123456},
-			[]interface{}{"tx_packets", 42},
-		}}}))
-	require.NoError(t, err)
-
-	iface, err := client.GetInterface(ctx, "eth-stats")
-	require.NoError(t, err)
-	assert.Equal(t, int64(123456), iface.Statistics["rx_bytes"])
-	assert.Equal(t, int64(42), iface.Statistics["tx_packets"])
-}
-
-func TestParseIntMapSkipsNonNumbers(t *testing.T) {
-	got := parseIntMap([]interface{}{"map", []interface{}{
-		[]interface{}{"rx_errors", float64(3)},
-		[]interface{}{"bogus", "x"},
-	}})
-	assert.Equal(t, map[string]int64{"rx_errors": 3}, got)
-	assert.Empty(t, parseIntMap(nil))
 }
 
 func TestClient_SetIngressPolicing(t *testing.T) {

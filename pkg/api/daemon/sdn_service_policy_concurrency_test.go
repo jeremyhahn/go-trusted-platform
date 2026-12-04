@@ -360,9 +360,6 @@ func TestSDNService_DeleteFlow_WaitsForPolicyApply(t *testing.T) {
 	assert.Len(t, fs.snapshot(), 1, "the policy's flow must stay installed")
 }
 
-// A FlushFlows started while an ApplyPolicy holds policyMu must wait for the
-// apply to publish its record and then refuse the bridge, not flush the
-// flows the apply is about to report as enforced.
 // Each rule of a policy gets its own flow ID, and GetFlowStats on it
 // returns that rule's counters, not another rule's (#1955).
 func TestSDNService_GetFlowStats_TwoRuleFlowsKeepTheirOwnCounters(t *testing.T) {
@@ -431,42 +428,4 @@ func TestSDNService_GetFlowStats_TwoRuleFlowsKeepTheirOwnCounters(t *testing.T) 
 		priority := int(flow.GetConfig().GetPriority())
 		assert.Equal(t, uint64(packets(priority)), stats.GetStats().GetPacketCount(), "flow %s (priority %d) returned another rule's counters", flow.GetId(), priority)
 	}
-}
-
-// TestSDNService_GetFlowStats_SharedCookieIsAmbiguous checks that a flow ID
-// whose cookie several installed flows share (gateway pipeline rules,
-// generation cookies) is refused instead of answering the first rule's
-// counters, while a flow with its own cookie still answers its own.
-func TestSDNService_GetFlowStats_SharedCookieIsAmbiguous(t *testing.T) {
-	mock := NewConfigurableMockOVSClient()
-	installed := []*ovs.Flow{
-		{Cookie: "0xf1be000000000001", Table: 0, Priority: 100, PacketCount: 11},
-		{Cookie: "0xf1be000000000001", Table: 1, Priority: 100, PacketCount: 22},
-		{Cookie: "0xf1be000000000002", Table: 2, Priority: 50, PacketCount: 33},
-	}
-	mock.OnGetFlowStats(func(ctx context.Context, bridgeName string, match string) ([]*ovs.Flow, error) {
-		rest, ok := strings.CutPrefix(match, "cookie=")
-		if !ok {
-			return nil, nil
-		}
-		want, _, _ := strings.Cut(rest, "/")
-		var out []*ovs.Flow
-		for _, f := range installed {
-			if f.Cookie == want {
-				out = append(out, f)
-			}
-		}
-		return out, nil
-	})
-	svc := newDeleteCleanupSDNService(t, mock)
-	ctx := context.Background()
-
-	_, err := svc.GetFlowStats(ctx, &platformv1.GetFlowStatsRequest{BridgeId: "br0", FlowId: ovs.FlowID(0xf1be000000000001)})
-	require.Error(t, err)
-	assert.Equal(t, codes.FailedPrecondition, status.Code(err))
-	assert.Contains(t, status.Convert(err).Message(), "ambiguous")
-
-	stats, err := svc.GetFlowStats(ctx, &platformv1.GetFlowStatsRequest{BridgeId: "br0", FlowId: ovs.FlowID(0xf1be000000000002)})
-	require.NoError(t, err)
-	assert.Equal(t, uint64(33), stats.GetStats().GetPacketCount())
 }
