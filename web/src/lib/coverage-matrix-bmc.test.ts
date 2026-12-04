@@ -61,8 +61,9 @@ describe('coverage matrix: BMCService (#2039 scope, #2430)', () => {
   })
 
   it('names files that exist', () => {
-    for (const file of ['src/app/(dashboard)/devices/bmc/page.tsx', 'e2e/real-server/bmc.spec.ts']) {
-      expect(fs.existsSync(path.resolve(process.cwd(), file)), file).toBe(true)
-    }
+    const bmcPage = path.resolve(process.cwd(), 'src/app/(dashboard)/devices/bmc/page.tsx')
+    expect(fs.existsSync(bmcPage), 'src/app/(dashboard)/devices/bmc/page.tsx').toBe(true)
+    const bmcSpec = path.resolve(process.cwd(), 'e2e/real-server/bmc.spec.ts')
+    expect(fs.existsSync(bmcSpec), 'e2e/real-server/bmc.spec.ts').toBe(true)
   })
 })

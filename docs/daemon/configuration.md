@@ -198,6 +198,27 @@ copies them from other sections before the store starts:
 | `tpm.device` | `seal.tpm2.device` | Copied when `tpm.simulator` is off and the device is a concrete path, not empty and not `auto`. go-quicbaas's hardware probe and its tpm2 seal strategy then open the platform's TPM. Without the copy, they open the default `/dev/tpmrm0` while the store starts, even when the platform's TPM is a swtpm socket. On a shared CI runner, that is the runner's own TPM. |
 | `barrier.seal_strategy: shamir` | `seal.strategy` and the shamir threshold and share count | The quorum is copied so the embedded barrier enforces it. |
 
+## Public addresses
+
+platformd sends no request to an outside service to learn its public address
+unless `public-ip-lookup` is true (ruling 378 (a), #2572). The public
+addresses are top-level keys:
+
+| Key | Type | Default | Meaning |
+|-----|------|---------|---------|
+| `public-ipv4` | string | empty | The node's public IPv4 address. Wins over the lookup. A value that is not an IPv4 address stops platformd with an error naming `public-ipv4`. |
+| `public-ipv6` | string | empty | The node's public IPv6 address. Wins over the lookup. A value that is not an IPv6 address stops platformd with an error naming `public-ipv6`. |
+| `public-ip-lookup` | bool | `false` | Asks the outside lookup service for the families left unconfigured only. One 5 s deadline bounds both requests; a failure leaves the addresses unset and startup continues. |
+
+The public address is read by:
+
+- `dns.public-ipv4` / `dns.public-ipv6`, when they are unset;
+- `sdn.overlay.vtep-address`, when it is unset.
+
+With no public address known, both stay unset: the DNS service omits the
+records that need one, and the overlay controller refuses a VTEP with no
+address, naming `sdn.overlay.vtep-address`. There is no cloud metadata source yet.
+
 ## Example Configurations
 
 ### Development (loopback, the defaults)

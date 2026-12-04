@@ -101,8 +101,9 @@ def main():
     on = re.search(r"\non:\n(.*?)\n\n", text, re.S)
     on = on.group(1) if on else ""
     check("push:" not in on, "T1 code-review.yml has no push trigger")
-    check(re.search(r"types: \[opened, reopened, synchronize, labeled, ready_for_review\]", on) is not None,
-          "T2 the pull_request_target types are unchanged")
+    # v5.14.7: `unlabeled` too (an unlabeled run is alone: code-review-v5147-tests.py).
+    check(re.search(r"types: \[opened, reopened, synchronize, labeled, (unlabeled, )?ready_for_review\]", on) is not None,
+          "T2 the pull_request_target types are unchanged (v5.14.7: unlabeled added)")
 
     # J: the job-level groups and the supersede job are unchanged.
     check("\n  supersede:\n" in text, "J1 the supersede job (v5.12.8) stays")

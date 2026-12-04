@@ -391,7 +391,7 @@ on d416ba86d `TestInstall` timed out the same way. `iso` keeps 35 minutes;
 `iso-vm` gets its own 55, from the VM tests' own bounds: the 20-minute
 install (`vmInstallTimeout`), the 30-minute boot context and the 2-minute
 cleanup margin, 52, plus the Alpine ISO seed, rounded up (main-fix). It runs
-in leg 4, apart from `iso` (leg 1) and `sdn` (leg 2), and gets the same
+in leg 4, apart from `iso` (leg 7) and `sdn` (leg 2), and gets the same
 `prepare_iso_customize` staging as `iso`.
 The suite fails, rather than fall back to the CGO build, when
 `PLATFORMCTL_STATIC_PATH` is unset or names no file. The `device`
@@ -560,26 +560,34 @@ image build and the bring-up) plus a bring-up of about 1.5 minutes. With a warm
 cache the bring-up only links the binaries and starts OVS, swtpm and
 `platformd`. The first run with the warm image measures it.
 
+The table keeps run 67833's suite times for the keys; the legs are now seven
+(CI audit item 4, below).
+
 | Leg | Keys | Suites in run 67833 | Expected wall |
 |-----|------|---------------------|---------------|
-| 1 | `acme`, `authenticode`, `ca`, `iso` | 8.9 min (`iso` 7.9) | about 10.5 min |
+| 1 | `acme`, `authenticode`, `ca` | about 1 min (8.9 less `iso` 7.9) | about 2.5 min |
 | 2 | `ceremony`, `cli`, `container`, `sdn` | 3.7 min | about 5 min |
 | 3 | `daemon`, `device`, `dns`, `sdn-stress` | 5.5 min (`sdn-stress` 4.5) | about 7 min |
 | 4 | `helpers`, `ipxe`, `installer`, `e2e`, `root`, `attestation`, `fido2`, `iam`, `iso-vm`, `kms`, `luks`, `ntp`, `objectstorage` | 3.8 min (with `sdk`, since moved to `pkg/storage/quicbaas`'s unit suite; before `iso-vm`) | about 5.5 min, plus `iso-vm` (go test timeout 55 min) |
-| 5 | `piv`, `provision`, `proxy`, `registry`, `secrets`, `tenant`, `vpn`, `vtpm`, `tpm`, `compute` | about 12 min (24 less a 6.5-minute build and a 5.5-minute bring-up, as on the other legs) | about 13.5 min |
+| 5 | `piv`, `provision`, `proxy`, `registry`, `secrets`, `tenant`, `vpn` | part of the old leg 5's 12 min | under 10 min |
+| 6 | `vtpm`, `tpm`, `compute` | part of the old leg 5's 12 min | under 10 min |
+| 7 | `iso` | 7.9 min (with the VM tests now in `iso-vm`) | about 9 min |
 
 Run 67833 timed `iso` with its VM tests inside it (`iso` 7.9 min); they have
 since moved to `iso-vm` in leg 4 (main-fix for main ac83c0e95, see the `iso`
-paragraph above), so leg 1 sheds them and leg 4 takes them on. `iso`, `iso-vm`
-and `sdn`, the three longest, are in three different legs.
+paragraph above). `iso`, `iso-vm` and `sdn`, the three longest, are in three
+different legs.
 
-No other suite moved. Taking out the build and the cold compile brings every leg
-under 20 minutes, and the longest, leg 5, has about 6.5 minutes of room. Leg 5
-is the one to split if a run measures it over. Its job log gave no per-package
-times, so moving one of its suites now would rest on a guess, not a
-measurement. The `integration-image` job's build and warm compile run before
-the legs. They are on the run's critical path, though not inside any leg's
-wall.
+Until CI audit item 4 there were five legs: leg 1 held `iso` with `acme`,
+`authenticode` and `ca`, and leg 5 held `piv` to `compute`. Leg 5 was the
+longest in every recent run, 13.7 to 21.3 min against 6 to 10 for legs 2 and
+3, its suite step alone 10.3 min. It is now two legs, `vtpm`, `tpm` and
+`compute` (leg 6) apart from the rest (leg 5); `tpm` still runs last on its
+daemon and `compute` after it on a restarted one. `iso`, the longest single
+suite, has leg 7 to itself. The slowest leg drops from 18 to 21 minutes to
+about 11, 7 to 10 minutes off every merge-queue and main run. The
+`integration-image` job's build and warm compile run before the legs. They are
+on the run's critical path, though not inside any leg's wall.
 
 `bash build/docker/devcontainer/run-integration-tests.sh legs` prints
 `ALL_TARGETS` and every leg and starts nothing. `pkg/arch/integration_legs_test.go`
@@ -848,7 +856,7 @@ them a page a unit test reads (`DOCS_TESTED_PATTERN`, `ci.yml:151`, today
 the privileged integration suite and the `image` job's unit suite
 starve a shared runner when they overlap (`ci.yml:629-632`), so the run's one
 integration image is built when `image` ends, and `integration` starts after
-it as five parallel legs (see "Legs"). Every other job but `CI Gate` needs at
+it as seven parallel legs (see "Legs"). Every other job but `CI Gate` needs at
 most `changes`.
 
 `CI Gate` needs `changes`, `image`, `lint-gates`, `arch-gates`, `sdkjs`, `web`,
@@ -947,8 +955,14 @@ the build. The `image` job names the `integration` stage (`IT_WARM_CACHE=0`);
 finds its tag on the daemon reuses it and builds nothing, and every job and run
 of one tree on a runner shares the tag, so no job removes it. The three jobs
 build on the project's own `docker-container` BuildKit builder,
-`go-trusted-platform-ci` (`BUILDX_BUILDER`, which `make docker-build` honours;
-empty uses the daemon's builder), so the build cache is this project's alone:
+`go-trusted-platform-ci-slice` (`BUILDX_BUILDER`, which `make docker-build`
+honours; empty uses the daemon's builder), so the build cache is this project's
+alone. The builder is created with `cgroup-parent=ci.slice`, so its BuildKit
+container runs under the runner host's `ci.slice` cgroup, and with
+`default-load=true` and `network=host`. A docker-container builder cannot see
+the daemon's local images, so only builds whose `FROM` images are in a registry
+use it (the devcontainer stages: `GO_IMAGE` and the file's own stages). The
+build cache:
 each job prunes it to `BUILDKIT_KEEP_STORAGE` (40 GB) before its build and at
 teardown, never with a global `docker builder prune` (ruling 108). A cancelled
 run whose teardown did not run leaves its lease; its cache is trimmed by the

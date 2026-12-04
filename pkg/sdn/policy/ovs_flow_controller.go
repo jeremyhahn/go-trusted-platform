@@ -28,10 +28,12 @@ type ovsClient interface {
 	AddFlow(ctx context.Context, bridgeName string, flow *ovs.FlowMod) error
 	AddFlows(ctx context.Context, bridgeName string, flows []*ovs.FlowMod) error
 	DeleteFlow(ctx context.Context, bridgeName string, match string) error
+	DeleteFlowStrict(ctx context.Context, bridgeName string, flow *ovs.FlowMod) error
 	ListFlows(ctx context.Context, bridgeName string) ([]*ovs.Flow, error)
 	UpdatePort(ctx context.Context, name string, updates map[string]interface{}) error
 	SetPortState(ctx context.Context, portName string, state ovs.PortState) error
 	GetOFPort(ctx context.Context, portName string) (int32, error)
+	ListPorts(ctx context.Context, bridgeName string) ([]*ovs.Port, error)
 }
 
 // OVSFlowController implements FlowController using an OVS client
@@ -153,6 +155,52 @@ func (c *OVSFlowController) DeleteFlowsByPort(bridgeName string, portID string) 
 	return nil
 }
 
+// DeleteFlowsByPortKeepHold deletes every flow matching in_port=portID whose
+// cookie has the zoneflows.PortHoldCookie bit clear, so the port hold drop
+// survives the per-port delete of a rule swap.
+func (c *OVSFlowController) DeleteFlowsByPortKeepHold(bridgeName string, portID string) error {
+	if bridgeName == "" {
+		return ErrInvalidBridgeName
+	}
+	if portID == "" {
+		return ErrInvalidPortID
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), c.timeout)
+	defer cancel()
+
+	match := fmt.Sprintf("in_port=%s,cookie=0/%s", portID, zoneflows.PortHoldCookie)
+	if err := c.client.DeleteFlow(ctx, bridgeName, match); err != nil {
+		return &WrappedError{Msg: fmt.Sprintf("failed to delete flows for port %s", portID), Err: err}
+	}
+	return nil
+}
+
+// DeleteHoldFlow strictly deletes the port hold drop for portID: table 0,
+// the top priority, in_port=portID, cookie zoneflows.PortHoldCookie.
+func (c *OVSFlowController) DeleteHoldFlow(bridgeName string, portID string) error {
+	if bridgeName == "" {
+		return ErrInvalidBridgeName
+	}
+	if portID == "" {
+		return ErrInvalidPortID
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), c.timeout)
+	defer cancel()
+
+	hold := &ovs.FlowMod{
+		Table:    0,
+		Priority: portBlockPriority,
+		Match:    fmt.Sprintf("in_port=%s", portID),
+		Cookie:   zoneflows.PortHoldCookie,
+	}
+	if err := c.client.DeleteFlowStrict(ctx, bridgeName, hold); err != nil {
+		return &WrappedError{Msg: fmt.Sprintf("failed to delete hold flow for port %s", portID), Err: err}
+	}
+	return nil
+}
+
 // ListFlows returns all flows for a bridge
 func (c *OVSFlowController) ListFlows(bridgeName string) ([]string, error) {
 	if bridgeName == "" {
@@ -263,6 +311,25 @@ func (c *OVSFlowController) GetOFPort(ctx context.Context, portName string) (int
 	}
 
 	return ofPort, nil
+}
+
+// PortOnBridge reports whether portName is a port of bridgeName, from the
+// bridge's OVSDB port list. It implements PortBridgeChecker.
+func (c *OVSFlowController) PortOnBridge(ctx context.Context, bridgeName, portName string) (bool, error) {
+	if portName == "" {
+		return false, ErrInvalidPortID
+	}
+
+	ports, err := c.client.ListPorts(ctx, bridgeName)
+	if err != nil {
+		return false, &WrappedError{Msg: fmt.Sprintf("failed to list ports of bridge %s", bridgeName), Err: err}
+	}
+	for _, p := range ports {
+		if p != nil && p.Name == portName {
+			return true, nil
+		}
+	}
+	return false, nil
 }
 
 // formatFlow formats a Flow into a string representation
