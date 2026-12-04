@@ -32,7 +32,6 @@ const rows: Array<[string, string, string, string]> = [
   ['GatewayService.DeleteIPAMPool', 'DELETE /sdn/gateway/ipam/pools/{id}', ipamPage, ipamSpec],
   ['SDNService.FlushFlows', 'POST /bridges/{name}/flows/flush', flowsPage, flowsSpec],
   ['SDNService.GetFlowStats', 'GET /bridges/{name}/flows/{flow}/stats', flowsPage, flowsSpec],
-  ['SDNService.ApplyPolicy', 'POST /policies', policiesPage, policiesSpec],
   ['SDNService.GetPolicy', 'GET /policies/{id}', policiesPage, policiesSpec],
   ['SDNService.ListPolicies', 'GET /policies', policiesPage, policiesSpec],
   ['SDNService.DeletePolicy', 'DELETE /policies/{id}', policiesPage, policiesSpec],
@@ -49,19 +48,22 @@ describe('coverage matrix: GatewayService and SDNService rows (#2051, #2064)', (
   it('counts the GatewayService and SDNService rows and the total in the summary', () => {
     for (const want of [
       '| GatewayService | 29 | 19 | 0 | 10 | 0 | 0 |',
-      '| SDNService | 29 | 24 | 0 | 4 | 1 | 0 |',
-      '| **Total** | **529** | **331** | **27** | **86** | **54** | **31** |',
+      '| SDNService | 30 | 24 | 4 | 1 | 1 | 0 |',
+      '| **Total** | **530** | **347** | **31** | **67** | **54** | **31** |',
     ]) {
       expect(lines.filter((l) => l === want), want).toHaveLength(1);
     }
   });
 
-  it('marks the Gateway and SDN slice notes done', () => {
-    for (const prefix of ['14. **GatewayService (1/2):', '27. **SDNService (1/2):']) {
-      const found = lines.filter((l) => l.startsWith(prefix));
-      expect(found, prefix).toHaveLength(1);
-      expect(found[0].endsWith('(done)'), prefix).toBe(true);
-    }
+  it('marks the Gateway slice note done and leaves ApplyPolicy as the SDN remainder', () => {
+    const gateway = lines.filter((l) => l.startsWith('14. **GatewayService (1/2):'));
+    expect(gateway).toHaveLength(1);
+    expect(gateway[0].endsWith('(done)')).toBe(true);
+    // The policies page creates through CreatePolicy and never calls
+    // ApplyPolicy, so the SDN note still names it as the one operation left.
+    const sdn = lines.filter((l) => l.startsWith('27. **SDNService (1/2):'));
+    expect(sdn).toHaveLength(1);
+    expect(sdn[0]).toContain('1 operation left (1 missing): ApplyPolicy.');
   });
 
   it('names files that exist', () => {
