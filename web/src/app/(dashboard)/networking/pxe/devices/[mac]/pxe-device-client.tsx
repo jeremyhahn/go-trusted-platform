@@ -10,7 +10,7 @@ import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Input } from '@/components/ui/input';
 import { useApi } from '@/hooks';
-import { pxeStateLabel, usePXEDeviceDetail } from '@/hooks/use-pxe-device-detail';
+import { pxeStateLabel, toWireState, usePXEDeviceDetail } from '@/hooks/use-pxe-device-detail';
 import { useToast } from '@/hooks/use-toast';
 import { resolveDynamicId } from '@/utils/dynamic-route';
 
@@ -51,6 +51,12 @@ export default function PXEDeviceClient() {
   const [reason, setReason] = useState('');
   const [serial, setSerial] = useState('');
   const [pending, setPending] = useState<Pending>(null);
+  // The state the server answered to the last state write, kept only until
+  // the device is read again. The page never shows the requested state: a
+  // quarantine the server did not apply must not read as one (#2180).
+  const [answered, setAnswered] = useState<{ state: string; from: unknown } | null>(null);
+  const [stateError, setStateError] = useState('');
+  const shownState = answered !== null && answered.from === device.data ? answered.state : info?.state;
 
   const refresh = () => {
     void device.refetch();
@@ -76,6 +82,42 @@ export default function PXEDeviceClient() {
       if (reread) {
         refresh();
       }
+    } finally {
+      setPending(null);
+    }
+  };
+
+  // setState writes the selected state and reports the state the server
+  // answered: a refusal, a failed status, a missing device or a different
+  // state is an error, and only a confirmed match reads as updated.
+  const setState = async () => {
+    const requested = selected;
+    const fail = (message: string) => {
+      setStateError(message);
+      toast({ title: 'PXE state not applied', description: message, variant: 'destructive' });
+    };
+    setPending('state');
+    setStateError('');
+    try {
+      const res = await detail.updateState(id, requested, reason.trim() || undefined);
+      if (res.success === false) {
+        fail(res.error?.message || `The server refused ${pxeStateLabel(requested)}.`);
+        return;
+      }
+      const confirmed = res.data?.device?.state ? String(res.data.device.state) : '';
+      if (confirmed !== '') {
+        setAnswered({ state: confirmed, from: device.data });
+      }
+      if (res.data?.status?.success === false) {
+        fail(res.data.status.message || `The server refused ${pxeStateLabel(requested)}.`);
+      } else if (confirmed === '') {
+        fail(`The server did not confirm the state: requested ${pxeStateLabel(requested)}.`);
+      } else if (toWireState(confirmed) !== toWireState(requested)) {
+        fail(`Requested ${pxeStateLabel(requested)}; the server reports ${pxeStateLabel(confirmed)}.`);
+      } else {
+        toast({ title: 'State updated', description: `The server reports ${pxeStateLabel(confirmed)}.` });
+      }
+      refresh();
     } finally {
       setPending(null);
     }
@@ -132,7 +174,7 @@ export default function PXEDeviceClient() {
                 <dd>{info.macAddress}</dd>
                 <dt>State</dt>
                 <dd>
-                  <Badge>{pxeStateLabel(info.state)}</Badge>
+                  <Badge>{pxeStateLabel(shownState)}</Badge>
                 </dd>
                 <dt>Reason</dt>
                 <dd>{info.stateReason || '-'}</dd>
@@ -175,18 +217,16 @@ export default function PXEDeviceClient() {
               <Gated op="PUT /api/v1/pxe/devices/{id}/state">
                 <Button
                   disabled={pending === 'state'}
-                  onClick={() =>
-                    write(
-                      'state',
-                      () => detail.updateState(id, selected, reason.trim() || undefined),
-                      'State updated',
-                      true
-                    )
-                  }
+                  onClick={() => void setState()}
                 >
                   Set state
                 </Button>
               </Gated>
+              {stateError !== '' && (
+                <p role="alert" className="w-full text-sm text-destructive">
+                  {stateError}
+                </p>
+              )}
             </CardContent>
           </Card>
 
