@@ -182,7 +182,7 @@ without testing it is how a lockout happens.
 
 ```bash
 platformctl iam policy validate --tenant tenant-a --file ops-policy.yaml
-platformctl iam policy test     --tenant tenant-a --subject u-0f21 \
+platformctl iam policy test     --tenant tenant-a --policy readers --subject u-0f21 \
     --action read --resource /api/v1/devices --roles operator
 platformctl iam policy create   --tenant tenant-a --name ops --file ops-policy.yaml
 ```

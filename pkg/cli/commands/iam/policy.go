@@ -251,6 +251,7 @@ Example:
 // newPolicyTestCommand creates the policy test subcommand
 func newPolicyTestCommand(getFlags func() *cli.CommonFlags) *cobra.Command {
 	var tenantID string
+	var policyName string
 	var subjectID string
 	var roles string
 	var groups string
@@ -261,14 +262,14 @@ func newPolicyTestCommand(getFlags func() *cli.CommonFlags) *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "test",
 		Short: "Test a policy against a request",
-		Long: `Test policies by simulating an authorization request.
+		Long: `Test a named policy by simulating an authorization request.
 
-This command evaluates all applicable policies for the given subject,
-action, and resource to determine if the request would be allowed.
+This command evaluates the named policy for the given subject, action and
+resource to determine if the request would be allowed.
 
 Example:
-  platformctl iam policy test --tenant acme --subject user-123 --action read --resource documents/secret.pdf
-  platformctl iam policy test --tenant acme --subject user-456 --roles admin,user --action write --resource /api/users`,
+  platformctl iam policy test --tenant acme --policy readers --subject user-123 --action read --resource documents/secret.pdf
+  platformctl iam policy test --tenant acme --policy api-admins --subject user-456 --roles admin,user --action write --resource /api/users`,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			if tenantID == "" {
 				return ErrMissingTenantID{}
@@ -282,12 +283,16 @@ Example:
 			if resource == "" {
 				return &MessageError{Msg: "resource is required"}
 			}
+			if policyName == "" {
+				return ErrMissingPolicyName{}
+			}
 			flags := getFlags()
-			return runPolicyTest(flags, tenantID, subjectID, roles, groups, action, resource, context)
+			return runPolicyTest(flags, tenantID, policyName, subjectID, roles, groups, action, resource, context)
 		},
 	}
 
 	cmd.Flags().StringVar(&tenantID, "tenant", "", "tenant ID (required)")
+	cmd.Flags().StringVar(&policyName, "policy", "", "name of the policy to test (required)")
 	cmd.Flags().StringVar(&subjectID, "subject", "", "subject/user ID to test (required)")
 	cmd.Flags().StringVar(&roles, "roles", "", "comma-separated roles to include")
 	cmd.Flags().StringVar(&groups, "groups", "", "comma-separated groups to include")
@@ -552,7 +557,7 @@ func runPolicyValidate(flags *cli.CommonFlags, tenantID, file string) error {
 	}
 }
 
-func runPolicyTest(flags *cli.CommonFlags, tenantID, subjectID, roles, groups, action, resource, context string) error {
+func runPolicyTest(flags *cli.CommonFlags, tenantID, policyName, subjectID, roles, groups, action, resource, context string) error {
 	base, err := cli.NewBaseCommand(flags)
 	if err != nil {
 		return err
@@ -562,7 +567,7 @@ func runPolicyTest(flags *cli.CommonFlags, tenantID, subjectID, roles, groups, a
 	sdkClient := iamsvc.NewClientFromGRPC(base.Client().IAM())
 	ctx := base.Context()
 
-	result, err := sdkClient.TestPolicyDomain(ctx, tenantID, subjectID,
+	result, err := sdkClient.TestPolicyDomain(ctx, tenantID, policyName, subjectID,
 		parseStringSlice(roles), parseStringSlice(groups),
 		action, resource, parseAttributes(context))
 	if err != nil {

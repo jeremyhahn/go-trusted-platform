@@ -87,7 +87,7 @@
 //	platformctl iam policy update <tenant> <policy-name> [--spec-file <path>]
 //	platformctl iam policy delete <tenant> <policy-name>
 //	platformctl iam policy validate --tenant <id> --spec-file <path>
-//	platformctl iam policy test --tenant <id> --subject <id> --action <action> --resource <resource>
+//	platformctl iam policy test --tenant <id> --policy <name> --subject <id> --action <action> --resource <resource>
 //
 // # Application Commands
 //
