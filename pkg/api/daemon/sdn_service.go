@@ -1903,10 +1903,6 @@ type policyFlow struct {
 // gateway's 0xF1BE family, so no other owner's flow carries a policy cookie.
 const policyFlowCookieOwner uint64 = 0xA9F2 << 48
 
-// gatewayFlowCookieOwner is the owner prefix (high 16 bits) of gatewayd's
-// pipeline, firewall, NAT, load balancer, NAT64, perf and overlay flows.
-const gatewayFlowCookieOwner uint64 = gateway.CookiePipeline
-
 // policyFlowCookie is the cookie of the flows a policy's rule installs:
 // the owner prefix in the high 16 bits, the low 32 bits of an FNV-1a hash
 // of the policy ID in the next 32, and the rule's index in the low 16. A
@@ -1957,18 +1953,6 @@ func samePolicyCookie(a, b string) bool {
 	return ca&ownerMask == policyFlowCookieOwner && ca>>16 == cb>>16
 }
 
-// isPolicyFlowCookie reports whether an installed flow's cookie is in the
-// policy namespace (policyFlowCookieOwner in the high 16 bits).
-func isPolicyFlowCookie(cookie string) bool {
-	c, err := strconv.ParseUint(strings.TrimPrefix(strings.ToLower(strings.TrimSpace(cookie)), "0x"), 16, 64)
-	if err != nil {
-		return false
-	}
-	return c&(uint64(0xFFFF)<<48) == policyFlowCookieOwner
-}
-
-// isGatewayFlowCookie reports whether an installed flow's cookie carries the
-// gateway owner prefix (gatewayFlowCookieOwner in the high 16 bits).
 // policyCookieCollision returns the ID of the first of others whose flow
 // cookies carry the same truncated policy hash as policyID: their flows
 // would be indistinguishable on the switch (one flow ID, one stats entry).
