@@ -22,11 +22,61 @@ export interface PolicyRuleMatch {
   sourcePort?: number;
   destinationPort?: number;
   protocol?: string;
-  direction?: string;
-  interface?: string;
   vlanId?: number;
-  dscp?: number;
-  application?: string;
+}
+
+/**
+ * Match fields the daemon's policy flows do not enforce. A rule naming one
+ * would match more traffic than asked, so the SDK and the daemon refuse it.
+ */
+export const UNENFORCED_POLICY_MATCH_FIELDS = ['direction', 'interface', 'dscp', 'application'] as const;
+
+/**
+ * Returns `match.<field>` for the first rule of config naming a match field
+ * no policy flow enforces, else undefined.
+ */
+export function unenforcedPolicyMatchField(config: PolicyConfig | undefined): string | undefined {
+  for (const rule of config?.rules ?? []) {
+    const match = (rule.match ?? {}) as Record<string, unknown>;
+    for (const field of UNENFORCED_POLICY_MATCH_FIELDS) {
+      const value = match[field];
+      if (value !== undefined && value !== null && value !== '' && value !== 0) {
+        return `match.${field}`;
+      }
+    }
+  }
+  return undefined;
+}
+
+/** Every sdn.proto PolicyRuleAction name, in enum order. */
+export const POLICY_RULE_ACTIONS = [
+  'POLICY_RULE_ACTION_UNSPECIFIED',
+  'POLICY_RULE_ACTION_ALLOW',
+  'POLICY_RULE_ACTION_DENY',
+  'POLICY_RULE_ACTION_RATE_LIMIT',
+  'POLICY_RULE_ACTION_REDIRECT',
+  'POLICY_RULE_ACTION_MIRROR',
+  'POLICY_RULE_ACTION_LOG',
+] as const;
+
+/** A sdn.proto PolicyRuleAction name, as protojson sends it. */
+export type PolicyRuleAction = (typeof POLICY_RULE_ACTIONS)[number];
+
+/**
+ * The actions the server installs on an enabled policy. Any other action on
+ * an enabled policy is refused with InvalidArgument; a disabled policy may
+ * still carry one.
+ */
+export const SUPPORTED_POLICY_RULE_ACTIONS = [
+  'POLICY_RULE_ACTION_ALLOW',
+  'POLICY_RULE_ACTION_DENY',
+  'POLICY_RULE_ACTION_REDIRECT',
+  'POLICY_RULE_ACTION_LOG',
+] as const satisfies readonly PolicyRuleAction[];
+
+/** True when the server installs `action` on an enabled policy. */
+export function isSupportedPolicyRuleAction(action: string | undefined): boolean {
+  return (SUPPORTED_POLICY_RULE_ACTIONS as readonly string[]).includes(action ?? '');
 }
 
 /** A policy rule (sdn.proto PolicyRule); `action` is a PolicyRuleAction name. */
@@ -34,7 +84,7 @@ export interface PolicyRule {
   ruleId?: string;
   priority?: number;
   match?: PolicyRuleMatch;
-  action?: string;
+  action?: PolicyRuleAction;
   actionValue?: string;
   log?: boolean;
   counter?: boolean;
@@ -88,6 +138,22 @@ export interface ApplyPolicyRequest {
 
 /** The answer of POST /api/v1/sdn/policies (sdn.proto ApplyPolicyResponse). */
 export interface ApplyPolicyResponse {
+  status?: PolicyOperationStatus;
+  policy?: Policy;
+}
+
+/**
+ * The body of POST /api/v1/sdn/policies/create (sdn.proto CreatePolicyRequest).
+ * Unlike apply, create never replaces an existing policy: the server answers
+ * 409 when the ID is taken.
+ */
+export interface CreatePolicyRequest {
+  policyId: string;
+  config?: PolicyConfig;
+}
+
+/** The answer of POST /api/v1/sdn/policies/create (sdn.proto CreatePolicyResponse). */
+export interface CreatePolicyResponse {
   status?: PolicyOperationStatus;
   policy?: Policy;
 }

@@ -37,18 +37,44 @@ describe('coverage matrix: SDNService bridge and port rows (#2064)', () => {
   }
 
   it('counts the SDNService rows in the summary', () => {
-    expect(lines.filter((l) => l === '| SDNService | 29 | 24 | 0 | 4 | 1 | 0 |')).toHaveLength(1);
+    const counts = { covered: 0, partial: 0, missing: 0, 'not-UI': 0, 'blocked: integration': 0 };
+    const opRows = lines.filter((l) => l.startsWith('| `SDNService.'));
+    for (const l of opRows) {
+      const cells = l.split('|').map((c) => c.trim());
+      const status = cells[cells.length - 2] ?? '';
+      const key = (Object.keys(counts) as (keyof typeof counts)[]).find(
+        (k) => status === k || status.startsWith(`${k}:`),
+      );
+      expect(key, l).toBeDefined();
+      if (key) counts[key] += 1;
+    }
+    const want = `| SDNService | ${opRows.length} | ${counts.covered} | ${counts.partial} | ${counts.missing} | ${counts['not-UI']} | ${counts['blocked: integration']} |`;
+    expect(lines.filter((l) => l === want), want).toHaveLength(1);
+  });
+
+  it('credits the policies page with CreatePolicy, not ApplyPolicy', () => {
+    const create =
+      '| `SDNService.CreatePolicy` | `POST /policies/create` | `(dashboard)/networking/policies/page.tsx` | - | `real-server/sdn-policies.spec.ts` | covered |';
+    expect(lines.filter((l) => l === create)).toHaveLength(1);
+    expect(lines.filter((l) => l === '| `SDNService.ApplyPolicy` | `POST /policies` | - | - | - | missing |')).toHaveLength(1);
+  });
+
+  it('lists the zone operations on the zones page', () => {
+    for (const op of ['CreateNetworkZone', 'UpdateNetworkZone', 'DeleteNetworkZone', 'ListNetworkZones']) {
+      const row = lines.filter((l) => l.startsWith(`| \`SDNService.${op}\` |`));
+      expect(row, op).toHaveLength(1);
+      expect(row[0], op).toContain('`(dashboard)/networking/zones/page.tsx` | - | - | partial |');
+    }
   });
 
   it('names files that exist', () => {
-    const files = [
-      path.resolve(process.cwd(), '..', 'web', 'src/app/(dashboard)/networking/sdn/page.tsx'),
-      path.resolve(process.cwd(), '..', 'web', 'src/app/(dashboard)/networking/ports/page.tsx'),
-      path.resolve(process.cwd(), '..', 'web', 'e2e/real-server/sdn-port-actions.spec.ts'),
-      path.resolve(process.cwd(), '..', 'web', 'e2e/real-server/sdn-bridges.spec.ts'),
-    ];
-    for (const f of files) {
-      expect(fs.existsSync(f), f).toBe(true);
-    }
+    const sdnPagePath = path.resolve(process.cwd(), 'src/app/(dashboard)/networking/sdn/page.tsx');
+    expect(fs.existsSync(sdnPagePath), sdnPage).toBe(true);
+    const portsPagePath = path.resolve(process.cwd(), 'src/app/(dashboard)/networking/ports/page.tsx');
+    expect(fs.existsSync(portsPagePath), portsPage).toBe(true);
+    const portActionsSpecPath = path.resolve(process.cwd(), 'e2e/real-server/sdn-port-actions.spec.ts');
+    expect(fs.existsSync(portActionsSpecPath), portActionsSpec).toBe(true);
+    const bridgesSpecPath = path.resolve(process.cwd(), 'e2e/real-server/sdn-bridges.spec.ts');
+    expect(fs.existsSync(bridgesSpecPath), bridgesSpec).toBe(true);
   });
 });

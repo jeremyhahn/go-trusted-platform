@@ -1,4 +1,12 @@
-# scans-template: v1.0.0 (customized) — the scheduled scans on main.
+# scans-template: v1.1.0 (customized) — the scheduled scans on main.
+# v1.1.0 (2026-12-03, Tenant Agent order 15:33Z; ci-template v1.80): ci.yml
+# v1.80 drops its gosec job and govulncheck step, so this workflow is the
+# one place gosec and govulncheck run. It is a reusable workflow:
+# nightly.yml's `scans` job calls it on nightly's schedule, and its own cron
+# is gone (a called workflow sees the caller's event, `schedule` or
+# `workflow_dispatch`, and ref). Its own workflow_dispatch on main still
+# runs it alone. Its ONE issue now carries the `security` label, created
+# when the repository lacks it.
 # ci-template v1.42 makes the CI Gate hermetic (owner ruling 742 (1)), so
 # every check that fails on the state of the world rather than on a change
 # runs here, and only here: `make deps-check`, govulncheck (`make vuln`), the
@@ -22,7 +30,8 @@
 #     v1.1.0), so the template's deps-bump, the commit to ci/deps-bump, the
 #     fix PR and the CI dispatch on it are not taken. They come with the full
 #     ci-template catch-up (v1.39 to v1.42).
-#   - The cron minute: off ci.yml's Friday 04:00 schedule.
+#   - The cron minute: none since v1.1.0; nightly.yml's schedule calls this
+#     file.
 #   - The runner: the self-hosted bigdisk-docker pool, where main's vuln job
 #     ran. `make vuln` needs a 20g container (#1425: govulncheck's symbol
 #     scan reached 16.7 GB), more than a standard hosted runner's memory.
@@ -30,13 +39,15 @@
 name: Scheduled Scans
 
 on:
-  schedule:
-    - cron: '23 6 * * *'   # CUSTOMIZE: the minute, per repository
+  # v1.1.0: nightly.yml's `scans` job calls this file on its schedule; the
+  # cron that was here ('23 6 * * *') is gone, so the scans do not run twice
+  # a night.
+  workflow_call:
   workflow_dispatch:
 
 permissions:
   contents: read
-  issues: write   # the one issue for a finding
+  issues: write   # the one `security` issue for a finding, and its label
 
 concurrency:
   group: scans-${{ github.repository }}
@@ -55,7 +66,7 @@ jobs:
     env:
       GH_TOKEN: ${{ github.token }}
       REPO: ${{ github.repository }}
-      BUILDX_BUILDER: go-trusted-platform-ci
+      BUILDX_BUILDER: go-trusted-platform-ci-slice
       BUILDKIT_KEEP_STORAGE: 40gb
       IT_IMAGE: go-trusted-platform-ci-it:${{ github.run_id }}-${{ github.run_attempt }}-scans
     steps:
@@ -83,7 +94,7 @@ jobs:
       - name: Prepare the project's BuildKit builder
         run: |
           docker buildx inspect "$BUILDX_BUILDER" >/dev/null 2>&1 ||
-            docker buildx create --name "$BUILDX_BUILDER" --driver docker-container >/dev/null ||
+            docker buildx create --name "$BUILDX_BUILDER" --driver docker-container --driver-opt cgroup-parent=ci.slice --driver-opt default-load=true --driver-opt network=host >/dev/null ||
             docker buildx inspect "$BUILDX_BUILDER" >/dev/null
           docker buildx inspect --bootstrap "$BUILDX_BUILDER" >/dev/null ||
             docker buildx inspect --bootstrap "$BUILDX_BUILDER" >/dev/null
@@ -183,7 +194,8 @@ jobs:
       # ONE issue for the findings, found by its exact title among the open
       # issues (pull requests excluded): created when none is open, its body
       # replaced when one is, and closed with a comment by the first run with
-      # no finding.
+      # no finding. v1.1.0: the issue carries the `security` label, created
+      # here when the repository lacks it.
       - name: Open, update or close the scan issue
         if: ${{ !cancelled() && steps.scans.outcome == 'success' }}
         env:
@@ -201,15 +213,20 @@ jobs:
             fi
             exit 0
           fi
+          if ! gh api "repos/$REPO/labels/security" >/dev/null 2>&1; then
+            gh api "repos/$REPO/labels" -f name=security -f color=b60205 \
+              -f description='Nightly security scan findings' >/dev/null || true
+          fi
           body=$(printf '%s\n\n%s\n\n%s\n' \
             'The scheduled scans on main (scans.yml, ruling 742 (1)) fired: a dependency behind its latest release with no reason comment, a vulnerable version, or an image package. Each needs a fix PR or a documented reason (devops.md §9). The failed steps of the run name each finding.' \
             "Firing: $FIRED." \
             "Run: $RUN_URL")
           if [ -z "$issue" ]; then
-            issue=$(jq -n --arg t "$SCAN_ISSUE_TITLE" --arg b "$body" '{title: $t, body: $b}' | gh api "repos/$REPO/issues" --input - --jq .number)
+            issue=$(jq -n --arg t "$SCAN_ISSUE_TITLE" --arg b "$body" '{title: $t, body: $b, labels: ["security"]}' | gh api "repos/$REPO/issues" --input - --jq .number)
             echo "opened #$issue"
           else
             jq -n --arg b "$body" '{body: $b}' | gh api -X PATCH "repos/$REPO/issues/$issue" --input - >/dev/null
+            gh api "repos/$REPO/issues/$issue/labels" -f 'labels[]=security' >/dev/null || true
             echo "updated #$issue"
           fi
 

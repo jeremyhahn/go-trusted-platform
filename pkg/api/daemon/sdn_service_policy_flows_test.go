@@ -33,6 +33,35 @@ func newPolicyFlowsService(t *testing.T) (*SDNService, *ConfigurableMockOVSClien
 	return svc, mockClient
 }
 
+// A policy whose name equals another policy's ID never shadows it: Get and
+// Delete resolve the exact ID first, so deleting "alpha" removes the policy
+// with that ID and leaves the one named "alpha" with its rules.
+func TestSDNService_PolicyIDWinsOverNameCollision(t *testing.T) {
+	for i := 0; i < 50; i++ { // map iteration order is random
+		svc, _ := newPolicyFlowsService(t)
+		betaRules := []*platformv1.PolicyRule{{RuleId: "keep-me", Priority: 7}}
+		svc.policies = map[string]*policyResource{
+			"alpha": {id: "alpha", name: "first", policyType: "acl"},
+			"beta":  {id: "beta", name: "alpha", policyType: "acl", rules: betaRules},
+		}
+
+		got, err := svc.GetPolicy(context.Background(), &platformv1.GetPolicyRequest{PolicyId: "alpha"})
+		require.NoError(t, err)
+		require.Equal(t, "alpha", got.GetPolicy().GetId())
+
+		_, err = svc.DeletePolicy(context.Background(), &platformv1.DeletePolicyRequest{PolicyId: "alpha"})
+		require.NoError(t, err)
+		require.NotContains(t, svc.policies, "alpha")
+		require.Contains(t, svc.policies, "beta")
+		require.Equal(t, betaRules, svc.policies["beta"].rules)
+
+		// With the ID gone, the name resolves to the remaining policy.
+		got, err = svc.GetPolicy(context.Background(), &platformv1.GetPolicyRequest{PolicyId: "alpha"})
+		require.NoError(t, err)
+		require.Equal(t, "beta", got.GetPolicy().GetId())
+	}
+}
+
 func applyACLPolicy(t *testing.T, svc *SDNService) string {
 	t.Helper()
 	resp, err := svc.ApplyPolicy(context.Background(), &platformv1.ApplyPolicyRequest{Config: &platformv1.PolicyConfig{
@@ -49,6 +78,36 @@ func applyACLPolicy(t *testing.T, svc *SDNService) string {
 	return resp.GetPolicy().GetId()
 }
 
+// A flush would remove an ACTIVE policy's flows and leave it unenforced
+// (#1955): FlushFlows refuses a bridge that carries policy flows, like
+// DeleteFlow refuses a policy-owned cookie, until DeletePolicy withdraws it.
+// After a daemon restart s.policies is empty while OVS keeps the policy's
+// flows: FlushFlows reads the bridge's installed flows and refuses while any
+// carries the policy cookie namespace (Codex round 1 on #2553).
+func TestSDNService_FlushFlows_FlushesNonPolicyFlows(t *testing.T) {
+	svc, m := newPolicyFlowsService(t)
+	m.OnListFlows(func(ctx context.Context, bridgeName string) ([]*ovs.Flow, error) {
+		return []*ovs.Flow{
+			{Cookie: "0x0", Table: 0, Priority: 0},
+			{Cookie: "0x1234", Table: 1, Priority: 10},
+		}, nil
+	})
+
+	resp, err := svc.FlushFlows(context.Background(), &platformv1.FlushFlowsRequest{BridgeId: "br0"})
+	require.NoError(t, err)
+	assert.Equal(t, uint32(2), resp.GetDeletedCount())
+	assert.Equal(t, 1, m.GetCallCount("DeleteAllFlows"), "the flush is unconditional (docs/sdn/engineering.md)")
+}
+
+// A flush deletes only the flows it observed, by exact cookie: a gateway
+// flow installed between the list and the delete survives (no wildcard).
+// A bridge shared with gatewayd carries its pipeline, firewall and NAT flows
+// under the 0xF1BE owner prefix; gatewayd does not reinstall flows a flush
+// removes, so FlushFlows refuses the bridge (Codex round 5 on #2553).
+// The SDN policy engine installs port admission and zone matrix rules with
+// cookie zero on its bridge: a flush there would remove them while the
+// engine keeps its port state, so FlushFlows refuses that bridge. Another
+// bridge with the same flows is flushed.
 func TestSDNServiceUnit_FlushFlowsRejectsTable(t *testing.T) {
 	svc, m := newPolicyFlowsService(t)
 	_, err := svc.FlushFlows(context.Background(), &platformv1.FlushFlowsRequest{BridgeId: "br0", Table: platformv1.FlowTable_FLOW_TABLE_1})
@@ -63,9 +122,8 @@ func TestSDNServiceUnit_FlushFlowsRejectsTable(t *testing.T) {
 	assert.Equal(t, 1, m.GetCallCount("DeleteAllFlows"))
 }
 
-// A flush would remove an ACTIVE policy's flows and leave it unenforced
-// (#1955): FlushFlows refuses a bridge that carries policy flows, like
-// DeleteFlow refuses a policy-owned cookie, until DeletePolicy withdraws it.
+// FlushFlows refuses a bridge that carries an ACTIVE policy's flows until
+// DeletePolicy withdraws it (#1955).
 func TestSDNService_FlushFlows_RefusesPolicyOwnedBridge(t *testing.T) {
 	m := NewConfigurableMockOVSClient()
 	fs := newFakeSwitch(m)

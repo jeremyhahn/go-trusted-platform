@@ -12,6 +12,8 @@ import type { ApiClient } from '../../client/api-client.js';
 import type {
   ApplyPolicyRequest,
   ApplyPolicyResponse,
+  CreatePolicyRequest,
+  CreatePolicyResponse,
   GetPolicyResponse,
   ListPoliciesResponse,
 } from '../../types/sdn-policies.js';
@@ -37,23 +39,6 @@ describe('SDNService policies', () => {
   beforeEach(() => {
     mockClient = createMockApiClient();
     service = new SDNService(mockClient);
-  });
-
-  // POST /api/v1/sdn/policies/create is create-only (pkg/api/rest
-  // sdn_handlers.go CreatePolicy): 201 on create, 409 when the id exists.
-  it('creates a policy on POST /v1/sdn/policies/create', async () => {
-    const data: ApplyPolicyResponse = { policy: { id: 'p1' } };
-    vi.mocked(mockClient.post).mockResolvedValue({ success: true, data });
-    const request: ApplyPolicyRequest = {
-      policyId: 'p1',
-      config: { name: 'deny-ssh', priority: 10, enabled: true, rules: [] },
-    };
-
-    const result = await service.createPolicy(request);
-
-    expect(mockClient.post).toHaveBeenCalledTimes(1);
-    expect(mockClient.post).toHaveBeenCalledWith('/v1/sdn/policies/create', request);
-    expect(result.data?.policy?.id).toBe('p1');
   });
 
   it('applies a policy on POST /v1/sdn/policies', async () => {
@@ -104,6 +89,24 @@ describe('SDNService policies', () => {
     expect(body.config?.enabled).toBe(false);
   });
 
+  it('creates a policy on POST /v1/sdn/policies/create', async () => {
+    const data: CreatePolicyResponse = { policy: { id: 'p2' } };
+    vi.mocked(mockClient.post).mockResolvedValue({ success: true, data });
+    const request: CreatePolicyRequest = {
+      policyId: 'p2',
+      config: { name: 'draft-acl', type: 'POLICY_TYPE_ACL', priority: 20, enabled: false },
+    };
+
+    const result = await service.createPolicy(request);
+
+    expect(mockClient.post).toHaveBeenCalledTimes(1);
+    expect(mockClient.post).toHaveBeenCalledWith('/v1/sdn/policies/create', {
+      policyId: 'p2',
+      config: { name: 'draft-acl', type: 'POLICY_TYPE_ACL', priority: 20, enabled: false },
+    });
+    expect(result.data?.policy?.id).toBe('p2');
+  });
+
   it('lists policies on GET /v1/sdn/policies', async () => {
     const data: ListPoliciesResponse = { policies: [{ id: 'p1' }] };
     vi.mocked(mockClient.get).mockResolvedValue({ success: true, data });
@@ -146,5 +149,8 @@ describe('SDNService policies', () => {
 
     expect(mockClient.delete).toHaveBeenCalledWith('/v1/sdn/policies/a%2Fb');
     expect(result.success).toBe(true);
+
+    await service.deletePolicy('a/b', { exactId: true });
+    expect(mockClient.delete).toHaveBeenLastCalledWith('/v1/sdn/policies/a%2Fb?match=id');
   });
 });

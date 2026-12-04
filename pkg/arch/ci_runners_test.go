@@ -112,6 +112,10 @@ func runnerProblems(body []byte) []string {
 			}
 		case isSelectionRunsOn(j.runsOn.Value):
 			// The preflight selection; its step keeps fork pull requests hosted.
+		case isHostedGitleaks(j):
+			// ci-template v1.80: hosted on github.com; the label after || is
+			// the off-github.com fallback, and the job runs on a pull request
+			// or merge group diff only.
 		case isPoolPreflight(j):
 			// ci-template v1.65: hosted unless CI_RUNNER_POOL is balanced, and
 			// then only a push to main or a same-repository pull request
@@ -125,10 +129,62 @@ func runnerProblems(body []byte) []string {
 		}
 		// A self-hosted runner is persistent: fork pull requests must
 		// never reach it, so the job's if: carries the same-repository guard.
-		if j.runsOn != nil && (j.runsOn.Kind != yaml.ScalarNode || (j.runsOn.Value != hostedRunner && !isSelectionRunsOn(j.runsOn.Value) && !isPoolPreflight(j))) &&
+		if j.runsOn != nil && (j.runsOn.Kind != yaml.ScalarNode || (j.runsOn.Value != hostedRunner && !isSelectionRunsOn(j.runsOn.Value) && !isPoolPreflight(j) && !isHostedGitleaks(j))) &&
 			!strings.Contains(j.cond, sameRepoExpr) {
 			problems = append(problems, where+": self-hosted runner without the fork guard")
 		}
+	}
+	return problems
+}
+
+const (
+	// gitleaksRunsOn is ci-template v1.80's gitleaks runner: hosted on
+	// github.com, as template-harness; 'batch' is the off-github.com fallback.
+	gitleaksRunsOn = "${{ github.server_url == 'https://github.com' && 'ubuntu-latest' || 'batch' }}"
+
+	// gitleaksIfPrefix opens gitleaks' if:: a pull request or merge group
+	// diff, never a draft, so no push, schedule or dispatch runs it.
+	gitleaksIfPrefix = "${{ (github.event_name == 'pull_request' || github.event_name == 'merge_group') && !github.event.pull_request.draft && "
+)
+
+// isHostedGitleaks is the named allow for the v1.80 gitleaks job: exactly
+// that job, on exactly gitleaksRunsOn, under exactly its diff-only if:. Any
+// other job on that expression, or gitleaks on another event, is refused.
+func isHostedGitleaks(j runnerJob) bool {
+	return j.name == "gitleaks" && j.runsOn != nil && j.runsOn.Kind == yaml.ScalarNode &&
+		j.runsOn.Value == gitleaksRunsOn && strings.HasPrefix(j.cond, gitleaksIfPrefix)
+}
+
+// gosecNightlyProblems checks that v1.80 moved gosec out of ci.yml: ci.yml
+// has no gosec job, and nightly.yml's scans job calls scans.yml, whose
+// `make security-novuln` step runs gosec.
+func gosecNightlyProblems(ci, nightly, scans []byte) []string {
+	var problems []string
+	jobsOf := func(file string, body []byte) *yaml.Node {
+		var doc yaml.Node
+		if err := yaml.Unmarshal(body, &doc); err != nil || len(doc.Content) == 0 {
+			problems = append(problems, file+" does not parse: "+errString(err))
+			return nil
+		}
+		return mapValue(doc.Content[0], "jobs")
+	}
+	if mapValue(jobsOf("ci.yml", ci), "gosec") != nil {
+		problems = append(problems, "ci.yml has a gosec job; v1.80 runs gosec nightly in scans.yml")
+	}
+	call := mapValue(mapValue(jobsOf("nightly.yml", nightly), "scans"), "uses")
+	if call == nil || call.Value != "./.github/workflows/scans.yml" {
+		problems = append(problems, "nightly.yml has no scans job calling ./.github/workflows/scans.yml")
+	}
+	found := false
+	if steps := mapValue(mapValue(jobsOf("scans.yml", scans), "scans"), "steps"); steps != nil {
+		for _, st := range steps.Content {
+			if r := mapValue(st, "run"); r != nil && strings.Contains(r.Value, "make security-novuln") {
+				found = true
+			}
+		}
+	}
+	if !found {
+		problems = append(problems, "scans.yml's scans job has no `make security-novuln` step (gosec)")
 	}
 	return problems
 }
@@ -270,10 +326,10 @@ func eventArms(run string) []string {
 // withdrawnPreflightRunsOn expression); image and build-go read
 // runner_docker since CI audit item 2 split the oversize serial image job.
 var selectionRunsOn = map[string]string{
-	"preflight":  hostedRunner, // v1.76: poolPreflightRunsOn withdrawn
-	"lint":       selectionDocker,
-	"vet":        selectionDocker,
-	"gosec":      selectionDocker,
+	"preflight": hostedRunner, // v1.76: poolPreflightRunsOn withdrawn
+	"lint":      selectionDocker,
+	"vet":       selectionDocker,
+	// v1.80: gosec left ci.yml for nightly.yml's scans (gosecRunsNightly).
 	"image":      selectionDocker,
 	"build-go":   selectionDocker,
 	"lint-gates": selectionRunner,
@@ -289,7 +345,8 @@ var selectionRunsOn = map[string]string{
 	"soak":              selectionDocker,
 	"fips":              selectionRunner,
 	"signatures":        selectionRunner,
-	"template-harness":  hostedRunner, // v1.78: hosted on every event, as preflight
+	"template-harness":  hostedRunner,   // v1.78: hosted on every event, as preflight
+	"gitleaks":          gitleaksRunsOn, // v1.80: hosted on github.com, PR diff only
 	"ci-gate":           selectionGate,
 }
 
@@ -445,6 +502,41 @@ func selectionProblems(body []byte) []string {
 func TestCIJobsReadThePreflightRunnerSelection(t *testing.T) {
 	for _, p := range selectionProblems(readCI(t)) {
 		t.Error(p)
+	}
+}
+
+// TestGosecRunsNightly pins ci-template v1.80's move of gosec from a ci.yml
+// job to nightly.yml's scans, and that each way of losing it is refused.
+func TestGosecRunsNightly(t *testing.T) {
+	read := func(name string) string {
+		b, err := os.ReadFile(filepath.Join(repoRoot(t), ".github", "workflows", name))
+		if err != nil {
+			t.Fatalf("read %s: %v", name, err)
+		}
+		return string(b)
+	}
+	ci, nightly, scans := read("ci.yml"), read("nightly.yml"), read("scans.yml")
+	if p := gosecNightlyProblems([]byte(ci), []byte(nightly), []byte(scans)); len(p) != 0 {
+		t.Fatalf("the workflows themselves have problems: %v", p)
+	}
+	for _, c := range []struct {
+		name               string
+		ci, nightly, scans string
+		want               string
+	}{
+		{"a gosec job back in ci.yml", strings.Replace(ci, "\n  gitleaks:\n", "\n  gosec:\n    runs-on: ubuntu-latest\n  gitleaks:\n", 1), nightly, scans, "ci.yml has a gosec job"},
+		{"nightly without the scans call", ci, strings.Replace(nightly, "uses: ./.github/workflows/scans.yml", "uses: ./.github/workflows/other.yml", 1), scans, "nightly.yml has no scans job"},
+		{"scans without make security-novuln", ci, nightly, strings.ReplaceAll(scans, "make security-novuln", "make vuln"), "no `make security-novuln` step"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			if c.ci == ci && c.nightly == nightly && c.scans == scans {
+				t.Fatal("the mutation changed nothing")
+			}
+			p := gosecNightlyProblems([]byte(c.ci), []byte(c.nightly), []byte(c.scans))
+			if !slices.ContainsFunc(p, func(s string) bool { return strings.Contains(s, c.want) }) {
+				t.Fatalf("want a problem containing %q, got %v", c.want, p)
+			}
+		})
 	}
 }
 
@@ -630,6 +722,15 @@ func TestRunnerProblems_Mutations(t *testing.T) {
 			return replaceJobRunner(t, b, "race", split+"  "+selfHostedWaiver+"oversize: measured 24.2 GB")
 		}, "job race runs on an expression"},
 		{"preflight's withdrawn expression on another job", lint(withdrawnPreflightRunsOn), "job lint runs on an expression"},
+		{"gitleaks' v1.80 expression on another job", func(b string) string {
+			return replaceJobIf(t, lint(gitleaksRunsOn)(b), "lint", gitleaksIfPrefix+"needs.preflight.outputs.verdict == 'run' }}")
+		}, "job lint runs on an expression"},
+		{"gitleaks on a push as well", func(b string) string {
+			return replaceJobIf(t, b, "gitleaks", "${{ !github.event.pull_request.draft && needs.preflight.outputs.verdict == 'run' }}")
+		}, "job gitleaks runs on an expression"},
+		{"gitleaks on another fallback label", func(b string) string {
+			return replaceJobRunner(t, b, "gitleaks", `${{ github.server_url == 'https://github.com' && 'ubuntu-latest' || 'bigdisk' }}`)
+		}, "job gitleaks runs on an expression"},
 		{"preflight's v1.65 expression on another job", lint(poolPreflightRunsOn), "job lint runs on an expression"},
 		{"preflight's withdrawn expression back on preflight", func(b string) string {
 			return replaceJobRunner(t, b, "preflight", withdrawnPreflightRunsOn)
