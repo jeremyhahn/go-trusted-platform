@@ -64,7 +64,8 @@ type Operation struct {
 	Where     *[][]interface{}         `json:"where,omitempty"` // nil=omit, non-nil=[]=include empty array
 	Columns   []string                 `json:"columns,omitempty"`
 	Mutations [][]interface{}          `json:"mutations,omitempty"`
-	Timeout   uint                     `json:"timeout,omitempty"`
+	Timeout   *uint                    `json:"timeout,omitempty"` // wait: nil=omit, 0=fail at once
+	Until     string                   `json:"until,omitempty"`   // wait: "==" or "!="
 	UUID      string                   `json:"uuid,omitempty"`
 	UUIDName  string                   `json:"uuid-name,omitempty"`
 	Comment   string                   `json:"comment,omitempty"`

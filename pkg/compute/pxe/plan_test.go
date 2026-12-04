@@ -53,6 +53,22 @@ func TestNewServiceConfig_NoPlan(t *testing.T) {
 	assert.Contains(t, err.Error(), "sdn.environment")
 }
 
+// TestNewServiceConfig_DoesNotAdvertiseTheGateway pins #2541's Codex P1: the
+// provisioning gateway is the router (VRRP) address, which the PXE host need
+// not own, so the plan's configuration leaves DHCPServerIP empty and the
+// server advertises the address it is bound to (or detects).
+func TestNewServiceConfig_DoesNotAdvertiseTheGateway(t *testing.T) {
+	cfg, err := NewServiceConfig(testNetPlan)
+	require.NoError(t, err)
+	require.NotNil(t, cfg.IPXEConfig)
+	require.Empty(t, cfg.IPXEConfig.DHCPServerIP)
+
+	cfg.IPXEConfig.BindHost = "192.0.2.10"
+	got, err := cfg.IPXEConfig.GetServerIP()
+	require.NoError(t, err)
+	require.Equal(t, "192.0.2.10", got)
+}
+
 // TestNoopVLANIntegration_NoPlan fails every zone operation without a plan.
 func TestNoopVLANIntegration_NoPlan(t *testing.T) {
 	vi := NewNoopVLANIntegration(nil)
@@ -78,9 +94,14 @@ func TestNoopVLANIntegration_UnknownZoneAndVLAN(t *testing.T) {
 // recordingPort is an OVSPortController for the wrapper tests.
 type recordingPort struct{ vlans []int64 }
 
-func (r *recordingPort) InstallFlow(string, int, string, string) error             { return nil }
-func (r *recordingPort) InstallFlows(string, []zoneflows.FlowRule) error           { return nil }
-func (r *recordingPort) DeleteFlow(string, string) error                           { return nil }
+func (r *recordingPort) InstallFlow(string, int, string, string) error   { return nil }
+func (r *recordingPort) InstallFlows(string, []zoneflows.FlowRule) error { return nil }
+func (r *recordingPort) DeleteFlow(string, string) error                 { return nil }
+func (r *recordingPort) DeleteFlowsByPortKeepHold(bridgeName, portID string) error {
+	return r.DeleteFlowsByPort(bridgeName, portID)
+}
+func (r *recordingPort) DeleteHoldFlow(string, string) error { return nil }
+
 func (r *recordingPort) DeleteFlowsByPort(string, string) error                    { return nil }
 func (r *recordingPort) ListFlows(string) ([]string, error)                        { return nil, nil }
 func (r *recordingPort) GetOFPort(context.Context, string) (int32, error)          { return 1, nil }

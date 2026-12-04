@@ -44,6 +44,29 @@ describe('TPMService operations', () => {
     expect(vi.mocked(mockClient.post).mock.calls[0]?.[2]).toEqual({ retry: { enabled: false } });
   });
 
+  it('never retries provision, clear, createAK and deleteAK', async () => {
+    vi.mocked(mockClient.delete).mockResolvedValue({ success: true, data: {} });
+    const noRetry = { retry: { enabled: false } };
+
+    await service.provision({ createEk: true });
+    await service.clear({ ownerPassword: 'pw', confirm: true });
+    await service.createAK({});
+    await service.deleteAK({ handle: 0x81010002 });
+
+    const posts = vi.mocked(mockClient.post).mock.calls;
+    expect(posts).toHaveLength(3);
+    expect(posts[0]?.[0]).toMatch(/\/v1\/tpm\/provision$/);
+    expect(posts[0]?.[2]).toEqual(noRetry);
+    expect(posts[1]?.[0]).toMatch(/\/v1\/tpm\/clear$/);
+    expect(posts[1]?.[2]).toEqual(noRetry);
+    expect(posts[2]?.[0]).toMatch(/\/v1\/tpm\/ak$/);
+    expect(posts[2]?.[2]).toEqual(noRetry);
+    const deletes = vi.mocked(mockClient.delete).mock.calls;
+    expect(deletes).toHaveLength(1);
+    expect(deletes[0]?.[0]).toMatch(/\/v1\/tpm\/ak$/);
+    expect(deletes[0]?.[1]).toEqual(noRetry);
+  });
+
   it('makeCredential posts to /make-credential', async () => {
     const request = { akName: 'AAsAAQ==', secret: 'c2VjcmV0' };
     await service.makeCredential(request);
