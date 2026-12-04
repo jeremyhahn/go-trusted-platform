@@ -85,6 +85,10 @@ export default function GroupDetailClient() {
   // Each op is held off on its own answer; one missing op leaves the other.
   const [addUnavailable, setAddUnavailable] = useState<string | undefined>(undefined);
   const [removeUnavailable, setRemoveUnavailable] = useState<string | undefined>(undefined);
+  // The member of the last successful add. When the server cannot list
+  // members (members_unavailable) the page names it, so an add has a
+  // visible outcome there too.
+  const [lastAdded, setLastAdded] = useState<string | undefined>(undefined);
   const memberError = (title: string, setUnavailable: (r: string) => void) => (err: unknown) => {
     const reason = backendUnavailableReason(err);
     if (reason) {
@@ -103,6 +107,7 @@ export default function GroupDetailClient() {
       if (!tenantId) throw new Error('No tenant ID');
       const res = await iam.addGroupMember({ tenantId, groupId, userId });
       if (res && res.success === false) throw res.error;
+      setLastAdded(userId);
       return res;
     },
     {
@@ -246,6 +251,12 @@ export default function GroupDetailClient() {
               </p>
             ) : (
               <p className="text-sm text-muted-foreground">No members</p>
+            )}
+            {listingUnavailable && members.length === 0 && lastAdded && (
+              // One text node: the ID is not a member row (no exact-text match, no Remove).
+              <p data-testid="iam-group-member-added" className="text-sm mt-2">
+                {`Added ${lastAdded}; the server does not list members, so it is not shown here.`}
+              </p>
             )}
             {removeUnavailable && (
               <p data-testid="iam-group-remove-unavailable" className="text-sm text-muted-foreground mt-2">
