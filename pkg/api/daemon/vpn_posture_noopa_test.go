@@ -59,7 +59,9 @@ func TestVPNGRPCService_SetPosturePolicyWithoutOPAUnboundCallerIsDenied(t *testi
 	})
 	assert.Equal(t, codes.PermissionDenied, status.Code(err), "got %v", err)
 
-	listed, err := server.ListPosturePolicies(operatorContext(), &platformv1.ListVPNPosturePoliciesRequest{})
+	// The unbound operator is decided in a named tenant (docs/plans/2008.md
+	// slice 9): a store-wide list is refused, so the check names the tenant.
+	listed, err := server.ListPosturePolicies(operatorContext(), &platformv1.ListVPNPosturePoliciesRequest{TenantId: "acme"})
 	require.NoError(t, err)
 	assert.Empty(t, listed.GetPolicies(), "a denied policy must not be stored")
 }
