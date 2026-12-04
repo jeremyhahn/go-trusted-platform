@@ -59,12 +59,17 @@ func TestPXEBindingHook_OneVerifiedMACForEveryHook(t *testing.T) {
 	profiles := &countingProfiles{ekProfiles: bound}
 	rec := &fakePXEIdentityRecorder{}
 
+	bound["1001"].ID = 41
+
 	var seen string
 	var seenOK bool
+	var seenID uint64
+	var seenIDOK bool
 	hooks := trustedca.NewACMEOrderFinalizeHookRegistry()
 	hooks.Register(NewPXEBindingHook(rec, profiles, slog.Default()))
 	hooks.Register(func(ctx *trustedca.ACMEOrderFinalizeHookContext) error {
 		seen, seenOK = VerifiedPXEMAC(ctx.Context)
+		seenID, seenIDOK = VerifiedPXEProfileID(ctx.Context)
 		return nil
 	})
 	hooks.Register(NewPXEIdentityHookWithProfiles(rec, profiles, slog.Default()))
@@ -72,6 +77,8 @@ func TestPXEBindingHook_OneVerifiedMACForEveryHook(t *testing.T) {
 	require.NoError(t, hooks.Execute(pxeIdentityTCGContext(ek)))
 	require.True(t, seenOK, "the binding hook leaves its answer on the request")
 	assert.Equal(t, pxeIdentityBoundMAC, seen)
+	require.True(t, seenIDOK, "the binding hook leaves the verified profile ID on the request")
+	assert.Equal(t, uint64(41), seenID, "the EK-bound profile's ID")
 	assert.Equal(t, []string{pxeIdentityBoundMAC}, rec.macs)
 	assert.Equal(t, 1, profiles.n, "the profile MAC is resolved once per finalize")
 }
