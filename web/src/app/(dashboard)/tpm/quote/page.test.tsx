@@ -20,6 +20,16 @@ vi.mock("@/hooks", async (importOriginal) => ({
   useToast: () => ({ toast: vi.fn() }),
 }));
 
+// Every op on: the capability gate is covered by page.capability-gate.test.tsx.
+vi.mock("@/hooks/use-capabilities", () => ({
+  useCapabilities: () => ({
+    loading: false,
+    error: undefined,
+    capability: () => ({ enabled: true }),
+    reload: () => {},
+  }),
+}));
+
 const callerBinding = new Uint8Array(32).fill(0xa1);
 const relayBinding = new Uint8Array(32).fill(0xb2);
 
