@@ -673,6 +673,10 @@ func (m *Manager) DeleteTenant(ctx context.Context, id string) error {
 	if m.usageTracker != nil {
 		m.usageTracker.Invalidate(id)
 	}
+	// The QRDB client bound to the tenant goes with it.
+	if f, ok := m.tenantBarrierClient.(interface{ forget(string) }); ok {
+		f.forget(id)
+	}
 
 	// Step 5: Delete the DEK only once IAM has deprovisioned the tenant: a
 	// refused IAM delete leaves a live tenant, which still needs its key. A
