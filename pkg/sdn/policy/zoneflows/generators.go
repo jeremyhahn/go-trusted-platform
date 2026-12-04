@@ -927,6 +927,10 @@ func (gs *GeneratorSet) provisioning(portID string, in Ingress) []FlowRule {
 	// DNS, only to the configured DNS servers; none configured opens nothing.
 	flows = append(flows, gs.serverRules(portID, in, prioDNS, "nw_proto=17",
 		cfg.DNSServerIPs, []uint16{portDNS, portDNSAlt1, portDNSAlt2})...)
+	// DNS falls back to TCP for an answer too large for UDP (RFC 7766),
+	// so the same servers and ports are open on TCP too (#1694).
+	flows = append(flows, gs.serverRules(portID, in, prioDNS, "nw_proto=6",
+		cfg.DNSServerIPs, []uint16{portDNS, portDNSAlt1, portDNSAlt2})...)
 
 	// TFTP (PXE boot), only to the boot servers SetProvisioningBootServers
 	// set; none configured opens nothing, so the inter-zone denies hold on
