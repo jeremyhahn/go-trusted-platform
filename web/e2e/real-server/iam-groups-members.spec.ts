@@ -115,17 +115,37 @@ test.describe('IAM group members, permission check and tenants against the real 
       await expect(add).toHaveAttribute('data-capability-enabled', 'true');
       await expect(add).toBeEnabled();
       await adminPage.getByLabel('User ID').fill(memberId);
+      const membersPath = `/groups/${encodeURIComponent(groupId)}/members`;
+      const posted = adminPage.waitForResponse(
+        (r) => r.request().method() === 'POST' && new URL(r.url()).pathname.includes(membersPath),
+      );
       await add.click();
+      const addResponse = await posted;
 
       // The server either adds the member, or answers 501/503 for a backend
       // without Group AddMember: then Add member shows its reason.
       const listed = adminPage.getByText(memberId, { exact: true });
       const unavailable = adminPage.getByTestId('iam-group-add-unavailable');
-      await expect(listed.or(unavailable)).toBeVisible();
-      if (await unavailable.isVisible()) {
+      if (addResponse.status() === 501 || addResponse.status() === 503) {
+        await expect(unavailable).toBeVisible();
         await expect(add).toHaveAttribute('data-integration-gap', 'true');
         await expect(add).toBeDisabled();
         await expect(unavailable).not.toBeEmpty();
+        return;
+      }
+      expect(addResponse.ok(), `add member: HTTP ${addResponse.status()}`).toBe(true);
+
+      // The add succeeded. GET group then lists the member, or, on a backend
+      // without Group ListMembers (the embedded SDK: groupMembers answers
+      // members_unavailable), shows the listing reason and names the added
+      // member, which then has no Remove to drive.
+      const listingUnavailable = adminPage.getByTestId('iam-group-members-listing-unavailable');
+      const added = adminPage.getByTestId('iam-group-member-added');
+      await expect(listed.or(added)).toBeVisible();
+      if (await added.isVisible()) {
+        await expect(added).toContainText(memberId);
+        await expect(listingUnavailable).toBeVisible();
+        await expect(listingUnavailable).not.toBeEmpty();
         return;
       }
 
