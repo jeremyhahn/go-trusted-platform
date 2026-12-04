@@ -3591,6 +3591,31 @@ func TestCheckPermission_EmbeddedPEPNotConfiguredIsServiceUnavailable(t *testing
 	assert.Equal(t, "IAM.PEP", payload.Service)
 }
 
+// TestCheckPermission_EmbeddedRequestTypeMismatchIsNotImplemented pins the
+// pinned go-quicbaas embedded transport's PEP/Check defect: the SDK hands the
+// transport its internal request type, which the transport refuses with
+// InvalidRequestTypeError. The text says "invalid", which handleError mapped
+// to 400 as if the caller's body were wrong (the Web Console E2E red on
+// iam-groups-members.spec.ts:219). The transport cannot serve the operation
+// at all, so the answer is 501, the integration-gap status the console shows.
+func TestCheckPermission_EmbeddedRequestTypeMismatchIsNotImplemented(t *testing.T) {
+	t.Parallel()
+	pepClient := &mockPEPClient{
+		checkFn: func(ctx context.Context, req *iamsdk.CheckRequest) (*iamsdk.CheckResponse, error) {
+			return nil, embedded.NewInvalidRequestTypeError("quicbaas.IAM.PEP", "Check", "*iam.CheckRequest", "*iam.checkRequestInternal")
+		},
+	}
+	handlers, writer := newTestHandlers(&mockIAMClient{}, pepClient)
+
+	body := CheckPermissionRequest{SubjectID: "user-123", Action: "device:read", Resource: "device://e2e-check"}
+	req := createRequestWithVars(http.MethodPost, "/api/v1/iam/tenants/tenant-1/permissions/check", body, map[string]string{"tenant": "tenant-1"})
+	rec := httptest.NewRecorder()
+
+	handlers.CheckPermission(rec, req)
+
+	assert.Equal(t, http.StatusNotImplemented, writer.lastStatus)
+}
+
 func TestCheckPermission_MissingTenantID(t *testing.T) {
 	t.Parallel()
 	handlers, writer := newTestHandlers(&mockIAMClient{}, &mockPEPClient{})
