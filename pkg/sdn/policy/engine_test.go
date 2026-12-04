@@ -86,6 +86,11 @@ func (m *mockFlowController) DeleteFlow(bridgeName string, match string) error {
 	return nil
 }
 
+func (m *mockFlowController) DeleteFlowsByPortKeepHold(bridgeName, portID string) error {
+	return m.DeleteFlowsByPort(bridgeName, portID)
+}
+func (m *mockFlowController) DeleteHoldFlow(string, string) error { return nil }
+
 func (m *mockFlowController) DeleteFlowsByPort(bridgeName string, portID string) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()

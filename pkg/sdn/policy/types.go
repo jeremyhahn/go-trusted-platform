@@ -242,6 +242,15 @@ type FlowController interface {
 	// DeleteFlowsByPort deletes all flows for a specific port
 	DeleteFlowsByPort(bridgeName string, portID string) error
 
+	// DeleteFlowsByPortKeepHold deletes all flows for a specific port except
+	// the port hold drop (cookie bit zoneflows.PortHoldCookie set), so the
+	// port keeps dropping while its rules are swapped
+	DeleteFlowsByPortKeepHold(bridgeName string, portID string) error
+
+	// DeleteHoldFlow removes only the port hold drop (table 0, top priority,
+	// in_port=portID, cookie zoneflows.PortHoldCookie)
+	DeleteHoldFlow(bridgeName string, portID string) error
+
 	// ListFlows returns all flows for a bridge
 	ListFlows(bridgeName string) ([]string, error)
 }
@@ -263,6 +272,14 @@ type OVSPortController interface {
 
 	// GetOFPort retrieves the OpenFlow port number for a port name
 	GetOFPort(ctx context.Context, portName string) (int32, error)
+}
+
+// PortBridgeChecker is implemented by a port controller that can tell
+// whether a port is on a given bridge. OpenFlow port numbers are per
+// bridge, so the zone flow manager checks membership before it resolves a
+// port's number and refuses a port that is not on its bridge.
+type PortBridgeChecker interface {
+	PortOnBridge(ctx context.Context, bridgeName, portName string) (bool, error)
 }
 
 // CertificateValidator defines the interface for certificate validation

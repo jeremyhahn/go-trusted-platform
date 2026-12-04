@@ -102,6 +102,15 @@ function formatActions(actions: FlowAction[] | undefined | null): string {
 }
 
 /** OpenFlow rules of the first bridge, through useSDN. Add Flow Rule and the dialog's Add are gated on the server's POST /api/v1/sdn/bridges/{name}/flows capability (#2033). */
+// The SDK resolves a failed request with success: false rather than
+// rejecting, so a 404 or a refused delete must be raised here, not reported
+// as "Flow Deleted".
+function requireDeleted(res: { success?: boolean; error?: { message?: string } } | undefined): void {
+  if (res && res.success === false) {
+    throw new Error(res.error?.message || 'flow delete failed');
+  }
+}
+
 export default function OpenFlowsPage() {
   const { toast } = useToast();
   const sdn = useSDN();
@@ -219,7 +228,7 @@ export default function OpenFlowsPage() {
   const handleDeleteFlow = async (flow: OpenFlowRule) => {
     if (!selectedBridgeId) return;
     try {
-      await sdn.deleteFlow(selectedBridgeId, flow.id);
+      requireDeleted(await sdn.deleteFlow(selectedBridgeId, flow.id));
       toast({
         title: 'Flow Deleted',
         description: `Flow "${flow.name}" has been deleted`,
@@ -390,9 +399,10 @@ export default function OpenFlowsPage() {
   const handleBulkDelete = async (selectedFlows: OpenFlowRule[]) => {
     if (!selectedBridgeId) return;
     try {
-      await Promise.all(
+      const results = await Promise.all(
         selectedFlows.map((f) => sdn.deleteFlow(selectedBridgeId, f.id))
       );
+      results.forEach(requireDeleted);
       toast({
         title: 'Flows Deleted',
         description: `${selectedFlows.length} flow rules have been deleted`,

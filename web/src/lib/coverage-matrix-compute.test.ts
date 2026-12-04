@@ -117,3 +117,45 @@ describe('coverage matrix: ComputeService (2/2)', () => {
     expect(fs.existsSync(page), 'src/app/(dashboard)/compute/containers/[id]/page.tsx').toBe(true)
   })
 })
+
+describe('coverage matrix: ComputeService proposed slices', () => {
+  it('lists both ComputeService slices as done', () => {
+    const slice1 = lines.filter((l) => l.startsWith('7. **ComputeService (1/2)'))
+    const slice2 = lines.filter((l) => l.startsWith('8. **ComputeService (2/2)'))
+    expect(slice1).toHaveLength(1)
+    expect(slice2).toHaveLength(1)
+    for (const line of [slice1[0], slice2[0]]) {
+      expect(line).toContain('0 operations left')
+      expect(line).not.toContain('missing,')
+      expect(line).not.toContain('partial)')
+    }
+    expect(slice1[0]).toContain('#2044')
+    for (const op of [
+      'SuspendVM',
+      'ResumeVM',
+      'GetVM',
+      'MigrateVM',
+      'AttestVM',
+      'GetVMMetrics',
+      'AttachDisk',
+      'DetachDisk',
+      'ResizeDisk',
+      'CreateSnapshot',
+      'GetSnapshot',
+      'PrepareMigration',
+      'FinalizeMigration',
+    ]) {
+      expect(slice1[0], op).toContain(op)
+    }
+    expect(slice2[0]).toContain('#2045')
+    for (const op of [
+      'GetContainer',
+      'ExecContainer',
+      'AttestContainer',
+      'GetContainerMetrics',
+      'VerifyVMAttestation',
+    ]) {
+      expect(slice2[0], op).toContain(op)
+    }
+  })
+})

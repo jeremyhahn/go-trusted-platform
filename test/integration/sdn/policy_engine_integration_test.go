@@ -82,6 +82,11 @@ func (o *OVSFlowController) DeleteFlow(bridgeName string, match string) error {
 	return o.client.DeleteFlow(ctx, bridgeName, match)
 }
 
+func (o *OVSFlowController) DeleteFlowsByPortKeepHold(bridgeName, portID string) error {
+	return o.DeleteFlowsByPort(bridgeName, portID)
+}
+func (o *OVSFlowController) DeleteHoldFlow(string, string) error { return nil }
+
 func (o *OVSFlowController) DeleteFlowsByPort(bridgeName string, portID string) error {
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()

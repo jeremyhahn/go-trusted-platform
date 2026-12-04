@@ -1,12 +1,39 @@
 // #2065 (epic #1665 slice 28): the Network Zones page performs the four
-// SDNService NetworkZone operations (list, create, update, delete) against
-// the REST routes, with fetch stubbed at the browser boundary. The capability
-// gate is all-on here; page.capability-gate.test.tsx covers the gate.
+// SDNService NetworkZone operations (list, create, update, delete) through
+// the SDK SDN client (useSDN, the network boundary, mocked here; #2043), and
+// never through a hand-built fetch(). The capability gate is all-on here;
+// page.capability-gate.test.tsx covers the gate.
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import type { ReactNode } from 'react';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi, type MockInstance } from 'vitest';
 
-const { toast } = vi.hoisted(() => ({ toast: vi.fn() }));
+type Reply = { error?: string; body?: unknown };
+
+const { sdn, toast, replies } = vi.hoisted(() => {
+  const replies: { reply: (op: string) => Reply } = { reply: () => ({}) };
+  const answer = (op: string) => {
+    const r = replies.reply(op);
+    return r.error !== undefined
+      ? { success: false, error: { code: 'ERROR', message: r.error } }
+      : { success: true, data: r.body };
+  };
+  return {
+    replies,
+    toast: vi.fn(),
+    sdn: {
+      listNetworkZones: vi.fn(async () => answer('list')),
+      createNetworkZone: vi.fn(async (_req: unknown) => answer('create')),
+      updateNetworkZone: vi.fn(async (_name: string, _spec: unknown) => answer('update')),
+      deleteNetworkZone: vi.fn(async (_name: string) => answer('delete')),
+    },
+  };
+});
+
+vi.mock('@/hooks', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@/hooks')>()),
+  useSDN: () => sdn,
+}));
+
 vi.mock('@/hooks/use-toast', () => ({ useToast: () => ({ toast }) }));
 
 vi.mock('@/hooks/use-capabilities', () => ({
@@ -88,74 +115,43 @@ const provisioning = zone('provisioning', {
 });
 const lab = zone('lab');
 
-type Reply = { status?: number; body: unknown };
-let reply: (method: string, url: string) => Reply;
-let fetchMock: ReturnType<typeof vi.fn>;
-
-function json(status: number, body: unknown) {
-  return new Response(JSON.stringify(body), {
-    status,
-    headers: { 'Content-Type': 'application/json' },
-  });
-}
-
-function calls(method: string) {
-  return fetchMock.mock.calls.filter(
-    (c) => ((c[1] as RequestInit | undefined)?.method ?? 'GET') === method,
-  );
-}
-
-function sentBody(method: string) {
-  const c = calls(method)[0];
-  return JSON.parse((c[1] as RequestInit).body as string);
-}
-
 describe('ZonesPage', () => {
+  let fetchSpy: MockInstance<typeof fetch>;
+
   beforeEach(() => {
-    toast.mockReset();
-    reply = () => ({ body: { zones: [transit, provisioning, lab] } });
-    fetchMock = vi.fn(async (url: string, init?: RequestInit) => {
-      const r = reply(init?.method ?? 'GET', url);
-      return json(r.status ?? 200, r.body);
-    });
-    vi.stubGlobal('fetch', fetchMock);
+    vi.clearAllMocks();
+    replies.reply = () => ({ body: { zones: [transit, provisioning, lab] } });
+    fetchSpy = vi.spyOn(globalThis, 'fetch');
   });
 
   afterEach(() => {
+    fetchSpy.mockRestore();
     cleanup();
-    vi.unstubAllGlobals();
   });
 
-  it('lists zones with the built-in badge on built-in zones only', async () => {
+  it('lists zones with the built-in badge on built-in zones only, through the SDK', async () => {
     render(<ZonesPage />);
 
     const builtin = await screen.findByTestId('row-transit');
     expect(within(builtin).getByText('built-in')).toBeTruthy();
     expect(within(screen.getByTestId('row-lab')).queryByText('built-in')).toBeNull();
-    expect(fetchMock.mock.calls[0][0]).toBe('/api/v1/sdn/zones');
+    expect(sdn.listNetworkZones).toHaveBeenCalled();
+    expect(fetchSpy).not.toHaveBeenCalled();
   });
 
-  it('accepts the payload envelope', async () => {
-    reply = () => ({ body: { payload: { zones: [lab] } } });
-    render(<ZonesPage />);
-
-    expect(await screen.findByTestId('row-lab')).toBeTruthy();
-    expect(screen.queryByTestId('row-transit')).toBeNull();
-  });
-
-  it("shows the server's load error and Retry refetches", async () => {
-    reply = () => ({ status: 503, body: { error: 'sdn service unavailable' } });
+  it("shows the SDK's load error and Retry refetches", async () => {
+    replies.reply = () => ({ error: 'sdn service unavailable' });
     render(<ZonesPage />);
 
     expect(await screen.findByText('Error Loading Zones')).toBeTruthy();
     expect(screen.getByText(/sdn service unavailable/)).toBeTruthy();
-    reply = () => ({ body: { zones: [lab] } });
+    replies.reply = () => ({ body: { zones: [lab] } });
     fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
     expect(await screen.findByTestId('row-lab')).toBeTruthy();
-    expect(calls('GET')).toHaveLength(2);
+    expect(sdn.listNetworkZones).toHaveBeenCalledTimes(2);
   });
 
-  it('creates a zone with a POST of the form body, no privileged_access when empty', async () => {
+  it('creates a zone with the form body, no privileged_access when empty', async () => {
     render(<ZonesPage />);
     await screen.findByTestId('row-lab');
 
@@ -167,9 +163,8 @@ describe('ZonesPage', () => {
     await waitFor(() =>
       expect(toast).toHaveBeenCalledWith(expect.objectContaining({ title: 'Zone created' })),
     );
-    const post = calls('POST')[0];
-    expect(post[0]).toBe('/api/v1/sdn/zones');
-    expect(sentBody('POST')).toEqual({
+    expect(sdn.createNetworkZone).toHaveBeenCalledTimes(1);
+    expect(sdn.createNetworkZone.mock.calls[0][0]).toEqual({
       name: 'iot',
       offset: 9,
       port_classes: ['hypervisor'],
@@ -181,7 +176,7 @@ describe('ZonesPage', () => {
       oob: false,
       lifecycle_role: '',
     });
-    await waitFor(() => expect(calls('GET')).toHaveLength(2));
+    await waitFor(() => expect(sdn.listNetworkZones).toHaveBeenCalledTimes(2));
   });
 
   it('refuses a create with no name', async () => {
@@ -193,10 +188,10 @@ describe('ZonesPage', () => {
     const submit = within(dialog).getByTestId('zone-submit') as HTMLButtonElement;
     expect(submit.disabled).toBe(true);
     fireEvent.click(submit);
-    expect(calls('POST')).toHaveLength(0);
+    expect(sdn.createNetworkZone).not.toHaveBeenCalled();
   });
 
-  it('edits an owner zone with a PUT to its name', async () => {
+  it('edits an owner zone by its name', async () => {
     render(<ZonesPage />);
     const row = await screen.findByTestId('row-lab');
 
@@ -209,8 +204,8 @@ describe('ZonesPage', () => {
     await waitFor(() =>
       expect(toast).toHaveBeenCalledWith(expect.objectContaining({ title: 'Zone updated' })),
     );
-    expect(calls('PUT')[0][0]).toBe('/api/v1/sdn/zones/lab');
-    const body = sentBody('PUT');
+    const [name, body] = sdn.updateNetworkZone.mock.calls[0] as [string, Record<string, unknown>];
+    expect(name).toBe('lab');
     expect(body.offset).toBe(20);
     expect(body).not.toHaveProperty('name');
   });
@@ -227,9 +222,9 @@ describe('ZonesPage', () => {
     fireEvent.click(within(dialog).getByRole('switch', { name: /Internet Ingress/ }));
     fireEvent.click(within(dialog).getByTestId('zone-submit'));
 
-    await waitFor(() => expect(calls('PUT')).toHaveLength(1));
-    expect(calls('PUT')[0][0]).toBe('/api/v1/sdn/zones/provisioning');
-    const body = sentBody('PUT');
+    await waitFor(() => expect(sdn.updateNetworkZone).toHaveBeenCalledTimes(1));
+    const [name, body] = sdn.updateNetworkZone.mock.calls[0] as [string, Record<string, unknown>];
+    expect(name).toBe('provisioning');
     expect(body.internet_ingress).toBe(true);
     expect(body.offset).toBe(5);
     expect(body.port_classes).toEqual(['hypervisor', 'gateway']);
@@ -254,21 +249,21 @@ describe('ZonesPage', () => {
     fireEvent.click(within(row).getByRole('button', { name: 'Delete' }));
     const dialog = await screen.findByRole('dialog');
     expect(within(dialog).getByText('Delete Zone: lab')).toBeTruthy();
-    expect(calls('DELETE')).toHaveLength(0);
+    expect(sdn.deleteNetworkZone).not.toHaveBeenCalled();
     fireEvent.click(within(dialog).getByTestId('zone-delete-confirm'));
 
     await waitFor(() =>
       expect(toast).toHaveBeenCalledWith(expect.objectContaining({ title: 'Zone deleted' })),
     );
-    expect(calls('DELETE')[0][0]).toBe('/api/v1/sdn/zones/lab');
-    await waitFor(() => expect(calls('GET')).toHaveLength(2));
+    expect(sdn.deleteNetworkZone).toHaveBeenCalledWith('lab');
+    await waitFor(() => expect(sdn.listNetworkZones).toHaveBeenCalledTimes(2));
   });
 
-  it("toasts a failed create with the server's error", async () => {
+  it("toasts a failed create with the SDK's error", async () => {
     render(<ZonesPage />);
     await screen.findByTestId('row-lab');
-    reply = (m) =>
-      m === 'POST' ? { status: 400, body: { error: 'offset 9 taken' } } : { body: { zones: [lab] } };
+    replies.reply = (op) =>
+      op === 'create' ? { error: 'offset 9 taken' } : { body: { zones: [lab] } };
 
     fireEvent.click(screen.getByTestId('zone-create'));
     const dialog = await screen.findByRole('dialog');
@@ -282,11 +277,11 @@ describe('ZonesPage', () => {
     );
   });
 
-  it("toasts a failed update with the server's error", async () => {
+  it("toasts a failed update with the SDK's error", async () => {
     render(<ZonesPage />);
     const row = await screen.findByTestId('row-lab');
-    reply = (m) =>
-      m === 'PUT' ? { status: 400, body: { error: 'bad allow_to' } } : { body: { zones: [lab] } };
+    replies.reply = (op) =>
+      op === 'update' ? { error: 'bad allow_to' } : { body: { zones: [lab] } };
 
     fireEvent.click(within(row).getByRole('button', { name: 'Edit' }));
     const dialog = await screen.findByRole('dialog');
@@ -299,11 +294,11 @@ describe('ZonesPage', () => {
     );
   });
 
-  it("shows a failed delete's server error in the confirm dialog", async () => {
+  it("shows a failed delete's SDK error in the confirm dialog", async () => {
     render(<ZonesPage />);
     const row = await screen.findByTestId('row-lab');
-    reply = (m) =>
-      m === 'DELETE' ? { status: 409, body: { error: 'zone in use' } } : { body: { zones: [lab] } };
+    replies.reply = (op) =>
+      op === 'delete' ? { error: 'zone in use' } : { body: { zones: [lab] } };
 
     fireEvent.click(within(row).getByRole('button', { name: 'Delete' }));
     const dialog = await screen.findByRole('dialog');
