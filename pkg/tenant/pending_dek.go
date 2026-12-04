@@ -194,7 +194,14 @@ func sortedIDs(ids map[string]struct{}) []string {
 // On failure the record stays and ErrDEKCleanupPending is returned.
 func (m *Manager) cleanupTenantDEK(ctx context.Context, tenantID string) error {
 	if err := m.deleteTenantDEK(ctx, tenantID); err != nil {
-		return ErrStorageFailed{Operation: "DeleteTenant DEK cleanup", Err: fmt.Errorf("%w: %w", ErrDEKCleanupPending, err)}
+		// A delete that committed earlier (a lost response, or a process
+		// exit before the record was cleared) leaves no key to delete: a
+		// confirmed absent key is a finished cleanup, anything else stays
+		// pending.
+		if !m.tenantDEKAbsent(ctx, tenantID, err) {
+			return ErrStorageFailed{Operation: "DeleteTenant DEK cleanup", Err: fmt.Errorf("%w: %w", ErrDEKCleanupPending, err)}
+		}
+		m.logger.Info("DEK already absent; cleanup complete", "tenant_id", tenantID)
 	}
 	if err := m.pendingDEK.Remove(ctx, tenantID); err != nil {
 		// The key is gone; a stale record only makes a later retry a no-op
@@ -202,6 +209,20 @@ func (m *Manager) cleanupTenantDEK(ctx context.Context, tenantID string) error {
 		m.logger.Warn("DEK deleted but pending record not cleared", "tenant_id", tenantID, "error", err)
 	}
 	return nil
+}
+
+// tenantDEKAbsent reports whether the key service confirms the tenant's DEK
+// is gone after a delete failed with deleteErr: the delete's own not-found,
+// or a status lookup's not-found. Any other answer is no confirmation.
+func (m *Manager) tenantDEKAbsent(ctx context.Context, tenantID string, deleteErr error) bool {
+	if isIAMNotFound(deleteErr) {
+		return true
+	}
+	if m.dekClient == nil {
+		return false
+	}
+	_, err := m.dekClient.TenantDEKStatus(ctx, &TenantDEKStatusRequest{TenantID: tenantID})
+	return err != nil && isIAMNotFound(err)
 }
 
 // RetryPendingDEKCleanup retries the DEK deletion of every tenant whose IAM

@@ -643,11 +643,12 @@ func (m *Manager) DeleteTenant(ctx context.Context, id string) error {
 		return err
 	}
 
-	// Step 2: Set state to deleting
+	// Step 2: Set state to deleting on the caller's copy; it is published
+	// only once the DEK cleanup intent is recorded, so a failed record
+	// leaves the cached tenant as it was.
 	if err := entity.SetState(StateDeleting); err != nil {
 		return err
 	}
-	m.cache.Store(id, entity)
 
 	// Step 3: record the DEK cleanup the delete will owe, before the IAM
 	// record goes: a process exit between the IAM delete and the key delete
@@ -658,6 +659,8 @@ func (m *Manager) DeleteTenant(ctx context.Context, id string) error {
 			return ErrStorageFailed{Operation: "DeleteTenant record DEK cleanup", Err: err}
 		}
 	}
+	prior, hadPrior := m.cache.Load(id)
+	m.cache.Store(id, entity)
 
 	// Step 4: Delete from QuicBaaS IAM. The upstream delete deprovisions the
 	// tenant's users while the barrier is still open, then destroys it.
@@ -666,14 +669,33 @@ func (m *Manager) DeleteTenant(ctx context.Context, id string) error {
 			slog.String("tenant_id", id),
 			slog.Any("error", err),
 		)
-		if ownsDEK {
+		// The error alone does not say whether IAM committed the delete
+		// (a lost response): ask IAM. Only a tenant IAM still holds is a
+		// refusal; one IAM reports gone was deleted; an unanswered lookup
+		// keeps the pending record for a retry to reconcile.
+		gone, gerr := m.tenantGone(ctx, id)
+		switch {
+		case gerr != nil:
+			m.logger.Warn("IAM delete outcome unknown; DEK cleanup stays pending",
+				slog.String("tenant_id", id), slog.Any("error", gerr))
+			return ErrStorageFailed{Operation: "DeleteTenant", Err: err}
+		case !gone:
 			// The tenant is still live and still needs its key.
-			if rerr := m.pendingDEK.Remove(ctx, id); rerr != nil {
-				m.logger.Warn("pending DEK cleanup record not cleared after a refused IAM delete",
-					slog.String("tenant_id", id), slog.Any("error", rerr))
+			if hadPrior {
+				m.cache.CompareAndSwap(id, entity, prior)
+			} else {
+				m.cache.CompareAndDelete(id, entity)
 			}
+			if ownsDEK {
+				if rerr := m.pendingDEK.Remove(ctx, id); rerr != nil {
+					m.logger.Warn("pending DEK cleanup record not cleared after a refused IAM delete",
+						slog.String("tenant_id", id), slog.Any("error", rerr))
+				}
+			}
+			return ErrStorageFailed{Operation: "DeleteTenant", Err: err}
 		}
-		return ErrStorageFailed{Operation: "DeleteTenant", Err: err}
+		m.logger.Info("IAM confirms the tenant deleted despite the delete error",
+			slog.String("tenant_id", id))
 	}
 
 	// The IAM record is gone: drop the cached entry whatever the key
