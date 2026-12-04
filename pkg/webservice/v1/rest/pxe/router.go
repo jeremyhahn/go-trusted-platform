@@ -192,7 +192,7 @@ func (r *PXERouter) requireScope(scope string, handler http.HandlerFunc) http.Ha
 //
 // The HMAC alone does not bind the report to one machine, so the caller
 // must also present a client certificate the listener verified (401
-// otherwise) whose serial is the certificate recorded on the reported MAC's
+// otherwise) whose SHA-256 fingerprint is the certificate's recorded on the reported MAC's
 // PXE device (403 otherwise): a node reports only for itself (SPEC
 // installer row). Replay protection is #238.
 func (r *PXERouter) RegisterMachineFacingRoutes(parent *mux.Router) {
