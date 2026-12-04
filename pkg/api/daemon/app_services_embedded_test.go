@@ -17,6 +17,7 @@ package daemon
 
 import (
 	"context"
+	"strings"
 	"testing"
 	"time"
 
@@ -94,7 +95,12 @@ func TestObjectStorage_EmbeddedSDKRoundTrip(t *testing.T) {
 	// The embedded SDK hands back go-qrdb errors, not SDK QBErrors, so the
 	// code does not survive: assert the object is gone, not the code.
 	require.Error(t, err, "a deleted object is gone")
-	assert.Contains(t, err.Error(), "object not found")
+	// The embedded backend deletes the blob before the metadata, so a Get
+	// in between finds the metadata but reports the blob missing ("key not
+	// found"); either layer's wording means the object is gone.
+	msg := err.Error()
+	assert.Truef(t, strings.Contains(msg, "object not found") || strings.Contains(msg, "key not found"),
+		"a deleted object reads back as not found, got: %q", msg)
 }
 
 // embeddedAppServiceServers builds the services over the SDK client of a

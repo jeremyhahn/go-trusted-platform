@@ -121,7 +121,12 @@ func (f *fakeController) InstallFlows(_ string, rules []zoneflows.FlowRule) erro
 	return nil
 }
 
-func (f *fakeController) DeleteFlow(string, string) error        { return nil }
+func (f *fakeController) DeleteFlow(string, string) error { return nil }
+func (f *fakeController) DeleteFlowsByPortKeepHold(bridgeName, portID string) error {
+	return f.DeleteFlowsByPort(bridgeName, portID)
+}
+func (f *fakeController) DeleteHoldFlow(string, string) error { return nil }
+
 func (f *fakeController) DeleteFlowsByPort(string, string) error { return nil }
 func (f *fakeController) ListFlows(string) ([]string, error)     { return nil, nil }
 
