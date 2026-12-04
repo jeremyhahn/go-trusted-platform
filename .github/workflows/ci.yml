@@ -3159,7 +3159,7 @@ jobs:
                 if (set -o pipefail; DOCKER_CONFIG=$registry_config timeout 900 docker pull "$IT_IMAGE_REF" 2>&1 | tee "$pull_log"); then
                   break
                 fi
-                if [ -z "$delay" ] || ! grep -Eq 'lease does not exist|failed to extract layer|failed to commit snapshot|failed to cleanup extract' "$pull_log"; then
+                if [ -z "$delay" ] || ! grep -Eq 'lease does not exist|failed to extract layer|failed to commit snapshot|failed to cleanup extract|failed commit on ref' "$pull_log"; then
                   echo "::warning::pulling $IT_IMAGE_REF from the LAN registry failed; building this leg's image"
                   image_unlock
                   exit 0
