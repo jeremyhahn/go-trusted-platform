@@ -57,10 +57,10 @@ describe('GatewayService load balancer reads', () => {
     const response = { success: true, data: { vip: null } };
     vi.mocked(mockClient.get).mockResolvedValue(response);
 
-    const result = await service.getVIP('tcp', '10.0.0.5', 443);
+    const result = await service.getVIP('tcp', '192.0.2.5', 443);
 
     expect(result).toBe(response);
-    expectOnlyGet('/v1/gateway/lb/vips/tcp/10.0.0.5/443');
+    expectOnlyGet('/v1/gateway/lb/vips/tcp/192.0.2.5/443');
   });
 
   it('getVIP encodes an IPv6 address', async () => {
