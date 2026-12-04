@@ -9,6 +9,9 @@ import (
 	"path/filepath"
 	"sort"
 	"sync"
+
+	qberrors "github.com/jeremyhahn/go-quicbaas/pkg/errors"
+	sdkerrors "github.com/jeremyhahn/go-quicbaas/sdk/go/errors"
 )
 
 // ErrDEKCleanupPending is returned by DeleteTenant when IAM removed the
@@ -212,9 +215,42 @@ func (m *Manager) RetryPendingDEKCleanup(ctx context.Context) error {
 	}
 	var first error
 	for _, id := range ids {
+		// A record can outlive a refused or unfinished delete; only a
+		// tenant IAM confirms gone gives up its key.
+		gone, err := m.tenantGone(ctx, id)
+		if err != nil {
+			if first == nil {
+				first = err
+			}
+			continue
+		}
+		if !gone {
+			m.logger.Warn("pending DEK cleanup skipped: tenant still live", "tenant_id", id)
+			continue
+		}
 		if err := m.cleanupTenantDEK(ctx, id); err != nil && first == nil {
 			first = err
 		}
 	}
 	return first
+}
+
+// tenantGone asks IAM whether the tenant is deleted. Only a not-found
+// answer counts as gone; any other lookup failure is returned, so an IAM
+// outage never authorizes a key deletion.
+func (m *Manager) tenantGone(ctx context.Context, tenantID string) (bool, error) {
+	_, err := m.getFromIAM(ctx, tenantID)
+	switch {
+	case err == nil:
+		return false, nil
+	case isIAMNotFound(err):
+		return true, nil
+	default:
+		return false, ErrStorageFailed{Operation: "confirm tenant deleted", Err: err}
+	}
+}
+
+// isIAMNotFound reports whether an IAM error means the record does not exist.
+func isIAMNotFound(err error) bool {
+	return sdkerrors.IsNotFound(err) || qberrors.IsNotFound(err)
 }

@@ -27,6 +27,7 @@ import (
 	"time"
 
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/client/iam"
+	sdkerrors "github.com/jeremyhahn/go-quicbaas/sdk/go/errors"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/tenant/quota"
 )
 
@@ -141,7 +142,7 @@ func (m *mockIAMClient) Get(ctx context.Context, tenantID string) (*iam.Tenant, 
 
 	tenant, ok := m.tenants[tenantID]
 	if !ok {
-		return nil, errors.New("tenant not found")
+		return nil, sdkerrors.NewNotFound("tenant", "tenant not found")
 	}
 
 	return tenant, nil
@@ -205,7 +206,7 @@ func (m *mockIAMClient) Update(ctx context.Context, tenantID string, req *iam.Up
 
 	tenant, ok := m.tenants[tenantID]
 	if !ok {
-		return nil, errors.New("tenant not found")
+		return nil, sdkerrors.NewNotFound("tenant", "tenant not found")
 	}
 
 	if req.DisplayName != "" {
