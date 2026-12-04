@@ -79,6 +79,8 @@ func (fakeOVS) InstallFlow(string, int, string, string) error    { return nil }
 func (fakeOVS) InstallFlows(string, []zoneflows.FlowRule) error  { return nil }
 func (fakeOVS) DeleteFlow(string, string) error                  { return nil }
 func (fakeOVS) DeleteFlowsByPort(string, string) error           { return nil }
+func (fakeOVS) DeleteFlowsByPortKeepHold(string, string) error   { return nil }
+func (fakeOVS) DeleteHoldFlow(string, string) error              { return nil }
 func (fakeOVS) ListFlows(string) ([]string, error)               { return nil, nil }
 func (fakeOVS) SetPortVLAN(context.Context, string, int64) error { return nil }
 func (fakeOVS) SetPortTrunk(context.Context, string, []uint16, uint16) error {

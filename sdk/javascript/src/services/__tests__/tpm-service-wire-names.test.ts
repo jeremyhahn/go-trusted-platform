@@ -4,7 +4,9 @@
  * `pkg/webservice/v1/rest/tpm/handlers.go` decodes request bodies with
  * protojson, which discards a short enum name such as 'SHA256' and reads the
  * field as UNSPECIFIED. These tests pin the proto name on the wire for the
- * key algorithm and the PCR bank.
+ * key algorithm and the PCR bank. provision and createAK also pin the
+ * no-retry option on the wire call, since a resent request would repeat a
+ * non-idempotent TPM command.
  */
 
 import { describe, it, expect, vi, beforeEach } from 'vitest';
@@ -85,7 +87,7 @@ describe('TPMService request enum names', () => {
       expect(mockClient.post).toHaveBeenCalledWith('/v1/tpm/ak', {
         attributes: { cn: 'ak', algorithm: protoName },
         parentHandle: 1,
-      });
+      }, { retry: { enabled: false } });
     });
 
     it('sends an empty body when no request is given', async () => {
@@ -105,7 +107,7 @@ describe('TPMService request enum names', () => {
         createEk: true,
         ekAttributes: { cn: 'ek', algorithm: 'KEY_ALGORITHM_RSA_2048' },
         akAttributes: { cn: 'ak', algorithm: 'KEY_ALGORITHM_ECDSA_P256' },
-      });
+      }, { retry: { enabled: false } });
     });
   });
 

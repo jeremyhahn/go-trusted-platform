@@ -32,7 +32,7 @@ import { useToast } from '@/hooks/use-toast';
 import { useSDN } from '@/hooks';
 import { Gated } from '@/components/features/capabilities/gated';
 import { useCapabilities } from '@/hooks/use-capabilities';
-import type { ApiResponse, NetworkZoneSpec } from 'trusted-platform-sdk';
+import type { ApiResponse, CreateNetworkZoneRequest, NetworkZoneSpec } from 'trusted-platform-sdk';
 import { zoneChangeToast } from './zone-change';
 
 /** The SDK reports a failed call in the response; the handlers need it thrown. */
@@ -284,25 +284,32 @@ export default function ZonesPage() {
   const [deleteError, setDeleteError] = React.useState<string | null>(null);
   const [deleting, setDeleting] = React.useState(false);
 
-  const fetchZones = React.useCallback(async () => {
-    setLoading(true);
-    setLoadError(null);
+  // loadZones sets state only after the SDK call resolves, so the mount
+  // effect starts it without a synchronous setState; fetchZones (Retry,
+  // Refresh, after a write) shows the spinner first.
+  const loadZones = React.useCallback(async () => {
     try {
       const response = await sdn.listNetworkZones();
       throwOnError(response);
       setZones((response.data?.zones ?? []) as ZoneResponse[]);
+      setLoadError(null);
     } catch (err) {
       setLoadError(err instanceof Error ? err.message : String(err));
-    } finally {
-      setLoading(false);
     }
+    setLoading(false);
   }, [sdn]);
+
+  const fetchZones = React.useCallback(async () => {
+    setLoading(true);
+    setLoadError(null);
+    await loadZones();
+  }, [loadZones]);
 
   React.useEffect(() => {
     if (!capsLoading && listCap.enabled) {
-      void fetchZones();
+      void loadZones();
     }
-  }, [fetchZones, capsLoading, listCap.enabled]);
+  }, [loadZones, capsLoading, listCap.enabled]);
 
   const zoneNames = React.useMemo(() => zones.map((z) => z.name), [zones]);
 
@@ -357,7 +364,7 @@ export default function ZonesPage() {
         throwOnError(res);
         toast(zoneChangeToast('updated', res.data?.restart_required));
       } else {
-        const res = await sdn.createNetworkZone(zoneBody(form, true) as NetworkZoneSpec);
+        const res = await sdn.createNetworkZone(zoneBody(form, true) as unknown as CreateNetworkZoneRequest);
         throwOnError(res);
         toast(zoneChangeToast('created', res.data?.restart_required));
       }

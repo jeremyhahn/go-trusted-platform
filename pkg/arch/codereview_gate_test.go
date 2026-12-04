@@ -47,8 +47,9 @@ var codeReviewGateJobs = []string{"review", "gate"}
 
 // codeReviewGateWorkflowEnv lists the workflow-level env the gate script reads
 // (v5.12.14 to v5.12.17): the non-code path list, the trusted-author test and
-// the row and fix branch patterns.
-var codeReviewGateWorkflowEnv = []string{"NON_CODE_PATHS", "ROW_BRANCH", "FIX_BRANCH", "TRUSTED_AUTHORS", "TRUSTED_PR"}
+// the row and fix branch patterns; since v5.14.7 also the paths that are never
+// no-code (REVIEWED_PATHS, CONFIG_ONLY_EXCLUDE), without which the gate fails.
+var codeReviewGateWorkflowEnv = []string{"NON_CODE_PATHS", "ROW_BRANCH", "FIX_BRANCH", "TRUSTED_AUTHORS", "TRUSTED_PR", "REVIEWED_PATHS", "CONFIG_ONLY_EXCLUDE"}
 
 // loadCodeReviewGateSteps returns the approval gate's steps of
 // code-review.yml in file order, each Env the environment the runner gives
@@ -179,9 +180,10 @@ func TestCodeReviewGateRefusesAnApprovalOnOwnerHold(t *testing.T) {
 	require.NoError(t, os.WriteFile(filepath.Join(bin, "curl"), []byte(fakeForgeCurl), 0o755))
 
 	const docsOnly = `[{"filename":"docs/x.md"}]`
-	// v5.12.14 dropped InfoSec's CI-config guard (SCOPE_SKIP): a workflow
-	// file matches NON_CODE_PATHS like any other .yml, so it is exempt only
-	// as a non-code change by a trusted author in this repository.
+	// v5.14.7: a workflow file matches REVIEWED_PATHS, so it is never a
+	// no-code change, even by a trusted author in this repository; it needs
+	// the reviewer's approval of the head (or the config-only approval, which
+	// the GitHub forge alone reads).
 	const ciOnly = `[{"filename":".github/workflows/ci.yml"}]`
 	const scriptOnly = `[{"filename":"scripts/x.sh"}]`
 	const rowBranch, topicBranch = "row/12-gate", "topic/gate"
@@ -209,17 +211,20 @@ func TestCodeReviewGateRefusesAnApprovalOnOwnerHold(t *testing.T) {
 		// endpoint is not paginated (Gitea) never loops (Codex P1, #1921).
 		{"an approval without the hold", `[{"name":"code-review"},{"name":"task:ready"}]`, "", "", "", jobs{}, pr{}, "", true, "codex approved"},
 		{"an approval on owner hold", `[{"name":"code-review"},{"name":"needs-owner"}]`, "", "", "", jobs{}, pr{}, "", false, "on hold (needs-owner)"},
-		// The review job swaps needs-owner for needs-coordinator (v5.11.3);
-		// the hold carries over, so the swap never releases an approval
-		// (Codex P1 round 2, #1986).
-		{"an approval on coordinator hold", `[{"name":"code-review"},{"name":"needs-coordinator"}]`, "", "", "", jobs{}, pr{}, "", false, "on hold (needs-coordinator)"},
+		// v5.14.4 (owner decision 12-01): needs-owner is the only hold;
+		// needs-coordinator and do-not-finish hold nothing, so an approval
+		// of the head on such a PR passes.
+		{"an approval on a needs-coordinator PR", `[{"name":"code-review"},{"name":"needs-coordinator"}]`, "", "", "", jobs{}, pr{}, "", true, "codex approved"},
+		{"an approval on a do-not-finish PR", `[{"name":"code-review"},{"name":"do-not-finish"}]`, "", "", "", jobs{}, pr{}, "", true, "codex approved"},
+		{"an approval on owner hold beside needs-coordinator", `[{"name":"needs-coordinator"},{"name":"needs-owner"}]`, "", "", "", jobs{}, pr{}, "", false, "on hold (needs-owner)"},
 		{"a code change with no approval", `[{"name":"code-review"}]`, "", "", "", jobs{}, pr{}, `[]`, false, "no codex approval"},
 		{"a code change with changes requested", `[{"name":"code-review"}]`, "", "", "", jobs{}, pr{}, changesRequested, false, "codex requested changes"},
 		// v5.12.14: no code changed on a trusted PR needs no review; the
 		// same change from an untrusted author or a fork still needs the
 		// reviewer's approval of the head.
 		{"a docs-only change by a trusted author", `[]`, docsOnly, "", "", jobs{}, pr{}, `[]`, true, "no code review is required"},
-		{"a CI-only change by a trusted author", `[]`, ciOnly, "", "", jobs{}, pr{}, `[]`, true, "no code review is required"},
+		{"a CI-only change by a trusted author", `[]`, ciOnly, "", "", jobs{}, pr{}, `[]`, false, "no codex approval"},
+		{"an approved CI-only change by a trusted author", `[]`, ciOnly, "", "", jobs{}, pr{}, "", true, "codex approved"},
 		{"a docs-only change by an untrusted author", `[]`, docsOnly, "", "", jobs{}, pr{author: "someone"}, `[]`, false, "no codex approval"},
 		{"an approved docs-only change by an untrusted author", `[]`, docsOnly, "", "", jobs{}, pr{author: "someone"}, "", true, "untrusted author"},
 		{"a docs-only change from a fork", `[]`, docsOnly, "", "", jobs{}, pr{headRepo: "fork/r"}, `[]`, false, "no codex approval"},
@@ -249,9 +254,9 @@ func TestCodeReviewGateRefusesAnApprovalOnOwnerHold(t *testing.T) {
 		{"an approval after the scope job was cancelled", `[{"name":"code-review"}]`, "", "", "", jobs{scopeResult: "cancelled"}, pr{}, "", false, "scope job ended cancelled"},
 		// v5.12.11: a hold refuses an exempt change too (DS-10102).
 		{"a docs-only change on owner hold", `[{"name":"needs-owner"}]`, docsOnly, "", "", jobs{}, pr{}, "", false, "on hold (needs-owner)"},
-		{"a docs-only change on coordinator hold", `[{"name":"needs-coordinator"}]`, docsOnly, "", "", jobs{}, pr{}, "", false, "on hold (needs-coordinator)"},
+		{"a docs-only change on a needs-coordinator PR", `[{"name":"needs-coordinator"}]`, docsOnly, "", "", jobs{}, pr{}, "", true, "no code review is required"},
 		{"a CI-only change on owner hold", `[{"name":"needs-owner"}]`, ciOnly, "", "", jobs{}, pr{}, `[]`, false, "on hold (needs-owner)"},
-		{"a CI-only change on coordinator hold", `[{"name":"needs-coordinator"}]`, ciOnly, "", "", jobs{}, pr{}, `[]`, false, "on hold (needs-coordinator)"},
+		{"a CI-only change on a needs-coordinator PR", `[{"name":"needs-coordinator"}]`, ciOnly, "", "", jobs{}, pr{}, `[]`, false, "no codex approval"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
