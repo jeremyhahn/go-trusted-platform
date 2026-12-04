@@ -371,24 +371,19 @@ func (s *EmbeddedServer) SetCA(ca xkmssdk.TrustedCA) error {
 	if !s.started.Load() || s.server == nil {
 		return ErrServerNotStarted{}
 	}
-	// Surface the CA to the ceremony adapter FIRST so that
-	// Security().Ceremony().Initialize() always sees the latest CA, even
-	// when the QuicBaaS CertificateService swap fails (e.g. TLS is
-	// disabled). The adapter is independent of the CertificateService —
-	// it backs the M6 gate's ceremony bootstrap, which the operator must
-	// be able to drive even on a transport-less server.
-	s.storeActiveCA(ca)
-	// Best-effort UpdateCA: errors are surfaced to the caller but the
-	// ceremony adapter still picks up the new CA above.
+	// UpdateCA first: a CA the QuicBaaS CertificateService refuses (e.g.
+	// TLS is disabled, so no CA adapter is wired) never reaches the
+	// ceremony adapter, so Security().Ceremony() keeps the CA it had.
 	if err := s.server.UpdateCA(ca); err != nil {
 		return err
 	}
+	s.storeActiveCA(ca)
 	return nil
 }
 
 // ActiveCA returns the CA the ceremony adapter serves, or nil when none is
-// installed. SetCA stores it before UpdateCA, so after a failed SetCA it is
-// the refused CA until RestoreActiveCA puts the earlier one back.
+// installed. SetCA stores it only after UpdateCA took it, so a failed SetCA
+// leaves the earlier CA in place.
 func (s *EmbeddedServer) ActiveCA() xkmssdk.TrustedCA {
 	return s.loadActiveCA()
 }
