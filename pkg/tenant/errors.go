@@ -72,12 +72,12 @@ func (e ErrInvalidTransition) Error() string {
 	return fmt.Sprintf("invalid state transition: %s -> %s", e.From, e.To)
 }
 
-// ErrStorageFailed is returned when a storage operation fails.
 // ErrIAMPageTokenRepeated is the cause when the IAM backend hands back a
 // page token it already gave: the tenant list is incomplete, so it is an
 // error, never a short successful list.
 var ErrIAMPageTokenRepeated = errors.New("IAM tenant list repeated page token")
 
+// ErrStorageFailed is returned when a storage operation fails.
 type ErrStorageFailed struct {
 	Operation string
 	Err       error

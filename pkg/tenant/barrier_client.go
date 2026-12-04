@@ -20,6 +20,12 @@ type TenantClientFactory func() (quicbaassdk.QRDBTenantClient, error)
 // asked to act on a tenant other than the one it is bound to.
 var ErrBarrierTenantMismatch = errors.New("tenant barrier client is bound to another tenant")
 
+// ErrBarrierInitShares is returned when a tenant barrier init answers with
+// a share (Shamir) strategy: this client drives passphrase barriers only and
+// has no share-claim flow, so it reports the init instead of dropping the
+// share outcome and leaving the operator unable to unseal.
+var ErrBarrierInitShares = errors.New("tenant barrier was initialized with a share strategy this client cannot unseal")
+
 // perTenantBarrierClient resolves one QRDB tenant client per tenant ID and
 // binds it to that tenant, so no two tenants share a barrier client
 // (docs/SPEC.md client isolation). A bound client refuses a request whose
@@ -42,7 +48,7 @@ func NewPerTenantBarrierClient(factory TenantClientFactory) TenantBarrierClient 
 
 // clientFor returns the client bound to tenantID, creating it on first use.
 // A factory failure is not cached, so the next call retries.
-func (p *perTenantBarrierClient) clientFor(tenantID string) (*boundTenantBarrierClient, error) {
+func (p *perTenantBarrierClient) clientFor(ctx context.Context, tenantID string) (*boundTenantBarrierClient, error) {
 	if tenantID == "" {
 		return nil, ErrInvalidRequest{Reason: "tenant ID is required"}
 	}
@@ -57,6 +63,15 @@ func (p *perTenantBarrierClient) clientFor(tenantID string) (*boundTenantBarrier
 	}
 	if tc == nil {
 		return nil, fmt.Errorf("resolve tenant barrier client for %s: no client", tenantID)
+	}
+	// Cache a client only for a tenant the server knows, so arbitrary
+	// tenant IDs cannot grow the map (it is pruned on DeleteTenant).
+	resp, err := tc.GetTenant(ctx, tenantID)
+	if err != nil {
+		return nil, fmt.Errorf("resolve tenant barrier client for %s: %w", tenantID, err)
+	}
+	if resp == nil {
+		return nil, fmt.Errorf("resolve tenant barrier client for %s: %w", tenantID, ErrNilTenantInfo)
 	}
 	c := &boundTenantBarrierClient{tenantID: tenantID, inner: &sdkTenantBarrierClient{c: tc}}
 	p.clients[tenantID] = c
@@ -74,7 +89,7 @@ func (p *perTenantBarrierClient) TenantBarrierInit(ctx context.Context, req *qui
 	if req == nil {
 		return ErrInvalidRequest{Reason: "request is required"}
 	}
-	c, err := p.clientFor(req.TenantID)
+	c, err := p.clientFor(ctx, req.TenantID)
 	if err != nil {
 		return err
 	}
@@ -85,7 +100,7 @@ func (p *perTenantBarrierClient) TenantBarrierUnseal(ctx context.Context, req *q
 	if req == nil {
 		return ErrInvalidRequest{Reason: "request is required"}
 	}
-	c, err := p.clientFor(req.TenantID)
+	c, err := p.clientFor(ctx, req.TenantID)
 	if err != nil {
 		return err
 	}
@@ -96,7 +111,7 @@ func (p *perTenantBarrierClient) TenantBarrierSeal(ctx context.Context, req *qui
 	if req == nil {
 		return ErrInvalidRequest{Reason: "request is required"}
 	}
-	c, err := p.clientFor(req.TenantID)
+	c, err := p.clientFor(ctx, req.TenantID)
 	if err != nil {
 		return err
 	}
@@ -107,7 +122,7 @@ func (p *perTenantBarrierClient) TenantBarrierStatus(ctx context.Context, req *q
 	if req == nil {
 		return nil, ErrInvalidRequest{Reason: "request is required"}
 	}
-	c, err := p.clientFor(req.TenantID)
+	c, err := p.clientFor(ctx, req.TenantID)
 	if err != nil {
 		return nil, err
 	}
@@ -115,7 +130,7 @@ func (p *perTenantBarrierClient) TenantBarrierStatus(ctx context.Context, req *q
 }
 
 func (p *perTenantBarrierClient) TenantIsolationType(ctx context.Context, tenantID string) (string, error) {
-	c, err := p.clientFor(tenantID)
+	c, err := p.clientFor(ctx, tenantID)
 	if err != nil {
 		return "", err
 	}
@@ -195,8 +210,14 @@ func NewTenantBarrierClient(c quicbaassdk.QRDBTenantClient) TenantBarrierClient 
 
 // TenantBarrierInit initializes the tenant's barrier through the SDK.
 func (s *sdkTenantBarrierClient) TenantBarrierInit(ctx context.Context, req *quicbaassdk.QRDBTenantBarrierInitRequest) error {
-	_, err := s.c.TenantBarrierInit(ctx, req)
-	return err
+	resp, err := s.c.TenantBarrierInit(ctx, req)
+	if err != nil {
+		return err
+	}
+	if resp != nil && (resp.Threshold > 0 || resp.TotalShares > 0 || resp.ShareCount > 0) {
+		return fmt.Errorf("%w: strategy %q, %d of %d shares", ErrBarrierInitShares, resp.Strategy, resp.Threshold, resp.TotalShares)
+	}
+	return nil
 }
 
 // TenantBarrierUnseal unseals the tenant's barrier through the SDK.
