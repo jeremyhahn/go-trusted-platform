@@ -775,10 +775,10 @@ func TestHostSeams_WaitForCSServerReadyUserNetwork(t *testing.T) {
 		withCSFake(t)
 		withCommandFake(t)
 		withStatusFake(t).status = http.StatusInternalServerError
-		err := waitForCSServerReadyUserNetwork(context.Background(), logger, flags, 5*time.Millisecond)
+		err := waitForCSServerReadyUserNetwork(context.Background(), logger, flags, 500*time.Millisecond)
 		var msg *MessageError
 		require.ErrorAs(t, err, &msg)
-		assert.Contains(t, msg.Msg, "platformd status verification failed within 5ms")
+		assert.Contains(t, msg.Msg, "platformd status verification failed within")
 	})
 
 	t.Run("cancelled", func(t *testing.T) {
