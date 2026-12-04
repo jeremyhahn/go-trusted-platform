@@ -210,9 +210,11 @@ func isMTLSPeerAuthorizedContext(authCtx *platformtoken.AuthorizedContext) bool 
 }
 
 // authorizeEABTenant authorises a tenant-scoped EAB operation in the tenant
-// scopeTenant chose. A bound caller must carry a tenant. With a PEP configured the IAM decision is final, with the
-// request tenant in CheckRequest.TenantID and the caller's OU tenant in the
-// subject, so policy can grant cross-tenant access (docs/SPEC.md line 125).
+// scopeTenant chose. A bound caller must carry a tenant. With a PEP configured the IAM decision is final, decided in
+// the caller's own tenant (CheckRequest.TenantID and the subject's tenant
+// are the caller's): scopeTenant already confines a non-system caller to
+// its tenant, and the PEP cannot decide a subject in another tenant
+// (docs/SPEC.md line 125).
 // action is "read" or "write": the authorizer joins it with the "eab"
 // resource into the granted eab:read / eab:write permission.
 // Without a PEP every call is refused: tenant equality alone is not an
@@ -231,14 +233,13 @@ func (s *EABGRPCService) authorizeEABTenant(ctx context.Context, requestTenant, 
 	if s.pepClient == nil {
 		return status.Error(codes.PermissionDenied, ErrPEPClientNotAvailable{}.Error())
 	}
-	// scopeTenant ran first: requestTenant is empty here only for the
-	// system tenant spanning every tenant's store. The PEP decides a
-	// request in a named tenant, so that request is decided in the
-	// caller's own (system) tenant.
-	decisionTenant := requestTenant
-	if decisionTenant == "" {
-		decisionTenant = caller.tenantID
-	}
+	// scopeTenant ran first: a caller outside the system tenant reaches
+	// here only for its own tenant, and the system tenant for any tenant
+	// or (empty requestTenant) for every tenant's store. The PEP decides a
+	// subject in the subject's own tenant and errors on another, so every
+	// request is decided in the caller's tenant: for the system tenant that
+	// is its own tenant, never the request's.
+	decisionTenant := caller.tenantID
 	if caller.identity != nil {
 		resolved, err := s.resolveEABMTLSCaller(ctx, caller)
 		if err != nil {
