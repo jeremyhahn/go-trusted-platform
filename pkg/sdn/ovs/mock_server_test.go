@@ -307,12 +307,6 @@ func (s *mockOVSDBServer) handleTransact(params []interface{}) json.RawMessage {
 
 		result := s.executeOperation(db, &op, namedUUIDs)
 		results = append(results, result)
-		// OVSDB aborts the transaction at its first failed operation: the
-		// operations after it never run (RFC 7047 §5.2). The mock does not
-		// roll back the ones before it, so tests put a guard (wait) first.
-		if result.Error != "" {
-			break
-		}
 	}
 
 	data, _ := json.Marshal(results)
@@ -332,8 +326,6 @@ func (s *mockOVSDBServer) executeOperation(db *mockDatabase, op *Operation, name
 		return s.handleDelete(db, op, namedUUIDs)
 	case "mutate":
 		return s.handleMutate(db, op, namedUUIDs)
-	case "wait":
-		return s.handleWait(db, op)
 	default:
 		return OperationResult{
 			Error:   "unknown operation",
@@ -445,61 +437,6 @@ func (s *mockOVSDBServer) handleDelete(db *mockDatabase, op *Operation, namedUUI
 	}
 
 	return OperationResult{Count: &count}
-}
-
-// handleWait implements the OVSDB wait operation with timeout 0 for set
-// columns: every row the where clause selects must hold, in each listed
-// column, the same UUID set as op.Rows[0] ("==") or a different one
-// ("!="); otherwise the operation fails with "timed out".
-func (s *mockOVSDBServer) handleWait(db *mockDatabase, op *Operation) OperationResult {
-	db.mu.RLock()
-	table, exists := db.tables[op.Table]
-	db.mu.RUnlock()
-	if !exists {
-		return OperationResult{Error: "table not found"}
-	}
-	if len(op.Rows) != 1 || (op.Until != "==" && op.Until != "!=") {
-		return OperationResult{Error: "syntax error", Details: "wait needs one row and until == or !="}
-	}
-
-	uuidSet := func(val interface{}) map[string]bool {
-		set := make(map[string]bool)
-		if arr, ok := val.([]interface{}); ok && len(arr) == 2 && arr[0] == "uuid" {
-			set[s.extractUUID(val)] = true // a one-element set travels bare
-			return set
-		}
-		for _, elem := range s.parseSet(val) {
-			if id := s.extractUUID(elem); id != "" {
-				set[id] = true
-			}
-		}
-		return set
-	}
-
-	table.mu.RLock()
-	defer table.mu.RUnlock()
-	allEqual := true
-	for _, row := range table.rows {
-		if !s.matchesWhere(row, op.Where) {
-			continue
-		}
-		for _, column := range op.Columns {
-			got, want := uuidSet(row[column]), uuidSet(op.Rows[0][column])
-			if len(got) != len(want) {
-				allEqual = false
-				continue
-			}
-			for id := range want {
-				if !got[id] {
-					allEqual = false
-				}
-			}
-		}
-	}
-	if allEqual != (op.Until == "==") {
-		return OperationResult{Error: "timed out"}
-	}
-	return OperationResult{}
 }
 
 // handleMutate handles mutate operations

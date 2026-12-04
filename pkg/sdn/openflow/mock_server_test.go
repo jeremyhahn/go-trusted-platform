@@ -101,11 +101,6 @@ type mockOFServer struct {
 	meterStats        map[uint32]MeterStats
 	metersUnsupported bool
 
-	// portMods records OFPT_PORT_MOD bodies; a nonzero portModErrCode
-	// makes the switch refuse each with OFPET_PORT_MOD_FAILED.
-	portMods       [][]byte
-	portModErrCode uint16
-
 	// receivedPacketOuts records the packet-out message bodies.
 	receivedPacketOuts [][]byte
 
@@ -341,15 +336,6 @@ func (s *mockOFServer) handleMessage(header *Header, body []byte) {
 
 	case OFPTMeterMod:
 		s.handleMeterMod(header, body)
-
-	case OFPTPortMod:
-		s.mu.Lock()
-		s.portMods = append(s.portMods, append([]byte(nil), body...))
-		if s.portModErrCode != 0 {
-			s.sendErrorMessage(header.Xid, OFPETPortModFailed, s.portModErrCode)
-		}
-		s.mu.Unlock()
-		s.noteArrival()
 
 	case OFPTPacketOut:
 		s.mu.Lock()

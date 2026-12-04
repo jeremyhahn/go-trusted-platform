@@ -194,10 +194,7 @@ carries the VLAN ID.
 ```
 
 List takes the optional `type` (`acl`, `qos`, ...) and `target_id` query
-parameters. Get and delete take the policy ID or name; delete with
-`?match=id` removes only the policy whose ID is exactly the segment (the
-console's row delete), and any other `match` value is a `400`. A policy ID
-containing `/` is sent percent-encoded (`%2F`). Errors: `400` for a
+parameters. Get and delete take the policy ID or name. Errors: `400` for a
 missing `name`; `404` for an unknown policy; `409` when a policy with the
 same name exists.
 

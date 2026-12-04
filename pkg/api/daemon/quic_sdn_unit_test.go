@@ -275,12 +275,7 @@ var _ policy.PolicyEngine = (*MockSDNPolicyEngine)(nil)
 
 // stubOVSClient is a minimal OVS client stub for unit tests that only need
 // SDNService-level operations (policy, port state) without real OVS calls.
-// stubOVSClient's switch carries the ports added through it, so a port
-// lookup (always checked against the live bridge) finds them.
-type stubOVSClient struct {
-	mu    sync.Mutex
-	ports map[string][]*ovs.Port
-}
+type stubOVSClient struct{}
 
 func (s *stubOVSClient) Connect(_ context.Context) error { return nil }
 func (s *stubOVSClient) AddBond(_ context.Context, _, _ string, _ []string, _, _ string) (*ovs.Port, error) {
@@ -299,15 +294,8 @@ func (s *stubOVSClient) SetBridgeFailMode(_ context.Context, _, _ string) error 
 func (s *stubOVSClient) SetBridgeProtocols(_ context.Context, _ string, _ []string) error {
 	return nil
 }
-func (s *stubOVSClient) AddPort(_ context.Context, bridge, name string) (*ovs.Port, error) {
-	p := &ovs.Port{UUID: "stub-" + name, Name: name}
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if s.ports == nil {
-		s.ports = make(map[string][]*ovs.Port)
-	}
-	s.ports[bridge] = append(s.ports[bridge], p)
-	return p, nil
+func (s *stubOVSClient) AddPort(_ context.Context, _, name string) (*ovs.Port, error) {
+	return &ovs.Port{UUID: "stub-" + name, Name: name}, nil
 }
 
 func (s *stubOVSClient) AddPortWithType(ctx context.Context, bridgeName, portName, _ string) (*ovs.Port, error) {
@@ -317,10 +305,8 @@ func (s *stubOVSClient) DeletePort(_ context.Context, _, _ string) error { retur
 func (s *stubOVSClient) GetPort(_ context.Context, name string) (*ovs.Port, error) {
 	return &ovs.Port{UUID: "stub-" + name, Name: name}, nil
 }
-func (s *stubOVSClient) ListPorts(_ context.Context, bridge string) ([]*ovs.Port, error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	return append([]*ovs.Port(nil), s.ports[bridge]...), nil
+func (s *stubOVSClient) ListPorts(_ context.Context, _ string) ([]*ovs.Port, error) {
+	return nil, nil
 }
 func (s *stubOVSClient) SetPortVLAN(_ context.Context, _ string, _ int64) error { return nil }
 func (s *stubOVSClient) SetPortState(_ context.Context, _ string, _ ovs.PortState) error {
