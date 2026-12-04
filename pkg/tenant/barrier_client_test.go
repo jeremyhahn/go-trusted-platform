@@ -31,6 +31,11 @@ type fakeQRDBTenants struct {
 	initialized map[string]bool
 	passphrase  map[string][]byte
 	initErr     error
+	// initResp, when set, is the init response the fake answers with.
+	initResp *quicbaassdk.QRDBTenantBarrierInitResponse
+
+	// missing tenants answer a not-found error from GetTenant.
+	missing map[string]bool
 
 	// prefix tenants answer "prefix" from GetTenant; untyped tenants answer
 	// an empty isolation type; every other tenant answers "barrier".
@@ -47,6 +52,63 @@ func newFakeQRDBTenants() *fakeQRDBTenants {
 		passphrase:  map[string][]byte{},
 		prefix:      map[string]bool{},
 		untyped:     map[string]bool{},
+		missing:     map[string]bool{},
+	}
+}
+
+func TestSDKTenantBarrierClient_InitRefusesShareStrategyResponse(t *testing.T) {
+	fake := newFakeQRDBTenants()
+	fake.initResp = &quicbaassdk.QRDBTenantBarrierInitResponse{
+		TenantID:    "tenant-s",
+		Strategy:    "shamir",
+		Threshold:   2,
+		TotalShares: 3,
+		ShareCount:  3,
+	}
+	bc := NewTenantBarrierClient(fake)
+	err := bc.TenantBarrierInit(context.Background(), &quicbaassdk.QRDBTenantBarrierInitRequest{TenantID: "tenant-s", Passphrase: []byte("p")})
+	if !errors.Is(err, ErrBarrierInitShares) {
+		t.Fatalf("init with a share-strategy response: err = %v, want ErrBarrierInitShares", err)
+	}
+}
+
+func TestSDKTenantBarrierClient_InitPassphraseResponseAccepted(t *testing.T) {
+	fake := newFakeQRDBTenants()
+	fake.initResp = &quicbaassdk.QRDBTenantBarrierInitResponse{TenantID: "tenant-p", Strategy: "passphrase"}
+	bc := NewTenantBarrierClient(fake)
+	if err := bc.TenantBarrierInit(context.Background(), &quicbaassdk.QRDBTenantBarrierInitRequest{TenantID: "tenant-p", Passphrase: []byte("p")}); err != nil {
+		t.Fatalf("init with a passphrase response: %v", err)
+	}
+}
+
+func TestPerTenantBarrierClient_UnknownTenantAddsNoEntry(t *testing.T) {
+	bc := NewPerTenantBarrierClient(func() (quicbaassdk.QRDBTenantClient, error) {
+		f := newFakeQRDBTenants()
+		f.missing["ghost"] = true
+		return f, nil
+	})
+	ctx := context.Background()
+	if _, err := bc.TenantBarrierStatus(ctx, &quicbaassdk.QRDBTenantBarrierStatusRequest{TenantID: "ghost"}); err == nil {
+		t.Fatal("status for an unknown tenant succeeded")
+	}
+	if _, err := bc.TenantIsolationType(ctx, "ghost"); err == nil {
+		t.Fatal("isolation type for an unknown tenant succeeded")
+	}
+	p := bc.(*perTenantBarrierClient)
+	p.mu.Lock()
+	n := len(p.clients)
+	p.mu.Unlock()
+	if n != 0 {
+		t.Fatalf("client cache holds %d entries after unknown-tenant calls, want 0", n)
+	}
+	if _, err := bc.TenantBarrierStatus(ctx, &quicbaassdk.QRDBTenantBarrierStatusRequest{TenantID: "known"}); err != nil {
+		t.Fatalf("status for a known tenant: %v", err)
+	}
+	p.mu.Lock()
+	n = len(p.clients)
+	p.mu.Unlock()
+	if n != 1 {
+		t.Fatalf("client cache holds %d entries after a known-tenant call, want 1", n)
 	}
 }
 
@@ -66,6 +128,9 @@ func (f *fakeQRDBTenants) TenantBarrierInit(ctx context.Context, req *quicbaassd
 	f.initialized[req.TenantID] = true
 	f.sealed[req.TenantID] = false
 	f.passphrase[req.TenantID] = append([]byte(nil), req.Passphrase...)
+	if f.initResp != nil {
+		return f.initResp, nil
+	}
 	return &quicbaassdk.QRDBTenantBarrierInitResponse{}, nil
 }
 
@@ -110,6 +175,9 @@ func (f *fakeQRDBTenants) GetTenant(ctx context.Context, tenantID string) (*quic
 	f.gets = append(f.gets, tenantID)
 	if f.getErr != nil {
 		return nil, f.getErr
+	}
+	if f.missing[tenantID] {
+		return nil, errors.New("qrdb: tenant not found")
 	}
 	info := quicbaassdk.QRDBTenantInfo{ID: tenantID}
 	switch {
