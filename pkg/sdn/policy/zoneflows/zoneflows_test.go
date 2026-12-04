@@ -573,7 +573,7 @@ func TestCompileMatrixRules_AllowedWithServices_DNS(t *testing.T) {
 	// Expect at least one flow with UDP/TCP port 53 (DNS).
 	found := false
 	for _, f := range flows {
-		if strings.Contains(f.Match, "53") && f.Actions == "ct(commit),normal" {
+		if strings.Contains(f.Match, "53") && strings.HasSuffix(f.Actions, "normal") {
 			found = true
 			break
 		}
@@ -616,6 +616,10 @@ func TestCompileMatrixRules_ServiceScopedPairDeniesOtherTraffic(t *testing.T) {
 			continue
 		}
 		switch {
+		case strings.HasPrefix(f.Match, "ct_state="):
+			// Conntrack return-traffic rules sit above the permits (#1694).
+			assert.Greater(t, f.Priority, 210, "conntrack rule: %s", f.Match)
+			assert.NotContains(t, f.Match, "tp_dst=", "conntrack rule must not be service-scoped: %s", f.Match)
 		case f.Actions == "drop":
 			assert.Equal(t, deny, f.Priority, "destination drop: %s", f.Match)
 			assert.Contains(t, fields, "dl_type=0x0800", "destination drop must match all IPv4: %s", f.Match)
@@ -623,7 +627,7 @@ func TestCompileMatrixRules_ServiceScopedPairDeniesOtherTraffic(t *testing.T) {
 			drops++
 		case strings.Contains(f.Match, "tp_dst="):
 			assert.Greater(t, f.Priority, deny, "DNS permit must sit above the destination drop: %s", f.Match)
-			assert.Equal(t, "ct(commit),normal", f.Actions)
+			assert.Equal(t, "ct(commit,zone=0),normal", f.Actions, "a permit commits its connection")
 			permits++
 		default:
 			t.Errorf("unexpected rule to the service-scoped destination: %+v", f)
@@ -666,7 +670,7 @@ func TestCompileMatrixRules_UnmappedServicePairKeepsAllowance(t *testing.T) {
 			continue
 		}
 		assert.NotEqual(t, "drop", f.Actions, "unmapped backup must keep its allowance, got drop: %+v", f)
-		if slices.Contains(fields, "tp_dst=53") && f.Actions == "ct(commit),normal" {
+		if slices.Contains(fields, "tp_dst=53") && strings.HasSuffix(f.Actions, "normal") {
 			dnsPermits++
 		}
 	}
@@ -718,7 +722,7 @@ func TestCompileMatrixRules_AllMappedServicePairKeepsDestinationDeny(t *testing.
 			if to6 {
 				drops6++
 			}
-		case "ct(commit),normal":
+		case "normal":
 			assert.Greater(t, f.Priority, deny, "permit must sit above the destination drop: %s", f.Match)
 		}
 	}
@@ -753,7 +757,7 @@ func TestCompileMatrixRules_AllowedWithServices_ACME(t *testing.T) {
 	// Expect at least one HTTPS flow (443).
 	found := false
 	for _, f := range flows {
-		if strings.Contains(f.Match, "443") && f.Actions == "ct(commit),normal" {
+		if strings.Contains(f.Match, "443") && strings.HasSuffix(f.Actions, "normal") {
 			found = true
 			break
 		}
@@ -788,7 +792,7 @@ func TestCompileMatrixRules_AllowedWithServices_DHCP(t *testing.T) {
 	// Expect at least one flow with port 67 (DHCP server).
 	found := false
 	for _, f := range flows {
-		if strings.Contains(f.Match, "67") && f.Actions == "ct(commit),normal" {
+		if strings.Contains(f.Match, "67") && strings.HasSuffix(f.Actions, "normal") {
 			found = true
 			break
 		}

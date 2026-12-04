@@ -2,6 +2,7 @@ package ovs
 
 import (
 	"net"
+	"strings"
 	"testing"
 
 	"github.com/jeremyhahn/go-trusted-platform/pkg/sdn/openflow"
@@ -57,34 +58,46 @@ func TestConvertToOpenFlow_ZoneFlowRules(t *testing.T) {
 	}
 }
 
-// TestConvertToOpenFlow_MatrixReplyRules feeds the matrix rules, with the
-// conntrack reply hand-offs, the committing service permits and the reply
-// table, through the encoder (#1694).
-func TestConvertToOpenFlow_MatrixReplyRules(t *testing.T) {
+// TestConvertToOpenFlow_MatrixConntrackRules encodes the service-scoped
+// matrix's conntrack return-traffic rules (#1694): ct_state matches, the
+// ct(table=0) gate and the ct(commit) permits, on both ingress forms.
+func TestConvertToOpenFlow_MatrixConntrackRules(t *testing.T) {
 	zones := []zone.ZoneConfig{
-		{Name: zone.ZoneProvisioning, Isolate: true, AllowTo: []zone.ZonePath{{Zone: zone.ZoneStorage, Services: []string{"dns"}}}},
-		{Name: zone.ZoneStorage, Isolate: true},
-		{Name: zone.ZoneBackup, Isolate: true},
+		{
+			Name:    zone.ZoneProvisioning,
+			Isolate: true,
+			AllowTo: []zone.ZonePath{{Zone: zone.ZoneControlPlane, Services: []string{"dns", "http"}}},
+		},
+		{
+			Name:    zone.ZoneControlPlane,
+			Isolate: true,
+			AllowTo: []zone.ZonePath{{Zone: zone.ZoneProvisioning, Services: []string{"dns"}}},
+		},
 	}
-	rules := zoneflows.CompileMatrixRules(zoneflows.MatrixRuleConfig{
+	cfg := zoneflows.MatrixRuleConfig{
 		Matrix: zone.CompileMatrix(zones),
 		Zones:  zones,
 		NetworksByZone: map[zone.Zone]zoneflows.NetworkSummary{
 			zone.ZoneProvisioning: {VLAN: 201, Subnet: "192.0.2.0/24", Subnet6: "2001:db8:1::/64"},
-			zone.ZoneStorage:      {VLAN: 202, Subnet: "198.51.100.0/24", Subnet6: "2001:db8:2::/64"},
-			zone.ZoneBackup:       {VLAN: 203, Subnet: "203.0.113.0/24", Subnet6: "2001:db8:3::/64"},
+			zone.ZoneControlPlane: {VLAN: 200, Subnet: "10.4.6.0/24", Subnet6: "2001:db8:6::/64"},
 		},
-	})
-	require.NotEmpty(t, rules)
+		ReturnCTZone: 9,
+	}
+	rules := append(zoneflows.CompileMatrixRules(cfg),
+		zoneflows.CompileMatrixRulesForPort(cfg, "7", zone.ZoneProvisioning)...)
+	tracked := 0
 	for _, r := range rules {
-		_, err := convertToOpenFlow(&FlowMod{
-			Table:    r.Table,
-			Priority: r.Priority,
-			Match:    r.Match,
-			Actions:  r.Actions,
-			Cookie:   r.Cookie,
-		})
-		assert.NoError(t, err, "rule table=%d match=%q actions=%q", r.Table, r.Match, r.Actions)
+		if strings.HasPrefix(r.Match, "ct_state=") {
+			tracked++
+		}
+		if _, err := convertToOpenFlow(&FlowMod{
+			Table: r.Table, Priority: r.Priority, Match: r.Match, Actions: r.Actions, Cookie: r.Cookie,
+		}); err != nil {
+			t.Errorf("rule match=%q actions=%q: %v", r.Match, r.Actions, err)
+		}
+	}
+	if tracked == 0 {
+		t.Fatal("no conntrack rules compiled for the service-scoped pairs")
 	}
 }
 
@@ -137,4 +150,66 @@ func TestParseMatchString_VLANTCI(t *testing.T) {
 	} {
 		assert.Error(t, parseMatchString(openflow.NewMatch(), bad), bad)
 	}
+}
+
+// TestFormatMatchString_VLANTCIRoundTrip: GetFlowStats renders a vlan_tci
+// match so that it reparses to the same OXM fields (Codex P1, round 11):
+// the PCP survives as dl_vlan_pcp, and OFPVID_NONE is an untagged match,
+// never dl_vlan=0, a tagged VLAN 0.
+func TestFormatMatchString_VLANTCIRoundTrip(t *testing.T) {
+	cases := map[string]string{
+		"vlan_tci=0xb064":        "dl_vlan=100,dl_vlan_pcp=5",
+		"vlan_tci=0x0000/0x1fff": "vlan_vid=0x0000",
+		"vlan_tci=0x1064/0x1fff": "dl_vlan=100",
+		"vlan_tci=0x1000/0x1000": "vlan_vid=0x1000/0x1000",
+		"vlan_tci=0x0000/0xf000": "vlan_vid=0x0/0x1000",
+		"vlan_tci=0xf001":        "dl_vlan=1,dl_vlan_pcp=7",
+	}
+	for spec, rendered := range cases {
+		t.Run(spec, func(t *testing.T) {
+			m := openflow.NewMatch()
+			require.NoError(t, parseMatchString(m, spec))
+			got := formatMatchString(m)
+			assert.Equal(t, rendered, got)
+
+			again := openflow.NewMatch()
+			require.NoError(t, parseMatchString(again, got))
+			assert.Equal(t, m.Fields, again.Fields)
+
+			want, err := CanonicalMatch(spec)
+			require.NoError(t, err)
+			have, err := CanonicalMatch(got)
+			require.NoError(t, err)
+			assert.Equal(t, want, have)
+		})
+	}
+
+	// A distinct PCP or an untagged match is a distinct entry.
+	tagged0, err := CanonicalMatch(formatMatchString(mustMatch(t, "dl_vlan=0")))
+	require.NoError(t, err)
+	untagged, err := CanonicalMatch(formatMatchString(mustMatch(t, "vlan_tci=0x0000/0x1fff")))
+	require.NoError(t, err)
+	assert.NotEqual(t, tagged0, untagged)
+	pcp5, err := CanonicalMatch(formatMatchString(mustMatch(t, "vlan_tci=0xb064")))
+	require.NoError(t, err)
+	pcp0, err := CanonicalMatch(formatMatchString(mustMatch(t, "vlan_tci=0x1064")))
+	require.NoError(t, err)
+	assert.NotEqual(t, pcp5, pcp0)
+
+	// The PCP needs a tagged VLAN_VID before it.
+	for _, bad := range []string{
+		"dl_vlan_pcp=5",
+		"vlan_vid=0x0000,dl_vlan_pcp=5",
+		"vlan_vid=0x1000/0x0fff,dl_vlan_pcp=5",
+		"dl_vlan=100,dl_vlan_pcp=8",
+	} {
+		assert.Error(t, parseMatchString(openflow.NewMatch(), bad), bad)
+	}
+}
+
+func mustMatch(t *testing.T, spec string) *openflow.Match {
+	t.Helper()
+	m := openflow.NewMatch()
+	require.NoError(t, parseMatchString(m, spec))
+	return m
 }

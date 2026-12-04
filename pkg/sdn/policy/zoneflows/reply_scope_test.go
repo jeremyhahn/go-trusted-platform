@@ -48,33 +48,6 @@ func TestMatrixServiceRules_OpenReverseKeepsForwardDeny(t *testing.T) {
 	}
 }
 
-// TestMatrixServiceRules_CustomBootPortRepliesHandedOff: the reply of a
-// boot server on a custom boot HTTP port passes the server zone's deny as a
-// conntrack hand-off, like the built-in http ports.
-func TestMatrixServiceRules_CustomBootPortRepliesHandedOff(t *testing.T) {
-	zones := []zone.ZoneConfig{
-		{Name: zone.ZoneProvisioning, Isolate: true, AllowTo: []zone.ZonePath{{Zone: zone.ZoneStorage, Services: []string{"http"}}}},
-		{Name: zone.ZoneStorage, Isolate: true},
-		{Name: zone.ZoneBackup, Isolate: true},
-	}
-	nets := map[zone.Zone]zoneflows.NetworkSummary{
-		zone.ZoneProvisioning: {VLAN: 201, Subnet: "192.0.2.0/24", Subnet6: "2001:db8:1::/64"},
-		zone.ZoneStorage:      {VLAN: 202, Subnet: "198.51.100.0/24", Subnet6: "2001:db8:2::/64"},
-		zone.ZoneBackup:       {VLAN: 203, Subnet: "203.0.113.0/24", Subnet6: "2001:db8:3::/64"},
-	}
-	cfg := zoneflows.MatrixRuleConfig{
-		Matrix: zone.CompileMatrix(zones), Zones: zones, NetworksByZone: nets,
-		BootHTTPPorts: []uint16{18089},
-	}
-	server := zoneflows.CompileMatrixRulesForPort(cfg, "8", zone.ZoneStorage)
-	if w, ok := replyWinner(server, tcpPkt("192.0.2.10", "18089", "40000")); !ok || !isCTHandOff(w) {
-		t.Errorf("custom boot port reply: winner %q (%s), want a conntrack hand-off", w.Match, w.Actions)
-	}
-	if w, ok := replyWinner(server, tcpPkt("192.0.2.10", "40000", "18089")); !ok || forwards(w.Actions) {
-		t.Errorf("storage-initiated connection to the boot port: winner %q (%s), want it not forwarded", w.Match, w.Actions)
-	}
-}
-
 // TestProvisioning_DNSOverTCPReachesServer: a DNS answer too large for UDP
 // is retried over TCP, so the provisioning template opens TCP 53 to the
 // configured DNS servers too, committed like the UDP permit.

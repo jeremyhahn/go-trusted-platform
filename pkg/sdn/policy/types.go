@@ -242,6 +242,15 @@ type FlowController interface {
 	// DeleteFlowsByPort deletes all flows for a specific port
 	DeleteFlowsByPort(bridgeName string, portID string) error
 
+	// DeleteFlowsByPortKeepHold deletes all flows for a specific port except
+	// the port hold drop (cookie bit zoneflows.PortHoldCookie set), so the
+	// port keeps dropping while its rules are swapped
+	DeleteFlowsByPortKeepHold(bridgeName string, portID string) error
+
+	// DeleteHoldFlow removes only the port hold drop (table 0, top priority,
+	// in_port=portID, cookie zoneflows.PortHoldCookie)
+	DeleteHoldFlow(bridgeName string, portID string) error
+
 	// ListFlows returns all flows for a bridge
 	ListFlows(bridgeName string) ([]string, error)
 }

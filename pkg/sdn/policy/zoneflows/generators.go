@@ -70,13 +70,26 @@ const (
 	// prioMatrixServiceAllow is a service-scoped pair's permits: above
 	// the pair's destination deny at prioMatrixDeny (#1896).
 	prioMatrixServiceAllow = 210
-	// prioMatrixReplyAny sits between the service permits and the deny:
-	// the catch-all reply hand-off of a pair whose reverse is open beyond
-	// mapped services, and the commit-all permit of an open pair whose
-	// reverse is restricted.
-	prioMatrixReplyAny = 205
-	prioDefaultDrop    = prioBase - 100 // 900 — provisioning default drop
-	prioQDropDefault   = prioBase + 100 // 1100 — quarantine default drop (per doc: priority=100 relative to base)
+
+	// Conntrack return-traffic rules of a service-scoped pair (#1694): the
+	// gate sends untracked traffic through ct() back into table 0 above
+	// everything else of the pair, invalid drops, established/related
+	// forwards above the permits, and a pair the reverse of which is
+	// scoped commits all its traffic above its own (unscoped) permits.
+	prioMatrixCTGate    = 230
+	prioMatrixCTInvalid = 225
+	prioMatrixCTEstRel  = 220
+	prioMatrixCommitAll = 215
+	// The provisioning and quarantine templates' own conntrack return
+	// path (ZoneFlowConfig.ReturnCTZone non-zero): below every template
+	// permit (lowest 1600) and above both template default drops (1100,
+	// 900), so a reply on a connection the matrix tracked passes the port
+	// before the default drop (#2541).
+	prioTemplateCTGate    = prioBase + 400 // 1400
+	prioTemplateCTInvalid = prioBase + 350 // 1350
+	prioTemplateCTEstRel  = prioBase + 300 // 1300
+	prioDefaultDrop       = prioBase - 100 // 900 — provisioning default drop
+	prioQDropDefault      = prioBase + 100 // 1100 — quarantine default drop (per doc: priority=100 relative to base)
 )
 
 // GeneratorSet holds per-zone generators selected by map dispatch.
@@ -122,12 +135,6 @@ var eastWestZones = []zone.Zone{
 // rules are returned; user-defined zones without a built-in template return
 // an empty slice (only matrix rules apply at that point, emitted separately by
 // CompileMatrixRules).
-// DefaultProvisioningBootPorts returns the boot server's default TCP ports:
-// the iPXE HTTP port, the device-script port and NBD (docs/SPEC.md ipxe).
-func DefaultProvisioningBootPorts() []uint16 {
-	return []uint16{portHTTPBoot, portHTTPBootAlt, portNBD}
-}
-
 // AddProvisioningBootHTTPPorts adds TCP ports to the provisioning
 // template's boot-server allowances; zero and already-listed ports are
 // skipped. It is not safe for concurrent use with Generate: the caller
@@ -139,13 +146,6 @@ func (gs *GeneratorSet) AddProvisioningBootHTTPPorts(ports ...uint16) {
 		}
 		gs.cfg.Provisioning.BootHTTPPorts = append(gs.cfg.Provisioning.BootHTTPPorts, p)
 	}
-}
-
-// ProvisioningBootHTTPPorts returns a copy of the custom boot HTTP ports.
-// Like AddProvisioningBootHTTPPorts it is not safe for concurrent use with
-// Generate or the setters.
-func (gs *GeneratorSet) ProvisioningBootHTTPPorts() []uint16 {
-	return append([]uint16(nil), gs.cfg.Provisioning.BootHTTPPorts...)
 }
 
 // SetProvisioningBootServers replaces the addresses the provisioning
@@ -171,6 +171,42 @@ func (gs *GeneratorSet) ProvisioningBootServers() []net.IP {
 	return append([]net.IP(nil), gs.cfg.Provisioning.BootServerIPs...)
 }
 
+// TemplateServers returns, per template zone, the server addresses whose
+// permits commit their connections (permitAction), for
+// MatrixRuleConfig.TemplateServers: the provisioning boot, DNS, ACME and
+// package repository servers and the quarantine DNS server. Without a
+// return conntrack zone the permits commit nothing, so it returns nil.
+func (gs *GeneratorSet) TemplateServers() map[zone.Zone][]net.IP {
+	if gs.cfg.ReturnCTZone == 0 {
+		return nil
+	}
+	out := make(map[zone.Zone][]net.IP, 2)
+	add := func(z zone.Zone, ips ...net.IP) {
+		for _, ip := range ips {
+			if ip == nil {
+				continue
+			}
+			dup := false
+			for _, have := range out[z] {
+				if have.Equal(ip) {
+					dup = true
+					break
+				}
+			}
+			if !dup {
+				out[z] = append(out[z], ip)
+			}
+		}
+	}
+	p := gs.cfg.Provisioning
+	add(zone.ZoneProvisioning, p.BootServerIPs...)
+	add(zone.ZoneProvisioning, p.DNSServerIPs...)
+	add(zone.ZoneProvisioning, p.ACMEServerIPs...)
+	add(zone.ZoneProvisioning, p.PackageRepoIPs...)
+	add(zone.ZoneQuarantine, gs.cfg.Quarantine.DNSServerIP)
+	return out
+}
+
 // SetProvisioningServers replaces the ACME (TCP 443) and DNS (port 53)
 // server addresses the provisioning template opens; nil addresses are
 // skipped, and an empty list leaves that service closed (fail closed). It is
@@ -188,14 +224,6 @@ func (gs *GeneratorSet) SetProvisioningServers(acme, dns []net.IP) {
 	}
 	gs.cfg.Provisioning.ACMEServerIPs = keep(acme)
 	gs.cfg.Provisioning.DNSServerIPs = keep(dns)
-}
-
-// ProvisioningServers returns copies of the ACME and DNS server addresses
-// the provisioning template opens. Like SetProvisioningServers it is not
-// safe for concurrent use with Generate or the setters.
-func (gs *GeneratorSet) ProvisioningServers() (acme, dns []net.IP) {
-	return append([]net.IP(nil), gs.cfg.Provisioning.ACMEServerIPs...),
-		append([]net.IP(nil), gs.cfg.Provisioning.DNSServerIPs...)
 }
 
 func (gs *GeneratorSet) Generate(portID string, z zone.Zone, in Ingress) []FlowRule {
@@ -229,29 +257,9 @@ func (gs *GeneratorSet) Generate(portID string, z zone.Zone, in Ingress) []FlowR
 // an access port or on a trunk's native VLAN, needs the per-port variant,
 // CompileMatrixRulesForPort.
 func CompileMatrixRules(cfg MatrixRuleConfig) []FlowRule {
-	flows := compileMatrix(cfg, "", func(n NetworkSummary) string {
+	return compileMatrix(cfg, "", func(n NetworkSummary) string {
 		return Tagged(n.VLAN).Match()
 	})
-	if len(flows) == 0 {
-		return flows
-	}
-	// The reply table the table-0 reply hand-offs recirculate into. It is
-	// shared by every port, so it is emitted here and not by
-	// CompileMatrixRulesForPort: a per-port cleanup never removes it.
-	return append(flows, ApplyTerminal(matrixReplyTableRules(), cfg.Terminal)...)
-}
-
-// matrixReplyTableRules is the conntrack verdict of table tableMatrixReply:
-// a packet the reply hand-off sent through ct() is forwarded only when
-// conntrack ties it to a connection a committed service permit opened
-// (established) or to one of its related flows; anything else, such as an
-// unsolicited packet that merely carries a service's source port, drops.
-func matrixReplyTableRules() []FlowRule {
-	return []FlowRule{
-		{Table: tableMatrixReply, Priority: prioCTEstRel, Match: "ct_state=+est+trk", Actions: "normal"},
-		{Table: tableMatrixReply, Priority: prioCTEstRel, Match: "ct_state=+rel+trk", Actions: "normal"},
-		{Table: tableMatrixReply, Priority: prioCTMiss, Actions: "drop"},
-	}
 }
 
 // CompileMatrixRulesForPort derives the inter-zone rules of one source zone
@@ -317,15 +325,28 @@ func compileMatrix(cfg MatrixRuleConfig, onlyFrom zone.Zone, ingress func(Networ
 					Match:    fmt.Sprintf("%s,%s", in, f.ipMatch(f.toDst(toSubnet))),
 					Actions:  "drop",
 				}
-				// Replies to the services the reverse pair (to→from)
-				// permits leave this zone toward the destination and
-				// must pass this pair's deny: they are handed to
-				// conntrack and admitted only as established/related
-				// connections, never by source port alone (#1896).
-				replies := reverseReplyRules(cfg, from.Name, to.Name, f, in, toSubnet)
+				reverseScoped := false
+				if _, ok := fromNet.subnetFor(f); ok && toNet.VLAN != 0 {
+					reverseScoped = serviceScoped(f, cfg.Matrix.Allowed(to.Name, from.Name))
+				}
+				dst := f.ipMatch(f.toDst(toSubnet))
 				if !verdict.Allowed {
-					// Emit a deny rule for this (from→to) pair.
-					flows = append(flows, replies...)
+					// Emit a deny rule for this (from→to) pair. When
+					// the reverse pair is service-scoped it commits its
+					// connections, so the denied pair is tracked too:
+					// the conntrack gate, the invalid drop and the
+					// established/related forwards sit above the deny,
+					// and only new connections reach it (#1694).
+					if reverseScoped {
+						flows = append(flows, matrixCTRules(in, dst, cfg.ReturnCTZone)...)
+					} else {
+						// The destination's template permits requests
+						// to a server in this zone and commits them:
+						// track the replies from that server alone.
+						for _, src := range templateServersIn(cfg, to.Name, fromNet, f) {
+							flows = append(flows, matrixCTRules(in, dst+","+src, cfg.ReturnCTZone)...)
+						}
+					}
 					flows = append(flows, deny)
 					continue
 				}
@@ -342,32 +363,42 @@ func compileMatrix(cfg MatrixRuleConfig, onlyFrom zone.Zone, ingress func(Networ
 				// Pairs without a service scope (nil/empty Services)
 				// need no additional matrix rule — the template's
 				// normal action covers them.
-				if len(verdict.Services) == 0 {
-					flows = append(flows, commitForReverse(cfg, from.Name, to.Name, f, in, toSubnet)...)
+				//
+				// A service-scoped pair is tracked in conntrack: its
+				// permits commit the connection, and the replies of a
+				// connection the reverse pair opened pass above the deny
+				// as established/related (#1694). A pair the reverse of
+				// which is service-scoped commits its own traffic, so
+				// the replies to it pass the reverse deny. A denied pair
+				// the reverse of which is service-scoped is tracked as
+				// well (above).
+				scoped := serviceScoped(f, verdict)
+				commit := fmt.Sprintf("ct(commit,zone=%d),normal", cfg.ReturnCTZone)
+				if scoped || reverseScoped {
+					flows = append(flows, matrixCTRules(in, dst, cfg.ReturnCTZone)...)
+				}
+				if !scoped {
+					for _, svc := range verdict.Services {
+						flows = append(flows, serviceFlowRules(f, in, toSubnet, svc, prioMatrixServiceAllow)...)
+					}
+					if reverseScoped {
+						// The pair allows every service: commit it all.
+						flows = append(flows, FlowRule{
+							Table:    0,
+							Priority: prioMatrixCommitAll,
+							Match:    fmt.Sprintf("ct_state=+trk,%s,%s", in, dst),
+							Actions:  commit,
+						})
+					}
 					continue
 				}
-				unmapped := false
 				for _, svc := range verdict.Services {
-					rules := serviceFlowRules(f, in, toSubnet, svc, prioMatrixServiceAllow)
-					// Commit each permitted request so its replies are
-					// established in the reply table.
-					for i := range rules {
-						rules[i].Actions = "ct(commit)," + rules[i].Actions
+					for _, r := range serviceFlowRules(f, in, toSubnet, svc, prioMatrixServiceAllow) {
+						r.Actions = commit
+						flows = append(flows, r)
 					}
-					if len(rules) == 0 {
-						unmapped = true
-					}
-					flows = append(flows, rules...)
 				}
-				// The deny holds whatever the reverse pair allows: replies
-				// to its connections are handed to conntrack above the
-				// deny (#1896, round 6).
-				if !unmapped {
-					flows = append(flows, replies...)
-					flows = append(flows, deny)
-				} else {
-					flows = append(flows, commitForReverse(cfg, from.Name, to.Name, f, in, toSubnet)...)
-				}
+				flows = append(flows, deny)
 			}
 		}
 	}
@@ -375,100 +406,89 @@ func compileMatrix(cfg MatrixRuleConfig, onlyFrom zone.Zone, ingress func(Networ
 	return ApplyTerminal(flows, cfg.Terminal)
 }
 
-// reverseReplyRules returns the reply hand-offs, on from's ingress toward
-// toSubnet, for replies to the services the reverse pair (to→from) permits:
-// each service permit with its source and destination ports swapped, at
-// prioMatrixServiceAllow, matching only untracked packets and sending them
-// through conntrack into tableMatrixReply. A source port alone never
-// forwards: the reply table admits the packet only when conntrack ties it
-// to a request a committed service permit forwarded (established/related).
-// When the reverse pair is allowed with no service scope or with a service
-// that has no port mapping, its replies cannot be told apart by port: one
-// catch-all hand-off at prioMatrixReplyAny is returned instead, so the
-// from→to deny still holds. A denied reverse pair needs no replies.
-func reverseReplyRules(cfg MatrixRuleConfig, from, to zone.Zone, f family, in, toSubnet string) []FlowRule {
-	reverse := cfg.Matrix.Allowed(to, from)
-	if !reverse.Allowed {
-		return nil
-	}
-	handOff := func(p FlowRule) FlowRule {
-		p.Actions = fmt.Sprintf("ct(table=%d)", tableMatrixReply)
-		return p
-	}
-	if !servicesMapped(reverse.Services) {
-		// The reverse pair is open beyond mapped services: its replies
-		// cannot be told apart by port, so every untracked packet toward
-		// the destination is handed to conntrack below the service
-		// permits and above the deny. commitForReverse commits the
-		// reverse pair's connections so their replies are established.
-		return []FlowRule{handOff(FlowRule{
-			Table:    0,
-			Priority: prioMatrixReplyAny,
-			Match:    fmt.Sprintf("%s,%s,ct_state=-trk", in, f.ipMatch(f.toDst(toSubnet))),
-		})}
-	}
-	var rules []FlowRule
-	for _, svc := range reverse.Services {
-		permits := serviceFlowRules(f, in, toSubnet, svc, prioMatrixServiceAllow)
-		if svc == "http" {
-			// A boot server's reply on a custom boot port (#1694).
-			permits = append(permits, tcpPermits(f, in, toSubnet, prioMatrixServiceAllow, cfg.BootHTTPPorts...)...)
-		}
-		for _, p := range permits {
-			p.Match = swapTransportPorts(p.Match) + ",ct_state=-trk"
-			rules = append(rules, handOff(p))
-		}
-	}
-	return rules
-}
-
-// servicesMapped reports whether services is a non-empty scope whose every
-// service compiles to port permits: only then is the pair restricted to
-// those permits by a destination deny.
-func servicesMapped(services []string) bool {
-	if len(services) == 0 {
+// serviceScoped reports whether compileMatrix emits a destination deny for a
+// pair with verdict v on family f: the pair is allowed, names services, and
+// every one of them compiles to permits (owner ruling Q6 (c)).
+func serviceScoped(f family, v zone.Verdict) bool {
+	if !v.Allowed || len(v.Services) == 0 {
 		return false
 	}
-	for _, svc := range services {
-		if len(serviceFlowRules(ipv4, "", "0.0.0.0/0", svc, 0)) == 0 {
+	for _, svc := range v.Services {
+		if len(serviceFlowRules(f, "", "", svc, 0)) == 0 {
 			return false
 		}
 	}
 	return true
 }
 
-// commitForReverse returns, for an allowed from→to pair that emits no
-// destination deny, a permit that commits every connection toward
-// toSubnet when the reverse pair (to→from) is restricted by a deny: the
-// reverse pair's reply hand-off admits only established connections, so
-// an uncommitted connection would get no replies. An unrestricted reverse
-// pair needs no commit.
-func commitForReverse(cfg MatrixRuleConfig, from, to zone.Zone, f family, in, toSubnet string) []FlowRule {
-	reverse := cfg.Matrix.Allowed(to, from)
-	if reverse.Allowed && !servicesMapped(reverse.Services) {
+// templateServersIn returns the source-address matches, in family f, of the
+// servers template zone to permits (MatrixRuleConfig.TemplateServers) that
+// lie inside the network from, whose ingress their replies arrive on.
+func templateServersIn(cfg MatrixRuleConfig, to zone.Zone, from NetworkSummary, f family) []string {
+	servers := cfg.TemplateServers[to]
+	if len(servers) == 0 {
 		return nil
 	}
-	return []FlowRule{{
-		Table:    0,
-		Priority: prioMatrixReplyAny,
-		Match:    fmt.Sprintf("%s,%s", in, f.ipMatch(f.toDst(toSubnet))),
-		Actions:  "ct(commit),normal",
-	}}
+	subnet, ok := from.subnetFor(f)
+	if !ok {
+		return nil
+	}
+	_, ipnet, err := net.ParseCIDR(subnet)
+	if err != nil {
+		return nil
+	}
+	src := "nw_src="
+	if f.name == ipv6.name {
+		src = "ipv6_src="
+	}
+	var out []string
+	for _, ip := range servers {
+		if familyOf(ip).name != f.name || !ipnet.Contains(ip) {
+			continue
+		}
+		out = append(out, src+ip.String())
+	}
+	return out
 }
 
-// swapTransportPorts swaps the tp_src and tp_dst fields of a match, turning
-// a request permit into its reply permit.
-func swapTransportPorts(match string) string {
-	parts := strings.Split(match, ",")
-	for i, p := range parts {
-		switch {
-		case strings.HasPrefix(p, "tp_dst="):
-			parts[i] = "tp_src=" + strings.TrimPrefix(p, "tp_dst=")
-		case strings.HasPrefix(p, "tp_src="):
-			parts[i] = "tp_dst=" + strings.TrimPrefix(p, "tp_src=")
-		}
+// matrixCTRules sends a tracked pair's untracked IP traffic through
+// conntrack zone ctZone and back into table 0, drops what conntrack calls
+// invalid, and forwards established and related traffic above the pair's
+// permits and destination deny (#1694).
+func matrixCTRules(ingress, dst string, ctZone uint16) []FlowRule {
+	// The established/related forwards match the reply direction only
+	// (+rpl). Conntrack entries outlive a flow replacement (a port's
+	// zone move, a matrix change), so an original-direction packet of
+	// an established connection is checked against the pair's current
+	// permits below: a connection the current placement no longer
+	// permits meets the destination deny, and only its replies, which
+	// cannot advance it, still pass (#2541, Codex P1).
+	return []FlowRule{
+		{
+			Table:    0,
+			Priority: prioMatrixCTGate,
+			Match:    fmt.Sprintf("ct_state=-trk,%s,%s", ingress, dst),
+			Actions:  fmt.Sprintf("ct(table=0,zone=%d)", ctZone),
+		},
+		{
+			Table:    0,
+			Priority: prioMatrixCTInvalid,
+			Match:    fmt.Sprintf("ct_state=+inv+trk,%s,%s", ingress, dst),
+			Actions:  "drop",
+		},
+		{
+			Table:    0,
+			Priority: prioMatrixCTEstRel,
+			Match:    fmt.Sprintf("ct_state=+est+rpl+trk,%s,%s", ingress, dst),
+			Actions:  "normal",
+		},
+		{
+			Table:    0,
+			Priority: prioMatrixCTEstRel,
+			Match:    fmt.Sprintf("ct_state=+rel+rpl+trk,%s,%s", ingress, dst),
+			Actions:  "normal",
+		},
 	}
-	return strings.Join(parts, ",")
 }
 
 // Conntrack pipeline table numbers. These mirror the overlay pipeline
@@ -479,14 +499,6 @@ const (
 	tableCTGate    = 20 // conntrack gate: send IP traffic through ct()
 	tableCTVerdict = 21 // conntrack verdict: allow/deny per ct_state + matrix
 	tableAfterCT   = 30 // continue the overlay pipeline (MAC learning)
-
-	// tableMatrixReply is the reply table of the stateless matrix: the
-	// table-0 reply hand-offs send service replies through ct() into it,
-	// and it forwards only established/related connections. Tables 1-9
-	// are unused by the gateway pipeline (0, 10, 20-30, 40, 60, 70). The
-	// hand-off and the committing permits use the default conntrack zone
-	// 0, which pkg/sdn/ct never allocates, so no gatewayd zone collides.
-	tableMatrixReply = 5
 )
 
 // Conntrack pipeline priorities for table 20 (gate) and table 21 (verdict).
@@ -508,6 +520,15 @@ const DefaultPolicyAllow = "allow"
 // balancer (0x0003), NAT64 (0x0004), overlay (0x0005, 0x0006), the ovs
 // generation tests (0x0007, 0x0008) and perf (0x00FF) owners.
 const QuarantineCookie = "0xF1BE000900000000"
+
+// PortHoldCookie marks the table-0 in_port drop that holds a port while its
+// per-port rules are swapped (zone move, class move). The hold is installed
+// at the top priority before the per-port delete, survives that delete
+// (which skips flows with this bit set) and is removed only after the new
+// rules are installed; a failed rollback leaves it in place. Bit 58 is clear
+// in every 0xF1BE-family cookie, including QuarantineCookie (bit 63 set), so
+// a delete masked on this bit never keeps a quarantine or pipeline flow.
+const PortHoldCookie = "0x0400000000000000"
 
 // CompileStatefulMatrixRules derives the conntrack-based stateful firewall
 // rule set from the compiled zone.Matrix. It emits rules for the ct
@@ -809,7 +830,7 @@ func (gs *GeneratorSet) quarantine(portID string, in Ingress) []FlowRule {
 			Table:    0,
 			Priority: prioDNS,
 			Match:    matchInVLAN(portID, in, f.ipMatch("nw_proto=17", f.toDst(cfg.DNSServerIP.String()), fmt.Sprintf("tp_dst=%d", portDNS))),
-			Actions:  "ct(commit),normal",
+			Actions:  gs.permitAction(),
 		})
 	}
 
@@ -825,7 +846,7 @@ func (gs *GeneratorSet) quarantine(portID string, in Ingress) []FlowRule {
 				Table:    0,
 				Priority: prioRemediation,
 				Match:    matchInVLAN(portID, in, f.ipMatch("nw_proto=6", f.toDst(ip.String()), fmt.Sprintf("tp_dst=%d", p))),
-				Actions:  "ct(commit),normal",
+				Actions:  "normal",
 			})
 		}
 	}
@@ -837,7 +858,7 @@ func (gs *GeneratorSet) quarantine(portID string, in Ingress) []FlowRule {
 			Table:    0,
 			Priority: prioScanning,
 			Match:    matchInVLAN(portID, in, f.ipMatch(f.toDst(ip.String()))),
-			Actions:  "ct(commit),normal",
+			Actions:  "normal",
 		})
 	}
 
@@ -849,10 +870,12 @@ func (gs *GeneratorSet) quarantine(portID string, in Ingress) []FlowRule {
 				Table:    0,
 				Priority: prioNotification,
 				Match:    matchInVLAN(portID, in, f.ipMatch("nw_proto=6", f.toDst(cfg.NotificationServerIP.String()), fmt.Sprintf("tp_dst=%d", p))),
-				Actions:  "ct(commit),normal",
+				Actions:  "normal",
 			})
 		}
 	}
+
+	flows = append(flows, gs.returnCTRules(portID, in)...)
 
 	// Default drop (lowest priority for quarantine)
 	flows = append(flows, FlowRule{
@@ -901,12 +924,9 @@ func (gs *GeneratorSet) provisioning(portID string, in Ingress) []FlowRule {
 
 	cfg := gs.cfg.Provisioning
 
-	// DNS, UDP and TCP (truncated answers retry over TCP), only to the
-	// configured DNS servers; none configured opens nothing.
-	for _, proto := range []string{"nw_proto=17", "nw_proto=6"} {
-		flows = append(flows, gs.serverRules(portID, in, prioDNS, proto,
-			cfg.DNSServerIPs, []uint16{portDNS, portDNSAlt1, portDNSAlt2})...)
-	}
+	// DNS, only to the configured DNS servers; none configured opens nothing.
+	flows = append(flows, gs.serverRules(portID, in, prioDNS, "nw_proto=17",
+		cfg.DNSServerIPs, []uint16{portDNS, portDNSAlt1, portDNSAlt2})...)
 
 	// TFTP (PXE boot), only to the boot servers SetProvisioningBootServers
 	// set; none configured opens nothing, so the inter-zone denies hold on
@@ -920,8 +940,7 @@ func (gs *GeneratorSet) provisioning(portID string, in Ingress) []FlowRule {
 	// to a boot server in its own family. A destination-unrestricted allow
 	// at this priority would outrank the matrix deny at prioMatrixDeny, so
 	// the ports are open only to the boot server, and with no boot server
-	// they stay closed. The permit commits the connection so the reply
-	// hand-off's table 5 sees its reply as established.
+	// they stay closed.
 	for _, p := range cfg.BootHTTPPorts {
 		for _, ip := range cfg.BootServerIPs {
 			f := familyOf(ip)
@@ -929,7 +948,7 @@ func (gs *GeneratorSet) provisioning(portID string, in Ingress) []FlowRule {
 				Table:    0,
 				Priority: prioTFTP,
 				Match:    matchInVLAN(portID, in, f.ipMatch("nw_proto=6", f.toDst(ip.String()), fmt.Sprintf("tp_dst=%d", p))),
-				Actions:  "ct(commit),normal",
+				Actions:  gs.permitAction(),
 			})
 		}
 	}
@@ -956,6 +975,8 @@ func (gs *GeneratorSet) provisioning(portID string, in Ingress) []FlowRule {
 		}
 	}
 
+	flows = append(flows, gs.returnCTRules(portID, in)...)
+
 	// Default drop
 	flows = append(flows, FlowRule{
 		Table:    0,
@@ -972,9 +993,7 @@ func (gs *GeneratorSet) provisioning(portID string, in Ingress) []FlowRule {
 // only. With no server addresses configured it emits nothing: the ports stay
 // closed (fail closed, like the boot ports), because a destination-unrestricted
 // allow at these priorities would outrank the inter-zone denies at
-// prioMatrixDeny and forward traffic to a zone the matrix denies. Each permit
-// commits the connection so the reply hand-off's table 5 sees its reply as
-// established.
+// prioMatrixDeny and forward traffic to a zone the matrix denies.
 func (gs *GeneratorSet) serverRules(portID string, in Ingress, priority int, proto string, servers []net.IP, ports []uint16) []FlowRule {
 	if len(servers) == 0 {
 		return nil
@@ -987,9 +1006,72 @@ func (gs *GeneratorSet) serverRules(portID string, in Ingress, priority int, pro
 				Table:    0,
 				Priority: priority,
 				Match:    matchInVLAN(portID, in, f.ipMatch(proto, f.toDst(ip.String()), fmt.Sprintf("tp_dst=%d", p))),
-				Actions:  "ct(commit),normal",
+				Actions:  gs.permitAction(),
 			})
 		}
+	}
+	return flows
+}
+
+// permitAction is the action of a template server permit: with a return
+// conntrack zone the permit commits its connection there, so its replies
+// pass as established at the server's port (#2541); without one it
+// forwards as before.
+func (gs *GeneratorSet) permitAction() string {
+	if z := gs.cfg.ReturnCTZone; z != 0 {
+		return fmt.Sprintf("ct(commit,zone=%d),normal", z)
+	}
+	return "normal"
+}
+
+// returnCTRules are a template port's conntrack return path, emitted only
+// with a return conntrack zone: an untracked IP packet recirculates through
+// conntrack in that zone, an invalid one drops, and an established or
+// related one in the reply direction (+rpl: the port answers a connection
+// another zone opened toward it) forwards, all above the template's default
+// drop. A new connection still falls to the default drop (#2541).
+//
+// The port's own connections (original direction, -rpl) are not let
+// through by conntrack state: they pass only by a permit of the current
+// template, which outranks these rules. Conntrack entries outlive a zone
+// move (ApplyZoneFlows replaces flows, not the conntrack table, and every
+// zone shares the one conntrack zone), so an "established" match without
+// +rpl would keep a connection the earlier placement permitted, such as a
+// provisioning boot or NBD session, open after a move to quarantine
+// (#2541 Codex P1).
+func (gs *GeneratorSet) returnCTRules(portID string, in Ingress) []FlowRule {
+	z := gs.cfg.ReturnCTZone
+	if z == 0 {
+		return nil
+	}
+	var flows []FlowRule
+	for _, f := range families {
+		flows = append(flows,
+			FlowRule{
+				Table:    0,
+				Priority: prioTemplateCTGate,
+				Match:    matchInVLAN(portID, in, f.ipMatch("ct_state=-trk")),
+				Actions:  fmt.Sprintf("ct(table=0,zone=%d)", z),
+			},
+			FlowRule{
+				Table:    0,
+				Priority: prioTemplateCTInvalid,
+				Match:    matchInVLAN(portID, in, f.ipMatch("ct_state=+inv+trk")),
+				Actions:  "drop",
+			},
+			FlowRule{
+				Table:    0,
+				Priority: prioTemplateCTEstRel,
+				Match:    matchInVLAN(portID, in, f.ipMatch("ct_state=+est+rpl+trk")),
+				Actions:  "normal",
+			},
+			FlowRule{
+				Table:    0,
+				Priority: prioTemplateCTEstRel,
+				Match:    matchInVLAN(portID, in, f.ipMatch("ct_state=+rel+rpl+trk")),
+				Actions:  "normal",
+			},
+		)
 	}
 	return flows
 }

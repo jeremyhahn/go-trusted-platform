@@ -957,8 +957,14 @@ the build. The `image` job names the `integration` stage (`IT_WARM_CACHE=0`);
 finds its tag on the daemon reuses it and builds nothing, and every job and run
 of one tree on a runner shares the tag, so no job removes it. The three jobs
 build on the project's own `docker-container` BuildKit builder,
-`go-trusted-platform-ci` (`BUILDX_BUILDER`, which `make docker-build` honours;
-empty uses the daemon's builder), so the build cache is this project's alone:
+`go-trusted-platform-ci-slice` (`BUILDX_BUILDER`, which `make docker-build`
+honours; empty uses the daemon's builder), so the build cache is this project's
+alone. The builder is created with `cgroup-parent=ci.slice`, so its BuildKit
+container runs under the runner host's `ci.slice` cgroup, and with
+`default-load=true` and `network=host`. A docker-container builder cannot see
+the daemon's local images, so only builds whose `FROM` images are in a registry
+use it (the devcontainer stages: `GO_IMAGE` and the file's own stages). The
+build cache:
 each job prunes it to `BUILDKIT_KEEP_STORAGE` (40 GB) before its build and at
 teardown, never with a global `docker builder prune` (ruling 108). A cancelled
 run whose teardown did not run leaves its lease; its cache is trimmed by the

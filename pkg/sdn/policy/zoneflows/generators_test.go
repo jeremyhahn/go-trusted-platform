@@ -153,7 +153,7 @@ func TestProvisioning_ServerPortsFailClosedWithoutServers(t *testing.T) {
 	})
 	rules = append(gs.Generate("7", zone.ZoneProvisioning, zoneflows.Untagged(100)), deny)
 	https := svcPort{"6", 443}
-	if w, ok := winner(rules, denied(https, "192.0.2.20")); !ok || (w.Actions != "normal" && w.Actions != "ct(commit),normal") {
+	if w, ok := winner(rules, denied(https, "192.0.2.20")); !ok || w.Actions != "normal" {
 		t.Errorf("TCP 443 to the configured ACME server: winner %q (%s), want a normal rule", w.Match, w.Actions)
 	}
 	if w, ok := winner(rules, denied(https, "198.51.100.7")); !ok || w.Actions != "drop" {
@@ -195,7 +195,7 @@ func TestQuarantine_DNSFailsClosedWithoutServer(t *testing.T) {
 		Quarantine: zoneflows.QuarantineConfig{DNSServerIP: net.ParseIP("192.0.2.53")},
 	})
 	rules = append(gs.Generate("7", zone.ZoneQuarantine, zoneflows.Untagged(100)), deny)
-	if w, ok := winner(rules, dns("192.0.2.53")); !ok || (w.Actions != "normal" && w.Actions != "ct(commit),normal") {
+	if w, ok := winner(rules, dns("192.0.2.53")); !ok || w.Actions != "normal" {
 		t.Errorf("UDP 53 to the configured DNS server: winner %q (%s), want a normal rule", w.Match, w.Actions)
 	}
 	if w, ok := winner(rules, dns("198.51.100.7")); !ok || w.Actions != "drop" {
@@ -238,7 +238,7 @@ func TestProvisioning_TFTPReachesOnlyBootServers(t *testing.T) {
 			t.Errorf("UDP 69 allowed beyond the boot servers by %q (priority %d)", r.Match, r.Priority)
 		}
 	}
-	if w, ok := winner(rules, tftp("192.0.2.10")); !ok || (w.Actions != "normal" && w.Actions != "ct(commit),normal") {
+	if w, ok := winner(rules, tftp("192.0.2.10")); !ok || w.Actions != "normal" {
 		t.Errorf("UDP 69 to the boot server: winner %q (%s), want a normal rule", w.Match, w.Actions)
 	}
 	if w, ok := winner(rules, tftp("198.51.100.7")); !ok || w.Actions != "drop" {
@@ -253,10 +253,10 @@ func TestProvisioning_UnrelatedUDPToBootServerDenied(t *testing.T) {
 	deny := zoneflows.FlowRule{Table: 0, Priority: 200,
 		Match: "in_port=7,dl_vlan=100,dl_type=0x0800,nw_dst=198.51.100.0/24", Actions: "drop"}
 	udp4 := func(dst, port string) map[string]string {
-		return map[string]string{"dl_type": "0x0800", "nw_proto": "17", "nw_dst": dst, "tp_dst": port}
+		return map[string]string{"dl_type": "0x0800", "nw_proto": "17", "nw_dst": dst, "tp_dst": port, "ct_state": "+new+trk"}
 	}
 	udp6 := func(dst, port string) map[string]string {
-		return map[string]string{"dl_type": "0x86dd", "nw_proto": "17", "ipv6_dst": dst, "tp_dst": port}
+		return map[string]string{"dl_type": "0x86dd", "nw_proto": "17", "ipv6_dst": dst, "tp_dst": port, "ct_state": "+new+trk"}
 	}
 
 	gs := zoneflows.NewGeneratorSet(zoneflows.ZoneFlowConfig{})
@@ -269,10 +269,10 @@ func TestProvisioning_UnrelatedUDPToBootServerDenied(t *testing.T) {
 	rules = append(gs.Generate("7", zone.ZoneProvisioning, zoneflows.Untagged(100)), deny)
 	// The TFTP server answers every transfer from port 69, so 69 is the
 	// only UDP port a provisioning device may reach on a boot server.
-	if w, ok := winner(rules, udp4("192.0.2.10", "69")); !ok || (w.Actions != "normal" && w.Actions != "ct(commit),normal") {
+	if w, ok := winner(rules, udp4("192.0.2.10", "69")); !ok || w.Actions != "normal" {
 		t.Errorf("UDP 69 to the IPv4 boot server: winner %q (%s), want a normal rule", w.Match, w.Actions)
 	}
-	if w, ok := winner(rules, udp6("2001:db8::10", "69")); !ok || (w.Actions != "normal" && w.Actions != "ct(commit),normal") {
+	if w, ok := winner(rules, udp6("2001:db8::10", "69")); !ok || w.Actions != "normal" {
 		t.Errorf("UDP 69 to the IPv6 boot server: winner %q (%s), want a normal rule", w.Match, w.Actions)
 	}
 	for _, port := range []string{"4789", "9444", "49152", "1024", "65535"} {
@@ -321,10 +321,10 @@ func TestMatrixServiceRules_ScopedToDestinationZone(t *testing.T) {
 		NetworksByZone: nets,
 	}, "7", zone.ZoneProvisioning)
 	udp4 := func(dst, port string) map[string]string {
-		return map[string]string{"dl_type": "0x0800", "nw_proto": "17", "nw_dst": dst, "tp_dst": port}
+		return map[string]string{"dl_type": "0x0800", "nw_proto": "17", "nw_dst": dst, "tp_dst": port, "ct_state": "+new+trk"}
 	}
 	udp6 := func(dst, port string) map[string]string {
-		return map[string]string{"dl_type": "0x86dd", "nw_proto": "17", "ipv6_dst": dst, "tp_dst": port}
+		return map[string]string{"dl_type": "0x86dd", "nw_proto": "17", "ipv6_dst": dst, "tp_dst": port, "ct_state": "+new+trk"}
 	}
 
 	for _, tc := range []struct {
@@ -344,7 +344,7 @@ func TestMatrixServiceRules_ScopedToDestinationZone(t *testing.T) {
 		{"DHCPv6 client multicast", udp6("ff02::1:2", "547"), "normal"},
 	} {
 		w, ok := winner(rules, tc.pkt)
-		if !ok || (w.Actions != tc.want && w.Actions != "ct(commit),"+tc.want) {
+		if !ok || strings.TrimPrefix(w.Actions, "ct(commit,zone=0),") != tc.want {
 			t.Errorf("%s: winner %q (%s, priority %d), want %s", tc.name, w.Match, w.Actions, w.Priority, tc.want)
 		}
 	}
@@ -376,10 +376,21 @@ func winner(rules []zoneflows.FlowRule, pkt map[string]string) (zoneflows.FlowRu
 				fits = false
 			}
 		}
+		// Ingress is checked only when the packet names it.
+		for _, k := range []string{"dl_vlan", "in_port"} {
+			if pv, ok := pkt[k]; ok {
+				if v, ok := f[k]; ok && v != pv {
+					fits = false
+				}
+			}
+		}
+		if v, ok := f["ct_state"]; ok && !ctStateMatches(v, pkt["ct_state"]) {
+			fits = false
+		}
 		if v, ok := f["tp_dst"]; ok && !tpDstMatches(v, pkt["tp_dst"]) {
 			fits = false
 		}
-		for _, k := range []string{"nw_dst", "ipv6_dst"} {
+		for _, k := range []string{"nw_dst", "ipv6_dst", "nw_src", "ipv6_src"} {
 			if v, ok := f[k]; ok && !dstContains(v, pkt[k]) {
 				fits = false
 			}
@@ -389,6 +400,277 @@ func winner(rules []zoneflows.FlowRule, pkt map[string]string) (zoneflows.FlowRu
 		}
 	}
 	return best, found
+}
+
+// ctStateMatches reports whether a packet in conntrack state pkt (flags such
+// as "+est+trk"; "" is an untracked packet, "-trk") meets a rule's ct_state
+// match: every +flag of the rule is set in pkt and every -flag is not.
+func ctStateMatches(rule, pkt string) bool {
+	if pkt == "" {
+		pkt = "-trk"
+	}
+	set := map[string]bool{}
+	for _, flag := range ctFlags(pkt) {
+		set[flag[1:]] = flag[0] == '+'
+	}
+	for _, flag := range ctFlags(rule) {
+		if set[flag[1:]] != (flag[0] == '+') {
+			return false
+		}
+	}
+	return true
+}
+
+// ctFlags splits "+est+trk" into ["+est", "+trk"].
+func ctFlags(s string) []string {
+	var out []string
+	for i := 0; i < len(s); {
+		j := i + 1
+		for j < len(s) && s[j] != '+' && s[j] != '-' {
+			j++
+		}
+		out = append(out, s[i:j])
+		i = j
+	}
+	return out
+}
+
+// TestCompileMatrixRules_ServiceScopedRepliesPass covers a bidirectional
+// exchange across service-scoped pairs (#1694 Codex round 1): a DNS query
+// passes and commits its connection, its reply to the client's ephemeral
+// port passes the reverse pair's destination deny as established, and a new
+// connection to that port does not.
+func TestCompileMatrixRules_ServiceScopedRepliesPass(t *testing.T) {
+	commit := "ct(commit,zone=7),normal"
+	gate := "ct(table=0,zone=7)"
+	for _, tc := range []struct {
+		name string
+		// reverse is the services of control-plane → provisioning; nil is
+		// an unscoped allowance.
+		reverse []string
+		// newReverse is the verdict on a new connection opened from
+		// control-plane to the client's ephemeral port.
+		newReverse string
+		// reverseDenied leaves control-plane → provisioning default-denied
+		// (no AllowTo): the replies to the scoped pair must still pass.
+		reverseDenied bool
+	}{
+		{"both directions DNS-only", []string{"dns"}, "drop", false},
+		{"reverse unscoped", nil, commit, false},
+		{"reverse default-denied", nil, "drop", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			reverseAllow := []zone.ZonePath{{Zone: zone.ZoneProvisioning, Services: tc.reverse}}
+			if tc.reverseDenied {
+				reverseAllow = nil
+			}
+			zones := []zone.ZoneConfig{
+				{
+					Name:    zone.ZoneProvisioning,
+					Isolate: true,
+					AllowTo: []zone.ZonePath{{Zone: zone.ZoneControlPlane, Services: []string{"dns"}}},
+				},
+				{
+					Name:    zone.ZoneControlPlane,
+					Isolate: true,
+					AllowTo: reverseAllow,
+				},
+			}
+			nets := map[zone.Zone]zoneflows.NetworkSummary{
+				zone.ZoneProvisioning: {VLAN: 201, Subnet: "192.0.2.0/24", Subnet6: "2001:db8:1::/64"},
+				zone.ZoneControlPlane: {VLAN: 200, Subnet: "10.4.6.0/24", Subnet6: "2001:db8:6::/64"},
+			}
+			rules := zoneflows.CompileMatrixRules(zoneflows.MatrixRuleConfig{
+				Matrix:         zone.CompileMatrix(zones),
+				Zones:          zones,
+				NetworksByZone: nets,
+				ReturnCTZone:   7,
+			})
+			pkt := func(vlan, ct, dst, port string) map[string]string {
+				p := map[string]string{"dl_vlan": vlan, "nw_proto": "17", "tp_dst": port, "ct_state": ct}
+				if strings.Contains(dst, ":") {
+					p["dl_type"], p["ipv6_dst"] = "0x86dd", dst
+				} else {
+					p["dl_type"], p["nw_dst"] = "0x0800", dst
+				}
+				return p
+			}
+			for _, fam := range []struct{ server, client string }{
+				{"10.4.6.53", "192.0.2.10"},
+				{"2001:db8:6::53", "2001:db8:1::10"},
+			} {
+				for _, step := range []struct {
+					name string
+					pkt  map[string]string
+					want string
+				}{
+					{"query before conntrack", pkt("201", "", fam.server, "53"), gate},
+					{"new query", pkt("201", "+new+trk", fam.server, "53"), commit},
+					{"query to another port", pkt("201", "+new+trk", fam.server, "22"), "drop"},
+					{"reply before conntrack", pkt("200", "", fam.client, "40000"), gate},
+					{"reply", pkt("200", "+est+rpl+trk", fam.client, "40000"), "normal"},
+					{"related ICMP error", pkt("200", "+rel+rpl+trk", fam.client, "40000"), "normal"},
+					{"established query", pkt("201", "+est+trk", fam.server, "53"), commit},
+					{"established to an unpermitted port", pkt("201", "+est+trk", fam.server, "22"), "drop"},
+					{"invalid", pkt("200", "+inv+trk", fam.client, "40000"), "drop"},
+					{"new connection to the ephemeral port", pkt("200", "+new+trk", fam.client, "40000"), tc.newReverse},
+				} {
+					w, ok := winner(rules, step.pkt)
+					if !ok || w.Actions != step.want {
+						t.Errorf("%s %s: winner %q (%s, priority %d), want %s",
+							fam.server, step.name, w.Match, w.Actions, w.Priority, step.want)
+					}
+				}
+			}
+		})
+	}
+}
+
+// TestCompileMatrixRules_TemplateServerRepliesPass: a boot, DNS or ACME
+// server the provisioning template permits that sits in another zone (here
+// hypervisor, with the pair denied both ways) answers through that zone's
+// matrix deny: the template commits the request, and the matrix tracks the
+// replies from that server alone (#2541, Codex P1 round 11). A connection
+// the server opens, and a reply from any other host of the zone, still drop.
+func TestCompileMatrixRules_TemplateServerRepliesPass(t *testing.T) {
+	commit := "ct(commit,zone=7),normal"
+	gate := "ct(table=0,zone=7)"
+	zones := []zone.ZoneConfig{
+		{Name: zone.ZoneProvisioning, Isolate: true},
+		{Name: zone.ZoneHypervisor, Isolate: true},
+	}
+	nets := map[zone.Zone]zoneflows.NetworkSummary{
+		zone.ZoneProvisioning: {VLAN: 201, Subnet: "192.0.2.0/24", Subnet6: "2001:db8:1::/64"},
+		zone.ZoneHypervisor:   {VLAN: 300, Subnet: "10.4.8.0/24", Subnet6: "2001:db8:8::/64"},
+	}
+	gs := zoneflows.NewGeneratorSet(zoneflows.ZoneFlowConfig{ReturnCTZone: 7})
+	gs.AddProvisioningBootHTTPPorts(8080)
+	gs.SetProvisioningBootServers(net.ParseIP("10.4.8.5"), net.ParseIP("2001:db8:8::5"))
+	gs.SetProvisioningServers([]net.IP{net.ParseIP("10.4.8.5")}, []net.IP{net.ParseIP("2001:db8:8::53")})
+	matrix := zoneflows.CompileMatrixRules(zoneflows.MatrixRuleConfig{
+		Matrix:          zone.CompileMatrix(zones),
+		Zones:           zones,
+		NetworksByZone:  nets,
+		ReturnCTZone:    7,
+		TemplateServers: gs.TemplateServers(),
+	})
+	template := gs.Generate("5", zone.ZoneProvisioning, zoneflows.Tagged(201))
+
+	pkt := func(vlan, ct, proto, src, dst, port string) map[string]string {
+		p := map[string]string{"dl_vlan": vlan, "nw_proto": proto, "tp_dst": port, "ct_state": ct}
+		if strings.Contains(dst, ":") {
+			p["dl_type"], p["ipv6_src"], p["ipv6_dst"] = "0x86dd", src, dst
+		} else {
+			p["dl_type"], p["nw_src"], p["nw_dst"] = "0x0800", src, dst
+		}
+		return p
+	}
+	for _, ex := range []struct {
+		name, server, other, client, proto, port string
+	}{
+		{"tftp", "10.4.8.5", "10.4.8.6", "192.0.2.10", "17", "69"},
+		{"boot http", "10.4.8.5", "10.4.8.6", "192.0.2.10", "6", "8080"},
+		{"acme", "10.4.8.5", "10.4.8.6", "192.0.2.10", "6", "443"},
+		{"tftp v6", "2001:db8:8::5", "2001:db8:8::6", "2001:db8:1::10", "17", "69"},
+		{"dns v6", "2001:db8:8::53", "2001:db8:8::6", "2001:db8:1::10", "17", "53"},
+	} {
+		// The request, at the provisioning port, is the template's.
+		w, ok := winner(template, pkt("201", "", ex.proto, ex.client, ex.server, ex.port))
+		if !ok || w.Actions != commit {
+			t.Errorf("%s request: winner %q (%s), want %s", ex.name, w.Match, w.Actions, commit)
+		}
+		for _, step := range []struct {
+			name string
+			pkt  map[string]string
+			want string
+		}{
+			{"reply before conntrack", pkt("300", "", ex.proto, ex.server, ex.client, "40000"), gate},
+			{"reply", pkt("300", "+est+rpl+trk", ex.proto, ex.server, ex.client, "40000"), "normal"},
+			{"related ICMP error", pkt("300", "+rel+rpl+trk", ex.proto, ex.server, ex.client, "40000"), "normal"},
+			{"invalid", pkt("300", "+inv+trk", ex.proto, ex.server, ex.client, "40000"), "drop"},
+			{"server opens a connection", pkt("300", "+new+trk", ex.proto, ex.server, ex.client, "22"), "drop"},
+			{"another host's reply", pkt("300", "+est+rpl+trk", ex.proto, ex.other, ex.client, "40000"), "drop"},
+		} {
+			w, ok := winner(matrix, step.pkt)
+			if !ok || w.Actions != step.want {
+				t.Errorf("%s %s: winner %q (%s, priority %d), want %s",
+					ex.name, step.name, w.Match, w.Actions, w.Priority, step.want)
+			}
+		}
+	}
+
+	// No return conntrack zone: the template commits nothing, so the
+	// matrix tracks nothing for its servers.
+	plain := zoneflows.NewGeneratorSet(zoneflows.ZoneFlowConfig{})
+	plain.SetProvisioningBootServers(net.ParseIP("10.4.8.5"))
+	if got := plain.TemplateServers(); got != nil {
+		t.Errorf("TemplateServers without a return zone = %v, want nil", got)
+	}
+}
+
+// TestCompileMatrixRules_MoveRevalidatesEstablished is the regression for
+// #2541's Codex P1: conntrack entries outlive a flow replacement, so an HTTP
+// connection committed while provisioning → control-plane allowed http keeps
+// its tuple established after the pair narrows to DNS only. Its
+// original-direction packets must meet the pair's current permits (and the
+// destination deny), not an established forward above them; only its replies
+// still pass, which cannot advance the connection.
+func TestCompileMatrixRules_MoveRevalidatesEstablished(t *testing.T) {
+	compile := func(services []string) []zoneflows.FlowRule {
+		zones := []zone.ZoneConfig{
+			{
+				Name:    zone.ZoneProvisioning,
+				Isolate: true,
+				AllowTo: []zone.ZonePath{{Zone: zone.ZoneControlPlane, Services: services}},
+			},
+			{Name: zone.ZoneControlPlane, Isolate: true},
+		}
+		nets := map[zone.Zone]zoneflows.NetworkSummary{
+			zone.ZoneProvisioning: {VLAN: 201, Subnet: "192.0.2.0/24", Subnet6: "2001:db8:1::/64"},
+			zone.ZoneControlPlane: {VLAN: 200, Subnet: "10.4.6.0/24", Subnet6: "2001:db8:6::/64"},
+		}
+		return zoneflows.CompileMatrixRules(zoneflows.MatrixRuleConfig{
+			Matrix:         zone.CompileMatrix(zones),
+			Zones:          zones,
+			NetworksByZone: nets,
+			ReturnCTZone:   7,
+		})
+	}
+	commit := "ct(commit,zone=7),normal"
+	pkt := func(vlan, proto, ct, dst, port string) map[string]string {
+		p := map[string]string{"dl_vlan": vlan, "nw_proto": proto, "tp_dst": port, "ct_state": ct}
+		if strings.Contains(dst, ":") {
+			p["dl_type"], p["ipv6_dst"] = "0x86dd", dst
+		} else {
+			p["dl_type"], p["nw_dst"] = "0x0800", dst
+		}
+		return p
+	}
+	before, after := compile([]string{"http"}), compile([]string{"dns"})
+	for _, fam := range []struct{ server, client string }{
+		{"10.4.6.80", "192.0.2.10"},
+		{"2001:db8:6::80", "2001:db8:1::10"},
+	} {
+		for _, step := range []struct {
+			name  string
+			rules []zoneflows.FlowRule
+			pkt   map[string]string
+			want  string
+		}{
+			{"http established before the move", before, pkt("201", "6", "+est+trk", fam.server, "80"), commit},
+			{"http established after the move", after, pkt("201", "6", "+est+trk", fam.server, "80"), "drop"},
+			{"http related after the move", after, pkt("201", "6", "+rel+trk", fam.server, "80"), "drop"},
+			{"dns established after the move", after, pkt("201", "17", "+est+trk", fam.server, "53"), commit},
+			{"http reply after the move", after, pkt("200", "6", "+est+rpl+trk", fam.client, "40000"), "normal"},
+			{"forged reply-less established toward provisioning", after, pkt("200", "6", "+est+trk", fam.client, "40000"), "drop"},
+		} {
+			w, ok := winner(step.rules, step.pkt)
+			if !ok || w.Actions != step.want {
+				t.Errorf("%s %s: winner %q (%s, priority %d), want %s",
+					fam.server, step.name, w.Match, w.Actions, w.Priority, step.want)
+			}
+		}
+	}
 }
 
 // tpDstMatches reports whether a rule's tp_dst field matches a probe port:
@@ -439,10 +721,10 @@ func TestProvisioning_SetProvisioningServersOpensOnlyThoseServers(t *testing.T) 
 	gs.SetProvisioningServers([]net.IP{net.ParseIP("192.0.2.10")}, []net.IP{net.ParseIP("192.0.2.53")})
 	rules := append(gs.Generate("7", zone.ZoneProvisioning, zoneflows.Untagged(100)), deny)
 
-	if w, ok := winner(rules, https("192.0.2.10")); !ok || (w.Actions != "normal" && w.Actions != "ct(commit),normal") {
+	if w, ok := winner(rules, https("192.0.2.10")); !ok || w.Actions != "normal" {
 		t.Errorf("TCP 443 to the ACME server: winner %q (%s), want a normal rule", w.Match, w.Actions)
 	}
-	if w, ok := winner(rules, dns("192.0.2.53")); !ok || (w.Actions != "normal" && w.Actions != "ct(commit),normal") {
+	if w, ok := winner(rules, dns("192.0.2.53")); !ok || w.Actions != "normal" {
 		t.Errorf("UDP 53 to the DNS server: winner %q (%s), want a normal rule", w.Match, w.Actions)
 	}
 	if w, ok := winner(rules, https("198.51.100.7")); !ok || w.Actions != "drop" {
@@ -528,7 +810,7 @@ func TestMatrixServiceRules_Q6ServicePortMappings(t *testing.T) {
 						drops++
 						continue
 					}
-					if f.Actions != "ct(commit),normal" {
+					if f.Actions != "ct(commit,zone=0),normal" && f.Actions != "normal" {
 						continue
 					}
 					for i, w := range tc.wants {
@@ -557,5 +839,170 @@ func TestMatrixServiceRules_Q6ServicePortMappings(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// TestTemplates_KeepConntrackReturnTraffic compiles the provisioning and
+// quarantine templates together with the matrix rules: the template permits
+// sit far above the matrix conntrack gate, so (a) a provisioning DNS request
+// must commit itself to conntrack, and (b) the replies a provisioning or
+// quarantine device sends on a connection the control plane opened (the
+// service-scoped reverse pair) must pass an established/related permit above
+// the template's default drop, while a new connection still drops (#2541).
+func TestTemplates_KeepConntrackReturnTraffic(t *testing.T) {
+	const ctZone = 7
+	commit := "ct(commit,zone=7),normal"
+	gate := "ct(table=0,zone=7)"
+	zones := []zone.ZoneConfig{
+		{
+			Name:    zone.ZoneProvisioning,
+			Isolate: true,
+			AllowTo: []zone.ZonePath{{Zone: zone.ZoneControlPlane, Services: []string{"dns"}}},
+		},
+		{Name: zone.ZoneQuarantine, Isolate: true},
+		{
+			Name:    zone.ZoneControlPlane,
+			Isolate: true,
+			AllowTo: []zone.ZonePath{
+				{Zone: zone.ZoneProvisioning, Services: []string{"ssh"}},
+				{Zone: zone.ZoneQuarantine, Services: []string{"ssh"}},
+			},
+		},
+	}
+	nets := map[zone.Zone]zoneflows.NetworkSummary{
+		zone.ZoneProvisioning: {VLAN: 201, Subnet: "192.0.2.0/24", Subnet6: "2001:db8:1::/64"},
+		zone.ZoneQuarantine:   {VLAN: 202, Subnet: "198.51.100.0/24", Subnet6: "2001:db8:2::/64"},
+		zone.ZoneControlPlane: {VLAN: 200, Subnet: "10.4.6.0/24", Subnet6: "2001:db8:6::/64"},
+	}
+	matrix := zoneflows.CompileMatrixRules(zoneflows.MatrixRuleConfig{
+		Matrix:         zone.CompileMatrix(zones),
+		Zones:          zones,
+		NetworksByZone: nets,
+		ReturnCTZone:   ctZone,
+	})
+
+	for _, fam := range []struct{ dns, client string }{
+		{"10.4.6.53", "10.4.6.20"},
+		{"2001:db8:6::53", "2001:db8:6::20"},
+	} {
+		gs := zoneflows.NewGeneratorSet(zoneflows.ZoneFlowConfig{
+			ReturnCTZone: ctZone,
+			Quarantine:   zoneflows.QuarantineConfig{DNSServerIP: net.ParseIP(fam.dns)},
+		})
+		gs.SetProvisioningServers(nil, []net.IP{net.ParseIP(fam.dns)})
+
+		pkt := func(port, vlan, proto, ct, dst, tp string) map[string]string {
+			p := map[string]string{"in_port": port, "dl_vlan": vlan, "nw_proto": proto, "tp_dst": tp, "ct_state": ct}
+			if strings.Contains(dst, ":") {
+				p["dl_type"], p["ipv6_dst"] = "0x86dd", dst
+			} else {
+				p["dl_type"], p["nw_dst"] = "0x0800", dst
+			}
+			return p
+		}
+
+		for _, port := range []struct {
+			name, id, vlan string
+			z              zone.Zone
+			wantDNS        string
+		}{
+			{"provisioning", "5", "201", zone.ZoneProvisioning, commit},
+			{"quarantine", "6", "202", zone.ZoneQuarantine, commit},
+		} {
+			vlan, _ := strconv.Atoi(port.vlan)
+			rules := append(gs.Generate(port.id, port.z, zoneflows.Tagged(uint16(vlan))), matrix...)
+			for _, step := range []struct {
+				name string
+				pkt  map[string]string
+				want string
+			}{
+				{"DNS request", pkt(port.id, port.vlan, "17", "", fam.dns, "53"), port.wantDNS},
+				{"reply before conntrack", pkt(port.id, port.vlan, "6", "", fam.client, "40000"), gate},
+				{"reply", pkt(port.id, port.vlan, "6", "+est+rpl+trk", fam.client, "40000"), "normal"},
+				{"related ICMP error", pkt(port.id, port.vlan, "6", "+rel+rpl+trk", fam.client, "40000"), "normal"},
+				// The port's own established connection with no permit
+				// of this template (an earlier placement's) drops.
+				{"own established, unpermitted", pkt(port.id, port.vlan, "6", "+est+trk", fam.client, "40000"), "drop"},
+				{"own related, unpermitted", pkt(port.id, port.vlan, "6", "+rel+trk", fam.client, "40000"), "drop"},
+				{"invalid", pkt(port.id, port.vlan, "6", "+inv+trk", fam.client, "40000"), "drop"},
+				{"new connection", pkt(port.id, port.vlan, "6", "+new+trk", fam.client, "40000"), "drop"},
+			} {
+				w, ok := winner(rules, step.pkt)
+				if !ok || w.Actions != step.want {
+					t.Errorf("%s %s %s: winner %q (%s, priority %d), want %s",
+						port.name, fam.dns, step.name, w.Match, w.Actions, w.Priority, step.want)
+				}
+			}
+		}
+	}
+}
+
+// TestTemplates_ZoneMoveDropsEarlierConnections pins #2541 Codex P1: a
+// connection the provisioning template permitted (boot HTTP, NBD) stays
+// established in conntrack after the port moves to quarantine, as the zone
+// move replaces flows only. Quarantine must drop the device's further
+// packets on it, while it still forwards the device's replies on a
+// connection another zone opened toward it.
+func TestTemplates_ZoneMoveDropsEarlierConnections(t *testing.T) {
+	const ctZone = 7
+	for _, fam := range []struct{ boot, dns, peer string }{
+		{"192.0.2.10", "192.0.2.53", "10.4.6.20"},
+		{"2001:db8:1::10", "2001:db8:1::53", "2001:db8:6::20"},
+	} {
+		gs := zoneflows.NewGeneratorSet(zoneflows.ZoneFlowConfig{
+			ReturnCTZone: ctZone,
+			Quarantine:   zoneflows.QuarantineConfig{DNSServerIP: net.ParseIP(fam.dns)},
+		})
+		gs.AddProvisioningBootHTTPPorts(8080, 10809)
+		gs.SetProvisioningBootServers(net.ParseIP(fam.boot))
+
+		pkt := func(ct, dst, tp string) map[string]string {
+			p := map[string]string{"in_port": "5", "dl_vlan": "201", "nw_proto": "6", "tp_dst": tp, "ct_state": ct}
+			if strings.Contains(dst, ":") {
+				p["dl_type"], p["ipv6_dst"] = "0x86dd", dst
+			} else {
+				p["dl_type"], p["nw_dst"] = "0x0800", dst
+			}
+			return p
+		}
+
+		prov := gs.Generate("5", zone.ZoneProvisioning, zoneflows.Tagged(201))
+		quar := gs.Generate("5", zone.ZoneQuarantine, zoneflows.Tagged(201))
+		for _, step := range []struct {
+			name  string
+			rules []zoneflows.FlowRule
+			pkt   map[string]string
+			want  string
+		}{
+			{"provisioning NBD request", prov, pkt("", fam.boot, "10809"), "ct(commit,zone=7),normal"},
+			{"provisioning NBD established", prov, pkt("+est+trk", fam.boot, "10809"), "ct(commit,zone=7),normal"},
+			{"quarantine NBD established", quar, pkt("+est+trk", fam.boot, "10809"), "drop"},
+			{"quarantine boot HTTP established", quar, pkt("+est+trk", fam.boot, "8080"), "drop"},
+			{"quarantine NBD related", quar, pkt("+rel+trk", fam.boot, "10809"), "drop"},
+			{"quarantine reply to an inbound connection", quar, pkt("+est+rpl+trk", fam.peer, "40000"), "normal"},
+		} {
+			w, ok := winner(step.rules, step.pkt)
+			if !ok || w.Actions != step.want {
+				t.Errorf("%s %s: winner %q (%s, priority %d), want %s",
+					fam.boot, step.name, w.Match, w.Actions, w.Priority, step.want)
+			}
+		}
+	}
+}
+
+// TestTemplates_NoReturnCTZoneUnchanged keeps the templates as they were
+// when no return conntrack zone is configured: plain normal permits and no
+// conntrack rule.
+func TestTemplates_NoReturnCTZoneUnchanged(t *testing.T) {
+	gs := zoneflows.NewGeneratorSet(zoneflows.ZoneFlowConfig{
+		Quarantine: zoneflows.QuarantineConfig{DNSServerIP: net.ParseIP("10.4.6.53")},
+	})
+	gs.SetProvisioningServers(nil, []net.IP{net.ParseIP("10.4.6.53")})
+	for _, z := range []zone.Zone{zone.ZoneProvisioning, zone.ZoneQuarantine} {
+		for _, r := range gs.Generate("5", z, zoneflows.Tagged(201)) {
+			if strings.Contains(r.Actions, "ct(") || strings.Contains(r.Match, "ct_state") {
+				t.Errorf("%s: unexpected conntrack rule %q (%s)", z, r.Match, r.Actions)
+			}
+		}
 	}
 }

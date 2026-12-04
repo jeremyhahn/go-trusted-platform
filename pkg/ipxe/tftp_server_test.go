@@ -436,7 +436,10 @@ func TestTFTPServer_Start(t *testing.T) {
 // one, so the provisioning zone needs no UDP allowance beyond port 69.
 func TestTFTPServer_TransferRepliesFromListeningPort(t *testing.T) {
 	const port = 16971
-	config := &ServerConfig{TFTPPort: port}
+	// Offline with an empty firmware directory: Start never downloads the
+	// optional images, so a slow upstream cannot fail this local test
+	// (#2541 Codex P2); only the preloaded ipxe.efi is served.
+	config := &ServerConfig{TFTPPort: port, FirmwareDir: t.TempDir(), FirmwareOffline: true}
 	server := NewTFTPServer(config, net.ParseIP("127.0.0.1"), logging.DefaultLogger())
 	server.firmwareMu.Lock()
 	server.firmware["ipxe.efi"] = []byte("test firmware")
