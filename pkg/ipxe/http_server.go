@@ -715,6 +715,10 @@ var sharedAddressSpace = &net.IPNet{IP: net.IPv4(100, 64, 0, 0).To4(), Mask: net
 const maxProxyRedirects = 10
 
 // proxyDestinationBlocked reports whether the proxy must not dial ip.
+// It applies on every listener, the bootstrap one included: a bootstrap
+// /proxy/ fetch reaches a loopback, private, link-local or shared-address
+// destination only when that URL is a configured boot asset (#1694), so
+// the proxy cannot be pointed at internal services nobody configured.
 func proxyDestinationBlocked(ip net.IP) bool {
 	return ip.IsLoopback() ||
 		ip.IsPrivate() ||
@@ -1006,12 +1010,21 @@ var installIndexTemplate = template.Must(template.New("installIndex").Parse(
 func (s *HTTPServer) handleInstalls(w http.ResponseWriter, r *http.Request) {
 	switch r.Method {
 	case http.MethodPut:
+		if s.config.DeviceFacing {
+			// Uploads are unauthenticated and name any host or MAC: on
+			// a device-facing listener one machine could overwrite
+			// another node's install record, with no aggregate quota.
+			// Bootstrap-only, like /config writes (#1694).
+			http.Error(w, "install uploads are not accepted on this listener", http.StatusForbidden)
+			return
+		}
 		s.handleInstallUpload(w, r)
 	case http.MethodGet:
 		if s.config.DeviceFacing {
 			// The index lists every node's uploads and the staged
-			// config directory: bootstrap-only (#1694).
-			http.Error(w, "install index is not served on this listener", http.StatusForbidden)
+			// config directory, and a per-file GET serves any node's
+			// log: both are bootstrap-only (#1694).
+			http.Error(w, "install logs are not served on this listener", http.StatusForbidden)
 			return
 		}
 		s.handleInstallIndex(w, r)
@@ -1297,9 +1310,9 @@ func (s *HTTPServer) handleConfig(w http.ResponseWriter, r *http.Request) {
 }
 
 // configWriteAllowed reports whether r may stage a per-MAC config value.
-// Writes need the bootstrap opt-in and are never accepted on a DeviceFacing listener
-// (compared in constant time); without one, writes are refused unless the
-// listener opted into UnauthenticatedConfigWrites (the bootstrap container).
+// Writes are accepted only when the listener opted into
+// UnauthenticatedConfigWrites (the bootstrap container) and is not
+// DeviceFacing; the request itself carries no credential to check.
 func (s *HTTPServer) configWriteAllowed(_ *http.Request) bool {
 	return s.config.UnauthenticatedConfigWrites && !s.config.DeviceFacing
 }
