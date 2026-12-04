@@ -144,6 +144,41 @@ describe('useTPMOps', () => {
     expect(result.current.getRandom.error).toBeDefined();
     expect(result.current.getRandom.data).toBeUndefined();
   });
+
+  // A lost response leaves a destructive TPM admin request's outcome unknown: it must be
+  // sent once and never replayed by the SDK's network retries (Codex P1, #2524).
+  it.each([
+    ['provision', '/api/v1/tpm/provision'],
+    ['clear', '/api/v1/tpm/clear'],
+    ['createAK', '/api/v1/tpm/ak'],
+  ] as const)('sends %s once when its response is lost', async (op, path) => {
+    const sent: string[] = [];
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = new URL(input instanceof Request ? input.url : String(input));
+        const method = (init?.method ?? 'GET').toUpperCase();
+        sent.push(`${method} ${url.pathname}`);
+        if (method === 'POST' && url.pathname === path) {
+          throw new TypeError('network error');
+        }
+        return new Response('{}', { status: 200, headers: { 'Content-Type': 'application/json' } });
+      })
+    );
+    const { result } = renderTPMOps();
+
+    await act(async () => {
+      if (op === 'provision') {
+        await expect(result.current.provision.mutateAsync({ createEk: true })).rejects.toBeTruthy();
+      } else if (op === 'clear') {
+        await expect(result.current.clear.mutateAsync({ ownerPassword: 'pw', confirm: true })).rejects.toBeTruthy();
+      } else {
+        await expect(result.current.createAK.mutateAsync({ persistent: true })).rejects.toBeTruthy();
+      }
+    });
+
+    expect(sent.filter((s) => s === `POST ${path}`)).toHaveLength(1);
+  });
 });
 
 describe('use-tpm-ops helpers', () => {

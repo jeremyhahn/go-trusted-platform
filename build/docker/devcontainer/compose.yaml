@@ -31,7 +31,14 @@
 #     does not either; and /var/tmp, a volume, which is TMPDIR in the image:
 #     the linker's go-link-* objects, one set per test binary linked at once,
 #     ignore GOTMPDIR and would fill /tmp too.
-#   network_mode none: the modules are baked into the image with GOPROXY=off.
+#   network_mode none, GOPROXY=off: the module cache is the read-only volume
+#     GO_TRUSTED_PLATFORM_MODCACHE_VOLUME names (the image carries none, so
+#     `trivy image` never scans third-party fixtures). Populate it and name it
+#     once per go.sum set, before `make docker-run`:
+#       export GO_TRUSTED_PLATFORM_MODCACHE_VOLUME=$(scripts/in-toolchain-image.sh \
+#         --modcache-volume go-trusted-platform-toolchain:<tag>)
+#     Unset, an empty go-trusted-platform-toolchain-mod volume is mounted and a
+#     build fails on the first module it needs.
 #   init: a real PID 1 reaps children and forwards signals.
 #   pids_limit / mem_limit: bounds, so a runaway test cannot starve a shared
 #     runner host.
@@ -139,6 +146,7 @@ services:
       - ../../..:/src
       - toolchain-gocache:/gocache
       - toolchain-tmp:/var/tmp
+      - toolchain-gomodcache:/gomodcache:ro
     environment:
       GOTOOLCHAIN: local
       GOFLAGS: -mod=readonly
@@ -149,6 +157,10 @@ services:
 volumes:
   toolchain-gocache:
   toolchain-tmp:
+  # The module cache scripts/in-toolchain-image.sh --modcache-volume populates
+  # (header above).
+  toolchain-gomodcache:
+    name: ${GO_TRUSTED_PLATFORM_MODCACHE_VOLUME:-go-trusted-platform-toolchain-mod}
   # External: created by `make integration-test`, kept across legs and runs.
   iso-apk-cache:
     external: true
