@@ -122,6 +122,13 @@ func (bmcRESTRecorder) RestoreBMC(w http.ResponseWriter, r *http.Request)       
 
 func bmcRESTRouter(t *testing.T, guard *restapi.ScopeGuard) (http.Handler, []bmcRESTRoute) {
 	t.Helper()
+	return bmcRESTRouterForTenant(t, guard, bmcRESTSystemTenant)
+}
+
+// bmcRESTRouterForTenant is bmcRESTRouter with systemTenantID as the system
+// tenant.
+func bmcRESTRouterForTenant(t *testing.T, guard *restapi.ScopeGuard, systemTenantID string) (http.Handler, []bmcRESTRoute) {
+	t.Helper()
 
 	cfg := DefaultConfig()
 	cfg.RESTListenAddr = "127.0.0.1:0"
@@ -129,7 +136,7 @@ func bmcRESTRouter(t *testing.T, guard *restapi.ScopeGuard) (http.Handler, []bmc
 	require.NoError(t, err)
 	s, err := NewRESTServer(cfg, svc, slog.Default())
 	require.NoError(t, err)
-	s.SetBMCHandler(bmcRESTRecorder{}, guard, bmcRESTSystemTenant)
+	s.SetBMCHandler(bmcRESTRecorder{}, guard, systemTenantID)
 
 	var routes []bmcRESTRoute
 	for _, route := range testutil.WalkRoutes(t, s.Router()) {
@@ -219,17 +226,32 @@ func TestDaemonBMCREST_GuardsEveryRoute(t *testing.T) {
 		}
 	})
 
-	t.Run("the operator client certificate reaches every route", func(t *testing.T) {
-		bundle := testutil.GenerateTestTLSBundle(t)
-		router, _ := bmcRESTRouter(t, restapi.NewScopeGuard(nil, newTestMTLSPeerAuthenticator(t, bundle.CAPool), nil))
-		operator := func(req *http.Request) {
-			req.TLS = &tls.ConnectionState{
-				VerifiedChains: [][]*x509.Certificate{{leafOf(t, bundle.ClientCert), bundle.CACert}},
-			}
+	// The test client certificate's subject OU, its tenant.
+	const certTenant = "Test Platform Client"
+	certBundle := testutil.GenerateTestTLSBundle(t)
+	withClientCert := func(req *http.Request) {
+		req.TLS = &tls.ConnectionState{
+			VerifiedChains: [][]*x509.Certificate{{leafOf(t, certBundle.ClientCert), certBundle.CACert}},
 		}
+	}
+
+	t.Run("the operator client certificate in the system tenant reaches every route", func(t *testing.T) {
+		router, _ := bmcRESTRouterForTenant(t, restapi.NewScopeGuard(nil, newTestMTLSPeerAuthenticator(t, certBundle.CAPool), nil), certTenant)
 		for _, route := range routes {
-			assert.Equal(t, bmcRESTReachedHandler, serveBMCREST(router, route, operator), route.String())
+			assert.Equal(t, bmcRESTReachedHandler, serveBMCREST(router, route, withClientCert), route.String())
 		}
+	})
+
+	t.Run("a client certificate of another tenant is refused on every route", func(t *testing.T) {
+		router, _ := bmcRESTRouter(t, restapi.NewScopeGuard(nil, newTestMTLSPeerAuthenticator(t, certBundle.CAPool), nil))
+		toggles := 0
+		for _, route := range routes {
+			if strings.HasSuffix(route.template, "/enable") || strings.HasSuffix(route.template, "/disable") {
+				toggles++
+			}
+			assert.Equal(t, forbidden, serveBMCREST(router, route, withClientCert), route.String())
+		}
+		assert.Equal(t, 2, toggles, "the enable and disable routes are in the table")
 	})
 
 	t.Run("a nil guard refuses every route", func(t *testing.T) {
