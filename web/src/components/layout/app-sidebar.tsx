@@ -83,6 +83,7 @@ const navigation = [
       { title: "Certificate Requests", href: "/ca/requests" },
       { title: "CA Bundle", href: "/ca/bundle" },
       { title: "CRL", href: "/ca/crl" },
+      { title: "EAB credentials", href: "/ca/eab" },
       { title: "Key Management", href: "/kms" },
       { title: "Key Encryption", href: "/kms/encrypt" },
     ],
@@ -122,8 +123,10 @@ const navigation = [
       { title: "Device Profiles", href: "/devices/profiles" },
       { title: "Device Templates", href: "/devices/templates" },
       { title: "vTPM Bundles", href: "/devices/vtpm" },
+      { title: "vTPM Templates", href: "/devices/vtpm/templates" },
       { title: "IDevID/IAK", href: "/devices/idevid" },
       { title: "BMC", href: "/devices/bmc" },
+      { title: "Lookup", href: "/devices/lookup" },
     ],
   },
   {
