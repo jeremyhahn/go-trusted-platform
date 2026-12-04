@@ -414,19 +414,35 @@ func TestPXEService_ConflictIsFailedPrecondition(t *testing.T) {
 // RegisterDevice is a duplicate device, AlreadyExists as over gRPC, and not
 // a state refusal.
 func TestPXEService_RegisterConflictIsAlreadyExists(t *testing.T) {
-	a, _ := adapterAgainst(t, func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Content-Type", "application/json")
-		if r.Method == http.MethodGet {
-			_, _ = io.WriteString(w, `{"status":"ok"}`)
-			return
-		}
-		w.WriteHeader(http.StatusConflict)
-		_, _ = io.WriteString(w, `{"error":"device already registered"}`)
-	})
-	err := a.Connection().Invoke(context.Background(), platformv1.PXEService_RegisterDevice_FullMethodName,
-		&platformv1.RegisterPXEDeviceRequest{MacAddress: "aa:bb:cc:dd:ee:ff"}, &platformv1.RegisterPXEDeviceResponse{})
-	if status.Code(err) != codes.AlreadyExists {
-		t.Fatalf("code = %s (%v), want AlreadyExists", status.Code(err), err)
+	cases := []struct {
+		name    string
+		message string
+		want    codes.Code
+	}{
+		{"duplicate device", "device already exists: aa:bb:cc:dd:ee:ff", codes.AlreadyExists},
+		{"duplicate device, status text", "rpc error: code = AlreadyExists desc = device already exists: aa:bb:cc:dd:ee:ff", codes.AlreadyExists},
+		{"held port, status text", "rpc error: code = FailedPrecondition desc = pxe: port port-1 is held by device pxe-1", codes.FailedPrecondition},
+		{"port held by another device", "pxe: port port-1 is held by device pxe-1: remove it before registering another device on the port", codes.FailedPrecondition},
+		{"no network enforcement", "pxe: device pxe-2 cannot enter discovered without network enforcement: no VLAN integration", codes.FailedPrecondition},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			body := `{"error":"` + tc.message + `"}`
+			a, _ := adapterAgainst(t, func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Content-Type", "application/json")
+				if r.Method == http.MethodGet {
+					_, _ = io.WriteString(w, `{"status":"ok"}`)
+					return
+				}
+				w.WriteHeader(http.StatusConflict)
+				_, _ = io.WriteString(w, body)
+			})
+			err := a.Connection().Invoke(context.Background(), platformv1.PXEService_RegisterDevice_FullMethodName,
+				&platformv1.RegisterPXEDeviceRequest{MacAddress: "aa:bb:cc:dd:ee:ff"}, &platformv1.RegisterPXEDeviceResponse{})
+			if status.Code(err) != tc.want {
+				t.Fatalf("code = %s (%v), want %s", status.Code(err), err, tc.want)
+			}
+		})
 	}
 }
 

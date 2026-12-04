@@ -747,7 +747,10 @@ func (s *PXEGRPCService) mapPXEError(err error, operation string) error {
 	case pxe.ErrNetworkEnforcementRequired:
 		return status.Errorf(codes.FailedPrecondition, "%s", e.Error())
 	case pxe.ErrPortInUse:
-		return status.Errorf(codes.AlreadyExists, "%s", e.Error())
+		// Another device holds the port: the requested device does not
+		// exist, so this is not AlreadyExists (which the gateway and the
+		// SDK read as an idempotent retry of the same MAC's registration).
+		return status.Errorf(codes.FailedPrecondition, "%s", e.Error())
 	case pxe.ErrVLANTransitionFailed:
 		return status.Errorf(codes.Internal, "VLAN transition failed: %s", e.Reason)
 	case pxe.ErrProvisioningFailed:

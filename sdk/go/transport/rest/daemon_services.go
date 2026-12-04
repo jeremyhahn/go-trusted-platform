@@ -71,6 +71,25 @@ type daemonServiceActionWire struct {
 // 409 the daemon's gRPC service answers with AlreadyExists.
 const daemonAlreadyRunningPrefix = "service already running: "
 
+// pxeDeviceExistsPrefix is the start of the envelope error the daemon writes
+// with its 409 for a PXE registration of a MAC that is already registered: it
+// mirrors the AlreadyExists message of pkg/api/daemon's PXE error mapping.
+const pxeDeviceExistsPrefix = "device already exists: "
+
+// restStatusDesc is the description of an envelope error the daemon wrote
+// from a gRPC status ("rpc error: code = X desc = <desc>"), or the message
+// itself when it carries no status prefix.
+func restStatusDesc(message string) string {
+	const statusPrefix = "rpc error: code = "
+	if !strings.HasPrefix(message, statusPrefix) {
+		return message
+	}
+	if _, desc, ok := strings.Cut(message, " desc = "); ok {
+		return desc
+	}
+	return message
+}
+
 // restConflictCodes maps a gRPC full method name to the code a 409 from its
 // REST route takes, given the envelope's error message. The daemon answers
 // 409 for refusals of the service's state (not running, owned by the
@@ -81,9 +100,18 @@ const daemonAlreadyRunningPrefix = "service already running: "
 // A 409 from PXE Authorize is the device's state refusing it (FailedPrecondition over gRPC).
 // A 409 from PXE UpdateState is the device's state refusing the transition (FailedPrecondition over gRPC).
 // A 409 from PXE Quarantine, Retry or SetDeviceEnrolled is the device's state
-// refusing it (FailedPrecondition over gRPC). PXE RegisterDevice keeps the
-// generic rule: its 409 is a duplicate device (AlreadyExists over gRPC).
+// refusing it (FailedPrecondition over gRPC). A 409 from PXE RegisterDevice is
+// a duplicate device (AlreadyExists over gRPC) only when its message is the
+// duplicate's (pxeDeviceExistsPrefix); a port held by another device or a
+// switch that cannot enforce the quarantine is FailedPrecondition over gRPC,
+// and publishes no device, so it must not read as an idempotent retry.
 var restConflictCodes = map[string]func(message string) codes.Code{
+	platformv1.PXEService_RegisterDevice_FullMethodName: func(message string) codes.Code {
+		if strings.HasPrefix(restStatusDesc(message), pxeDeviceExistsPrefix) {
+			return codes.AlreadyExists
+		}
+		return codes.FailedPrecondition
+	},
 	platformv1.DeviceService_AttestDevice_FullMethodName:   alwaysFailedPrecondition,
 	platformv1.PXEService_StartService_FullMethodName:      alwaysFailedPrecondition,
 	platformv1.PXEService_StopService_FullMethodName:       alwaysFailedPrecondition,

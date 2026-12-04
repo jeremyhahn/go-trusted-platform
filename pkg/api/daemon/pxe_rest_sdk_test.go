@@ -19,6 +19,7 @@ import (
 	"context"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 
 	"github.com/gorilla/mux"
@@ -213,4 +214,71 @@ func TestSDKREST_PXEAuthorizeNotEnrolledDevice(t *testing.T) {
 	dev, err := svc.GetDevice(ctx, id)
 	require.NoError(t, err)
 	require.Equal(t, computepxe.StateBooting, dev.State)
+}
+
+// TestSDKREST_PXERegisterConflictKeepsItsReason drives the real service
+// through the daemon's REST route and the SDK: only a duplicate MAC is
+// AlreadyExists (an idempotent retry); a port held by another device and a
+// service that cannot enforce the quarantine publish no device and are
+// FailedPrecondition, as over gRPC.
+func TestSDKREST_PXERegisterConflictKeepsItsReason(t *testing.T) {
+	ctx := context.Background()
+	svc, _ := newRESTPXEDevice(t) // 00:11:22:33:44:55 on port-1
+	conn := connectPXEREST(t, NewPXEGRPCService(logging.DefaultLogger(), svc), "pxe:write")
+
+	err := conn.Invoke(ctx, platformv1.PXEService_RegisterDevice_FullMethodName,
+		&platformv1.RegisterPXEDeviceRequest{MacAddress: "00:11:22:33:44:55", PortId: "port-1"},
+		&platformv1.RegisterPXEDeviceResponse{})
+	require.Equal(t, codes.AlreadyExists, status.Code(err), "same MAC again: %v", err)
+
+	err = conn.Invoke(ctx, platformv1.PXEService_RegisterDevice_FullMethodName,
+		&platformv1.RegisterPXEDeviceRequest{MacAddress: "00:11:22:33:44:66", PortId: "port-1"},
+		&platformv1.RegisterPXEDeviceResponse{})
+	require.Equal(t, codes.FailedPrecondition, status.Code(err), "new MAC on a held port: %v", err)
+	_, lookupErr := svc.GetDeviceByMAC(ctx, "00:11:22:33:44:66")
+	require.Error(t, lookupErr, "a refused registration publishes no device")
+
+	// No VLAN integration: the registration is refused unenforced.
+	plan, err := netplan.New(netplan.Environment{ID: 4}, zone.Defaults())
+	require.NoError(t, err)
+	cfg, err := computepxe.NewServiceConfig(plan)
+	require.NoError(t, err)
+	cfg.BridgeName = "br-test"
+	bare := computepxe.NewService(computepxe.WithIPXEServer(&ipxe.Server{}))
+	require.NoError(t, bare.Initialize(ctx, cfg))
+	bareConn := connectPXEREST(t, NewPXEGRPCService(logging.DefaultLogger(), bare), "pxe:write")
+	err = bareConn.Invoke(ctx, platformv1.PXEService_RegisterDevice_FullMethodName,
+		&platformv1.RegisterPXEDeviceRequest{MacAddress: "00:11:22:33:44:77", PortId: "port-2"},
+		&platformv1.RegisterPXEDeviceResponse{})
+	require.Equal(t, codes.FailedPrecondition, status.Code(err), "no enforcement: %v", err)
+	_, lookupErr = bare.GetDeviceByMAC(ctx, "00:11:22:33:44:77")
+	require.Error(t, lookupErr, "an unenforced registration publishes no device")
+}
+
+// TestGatewayRegister_HeldPortIsAConflictNotNotFound drives the gateway's
+// registration route over the real service: the same MAC again is answered
+// with its device ID, while a new MAC on a port another device holds is a
+// 409 naming the port, not a 404 from the duplicate-MAC lookup.
+func TestGatewayRegister_HeldPortIsAConflictNotNotFound(t *testing.T) {
+	svc, id := newRESTPXEDevice(t) // 00:11:22:33:44:55 on port-1
+	logger := logging.DefaultLogger()
+	router := pxerest.NewPXERouter(logger, NewPXEGRPCService(logger, svc), response.NewResponseWriter(logger, nil), false)
+	root := mux.NewRouter()
+	router.RegisterGatewayRoutes(root.PathPrefix("/api/v1").Subrouter())
+	register := func(mac string) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(http.MethodPost, "/api/v1/provisioning/devices/"+mac+"/register",
+			strings.NewReader(`{"port_id":"port-1"}`))
+		req.Header.Set("Content-Type", "application/json")
+		rec := httptest.NewRecorder()
+		root.ServeHTTP(rec, req)
+		return rec
+	}
+
+	same := register("00:11:22:33:44:55")
+	require.Equal(t, http.StatusOK, same.Code, same.Body.String())
+	require.Contains(t, same.Body.String(), id)
+
+	other := register("00:11:22:33:44:66")
+	require.Equal(t, http.StatusConflict, other.Code, other.Body.String())
+	require.Contains(t, other.Body.String(), "port-1")
 }
