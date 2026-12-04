@@ -118,16 +118,9 @@ func (c *Client) DeleteFlow(ctx context.Context, bridgeName string, match string
 		return &WrappedError{Msg: "failed to get OpenFlow client", Err: err}
 	}
 
-	// Build OpenFlow FlowMod for delete
-	ofFlow := openflow.NewFlowMod(0)
-	ofFlow.Command = openflow.OFPFCDelete
-	ofFlow.TableID = openflow.OFPTTAll
-	ofFlow.OutPort = openflow.OFPPAny
-	ofFlow.OutGroup = 0xffffffff
-
-	// Parse match string and add to flow
-	if err := parseMatchString(ofFlow.Match, match); err != nil {
-		return &WrappedError{Msg: "failed to parse match", Err: err}
+	ofFlow, err := deleteFlowMod(match)
+	if err != nil {
+		return err
 	}
 
 	if err := ofClient.DeleteFlow(ctx, ofFlow); err != nil {
@@ -135,6 +128,32 @@ func (c *Client) DeleteFlow(ctx context.Context, bridgeName string, match string
 	}
 
 	return nil
+}
+
+// deleteFlowMod builds the non-strict OFPFC_DELETE flow mod for an
+// ovs-ofctl del-flows style match. As with del-flows, "cookie=VALUE[/MASK]"
+// restricts the delete to the flows whose cookie matches under the mask and
+// "table=N" to one table; the remaining fields are the packet match. A
+// masked cookie lets a caller delete a port's flows while keeping a flow it
+// tagged with a reserved cookie bit (#1694).
+func deleteFlowMod(match string) (*openflow.FlowMod, error) {
+	fields, filter, err := splitStatsFilter(match)
+	if err != nil {
+		return nil, &WrappedError{Msg: "failed to parse match", Err: err}
+	}
+
+	ofFlow := openflow.NewFlowMod(0)
+	ofFlow.Command = openflow.OFPFCDelete
+	ofFlow.TableID = filter.TableID
+	ofFlow.OutPort = openflow.OFPPAny
+	ofFlow.OutGroup = 0xffffffff
+	ofFlow.Cookie = filter.Cookie
+	ofFlow.CookieMask = filter.CookieMask
+
+	if err := parseMatchString(ofFlow.Match, fields); err != nil {
+		return nil, &WrappedError{Msg: "failed to parse match", Err: err}
+	}
+	return ofFlow, nil
 }
 
 // DeleteFlowsByCookie deletes all OpenFlow rules on a bridge whose cookie
@@ -689,6 +708,67 @@ func parseMatchString(match *openflow.Match, matchStr string) error {
 			}
 			match.AddField(openflow.OFPXMCOpenflowBasic, openflow.OFPXMTOFBVlanVid, raw, mask)
 
+		case "dl_vlan_pcp", "vlan_pcp":
+			// An exact VLAN_PCP, as GetFlowStats renders the PCP of a
+			// vlan_tci match. Its OXM prerequisite is a VLAN_VID known to
+			// be tagged, so it must follow one.
+			pcp, err := strconv.ParseUint(value, 10, 3)
+			if err != nil {
+				return &MessageError{Msg: fmt.Sprintf("invalid %s: %s", key, value)}
+			}
+			if !matchHasTaggedVID(match) {
+				return &MessageError{Msg: fmt.Sprintf("%s needs a tagged VLAN match before it: %s", key, value)}
+			}
+			match.AddField(openflow.OFPXMCOpenflowBasic, openflow.OFPXMTOFBVlanPcp, []byte{byte(pcp)}, nil)
+
+		case "vlan_tci":
+			// The 802.1Q TCI, value[/mask]. Its CFI bit (0x1000) is what
+			// OpenFlow 1.3 calls OFPVID_PRESENT and its low 12 bits are the
+			// VID, so the VID and CFI bits map onto OXM VLAN_VID as they
+			// are: vlan_tci=0x0000/0x1fff (an untagged frame) is
+			// VLAN_VID=OFPVID_NONE. The PCP bits (0xe000) become an exact
+			// VLAN_PCP on a tagged match; OXM has no masked PCP, so a
+			// partial PCP mask, or a PCP on a frame not known to be
+			// tagged, is refused rather than dropped. The one exception
+			// is PCP 0 with the CFI bit masked and clear: the frame is
+			// known untagged and its TCI reads 0. PCP 0 without the CFI
+			// bit in the mask is refused too, since dropping it would
+			// leave a rule that matches every frame (#1896 F49).
+			tci, tciMask, err := parseValueMask(value, 16)
+			if err != nil {
+				return &MessageError{Msg: fmt.Sprintf("invalid vlan_tci: %s", value)}
+			}
+			pcpMask := tciMask & 0xe000
+			tagged := tciMask&0x1000 != 0 && tci&0x1000 != 0
+			matchPCP := false
+			switch {
+			case pcpMask == 0:
+			case pcpMask == 0xe000 && tagged:
+				matchPCP = true
+			case pcpMask == 0xe000 && tciMask&0x1000 != 0 && tci&0xf000 == 0:
+				// A known untagged frame's TCI reads 0, PCP included.
+			default:
+				return &MessageError{Msg: fmt.Sprintf("unsupported vlan_tci PCP match: %s", value)}
+			}
+			// tagged needs the CFI bit in the mask, so a PCP match always
+			// has a VLAN_VID to follow, as its OXM prerequisite.
+			vidMask := tciMask & 0x1fff
+			if vidMask == 0 {
+				break
+			}
+			raw := make([]byte, 2)
+			openflow.ByteOrder.PutUint16(raw, uint16(tci&vidMask))
+			var mask []byte
+			if vidMask != 0x1fff {
+				mask = make([]byte, 2)
+				openflow.ByteOrder.PutUint16(mask, uint16(vidMask))
+			}
+			match.AddField(openflow.OFPXMCOpenflowBasic, openflow.OFPXMTOFBVlanVid, raw, mask)
+			if matchPCP {
+				match.AddField(openflow.OFPXMCOpenflowBasic, openflow.OFPXMTOFBVlanPcp,
+					[]byte{byte(tci >> 13)}, nil)
+			}
+
 		case "nw_src":
 			// Check for CIDR notation (e.g., 192.168.1.0/24)
 			if strings.Contains(value, "/") {
@@ -729,33 +809,13 @@ func parseMatchString(match *openflow.Match, matchStr string) error {
 			match.AddIPProto(uint8(proto))
 
 		case "tp_src":
-			port, err := strconv.ParseUint(value, 10, 16)
-			if err != nil {
-				return &MessageError{Msg: fmt.Sprintf("invalid tp_src: %s", value)}
-			}
-			// The port field follows the protocol (17=UDP, 132=SCTP, else TCP):
-			// a switch rejects a TCP port field on another protocol.
-			switch ipProto {
-			case 17:
-				match.AddUDPSrc(uint16(port))
-			case 132:
-				match.AddField(openflow.OFPXMCOpenflowBasic, openflow.OFPXMTOFBSCTPSrc, transportPort(port), nil)
-			default:
-				match.AddTCPSrc(uint16(port))
+			if err := addTransportPortMatch(match, "tp_src", value, ipProto); err != nil {
+				return err
 			}
 
 		case "tp_dst":
-			port, err := strconv.ParseUint(value, 10, 16)
-			if err != nil {
-				return &MessageError{Msg: fmt.Sprintf("invalid tp_dst: %s", value)}
-			}
-			switch ipProto {
-			case 17:
-				match.AddUDPDst(uint16(port))
-			case 132:
-				match.AddField(openflow.OFPXMCOpenflowBasic, openflow.OFPXMTOFBSCTPDst, transportPort(port), nil)
-			default:
-				match.AddTCPDst(uint16(port))
+			if err := addTransportPortMatch(match, "tp_dst", value, ipProto); err != nil {
+				return err
 			}
 
 		case "ct_state":
@@ -805,6 +865,24 @@ func parseMatchString(match *openflow.Match, matchStr string) error {
 	}
 
 	return nil
+}
+
+// matchHasTaggedVID reports whether match already holds a VLAN_VID that
+// is known tagged: OFPVID_PRESENT set and inside the mask.
+func matchHasTaggedVID(match *openflow.Match) bool {
+	for _, f := range match.Fields {
+		if f.Class != openflow.OFPXMCOpenflowBasic || f.Field != openflow.OFPXMTOFBVlanVid || len(f.Value) != 2 {
+			continue
+		}
+		if openflow.ByteOrder.Uint16(f.Value)&0x1000 == 0 {
+			continue
+		}
+		if f.HasMask && (len(f.Mask) != 2 || openflow.ByteOrder.Uint16(f.Mask)&0x1000 == 0) {
+			continue
+		}
+		return true
+	}
+	return false
 }
 
 // matchShorthand is what an ovs-ofctl protocol keyword stands for.
@@ -906,6 +984,58 @@ func parseValueMask(spec string, bits int) (uint64, uint64, error) {
 		return 0, 0, err
 	}
 	return value, mask, nil
+}
+
+// addTransportPortMatch adds a tp_src or tp_dst match (key) to match. The
+// value is a port, or value/mask in any base (tp_dst=0x0400/0xfc00, as OVS
+// takes them); the field is UDP's when ipProto is 17 and TCP's otherwise. A
+// zero mask, or a value with bits outside its mask, is refused.
+func addTransportPortMatch(match *openflow.Match, key, value string, ipProto uint8) error {
+	port, mask, err := parseValueMask(value, 16)
+	if err != nil || mask == 0 || port&^mask != 0 {
+		return &MessageError{Msg: fmt.Sprintf("invalid %s: %s", key, value)}
+	}
+	src := key == "tp_src"
+	if mask == 0xffff {
+		switch {
+		case ipProto == 17 && src:
+			match.AddUDPSrc(uint16(port))
+		case ipProto == 17:
+			match.AddUDPDst(uint16(port))
+		// The port field follows the protocol (17=UDP, 132=SCTP, else TCP):
+		// a switch rejects a TCP port field on another protocol.
+		case ipProto == 132 && src:
+			match.AddField(openflow.OFPXMCOpenflowBasic, openflow.OFPXMTOFBSCTPSrc, transportPort(port), nil)
+		case ipProto == 132:
+			match.AddField(openflow.OFPXMCOpenflowBasic, openflow.OFPXMTOFBSCTPDst, transportPort(port), nil)
+		case src:
+			match.AddTCPSrc(uint16(port))
+		default:
+			match.AddTCPDst(uint16(port))
+		}
+		return nil
+	}
+	var field uint8
+	switch {
+	case ipProto == 17 && src:
+		field = uint8(openflow.OFPXMTOFBUDPSrc)
+	case ipProto == 17:
+		field = uint8(openflow.OFPXMTOFBUDPDst)
+	case ipProto == 132 && src:
+		field = uint8(openflow.OFPXMTOFBSCTPSrc)
+	case ipProto == 132:
+		field = uint8(openflow.OFPXMTOFBSCTPDst)
+	case src:
+		field = uint8(openflow.OFPXMTOFBTCPSrc)
+	default:
+		field = uint8(openflow.OFPXMTOFBTCPDst)
+	}
+	raw := make([]byte, 2)
+	openflow.ByteOrder.PutUint16(raw, uint16(port))
+	rawMask := make([]byte, 2)
+	openflow.ByteOrder.PutUint16(rawMask, uint16(mask))
+	match.AddField(openflow.OFPXMCOpenflowBasic, field, raw, rawMask)
+	return nil
 }
 
 // ctStateBits maps ct_state bit names from the ovs-ofctl match grammar to
@@ -1040,12 +1170,21 @@ func formatMatchString(match *openflow.Match) string {
 	}
 
 	parts := make([]string, 0, len(match.Fields))
+	var pcp []string
 	for _, field := range match.Fields {
-		if part := formatMatchField(field); part != "" {
-			parts = append(parts, part)
+		part := formatMatchField(field)
+		if part == "" {
+			continue
 		}
+		// dl_vlan_pcp parses only after the tagged VLAN_VID that is its
+		// OXM prerequisite, so it follows every other field.
+		if field.Class == openflow.OFPXMCOpenflowBasic && field.Field == openflow.OFPXMTOFBVlanPcp {
+			pcp = append(pcp, part)
+			continue
+		}
+		parts = append(parts, part)
 	}
-	return strings.Join(parts, ",")
+	return strings.Join(append(parts, pcp...), ",")
 }
 
 // formatMatchField renders one OXM field, returning "" for fields outside
@@ -1084,8 +1223,18 @@ func formatBasicMatchField(field openflow.OXMField) string {
 			return fmt.Sprintf("vlan_vid=0x%x/0x%x", openflow.ByteOrder.Uint16(field.Value), openflow.ByteOrder.Uint16(field.Mask))
 		}
 		if len(field.Value) == 2 {
+			vid := openflow.ByteOrder.Uint16(field.Value)
+			if vid&0x1000 == 0 {
+				// OFPVID_NONE, an untagged frame: dl_vlan=0 would say a
+				// tagged VLAN 0, so render the raw OXM value.
+				return fmt.Sprintf("vlan_vid=0x%04x", vid)
+			}
 			// Strip OFPVID_PRESENT (bit 12) to recover the VLAN ID.
-			return fmt.Sprintf("dl_vlan=%d", openflow.ByteOrder.Uint16(field.Value)&0x0fff)
+			return fmt.Sprintf("dl_vlan=%d", vid&0x0fff)
+		}
+	case openflow.OFPXMTOFBVlanPcp:
+		if len(field.Value) == 1 && !field.HasMask {
+			return fmt.Sprintf("dl_vlan_pcp=%d", field.Value[0])
 		}
 	case openflow.OFPXMTOFBIPv4Src:
 		if len(field.Value) == 4 {
@@ -1100,10 +1249,16 @@ func formatBasicMatchField(field openflow.OXMField) string {
 			return fmt.Sprintf("nw_proto=%d", field.Value[0])
 		}
 	case openflow.OFPXMTOFBTCPSrc, openflow.OFPXMTOFBUDPSrc, openflow.OFPXMTOFBSCTPSrc:
+		if field.HasMask && len(field.Value) == 2 && len(field.Mask) == 2 {
+			return fmt.Sprintf("tp_src=0x%04x/0x%04x", openflow.ByteOrder.Uint16(field.Value), openflow.ByteOrder.Uint16(field.Mask))
+		}
 		if len(field.Value) == 2 {
 			return fmt.Sprintf("tp_src=%d", openflow.ByteOrder.Uint16(field.Value))
 		}
 	case openflow.OFPXMTOFBTCPDst, openflow.OFPXMTOFBUDPDst, openflow.OFPXMTOFBSCTPDst:
+		if field.HasMask && len(field.Value) == 2 && len(field.Mask) == 2 {
+			return fmt.Sprintf("tp_dst=0x%04x/0x%04x", openflow.ByteOrder.Uint16(field.Value), openflow.ByteOrder.Uint16(field.Mask))
+		}
 		if len(field.Value) == 2 {
 			return fmt.Sprintf("tp_dst=%d", openflow.ByteOrder.Uint16(field.Value))
 		}
