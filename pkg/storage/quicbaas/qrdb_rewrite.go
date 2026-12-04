@@ -133,10 +133,38 @@ func rawKVID(s string) (string, bool) {
 // moveRawKVRecord writes rec under its facade key unless that key already
 // holds the same bytes, then deletes the raw key. Differing bytes at the
 // facade key fail closed.
+// putIfAbsentKVStore is the guarded create of go-qrdb's sdk AtomicKVStore,
+// declared locally because go-quicbaas sdk does not re-export it. A store
+// that has it lets moveRawKVRecord create the facade key without a window
+// for a writer in another process.
+type putIfAbsentKVStore interface {
+	PutIfAbsent(ctx context.Context, key string, value []byte) (bool, error)
+}
+
 func moveRawKVRecord(ctx context.Context, store quicbaassdk.QRDBKVStore, entityType string, rec rawKVRecord) error {
 	exists, err := store.Exists(ctx, rec.facadeKey)
 	if err != nil {
 		return fmt.Errorf("rewrite raw-KV keys %q: check %q: %w", entityType, rec.facadeKey, err)
+	}
+	if !exists {
+		if atomic, ok := store.(putIfAbsentKVStore); ok {
+			created, err := atomic.PutIfAbsent(ctx, rec.facadeKey, rec.value)
+			if err != nil {
+				return fmt.Errorf("rewrite raw-KV keys %q: put %q: %w", entityType, rec.facadeKey, err)
+			}
+			// Not created: another writer took the key after Exists.
+			exists = !created
+		} else {
+			// The store has no guarded create, so a writer in another process
+			// can still create the facade key between Exists and this Put and
+			// be overwritten. Writes in this process are serialised by
+			// migratingKVStore. The window closes once the store offers
+			// PutIfAbsent (go-qrdb sdk >= v0.47.0-alpha; the adapter built
+			// against today, v0.19.0-alpha, has none).
+			if err := store.Put(ctx, rec.facadeKey, rec.value); err != nil {
+				return fmt.Errorf("rewrite raw-KV keys %q: put %q: %w", entityType, rec.facadeKey, err)
+			}
+		}
 	}
 	if exists {
 		current, err := store.Get(ctx, rec.facadeKey)
@@ -147,8 +175,6 @@ func moveRawKVRecord(ctx context.Context, store quicbaassdk.QRDBKVStore, entityT
 			return fmt.Errorf("rewrite raw-KV keys %q: facade key %q holds a different record than raw key %q",
 				entityType, rec.facadeKey, rec.rawKey)
 		}
-	} else if err := store.Put(ctx, rec.facadeKey, rec.value); err != nil {
-		return fmt.Errorf("rewrite raw-KV keys %q: put %q: %w", entityType, rec.facadeKey, err)
 	}
 	if err := store.Delete(ctx, rec.rawKey); err != nil {
 		return fmt.Errorf("rewrite raw-KV keys %q: delete %q: %w", entityType, rec.rawKey, err)
