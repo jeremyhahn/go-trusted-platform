@@ -83,6 +83,18 @@ describe('scripts/web-test-read-paths.sh', () => {
     expect(r.paths).toEqual([])
   })
 
+  // Issue #2683: the e2e spec read of the #2052 gateway VIP test is one
+  // literal with / parts and no parent part, a read inside web/.
+  it('accepts a multi-part e2e literal inside web/ without listing it', () => {
+    const r = scan(
+      `const t = fs.readFileSync(path.resolve(${C}, 'e2e/real-server/gateway-vips.spec.ts'), 'utf8');\n` +
+        `const u = path.resolve(${C}, "e2e/real-server/x.spec.ts")\n`,
+    )
+    expect(r.status).toBe(0)
+    expect(r.stderr).toBe('')
+    expect(r.paths).toEqual([])
+  })
+
   const D = '.'.repeat(2)
   const refused: [string, string][] = [
     ['a resolve with the parent literal on the next line', `const p = path.resolve(${C},\n  ${U}, 'docs', 'a.md')\n`],
@@ -103,6 +115,13 @@ describe('scripts/web-test-read-paths.sh', () => {
       `const f = 'src/${D}/${D}/docs/contract.md'\nconst s = fs.readFileSync(path.resolve(${C}, f), 'utf8')\n`,
     ],
     ['a parent part inside a literal', `const f = 'src/${D}/x'\n`],
+    // Issue #2683: an inside-web literal followed by a parent literal.
+    ['a parent literal after an inside-web literal', `const p = path.resolve(${C}, 'a', ${U}, 'b')\n`],
+    // The other reads of the #2052 test that CI refused: a variable path, a
+    // call split over lines and a spread stay refused (use webPath()).
+    ['a variable file in a resolve', `expect(fs.existsSync(path.resolve(${C}, file)), file).toBe(true);\n`],
+    ['a resolve split over lines', `const p = path.resolve(\n  ${C},\n  ${U},\n  'docs',\n)\n`],
+    ['a spread in a resolve', `const read = (...p: string[]) => fs.readFileSync(path.resolve(${C}, ...p), 'utf8');\n`],
   ]
   for (const [what, source] of refused) {
     it(`fails closed on ${what}`, () => {
