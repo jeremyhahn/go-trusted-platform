@@ -176,6 +176,8 @@ func (nullOVSPort) InstallFlow(string, int, string, string) error               
 func (nullOVSPort) InstallFlows(string, []zoneflows.FlowRule) error              { return nil }
 func (nullOVSPort) DeleteFlow(string, string) error                              { return nil }
 func (nullOVSPort) DeleteFlowsByPort(string, string) error                       { return nil }
+func (nullOVSPort) DeleteFlowsByPortKeepHold(string, string) error               { return nil }
+func (nullOVSPort) DeleteHoldFlow(string, string) error                          { return nil }
 func (nullOVSPort) ListFlows(string) ([]string, error)                           { return nil, nil }
 func (nullOVSPort) SetPortVLAN(context.Context, string, int64) error             { return nil }
 func (nullOVSPort) SetPortTrunk(context.Context, string, []uint16, uint16) error { return nil }

@@ -79,6 +79,13 @@ export {
   type RegistryStatus,
   type RegistryTagList,
   type RegistryComponentHealth,
+  type RegistryImageSummary,
+  type RegistryImageList,
+  type ListImagesOptions,
+  type RegistryArtifact,
+  type RegistryArtifactSignature,
+  type RegistryScanResult,
+  type RegistryArtifactDetail,
 } from './registry-service.js';
 export { SDNService } from './sdn-service.js';
 export { TenantService } from './tenant-service.js';
