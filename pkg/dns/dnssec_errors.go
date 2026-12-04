@@ -100,6 +100,15 @@ var (
 
 	// ErrKeyStoreNil is returned when the key store is nil.
 	ErrKeyStoreNil = errors.New("dnssec: key store is nil")
+
+	// ErrKeyMetadataMismatch is returned when the key metadata stored under a
+	// key's entity ID names another tenant, zone or key type, as a hash
+	// collision or an ambiguous key ID would leave it.
+	ErrKeyMetadataMismatch = errors.New("dnssec: stored key metadata belongs to another key")
+
+	// ErrKeyMetadataNotFound is returned when no key metadata is stored
+	// under a key's entity ID.
+	ErrKeyMetadataNotFound = errors.New("dnssec: key metadata not found")
 )
 
 // ErrFIPSNSEC3Unsupported reports a configuration that asks for NSEC3

@@ -3,6 +3,7 @@ package daemon
 import (
 	"context"
 	"log/slog"
+	"os"
 	"testing"
 
 	quicbaassdk "github.com/jeremyhahn/go-quicbaas/sdk/go"
@@ -107,6 +108,18 @@ func TestUnboundCallerDenied(t *testing.T) {
 		})
 		t.Run(name+" admits a peer-credential operator", func(t *testing.T) {
 			if err := check(operatorContext()); err != nil {
+				t.Fatalf("err = %v, want nil", err)
+			}
+		})
+		t.Run(name+" refuses a peer that is neither the service account nor root", func(t *testing.T) {
+			ctx := peercred.ContextWithUnixCredentials(context.Background(),
+				peercred.UnixCredentials{UID: uint32(os.Geteuid()) + 1})
+			if code := status.Code(check(ctx)); code != codes.PermissionDenied {
+				t.Fatalf("code = %v, want PermissionDenied", code)
+			}
+		})
+		t.Run(name+" admits the daemon's own uid", func(t *testing.T) {
+			if err := check(peercred.ContextWithProcessCredentials(context.Background())); err != nil {
 				t.Fatalf("err = %v, want nil", err)
 			}
 		})

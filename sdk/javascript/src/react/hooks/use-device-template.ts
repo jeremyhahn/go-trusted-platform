@@ -58,6 +58,8 @@ export interface UseDeviceTemplateResult {
  *
  * @param page - Page number for pagination
  * @param pageSize - Number of items per page
+ * @param options - Query options; `enabled: false` holds the list request
+ *   (for example until the server says it offers the list op). Default enabled.
  * @returns Object with template list, query state, and mutation helpers
  *
  * @example
@@ -96,7 +98,8 @@ export interface UseDeviceTemplateResult {
  */
 export function useDeviceTemplates(
   page?: number,
-  pageSize?: number
+  pageSize?: number,
+  options?: { enabled?: boolean }
 ): UseDeviceTemplateResult {
   const client = usePlatformClient();
   const service = client.device;
@@ -107,7 +110,8 @@ export function useDeviceTemplates(
         ? { ...(page !== undefined && { page }), ...(pageSize !== undefined && { pageSize }) }
         : undefined
     ),
-    [page, pageSize]
+    [page, pageSize],
+    { enabled: options?.enabled ?? true }
   );
 
   const create = useMutation<DeviceTemplate, CreateDeviceTemplateRequest>(
