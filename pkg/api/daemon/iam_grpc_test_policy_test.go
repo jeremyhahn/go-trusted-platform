@@ -35,10 +35,15 @@ type recordingPolicyClient struct {
 	sdkiam.PolicyClient
 	got    *sdkiam.TestPolicyRequest
 	result sdkiam.TestCaseResult
+	// noResult answers with an empty Results slice.
+	noResult bool
 }
 
 func (c *recordingPolicyClient) Test(_ context.Context, _ string, req *sdkiam.TestPolicyRequest) (*sdkiam.TestPolicyResponse, error) {
 	c.got = req
+	if c.noResult {
+		return &sdkiam.TestPolicyResponse{}, nil
+	}
 	return &sdkiam.TestPolicyResponse{Results: []sdkiam.TestCaseResult{c.result}}, nil
 }
 
@@ -84,5 +89,40 @@ func TestIAMGRPCTestPolicyPolicyName(t *testing.T) {
 		assert.Equal(t, "readers", policy.got.PolicyName)
 		assert.False(t, resp.GetAllowed(), "a passing deny case is denied")
 		assert.Equal(t, "deny-all", resp.GetMatchedRule())
+	})
+}
+
+// TestIAMGRPCTestPolicyNoDecision: a test answers with a decision for the
+// submitted case or fails; no result, a case error or an unrecognised effect
+// is an error, never a "denied" (the REST adapter's testPolicyResponseFromSDK
+// checks).
+func TestIAMGRPCTestPolicyNoDecision(t *testing.T) {
+	ctx := context.WithValue(context.Background(), ContextKeyIdentity, &auth.Identity{TenantID: "acme"})
+	req := &platformv1.TestIAMPolicyRequest{
+		TenantId: "acme", SubjectId: "alice", Action: "read", Resource: "doc/1", PolicyName: "readers",
+	}
+	cases := map[string]*recordingPolicyClient{
+		"empty results":  {noResult: true},
+		"case error":     {result: sdkiam.TestCaseResult{Error: "rule compile failed", ActualResult: sdkiam.EffectDeny}},
+		"unknown effect": {result: sdkiam.TestCaseResult{ActualResult: sdkiam.Effect(7)}},
+	}
+	for name, policy := range cases {
+		t.Run(name, func(t *testing.T) {
+			svc := NewIAMGRPCService(slog.Default(), policyOnlyIAMClient{policy: policy}, nil)
+			resp, err := svc.TestPolicy(ctx, req)
+			require.Error(t, err)
+			assert.Nil(t, resp)
+			var noDecision ErrIAMPolicyTestNoDecision
+			assert.ErrorAs(t, err, &noDecision)
+			assert.Equal(t, codes.Internal, status.Code(err))
+		})
+	}
+
+	t.Run("allow is allowed", func(t *testing.T) {
+		policy := &recordingPolicyClient{result: sdkiam.TestCaseResult{ActualResult: sdkiam.EffectAllow, MatchedRule: "r"}}
+		svc := NewIAMGRPCService(slog.Default(), policyOnlyIAMClient{policy: policy}, nil)
+		resp, err := svc.TestPolicy(ctx, req)
+		require.NoError(t, err)
+		assert.True(t, resp.GetAllowed())
 	})
 }
