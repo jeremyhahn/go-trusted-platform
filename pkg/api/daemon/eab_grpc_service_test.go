@@ -16,6 +16,7 @@ package daemon
 import (
 	"context"
 	"encoding/base64"
+	"fmt"
 	"testing"
 	"time"
 
@@ -895,6 +896,38 @@ func TestEABGRPCService_PEPError(t *testing.T) {
 	}
 	if svc.lastGenerate.TenantID != "" {
 		t.Fatalf("undecided create reached the service: %+v", svc.lastGenerate)
+	}
+}
+
+// TestEABGRPCService_SystemTenantCreateDecidedInOwnTenant reproduces the
+// real-server Web Console failure (eab.spec.ts "creating a credential shows
+// the HMAC key once"): a system-tenant admin creates a credential in another
+// tenant. The PEP, like the embedded IAM PEP, decides a subject only in the
+// subject's own tenant and errors on any other, so the check must name the
+// caller's (system) tenant, not the request's.
+func TestEABGRPCService_SystemTenantCreateDecidedInOwnTenant(t *testing.T) {
+	service, svc, _ := newEABGRPCFixture()
+	service.SetSystemTenant("system")
+	var seen []*sdkiam.CheckRequest
+	service.SetPEPClient(&mockSDKPEPClient{checkFunc: func(_ context.Context, req *sdkiam.CheckRequest) (*sdkiam.CheckResponse, error) {
+		seen = append(seen, req)
+		if req.TenantID != req.Subject.TenantID {
+			return nil, fmt.Errorf("subject of tenant %q checked in tenant %q", req.Subject.TenantID, req.TenantID)
+		}
+		return &sdkiam.CheckResponse{Allowed: true}, nil
+	}})
+	ctx := grpcapi.ContextWithAuthorizedContext(context.Background(),
+		&platformtoken.AuthorizedContext{Subject: "admin", TenantID: "system", Roles: []string{"admin"}})
+
+	_, err := service.CreateCredential(ctx, &platformv1.CreateEABCredentialRequest{ProfileId: 1, TenantId: "e2e-tenant"})
+	if err != nil {
+		t.Fatalf("system-tenant CreateCredential in another tenant: %v", err)
+	}
+	if svc.lastGenerate.TenantID != "e2e-tenant" {
+		t.Fatalf("created for tenant %q, want e2e-tenant", svc.lastGenerate.TenantID)
+	}
+	if len(seen) != 1 || seen[0].TenantID != "system" || seen[0].Resource != "eab" || seen[0].Action != "write" {
+		t.Fatalf("PEP checks = %+v, want one eab:write decided in tenant system", seen)
 	}
 }
 
