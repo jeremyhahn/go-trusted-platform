@@ -108,6 +108,9 @@ describe('TenantBarrierCard', () => {
     const pass = screen.getByTestId('tenant-barrier-init-passphrase') as HTMLInputElement;
     expect(pass.type).toBe('password');
     fireEvent.change(pass, { target: { value: 'operator-pass' } });
+    const confirm = screen.getByTestId('tenant-barrier-init-passphrase-confirm') as HTMLInputElement;
+    expect(confirm.type).toBe('password');
+    fireEvent.change(confirm, { target: { value: 'operator-pass' } });
     fireEvent.click(await enabledButton('Initialize'));
 
     await waitFor(() =>
@@ -119,6 +122,7 @@ describe('TenantBarrierCard', () => {
     );
     await waitFor(() => expect(statusReads(sent)).toBe(2));
     expect(pass.value).toBe('');
+    expect(confirm.value).toBe('');
   });
 
   it('keeps Initialize off until a passphrase is typed, since the server refuses an empty one', async () => {
@@ -137,6 +141,30 @@ describe('TenantBarrierCard', () => {
     expect(sent.some((r) => r.path === '/api/v1/tenants/t1/barrier/init')).toBe(false);
 
     fireEvent.change(screen.getByTestId('tenant-barrier-init-passphrase'), { target: { value: 'operator-pass' } });
+    fireEvent.change(screen.getByTestId('tenant-barrier-init-passphrase-confirm'), { target: { value: 'operator-pass' } });
+    await enabledButton('Initialize');
+  });
+
+  it('keeps Initialize off until the confirmation matches the passphrase', async () => {
+    const sent = stubControlPlane({
+      'GET /api/v1/capabilities': caps(),
+      'GET /api/v1/tenants/t1/barrier': barrier({ sealed: true, initialized: false }),
+      'POST /api/v1/tenants/t1/barrier/init': ok({ status: { code: 0 } }),
+    });
+    renderCard();
+    await waitFor(() => expect(statusReads(sent)).toBe(1));
+    await enabledButton('Seal');
+    const init = screen.getByRole('button', { name: 'Initialize' }) as HTMLButtonElement;
+
+    fireEvent.change(screen.getByTestId('tenant-barrier-init-passphrase'), { target: { value: 'operator-pass' } });
+    fireEvent.change(screen.getByTestId('tenant-barrier-init-passphrase-confirm'), { target: { value: 'operator-pasz' } });
+    expect(screen.getByTestId('tenant-barrier-init-mismatch')).toBeTruthy();
+    expect(init.disabled).toBe(true);
+    fireEvent.click(init);
+    expect(sent.some((r) => r.path === '/api/v1/tenants/t1/barrier/init')).toBe(false);
+
+    fireEvent.change(screen.getByTestId('tenant-barrier-init-passphrase-confirm'), { target: { value: 'operator-pass' } });
+    expect(screen.queryByTestId('tenant-barrier-init-mismatch')).toBeNull();
     await enabledButton('Initialize');
   });
 
@@ -210,6 +238,7 @@ describe('TenantBarrierCard', () => {
     // A passphrase of spaces is a passphrase: init stores it as typed, so
     // unseal must accept and send the very same bytes.
     fireEvent.change(screen.getByTestId('tenant-barrier-init-passphrase'), { target: { value: '   ' } });
+    fireEvent.change(screen.getByTestId('tenant-barrier-init-passphrase-confirm'), { target: { value: '   ' } });
     fireEvent.click(await enabledButton('Initialize'));
     await waitFor(() =>
       expect(sent).toContainEqual({ method: 'POST', path: '/api/v1/tenants/t1/barrier/init', body: { passphrase: '   ' } })
@@ -322,6 +351,7 @@ describe('TenantBarrierCard', () => {
     await waitFor(() => expect(held).toHaveLength(1));
     held[0](barrier({ sealed: false, initialized: true }));
     fireEvent.change(screen.getByTestId('tenant-barrier-init-passphrase'), { target: { value: 'operator-pass' } });
+    fireEvent.change(screen.getByTestId('tenant-barrier-init-passphrase-confirm'), { target: { value: 'operator-pass' } });
     fireEvent.change(screen.getByLabelText('Unseal passphrase'), { target: { value: 'a2V5' } });
     fireEvent.click(await enabledButton('Seal'));
     await waitFor(() => expect(held).toHaveLength(2));
