@@ -6143,8 +6143,9 @@ jobs:
             echo "$REVIEWER already reviewed $EVENT_SHA."; echo "skip=reviewed" >> "$GITHUB_OUTPUT"; exit 0
           fi
           if [ "$MODE" = fallback ]; then
-            [[ $CODEX_ROUND =~ ^[0-9]+$ ]] && [ "$CODEX_ROUND" -ge 1 ] ||
+            if ! [[ $CODEX_ROUND =~ ^[0-9]+$ ]] || [ "$CODEX_ROUND" -lt 1 ]; then
               die "the codex job gave no round for the fallback verdict ('$CODEX_ROUND')"
+            fi
           fi
 
           # The routed model must be served before the GPU budget is spent waiting.
