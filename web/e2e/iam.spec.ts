@@ -1188,21 +1188,29 @@ const IAM_APP_POLICY_OPS = [
   'POST /api/v1/iam/tenants/{tenant}/policies/test',
 ];
 
+/**
+ * Offers the app and policy ops only. Install it in the Policies and
+ * Applications blocks alone: the users, roles and groups pages gate their
+ * controls on the same endpoint, and this list would leave them disabled.
+ */
+async function mockAppPolicyCapabilities(page: Page): Promise<void> {
+  await page.route('**/api/v1/capabilities*', (route: Route) =>
+    route.fulfill({
+      status: 200,
+      contentType: 'application/json',
+      body: JSON.stringify({
+        capabilities: IAM_APP_POLICY_OPS.map((op) => ({ op, kind: 'route', enabled: true })),
+        total: IAM_APP_POLICY_OPS.length,
+        enabled: IAM_APP_POLICY_OPS.length,
+      }),
+    }),
+  );
+}
+
 test.describe('IAM Management', () => {
-  test.beforeEach(async ({ page }) => {
+  test.beforeEach(async () => {
     resetIdCounters();
     resetIAMIdCounters();
-    await page.route('**/api/v1/capabilities*', (route: Route) =>
-      route.fulfill({
-        status: 200,
-        contentType: 'application/json',
-        body: JSON.stringify({
-          capabilities: IAM_APP_POLICY_OPS.map((op) => ({ op, kind: 'route', enabled: true })),
-          total: IAM_APP_POLICY_OPS.length,
-          enabled: IAM_APP_POLICY_OPS.length,
-        }),
-      }),
-    );
   });
 
   // ==========================================================================
@@ -2525,6 +2533,7 @@ test.describe('IAM Management', () => {
   // ==========================================================================
   test.describe('Policies', () => {
     test.beforeEach(async ({ page }) => {
+      await mockAppPolicyCapabilities(page);
       await createTenantOwnerSession(page.context());
     });
 
@@ -3600,6 +3609,10 @@ test.describe('IAM Management', () => {
   // Applications (OAuth Apps) Tests
   // ==========================================================================
   test.describe('Applications', () => {
+    test.beforeEach(async ({ page }) => {
+      await mockAppPolicyCapabilities(page);
+    });
+
     // ========================================================================
     // Application Types for /iam/apps page
     // ========================================================================

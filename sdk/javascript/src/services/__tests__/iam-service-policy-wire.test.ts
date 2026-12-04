@@ -8,7 +8,12 @@
  */
 
 import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { IAMService, MissingPolicyNameError } from '../iam-service.js';
+import {
+  IAMService,
+  MissingPolicyNameError,
+  MISSING_POLICY_DECISION,
+  MISSING_POLICY_NAME,
+} from '../iam-service.js';
 import type { ApiClient } from '../../client/api-client.js';
 
 function createMockApiClient(): ApiClient {
@@ -78,13 +83,36 @@ describe('IAMService policy validate/test wire', () => {
     });
   });
 
-  it('testPolicy refuses a request without a policy name and posts nothing', async () => {
+  it('testPolicy answers a request without a policy name with an ApiResponse error and posts nothing', async () => {
     for (const policyName of ['', '   ']) {
-      await expect(
-        service.testPolicy({ tenantId: 't1', policyName, subjectId: 'u1', action: 'read', resource: '/x' })
-      ).rejects.toBeInstanceOf(MissingPolicyNameError);
+      const res = await service.testPolicy({ tenantId: 't1', policyName, subjectId: 'u1', action: 'read', resource: '/x' });
+      expect(res.success).toBe(false);
+      expect(res.data).toBeUndefined();
+      expect(res.error?.code).toBe(MISSING_POLICY_NAME);
+      expect(res.error?.message).toBe(new MissingPolicyNameError().message);
     }
     expect(mockClient.post).not.toHaveBeenCalled();
+  });
+
+  it('testPolicy answers a response without a decision with an ApiResponse error, never allowed:false', async () => {
+    for (const data of [{}, { matched_policy: 'read-only' }, { allowed: 'yes' }, { allowed: null }]) {
+      vi.mocked(mockClient.post).mockResolvedValue({ success: true, data });
+      const res = await service.testPolicy({
+        tenantId: 't1', policyName: 'read-only', subjectId: 'u1', action: 'read', resource: '/x',
+      });
+      expect(res.success).toBe(false);
+      expect(res.data).toBeUndefined();
+      expect(res.error?.code).toBe(MISSING_POLICY_DECISION);
+    }
+  });
+
+  it('testPolicy keeps an explicit deny', async () => {
+    vi.mocked(mockClient.post).mockResolvedValue({ success: true, data: { allowed: false } });
+    const res = await service.testPolicy({
+      tenantId: 't1', policyName: 'read-only', subjectId: 'u1', action: 'read', resource: '/x',
+    });
+    expect(res.success).toBe(true);
+    expect(res.data).toEqual({ allowed: false, timestamp: '' });
   });
 
   it("testPolicy normalizes the server's snake_case decision", async () => {
