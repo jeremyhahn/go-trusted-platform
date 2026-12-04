@@ -16,11 +16,14 @@ package quicbaas
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"strconv"
 	"strings"
 
 	quicbaassdk "github.com/jeremyhahn/go-quicbaas/sdk/go"
+
+	"github.com/jeremyhahn/go-trusted-platform/pkg/logging"
 )
 
 // rawKVTenantPrefix starts every tenant-scoped raw-KV key:
@@ -28,6 +31,10 @@ import (
 // tenant's keyspace, so such a key of a requested entity type stops the
 // rewrite instead of moving.
 const rawKVTenantPrefix = "__t:"
+
+// errFacadeConflict marks a raw record whose facade key holds different
+// bytes: a later run fails the same way until someone resolves it.
+var errFacadeConflict = errors.New("facade record conflict")
 
 // rawKVRecord is one stored record waiting to move to its facade key.
 type rawKVRecord struct {
@@ -44,44 +51,65 @@ type rawKVRecord struct {
 //
 // The stored bytes are copied unchanged, then the raw key is deleted. A
 // facade key that already holds the same bytes only has its raw key deleted;
-// one that holds different bytes stops the rewrite with an error naming the
-// entity type and both keys, and nothing more is deleted. A tenant-scoped
-// raw key "__t:{tenant}:{entityType}:{id}" of a requested entity type has no
-// facade key in the system keyspace: the rewrite refuses it before anything
-// is written for that entity type.
+// one that holds different bytes fails that record with an error naming the
+// entity type and both keys, and its raw key stays. A facade key that does
+// not exist yet is created only through a guarded create (PutIfAbsent); a
+// store without one leaves the raw key in place and fails that record with a
+// *GuardedCreateUnavailableError, so a record another process creates after
+// Exists is never overwritten. A failed record does not stop the others: the
+// errors are joined.
+//
+// A tenant-scoped raw key "__t:{tenant}:{entityType}:{id}" of a requested
+// entity type has no facade key in the system keyspace: it is left in place
+// (with a warning naming the key when a logger is given) and the system
+// keyspace records of that type still move.
 // Keys of other entity types, index keys and facade keys are left as they
 // are, so a second run moves nothing. It returns the number of records moved.
 //
-// There is no dual-key read: the rewrite runs once, in the change that moves
-// a store's factory getter onto the facade. Nothing calls it at startup yet.
+// There is no dual-key read: migratingKVStore runs the rewrite on first use
+// of the store and retries a failed one later.
 func RewriteRawKVKeys(ctx context.Context, store quicbaassdk.QRDBKVStore, entityTypes ...string) (int, error) {
+	return rewriteRawKVKeys(ctx, store, nil, entityTypes...)
+}
+
+func rewriteRawKVKeys(ctx context.Context, store quicbaassdk.QRDBKVStore, logger *logging.Logger, entityTypes ...string) (int, error) {
 	if store == nil {
 		return 0, fmt.Errorf("rewrite raw-KV keys: store cannot be nil")
 	}
 	moved := 0
+	var errs []error
 	for _, entityType := range entityTypes {
 		if entityType == "" {
 			return moved, fmt.Errorf("rewrite raw-KV keys: entity type is required")
 		}
-		records, err := collectRawKVRecords(ctx, store, entityType)
+		records, tenantKeys, err := collectRawKVRecords(ctx, store, entityType)
 		if err != nil {
-			return moved, err
+			errs = append(errs, err)
+			continue
+		}
+		if logger != nil {
+			for _, key := range tenantKeys {
+				logger.Warn("qrdb facade key rewrite: tenant-scoped raw record left in place",
+					"entity_type", entityType, "key", key)
+			}
 		}
 		for _, rec := range records {
 			if err := moveRawKVRecord(ctx, store, entityType, rec); err != nil {
-				return moved, err
+				errs = append(errs, err)
+				continue
 			}
 			moved++
 		}
 	}
-	return moved, nil
+	return moved, errors.Join(errs...)
 }
 
 // collectRawKVRecords scans the raw-KV prefix for entityType before anything
 // is written, so the scan never sees its own changes. It then scans the
-// tenant-scoped prefix and fails closed on any "__t:{tenant}:{entityType}:{id}"
-// record: the facade serves only the system tenant's keyspace.
-func collectRawKVRecords(ctx context.Context, store quicbaassdk.QRDBKVStore, entityType string) ([]rawKVRecord, error) {
+// tenant-scoped prefix and returns the "__t:{tenant}:{entityType}:{id}" keys
+// it finds apart: the facade serves only the system tenant's keyspace, so
+// those records are not moved.
+func collectRawKVRecords(ctx context.Context, store quicbaassdk.QRDBKVStore, entityType string) ([]rawKVRecord, []string, error) {
 	var records []rawKVRecord
 	plainPrefix := entityType + ":"
 	err := store.Scan(ctx, plainPrefix, func(key string, value []byte) error {
@@ -95,28 +123,24 @@ func collectRawKVRecords(ctx context.Context, store quicbaassdk.QRDBKVStore, ent
 		return nil
 	})
 	if err != nil {
-		return nil, fmt.Errorf("rewrite raw-KV keys %q: scan %q: %w", entityType, plainPrefix, err)
+		return nil, nil, fmt.Errorf("rewrite raw-KV keys %q: scan %q: %w", entityType, plainPrefix, err)
 	}
 
-	var tenantKey string
+	var tenantKeys []string
 	err = store.Scan(ctx, rawKVTenantPrefix, func(key string, _ []byte) error {
 		_, rest, found := strings.Cut(strings.TrimPrefix(key, rawKVTenantPrefix), ":")
 		if !found || !strings.HasPrefix(rest, plainPrefix) {
 			return nil
 		}
-		if _, ok := rawKVID(strings.TrimPrefix(rest, plainPrefix)); ok && tenantKey == "" {
-			tenantKey = key
+		if _, ok := rawKVID(strings.TrimPrefix(rest, plainPrefix)); ok {
+			tenantKeys = append(tenantKeys, key)
 		}
 		return nil
 	})
 	if err != nil {
-		return nil, fmt.Errorf("rewrite raw-KV keys %q: scan %q: %w", entityType, rawKVTenantPrefix, err)
+		return nil, nil, fmt.Errorf("rewrite raw-KV keys %q: scan %q: %w", entityType, rawKVTenantPrefix, err)
 	}
-	if tenantKey != "" {
-		return nil, fmt.Errorf("rewrite raw-KV keys %q: tenant-scoped record %q cannot move to the system keyspace",
-			entityType, tenantKey)
-	}
-	return records, nil
+	return records, tenantKeys, nil
 }
 
 // rawKVID reports whether s is a canonical decimal entity ID, the only
@@ -130,41 +154,36 @@ func rawKVID(s string) (string, bool) {
 	return s, true
 }
 
-// moveRawKVRecord writes rec under its facade key unless that key already
-// holds the same bytes, then deletes the raw key. Differing bytes at the
-// facade key fail closed.
-// putIfAbsentKVStore is the guarded create of go-qrdb's sdk AtomicKVStore,
-// declared locally because go-quicbaas sdk does not re-export it. A store
-// that has it lets moveRawKVRecord create the facade key without a window
-// for a writer in another process.
+// putIfAbsentKVStore is the guarded create of go-qrdb's sdk AtomicKVStore
+// (go-qrdb sdk >= v0.47.0-alpha), declared locally because go-quicbaas sdk
+// does not re-export it. Only a store that has it lets moveRawKVRecord create
+// a facade key; the pinned store (go-qrdb sdk v0.19.0-alpha) does not.
 type putIfAbsentKVStore interface {
 	PutIfAbsent(ctx context.Context, key string, value []byte) (bool, error)
 }
 
+// moveRawKVRecord creates rec's facade key through the store's guarded
+// create, or finds it already holding the same bytes, then deletes the raw
+// key. Differing bytes at the facade key, or a missing facade key on a store
+// without a guarded create, fail closed and leave the raw key in place.
 func moveRawKVRecord(ctx context.Context, store quicbaassdk.QRDBKVStore, entityType string, rec rawKVRecord) error {
 	exists, err := store.Exists(ctx, rec.facadeKey)
 	if err != nil {
 		return fmt.Errorf("rewrite raw-KV keys %q: check %q: %w", entityType, rec.facadeKey, err)
 	}
 	if !exists {
-		if atomic, ok := store.(putIfAbsentKVStore); ok {
-			created, err := atomic.PutIfAbsent(ctx, rec.facadeKey, rec.value)
-			if err != nil {
-				return fmt.Errorf("rewrite raw-KV keys %q: put %q: %w", entityType, rec.facadeKey, err)
-			}
-			// Not created: another writer took the key after Exists.
-			exists = !created
-		} else {
-			// The store has no guarded create, so a writer in another process
-			// can still create the facade key between Exists and this Put and
-			// be overwritten. Writes in this process are serialised by
-			// migratingKVStore. The window closes once the store offers
-			// PutIfAbsent (go-qrdb sdk >= v0.47.0-alpha; the adapter built
-			// against today, v0.19.0-alpha, has none).
-			if err := store.Put(ctx, rec.facadeKey, rec.value); err != nil {
-				return fmt.Errorf("rewrite raw-KV keys %q: put %q: %w", entityType, rec.facadeKey, err)
-			}
+		atomic, ok := store.(putIfAbsentKVStore)
+		if !ok {
+			// No guarded create: a Put here would overwrite a record another
+			// process created after Exists. Leave the raw key in place.
+			return &GuardedCreateUnavailableError{EntityType: entityType, FacadeKey: rec.facadeKey, RawKey: rec.rawKey}
 		}
+		created, err := atomic.PutIfAbsent(ctx, rec.facadeKey, rec.value)
+		if err != nil {
+			return fmt.Errorf("rewrite raw-KV keys %q: put %q: %w", entityType, rec.facadeKey, err)
+		}
+		// Not created: another writer took the key after Exists.
+		exists = !created
 	}
 	if exists {
 		current, err := store.Get(ctx, rec.facadeKey)
@@ -172,12 +191,29 @@ func moveRawKVRecord(ctx context.Context, store quicbaassdk.QRDBKVStore, entityT
 			return fmt.Errorf("rewrite raw-KV keys %q: read %q: %w", entityType, rec.facadeKey, err)
 		}
 		if !bytes.Equal(current, rec.value) {
-			return fmt.Errorf("rewrite raw-KV keys %q: facade key %q holds a different record than raw key %q",
-				entityType, rec.facadeKey, rec.rawKey)
+			return fmt.Errorf("rewrite raw-KV keys %q: facade key %q holds a different record than raw key %q: %w",
+				entityType, rec.facadeKey, rec.rawKey, errFacadeConflict)
 		}
 	}
 	if err := store.Delete(ctx, rec.rawKey); err != nil {
 		return fmt.Errorf("rewrite raw-KV keys %q: delete %q: %w", entityType, rec.rawKey, err)
 	}
 	return nil
+}
+
+// GuardedCreateUnavailableError reports a raw-KV record left in place because
+// the store offers no guarded create (PutIfAbsent) for its facade key. The
+// pinned store, go-qrdb sdk v0.19.0-alpha's kvstore.KVStore, has Put, Get,
+// Delete, Scan, List and Exists only, and the QuicBaaS transaction client
+// rejects its own request type on the embedded server, so an Exists-then-Put
+// could overwrite a record another process creates in between.
+type GuardedCreateUnavailableError struct {
+	EntityType string
+	FacadeKey  string
+	RawKey     string
+}
+
+func (e *GuardedCreateUnavailableError) Error() string {
+	return fmt.Sprintf("rewrite raw-KV keys %q: raw key %q left in place: the store has no guarded create (PutIfAbsent) for facade key %q",
+		e.EntityType, e.RawKey, e.FacadeKey)
 }

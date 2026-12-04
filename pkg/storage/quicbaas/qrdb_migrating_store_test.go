@@ -2,7 +2,7 @@ package quicbaas
 
 import (
 	"context"
-	"strings"
+	"errors"
 	"sync"
 	"testing"
 	"time"
@@ -108,8 +108,12 @@ func TestRewriteRawKVKeys_RealStoreFailsClosedWithoutGuardedCreate(t *testing.T)
 	mustPut(t, real, rawKey, `{"id":7102}`)
 
 	_, err := RewriteRawKVKeys(context.Background(), real, entityTypeUser)
-	if err == nil || !strings.Contains(err.Error(), "guarded create") {
-		t.Fatalf("err = %v, want an error naming the missing guarded create", err)
+	var guarded *GuardedCreateUnavailableError
+	if !errors.As(err, &guarded) {
+		t.Fatalf("err = %v, want *GuardedCreateUnavailableError", err)
+	}
+	if guarded.FacadeKey != entityTypeUser+"/7102" || guarded.RawKey != rawKey {
+		t.Fatalf("error names %q/%q, want %q/%q", guarded.FacadeKey, guarded.RawKey, entityTypeUser+"/7102", rawKey)
 	}
 	mustExist(t, real, entityTypeUser+"/7102", false)
 	mustExist(t, real, rawKey, true)
