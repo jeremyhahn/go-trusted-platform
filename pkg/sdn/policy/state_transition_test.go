@@ -83,6 +83,11 @@ func (m *recordingFlowController) DeleteFlow(bridgeName string, match string) er
 	return nil
 }
 
+func (m *recordingFlowController) DeleteFlowsByPortKeepHold(bridgeName, portID string) error {
+	return m.DeleteFlowsByPort(bridgeName, portID)
+}
+func (m *recordingFlowController) DeleteHoldFlow(string, string) error { return nil }
+
 func (m *recordingFlowController) DeleteFlowsByPort(bridgeName string, portID string) error {
 	m.deletedFlows = append(m.deletedFlows, portID)
 	return nil

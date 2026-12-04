@@ -89,6 +89,11 @@ func (m *MockOVSFlowController) DeleteFlow(bridgeName string, match string) erro
 	return nil
 }
 
+func (m *MockOVSFlowController) DeleteFlowsByPortKeepHold(bridgeName, portID string) error {
+	return m.DeleteFlowsByPort(bridgeName, portID)
+}
+func (m *MockOVSFlowController) DeleteHoldFlow(string, string) error { return nil }
+
 func (m *MockOVSFlowController) DeleteFlowsByPort(bridgeName string, portID string) error {
 	if m.deleteError != nil {
 		return m.deleteError
