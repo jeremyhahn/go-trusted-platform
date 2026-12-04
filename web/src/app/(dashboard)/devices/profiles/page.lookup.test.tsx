@@ -17,6 +17,8 @@ vi.mock('next/navigation', () => ({
 
 // Radix Select does not open in jsdom; a native select keeps both the
 // controlled filter and the uncontrolled named form field testable.
+// The header's gated DeviceProfileLookup has its own tests; these drive the inline card.
+vi.mock('@/components/features/devices/device-profile-lookup', () => ({ DeviceProfileLookup: () => null }));
 vi.mock('@/components/ui/select', () => ({
   Select: ({
     value,

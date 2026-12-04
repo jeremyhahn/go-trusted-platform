@@ -16,6 +16,7 @@ vi.mock('next/link', () => ({
     </a>
   ),
 }));
+vi.mock('@/components/features/devices/device-profile-lookup', () => ({ DeviceProfileLookup: () => null }));
 vi.mock('@/components/features/devices/device-profile-edit-dialog', () => ({
   DeviceProfileEditDialog: ({ profile }: { profile: { name?: string } | null }) =>
     profile ? <div data-testid="edit-dialog">{profile.name}</div> : null,
