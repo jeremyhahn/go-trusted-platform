@@ -256,6 +256,53 @@ func TestPerTenantBarrierClient_FactoryErrorNotCached(t *testing.T) {
 	}
 }
 
+// TestManager_DeleteTenantEvictsPerTenantBarrierClient: deleting a tenant
+// drops the QRDB client bound to it, so the per-tenant map does not grow
+// with every tenant ever deleted.
+func TestManager_DeleteTenantEvictsPerTenantBarrierClient(t *testing.T) {
+	bc := NewPerTenantBarrierClient(func() (quicbaassdk.QRDBTenantClient, error) {
+		return newFakeQRDBTenants(), nil
+	})
+	iamClient := newMockIAMClient()
+	cfg := &ManagerConfig{
+		IAMTenantClient:     iamClient,
+		IAMRoleClient:       iamClient,
+		TenantBarrierClient: bc,
+		Config:              DefaultConfig(),
+		Logger:              newTestLogger(),
+	}
+	cfg.Config.EnableDEKIsolation = false
+	m, err := NewManager(cfg)
+	if err != nil {
+		t.Fatalf("NewManager: %v", err)
+	}
+	ctx := context.Background()
+	entity, err := m.CreateTenant(ctx, &CreateTenantRequest{Name: "evict-tenant"})
+	if err != nil {
+		t.Fatalf("CreateTenant: %v", err)
+	}
+	id := entity.ID
+	if err := m.InitTenantBarrier(ctx, id, []byte("operator-pass")); err != nil {
+		t.Fatalf("InitTenantBarrier: %v", err)
+	}
+	p := bc.(*perTenantBarrierClient)
+	cached := func() bool {
+		p.mu.Lock()
+		defer p.mu.Unlock()
+		_, ok := p.clients[id]
+		return ok
+	}
+	if !cached() {
+		t.Fatal("no client bound to the tenant after InitTenantBarrier")
+	}
+	if err := m.DeleteTenant(ctx, id); err != nil {
+		t.Fatalf("DeleteTenant: %v", err)
+	}
+	if cached() {
+		t.Fatal("client bound to the deleted tenant still cached")
+	}
+}
+
 func TestSDKTenantBarrierClient_InitErrorPropagates(t *testing.T) {
 	fake := newFakeQRDBTenants()
 	fake.initErr = errors.New("barrier backend down")
