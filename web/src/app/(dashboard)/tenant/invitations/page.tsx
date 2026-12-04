@@ -36,6 +36,8 @@ import {
 import { InvitationForm } from "@/components/features/tenant/invitation-form";
 import { useAuth } from "@/contexts/AuthContext";
 import { useApi, useIAM, useInvitation, useInvitationList, useToast } from "@/hooks";
+import { useCapabilities } from "@/hooks/use-capabilities";
+import type { CapabilityAnswer } from "@/hooks/use-capabilities";
 import type { SendInvitationInput } from "@/types/tenant";
 import type { Invitation, InvitationStatus } from "trusted-platform-sdk";
 
@@ -57,10 +59,24 @@ const statusColors: Record<InvitationStatus, "secondary" | "default" | "destruct
   revoked: "outline",
 };
 
+// #2033: a control whose op the server does not offer is disabled, with the
+// server's reason as its title.
+function gateProps(gate: CapabilityAnswer) {
+  return {
+    disabled: !gate.enabled,
+    title: gate.enabled ? undefined : gate.reason,
+  };
+}
+
 export default function InvitationsPage() {
   const { isLoading: authLoading, tenantId } = useAuth();
   const { toast } = useToast();
   const iam = useIAM();
+  const { loading: capsLoading, capability } = useCapabilities();
+  const listCap = capability("GET /api/v1/invitations");
+  const createCap = capability("POST /api/v1/invitations");
+  const resendCap = capability("POST /api/v1/invitations/{id:[0-9]+}/resend");
+  const deleteCap = capability("DELETE /api/v1/invitations/{id:[0-9]+}");
 
   // #1992: the server accepts only the tenant's IAM roles, so the form offers those.
   // A failed lookup keeps its error and refetch, so the form offers a retry
@@ -88,7 +104,8 @@ export default function InvitationsPage() {
     error: apiError,
     refetch,
   } = useInvitationList({
-    enabled: !authLoading,
+    // Fetch once the server says it offers the list.
+    enabled: !authLoading && !capsLoading && listCap.enabled,
   });
 
   // Extract invitations from response
@@ -289,14 +306,18 @@ export default function InvitationsPage() {
               <DropdownMenuLabel>Actions</DropdownMenuLabel>
               <DropdownMenuSeparator />
               {canResend && (
-                <DropdownMenuItem onClick={() => handleResend(invitation)}>
+                <DropdownMenuItem
+                  {...gateProps(resendCap)}
+                  onClick={resendCap.enabled ? () => handleResend(invitation) : undefined}
+                >
                   <RefreshCw className="h-4 w-4 mr-2" />
                   Resend Invitation
                 </DropdownMenuItem>
               )}
               {canCancel && (
                 <DropdownMenuItem
-                  onClick={() => handleCancel(invitation.id)}
+                  {...gateProps(deleteCap)}
+                  onClick={deleteCap.enabled ? () => handleCancel(invitation.id) : undefined}
                   className="text-destructive focus:text-destructive"
                 >
                   <X className="h-4 w-4 mr-2" />
@@ -314,6 +335,22 @@ export default function InvitationsPage() {
       },
     },
   ];
+
+  if (!capsLoading && !listCap.enabled) {
+    return (
+      <div className="space-y-6">
+        <PageHeader title="Invitations" description="Manage and track member invitations" />
+        <Card data-testid="invitations-not-enabled">
+          <CardHeader>
+            <CardTitle>Invitations are not enabled on this server</CardTitle>
+          </CardHeader>
+          <CardContent>
+            <p className="text-sm text-muted-foreground">{listCap.reason}</p>
+          </CardContent>
+        </Card>
+      </div>
+    );
+  }
 
   if (error) {
     return (
@@ -361,7 +398,10 @@ export default function InvitationsPage() {
           rolesError={rolesError ? rolesError.message || "the role lookup failed" : null}
           onRetryRoles={() => void refetchRoles()}
           trigger={
-            <Button disabled={create.isLoading}>
+            <Button
+              disabled={create.isLoading || !createCap.enabled}
+              title={createCap.enabled ? undefined : createCap.reason}
+            >
               <MailPlus className="h-4 w-4 mr-2" />
               {create.isLoading ? "Sending..." : "Send Invitation"}
             </Button>
@@ -376,7 +416,7 @@ export default function InvitationsPage() {
           </CardHeader>
           <CardContent>
             <p className="text-2xl font-bold">
-              {isLoading || authLoading ? (
+              {isLoading || authLoading || capsLoading ? (
                 <Skeleton className="h-8 w-12" />
               ) : (
                 invitations.length
@@ -390,7 +430,7 @@ export default function InvitationsPage() {
           </CardHeader>
           <CardContent>
             <p className="text-2xl font-bold">
-              {isLoading || authLoading ? (
+              {isLoading || authLoading || capsLoading ? (
                 <Skeleton className="h-8 w-12" />
               ) : (
                 pendingCount
@@ -404,7 +444,7 @@ export default function InvitationsPage() {
           </CardHeader>
           <CardContent>
             <p className="text-2xl font-bold text-destructive">
-              {isLoading || authLoading ? (
+              {isLoading || authLoading || capsLoading ? (
                 <Skeleton className="h-8 w-12" />
               ) : (
                 expiredCount
@@ -421,7 +461,7 @@ export default function InvitationsPage() {
             All Invitations
           </CardTitle>
           <CardDescription>
-            {isLoading || authLoading ? (
+            {isLoading || authLoading || capsLoading ? (
               <Skeleton className="h-4 w-48" />
             ) : (
               `${invitations.length} invitation${invitations.length !== 1 ? "s" : ""} sent`
@@ -429,7 +469,7 @@ export default function InvitationsPage() {
           </CardDescription>
         </CardHeader>
         <CardContent>
-          {isLoading || authLoading ? (
+          {isLoading || authLoading || capsLoading ? (
             <div className="space-y-4">
               <Skeleton className="h-10 w-full" />
               <Skeleton className="h-12 w-full" />
