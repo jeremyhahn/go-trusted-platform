@@ -167,6 +167,11 @@ func (n *nullFlowController) InstallFlows(bridgeName string, rules []zoneflows.F
 
 func (n *nullFlowController) DeleteFlow(bridgeName string, match string) error { return nil }
 
+func (n *nullFlowController) DeleteFlowsByPortKeepHold(bridgeName, portID string) error {
+	return n.DeleteFlowsByPort(bridgeName, portID)
+}
+func (n *nullFlowController) DeleteHoldFlow(string, string) error { return nil }
+
 func (n *nullFlowController) DeleteFlowsByPort(bridgeName string, portID string) error { return nil }
 
 func (n *nullFlowController) ListFlows(bridgeName string) ([]string, error) { return nil, nil }
