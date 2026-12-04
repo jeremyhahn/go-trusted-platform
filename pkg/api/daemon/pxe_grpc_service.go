@@ -67,6 +67,22 @@ func (s *PXEGRPCService) Close() error {
 	return s.pxeService.Close()
 }
 
+// StartBackend starts the PXE backend's iPXE server when the node has one,
+// so an enabled pxe: section serves from daemon start and devices boot after
+// a restart without an operator StartService call (#2590 review r2). A
+// backend that is already running is left as it is.
+func (s *PXEGRPCService) StartBackend(ctx context.Context) error {
+	if s == nil || s.pxeService == nil {
+		return nil
+	}
+	err := s.pxeService.Start(ctx)
+	var running pxe.ErrServiceAlreadyRunning
+	if errors.As(err, &running) {
+		return nil
+	}
+	return err
+}
+
 // StopBackend stops the PXE backend's iPXE server, when it is running. It
 // frees the iPXE listener and keeps the backend initialized, so a Start
 // retry after a startup rollback serves PXE (#1694).

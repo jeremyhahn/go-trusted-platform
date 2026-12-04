@@ -3088,6 +3088,15 @@ func (d *Daemon) Start(ctx context.Context) error {
 		d.logger.Info("QUIC server started successfully", "addr", d.quicServer.ListenAddr())
 	}
 
+	// Start the enabled pxe: section's backend, so devices boot after a
+	// restart without an operator StartService call (#2590 review r2). A
+	// backend that cannot start fails startup; the rollback stops it.
+	if err := d.pxeGRPCService.StartBackend(ctx); err != nil {
+		d.logger.Error(err, "component", "pxe_backend")
+		d.rollbackPartialStart(ctx)
+		return err
+	}
+
 	if d.deviceService != nil {
 		d.deviceService.StartChallengeSweeper(attestChallengeSweepInterval)
 	}
