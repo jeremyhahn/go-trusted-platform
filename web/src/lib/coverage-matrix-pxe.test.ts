@@ -66,17 +66,13 @@ describe('coverage matrix: PXEService', () => {
   it('counts the gated-off rows as partial in the status summary', () => {
     expect(matrix.filter((line) => line === '| PXEService | 15 | 3 | 11 | 0 | 1 | 0 |')).toHaveLength(1)
     expect(
-      matrix.filter((line) => line === '| **Total** | **529** | **260** | **50** | **134** | **54** | **31** |'),
+      matrix.filter((line) => line === '| **Total** | **530** | **300** | **56** | **89** | **54** | **31** |'),
     ).toHaveLength(1)
   })
 
   it('names files that exist', () => {
-    for (const file of [
-      'src/app/(dashboard)/networking/pxe/page.tsx',
-      'src/components/features/pxe/pxe-device-dialog.tsx',
-      'e2e/real-server/pxe.spec.ts',
-    ]) {
-      expect(fs.existsSync(path.resolve(process.cwd(), file)), file).toBe(true)
-    }
+    expect(fs.existsSync(path.resolve(process.cwd(), 'src/app/(dashboard)/networking/pxe/page.tsx'))).toBe(true)
+    expect(fs.existsSync(path.resolve(process.cwd(), 'src/components/features/pxe/pxe-device-dialog.tsx'))).toBe(true)
+    expect(fs.existsSync(path.resolve(process.cwd(), 'e2e/real-server/pxe.spec.ts'))).toBe(true)
   })
 })

@@ -15,6 +15,7 @@ package ovs
 
 import (
 	"context"
+	"fmt"
 	"strings"
 	"time"
 )
@@ -183,6 +184,71 @@ func (c *Client) DeleteBridge(ctx context.Context, name string) error {
 		return &WrappedError{Msg: "failed to delete bridge", Err: err}
 	}
 
+	return nil
+}
+
+// DeleteBridgeIfUnoccupied deletes the bridge only when it carries no port
+// but its own internal one (the port named after the bridge). Every port
+// of the bridge is read; a port that cannot be read counts as occupied, so
+// a failed read never lets the delete through. The occupancy check and the
+// delete are one step: the deleting transaction starts with a wait (timeout
+// 0) asserting the bridge's port set is still the one read, so a port
+// attached after the read aborts the delete with ErrBridgeOccupied.
+func (c *Client) DeleteBridgeIfUnoccupied(ctx context.Context, name string) error {
+	if name == "" {
+		return ErrInvalidBridgeName
+	}
+	bridge, err := c.GetBridge(ctx, name)
+	if err != nil {
+		return err
+	}
+	if bridge == nil {
+		return ErrBridgeNotFound
+	}
+
+	portSet := make([]interface{}, 0, len(bridge.Ports))
+	for _, portUUID := range bridge.Ports {
+		rows, err := c.Select(ctx, portTable, []Condition{NewCondition("_uuid", "==", []interface{}{"uuid", portUUID})}, []string{"name"})
+		if err != nil {
+			return fmt.Errorf("%w: port %s could not be read: %v", ErrBridgeOccupied, portUUID, err)
+		}
+		if len(rows) == 0 {
+			return fmt.Errorf("%w: port %s could not be read: no such row", ErrBridgeOccupied, portUUID)
+		}
+		portName, _ := rows[0]["name"].(string)
+		if portName != name {
+			return fmt.Errorf("%w: port %s", ErrBridgeOccupied, portName)
+		}
+		portSet = append(portSet, []interface{}{"uuid", portUUID})
+	}
+
+	ovsUUID, err := c.getOpenVSwitchUUID(ctx)
+	if err != nil {
+		return &WrappedError{Msg: "failed to get Open_vSwitch UUID", Err: err}
+	}
+
+	bridgeWhere := []Condition{NewCondition("_uuid", "==", []interface{}{"uuid", bridge.UUID})}
+	zero := uint(0)
+	unchanged := NewDeleteOperation(bridgeTable, bridgeWhere) // where clause only
+	unchanged.Op = "wait"
+	unchanged.Columns = []string{"ports"}
+	unchanged.Until = "=="
+	unchanged.Rows = []map[string]interface{}{{"ports": []interface{}{"set", portSet}}}
+	unchanged.Timeout = &zero
+
+	ovsMutate := NewMutateOperation(
+		ovsTable,
+		[]Condition{NewCondition("_uuid", "==", []interface{}{"uuid", ovsUUID})},
+		[]Mutation{NewMutation("bridges", "delete", []interface{}{"uuid", bridge.UUID})},
+	)
+	bridgeDelete := NewDeleteOperation(bridgeTable, bridgeWhere)
+
+	if _, err := c.Transact(ctx, unchanged, ovsMutate, bridgeDelete); err != nil {
+		if strings.Contains(err.Error(), "timed out") {
+			return fmt.Errorf("%w: a port was attached while deleting", ErrBridgeOccupied)
+		}
+		return &WrappedError{Msg: "failed to delete bridge", Err: err}
+	}
 	return nil
 }
 
