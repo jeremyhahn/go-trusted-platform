@@ -46,7 +46,7 @@ test.describe('Registry', () => {
     await expect(adminPage.getByTestId('registry-status')).toBeVisible();
 
     const tagsRes = apiResponse(adminPage, new RegExp(`^/v2/${name}/tags/list$`));
-    await adminPage.getByRole('textbox', { name: 'Repository' }).fill(name);
+    await adminPage.getByRole('textbox', { name: 'Repository', exact: true }).fill(name);
     await adminPage.getByRole('button', { name: /list tags/i }).click();
     const res = await tagsRes;
 
