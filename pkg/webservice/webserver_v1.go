@@ -60,6 +60,7 @@ import (
 	"github.com/gorilla/mux"
 	xkmssdk "github.com/jeremyhahn/go-quicbaas/sdk/go/xkms"
 	trustedca "github.com/jeremyhahn/go-quicbaas/sdk/go/xkms/acme"
+	"github.com/jeremyhahn/go-trusted-platform/pkg/attestation/channelbind"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/bootstrap"
 	tpconfig "github.com/jeremyhahn/go-trusted-platform/pkg/config"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/logging"
@@ -273,6 +274,11 @@ func NewWebServerV1(
 	}
 	webserver.limiter = limiter
 	webserver.httpServer = webserver.limits.newHTTPServer(webserver.router)
+	// Boot delivery is served over HTTP/1.1, HTTP/2 and HTTP/3: record each
+	// connection (here for TCP, trackBootConnH3 for QUIC) so a delivery can
+	// claim it once (owner ruling 369 d). Only the plaintext server records
+	// none, so boot delivery over it is refused.
+	webserver.httpServer.ConnContext = channelbind.TrackBootConn
 	webserver.plainServer = webserver.limits.newHTTPServer(nil)
 	// A plaintext-only listener that can leave the host is a startup
 	// defect, not a degraded node (#535); refuse before anything binds.
@@ -998,6 +1004,13 @@ func (server *WebServerV1) startHTTP(handler http.Handler) {
 	}
 }
 
+// trackBootConnH3 records one boot connection per QUIC connection: http3
+// calls it once per connection and every request stream's context derives
+// from it, so the streams share one delivery claim (owner ruling 369 d).
+func trackBootConnH3(ctx context.Context, _ *quic.Conn) context.Context {
+	return channelbind.WithBootConn(ctx, channelbind.NewBootConn(time.Now()))
+}
+
 // Start the HTTPS server (HTTP/1.1, HTTP/2, and HTTP/3)
 func (server *WebServerV1) startHTTPS() {
 
@@ -1041,6 +1054,8 @@ func (server *WebServerV1) startHTTPS() {
 		TLSConfig:  tlsconf,
 		Handler:    server.httpServer.Handler, // Reuse the same HTTP handler
 		QUICConfig: server.limits.quicConfig(server.surface),
+		// One boot delivery per QUIC connection, as on TCP.
+		ConnContext: trackBootConnH3,
 	}
 
 	// Listen for UDP traffic for HTTP/3

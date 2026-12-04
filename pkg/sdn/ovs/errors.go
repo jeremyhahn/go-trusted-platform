@@ -27,6 +27,9 @@ var (
 
 	// ErrBridgeNotFound is returned when a bridge does not exist
 	ErrBridgeNotFound = errors.New("bridge not found")
+	// ErrBridgeOccupied: the bridge carries a port other than its own
+	// internal one, or a port of it could not be read (fail closed).
+	ErrBridgeOccupied = errors.New("bridge has ports")
 
 	// ErrBridgeExists is returned when attempting to create a bridge that already exists
 	ErrBridgeExists = errors.New("bridge already exists")

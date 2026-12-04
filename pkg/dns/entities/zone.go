@@ -34,6 +34,12 @@ type Zone struct {
 	Internal    bool              `json:"internal" yaml:"internal" mapstructure:"internal"`
 	CreatedAt   time.Time         `json:"created_at" yaml:"created_at" mapstructure:"created_at"`
 	UpdatedAt   time.Time         `json:"updated_at" yaml:"updated_at" mapstructure:"updated_at"`
+	// PendingAddressRecords lists the template address records held back
+	// because their public address was not configured, as "A/<name>" and
+	// "AAAA/<name>" keys. Only these are restored once an address is set,
+	// so records an operator deleted or replaced stay as the operator left
+	// them.
+	PendingAddressRecords []string `json:"pending_address_records,omitempty" yaml:"pending_address_records,omitempty" mapstructure:"pending_address_records,omitempty"`
 }
 
 func (z *Zone) SetEntityID(id uint64) {

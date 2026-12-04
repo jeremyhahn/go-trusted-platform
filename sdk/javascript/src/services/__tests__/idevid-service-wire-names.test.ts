@@ -95,4 +95,24 @@ describe('IDevIDService request enum names', () => {
 
     expect(mockClient.post).toHaveBeenCalledWith('/v1/idevid/generate', { config: { handle: 7 } });
   });
+
+  it.each(algorithms)('createLDevID sends algorithm %s as %s', async (algorithm, protoName) => {
+    await service.createLDevID({ template: { commonName: 'ldev-1' }, algorithm, handle: 0x81010102 });
+
+    expect(mockClient.post).toHaveBeenCalledWith(
+      '/v1/idevid/ldevid',
+      { template: { commonName: 'ldev-1' }, algorithm: protoName, handle: 0x81010102 },
+      { retry: { enabled: false } },
+    );
+  });
+
+  it('createLDevID leaves out an unset algorithm', async () => {
+    await service.createLDevID({ template: { commonName: 'ldev-1' } });
+
+    expect(mockClient.post).toHaveBeenCalledWith(
+      '/v1/idevid/ldevid',
+      { template: { commonName: 'ldev-1' } },
+      { retry: { enabled: false } },
+    );
+  });
 });
