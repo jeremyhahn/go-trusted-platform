@@ -201,7 +201,9 @@ test.describe('VPN state seeded through the SDK', () => {
 
       const policies = page.getByTestId('vpn-policies-card');
       await expect(page.getByRole('heading', { name: 'Posture Policies' })).toBeVisible();
-      await expect(policies.getByRole('cell', { name: policy })).toBeVisible();
+      // exact: the row's actions cell is also named after the policy, through
+      // its "Edit <name>" and "Delete <name>" button labels.
+      await expect(policies.getByRole('cell', { name: policy, exact: true })).toBeVisible();
     } finally {
       await sdk.vpn.revokePeer(tenant.id, zoned);
       await sdk.vpn.revokePeer(tenant.id, open);
