@@ -29,7 +29,6 @@ import (
 	"github.com/jeremyhahn/go-trusted-platform/pkg/logging"
 	gwstate "github.com/jeremyhahn/go-trusted-platform/pkg/sdn/gateway/state"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/storage/quicbaas"
-	"github.com/jeremyhahn/go-trusted-platform/pkg/util/peercred"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/vpn"
 	platformv1 "github.com/jeremyhahn/go-trusted-platform/sdk/go/gen"
 	"github.com/jeremyhahn/go-trusted-platform/sdk/go/wire/quicwire"
@@ -81,11 +80,6 @@ func (s *vpnTestSnapshots) List() ([]*gwstate.Snapshot, error) {
 func (s *vpnTestSnapshots) Delete(id string) error {
 	delete(s.snaps, id)
 	return nil
-}
-
-// vpnOperatorContext is the local Unix-peer operator, which the server's PEP decides.
-func vpnOperatorContext() context.Context {
-	return peercred.ContextWithProcessCredentials(context.Background())
 }
 
 // newVPNTestServer builds the gRPC service over a real VPN control plane on
