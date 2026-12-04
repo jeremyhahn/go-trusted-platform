@@ -43,7 +43,11 @@ type bmcRESTGuard struct {
 // handler loads any profile.
 func (g bmcRESTGuard) Require(scope string, next http.HandlerFunc) http.HandlerFunc {
 	return g.guard.RequireCaller(scope, func(w http.ResponseWriter, r *http.Request, caller *platformtoken.AuthorizedContext) {
-		if strings.HasPrefix(r.Header.Get("Authorization"), "Bearer ") {
+		bearer := strings.HasPrefix(r.Header.Get("Authorization"), "Bearer ")
+		// A bearer token is held to the system tenant always; a verified
+		// client certificate (a caller grant with no bearer) is held to it
+		// when a system tenant is configured, as on gRPC, QUIC and MCP.
+		if bearer || (caller != nil && g.systemTenantID != "") {
 			tenantID := ""
 			if caller != nil {
 				tenantID = caller.TenantID
