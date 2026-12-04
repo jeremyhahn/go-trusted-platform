@@ -235,6 +235,7 @@ func TestEABGRPCService_CreateCredential_Errors(t *testing.T) {
 // a non-expiring credential.
 func TestEABGRPCService_CreateCredential_NoExpiry(t *testing.T) {
 	service, svc, _ := newEABGRPCFixture()
+	service.SetPEPClient(allowAllPEP(nil))
 	if _, err := service.CreateCredential(operatorContext(), &platformv1.CreateEABCredentialRequest{
 		ProfileId: 1,
 		TenantId:  "t",
@@ -763,7 +764,7 @@ func TestEABGRPCService_CallerTenantBinding(t *testing.T) {
 	}{
 		{name: "own tenant", ctx: tokenCallerContext("tenant-a"), tenantID: "tenant-a", wantCode: codes.OK},
 		{name: "another tenant", ctx: tokenCallerContext("tenant-a"), tenantID: "tenant-b", wantCode: codes.PermissionDenied},
-		{name: "every tenant", ctx: tokenCallerContext("tenant-a"), tenantID: "", wantCode: codes.PermissionDenied},
+		{name: "no tenant scopes to the caller's own", ctx: tokenCallerContext("tenant-a"), tenantID: "", wantCode: codes.OK},
 		{name: "unbound local caller", ctx: context.Background(), tenantID: "tenant-b", wantCode: codes.PermissionDenied},
 		{name: "empty-tenant bound caller, every tenant", ctx: tokenCallerContext(""), tenantID: "", wantCode: codes.PermissionDenied},
 		{name: "empty-tenant bound caller, named tenant", ctx: tokenCallerContext(""), tenantID: "tenant-a", wantCode: codes.PermissionDenied},
@@ -821,10 +822,10 @@ func TestEABGRPCService_PEPDecision(t *testing.T) {
 		wantCode  codes.Code
 		wantCheck bool
 	}{
-		{name: "allowed cross tenant", ctx: caller, tenantID: "tenant-b", allow: true, wantCode: codes.OK, wantCheck: true},
+		{name: "allowed own tenant", ctx: caller, tenantID: "tenant-a", allow: true, wantCode: codes.OK, wantCheck: true},
 		{name: "denied own tenant", ctx: caller, tenantID: "tenant-a", allow: false, wantCode: codes.PermissionDenied, wantCheck: true},
-		{name: "denied cross tenant", ctx: caller, tenantID: "tenant-b", allow: false, wantCode: codes.PermissionDenied, wantCheck: true},
-		{name: "every tenant refused before the PEP", ctx: caller, tenantID: "", allow: true, wantCode: codes.PermissionDenied},
+		{name: "cross tenant refused before the PEP", ctx: caller, tenantID: "tenant-b", allow: true, wantCode: codes.PermissionDenied},
+		{name: "no tenant decided in the caller's tenant", ctx: caller, tenantID: "", allow: true, wantCode: codes.OK, wantCheck: true},
 		{name: "empty-tenant caller refused before the PEP", ctx: tokenCallerContext(""), tenantID: "tenant-a", allow: true, wantCode: codes.PermissionDenied},
 	}
 	for method, m := range calls {
@@ -844,7 +845,8 @@ func TestEABGRPCService_PEPDecision(t *testing.T) {
 					t.Fatalf("PEP checked = %v, want %v", got != nil, tc.wantCheck)
 				}
 				if got != nil {
-					if got.TenantID != tc.tenantID || got.Subject.TenantID != "tenant-a" || got.Subject.ID != "user-a" || got.Action != m.action {
+					// A bound caller naming no tenant is scoped to its own.
+					if got.TenantID != "tenant-a" || got.Subject.TenantID != "tenant-a" || got.Subject.ID != "user-a" || got.Action != m.action {
 						t.Fatalf("check request = %+v", got)
 					}
 					// The RBAC authorizer joins resource and action into the
@@ -858,6 +860,26 @@ func TestEABGRPCService_PEPDecision(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+// TestEABGRPCService_SystemTenantAllTenantRequestIsDecidedInItsTenant
+// pins the PEP request of a system-tenant caller naming no tenant: the
+// scope spans every tenant, and the PEP decides it in the system tenant,
+// never with an empty tenant.
+func TestEABGRPCService_SystemTenantAllTenantRequestIsDecidedInItsTenant(t *testing.T) {
+	service, _, _ := newEABGRPCFixture()
+	service.SetSystemTenant("system")
+	var got *sdkiam.CheckRequest
+	service.SetPEPClient(&mockSDKPEPClient{checkFunc: func(_ context.Context, req *sdkiam.CheckRequest) (*sdkiam.CheckResponse, error) {
+		got = req
+		return &sdkiam.CheckResponse{Allowed: true}, nil
+	}})
+	if _, err := service.ListCredentials(tokenCallerContext("system"), &platformv1.ListEABCredentialsRequest{}); err != nil {
+		t.Fatalf("ListCredentials: %v", err)
+	}
+	if got == nil || got.TenantID != "system" || got.Subject.TenantID != "system" {
+		t.Fatalf("check request = %+v, want tenant system", got)
 	}
 }
 
@@ -1238,7 +1260,7 @@ func TestEABGRPCService_EveryBoundCallerSourceIsBound(t *testing.T) {
 	}{
 		{name: "own tenant", tenantID: "tenant-a", wantCode: codes.OK},
 		{name: "another tenant", tenantID: "tenant-b", wantCode: codes.PermissionDenied},
-		{name: "every tenant", tenantID: "", wantCode: codes.PermissionDenied},
+		{name: "no tenant scopes to the caller's own", tenantID: "", wantCode: codes.OK},
 	}
 	for method, call := range calls {
 		for source, ctxFor := range sources {

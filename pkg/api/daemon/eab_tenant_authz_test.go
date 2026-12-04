@@ -19,6 +19,8 @@ func newEABTwoTenantFixture(t *testing.T) (*EABGRPCService, *fakeEABService, *ea
 	t.Helper()
 	service, svc, _ := newEABGRPCFixture()
 	service.SetSystemTenant("system")
+	// The tenant scope is under test, not the IAM decision: the PEP allows.
+	service.SetPEPClient(allowAllPEP(nil))
 	credA, err := svc.Generate(context.Background(), eab.GenerateParams{ProfileID: 1, TenantID: "tenant-a"})
 	if err != nil {
 		t.Fatalf("seed tenant-a: %v", err)
