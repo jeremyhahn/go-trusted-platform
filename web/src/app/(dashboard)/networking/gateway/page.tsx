@@ -170,11 +170,20 @@ export default function APIGatewayPage() {
   const isLoading = statusLoading || bgpStatusLoading || prefixesLoading || ipamPoolsLoading;
   // The gateway service can be deployed without a backing controller
   // (gatewayd not running). The status endpoint's typed 503 "gateway
-  // not configured" decides that alone: the SDK retries a 503 for
-  // several seconds, so the other three may still be in flight, and
-  // the local cards (mode, BGP announce, IPAM) must not render for a
-  // service that is absent.
-  const allUnavailable = isServiceNotConfigured(statusError);
+  // not configured" decides that without waiting on the other three
+  // reads: the SDK retries a 503 for several seconds, and the local cards
+  // (mode, BGP announce, IPAM) must not render for a service that is
+  // absent. A server that still answers one of the other local reads
+  // (platformd serves IPAM without gatewayd) is not absent: the page then
+  // shows the cards with what each read answered.
+  const otherLocalAnswered = (
+    [
+      [bgpStatusData, bgpStatusError],
+      [prefixesData, prefixesError],
+      [ipamPoolsData, ipamPoolsError],
+    ] as const
+  ).some(([data, error]) => data != null || (error != null && !isServiceNotConfigured(error)));
+  const allUnavailable = isServiceNotConfigured(statusError) && !otherLocalAnswered;
   // Until the first status answer arrives the page cannot tell an absent
   // gatewayd from a running one, so it shows no local controls yet.
   const statusPending = statusLoading && !statusData && !statusError;
