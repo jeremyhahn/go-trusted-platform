@@ -39,6 +39,10 @@ type fakeSDNGatewayRegistry struct {
 	writer  response.HttpWriter
 }
 
+// TenantID names the system tenant: gatewayRoutes guards the shared
+// gateway LB, NAT64 and perf routes with it (#2052).
+func (r *fakeSDNGatewayRegistry) TenantID() string { return "system" }
+
 func (f *fakeSDNGatewayRegistry) ResponseWriter() response.HttpWriter {
 	return f.writer
 }
