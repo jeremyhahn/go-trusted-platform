@@ -66,7 +66,7 @@ jobs:
     env:
       GH_TOKEN: ${{ github.token }}
       REPO: ${{ github.repository }}
-      BUILDX_BUILDER: go-trusted-platform-ci
+      BUILDX_BUILDER: go-trusted-platform-ci-slice
       BUILDKIT_KEEP_STORAGE: 40gb
       IT_IMAGE: go-trusted-platform-ci-it:${{ github.run_id }}-${{ github.run_attempt }}-scans
     steps:
@@ -94,7 +94,7 @@ jobs:
       - name: Prepare the project's BuildKit builder
         run: |
           docker buildx inspect "$BUILDX_BUILDER" >/dev/null 2>&1 ||
-            docker buildx create --name "$BUILDX_BUILDER" --driver docker-container >/dev/null ||
+            docker buildx create --name "$BUILDX_BUILDER" --driver docker-container --driver-opt cgroup-parent=ci.slice --driver-opt default-load=true --driver-opt network=host >/dev/null ||
             docker buildx inspect "$BUILDX_BUILDER" >/dev/null
           docker buildx inspect --bootstrap "$BUILDX_BUILDER" >/dev/null ||
             docker buildx inspect --bootstrap "$BUILDX_BUILDER" >/dev/null
