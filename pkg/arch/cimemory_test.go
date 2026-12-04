@@ -437,7 +437,7 @@ func TestCIMemoryFindingsAcceptBoundedSteps(t *testing.T) {
 		"soak": {Env: map[string]string{"IT_MEMORY": "16g", "CI_CGROUP_PARENT": "ci-soak.slice"}, Steps: []ciMemoryStep{{Name: "soak", Run: `make "$SOAK_TARGET"`}}},
 		"web":  {Steps: []ciMemoryStep{{Name: "web", Run: "make web-test-unit CI_CGROUP_PARENT="}}},
 		"vuln": {Env: map[string]string{"CI_CGROUP_PARENT": "ci.slice"}, Steps: []ciMemoryStep{{Name: "make vuln", Run: toolchainScript + " img make vuln", Env: map[string]string{"IN_IMAGE_MEMORY": "20g"}}}},
-		"lint": {Steps: []ciMemoryStep{{Name: "govulncheck (go.mod or go.sum changed, v1.81)", Run: toolchainScript + " img govulncheck", Env: map[string]string{"IN_IMAGE_NETWORK": "bridge", "IN_IMAGE_MEMORY": "20g"}}}},
+		"lint": {Env: map[string]string{"CI_CGROUP_PARENT": "ci.slice"}, Steps: []ciMemoryStep{{Name: "govulncheck (go.mod or go.sum changed, v1.81)", Run: toolchainScript + " img govulncheck", Env: map[string]string{"IN_IMAGE_NETWORK": "bridge", "IN_IMAGE_MEMORY": "20g"}}}},
 	}}
 	require.Empty(t, ciMemoryFindings(wf))
 }
