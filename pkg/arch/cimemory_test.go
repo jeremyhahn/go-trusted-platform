@@ -8,7 +8,8 @@ package arch
 //
 //   - scripts/in-toolchain-image.sh, which every toolchain step of ci.yml's
 //     image job calls: --memory and --memory-swap from IN_IMAGE_MEMORY, which
-//     each such step sets, at 16g or less (20g for the vuln job, #1425);
+//     each such step sets, at 16g or less (20g for the vuln job and for
+//     ci-template v1.81's lint-job govulncheck step, #1425);
 //   - compose.yaml's integration service, which the integration legs and the
 //     soak job run through `make integration-test`: mem_limit and
 //     memswap_limit from the Makefile's IT_MEMORY, which those jobs set;
@@ -54,12 +55,30 @@ var ciJobMemoryCeilingMiB = map[string]int{
 	"vuln": 20 * 1024,
 }
 
+// ciStepMemoryCeilingMiB raises the ceiling for one named step of one
+// ci.yml job, and for no other step of that job. ci-template v1.81 puts
+// govulncheck back in the lint job, on a pull request that changes a go.mod
+// or go.sum; its symbol scan reached 16.7 GB (#1425), so that step alone
+// takes the vuln job's 20g.
+var ciStepMemoryCeilingMiB = map[[2]string]int{
+	{"lint", "govulncheck (go.mod or go.sum changed, v1.81)"}: 20 * 1024,
+}
+
 // jobMemoryCeilingMiB is the ceiling for a ci.yml job's containers.
 func jobMemoryCeilingMiB(jobID string) int {
 	if ceiling, ok := ciJobMemoryCeilingMiB[jobID]; ok {
 		return ceiling
 	}
 	return ciMemoryCeilingMiB
+}
+
+// stepMemoryCeilingMiB is the ceiling for one step's container: its own
+// ceiling when the job and step name match exactly, else its job's.
+func stepMemoryCeilingMiB(jobID, stepName string) int {
+	if ceiling, ok := ciStepMemoryCeilingMiB[[2]string{jobID, stepName}]; ok {
+		return ceiling
+	}
+	return jobMemoryCeilingMiB(jobID)
 }
 
 // memorySizePattern is a docker or compose memory size in MiB or GiB.
@@ -144,7 +163,7 @@ func ciMemoryFindings(wf ciMemoryWorkflow) []error {
 			launchesIntegration := strings.Contains(step.Run, "make integration-test") || strings.Contains(step.Run, "$SOAK_TARGET")
 			if launchesToolchain {
 				toolchainSteps++
-				if err := memoryLimitFinding(where, "IN_IMAGE_MEMORY", step.Env["IN_IMAGE_MEMORY"], jobMemoryCeilingMiB(id)); err != nil {
+				if err := memoryLimitFinding(where, "IN_IMAGE_MEMORY", step.Env["IN_IMAGE_MEMORY"], stepMemoryCeilingMiB(id, step.Name)); err != nil {
 					findings = append(findings, err)
 				}
 			}
@@ -335,6 +354,30 @@ func TestCIMemoryFindingsRejectEachGap(t *testing.T) {
 			}}}},
 			reason: "above the 20g ceiling",
 		},
+		"v1.81 govulncheck step above its step ceiling": {
+			wf: ciMemoryWorkflow{Jobs: map[string]ciMemoryJob{"lint": {Steps: []ciMemoryStep{
+				{Name: "govulncheck (go.mod or go.sum changed, v1.81)", Run: toolchainRun, Env: map[string]string{"IN_IMAGE_MEMORY": "21g"}},
+			}}}},
+			reason: "above the 20g ceiling",
+		},
+		"v1.81 govulncheck step without IN_IMAGE_MEMORY": {
+			wf: ciMemoryWorkflow{Jobs: map[string]ciMemoryJob{"lint": {Steps: []ciMemoryStep{
+				{Name: "govulncheck (go.mod or go.sum changed, v1.81)", Run: toolchainRun, Env: map[string]string{"IN_IMAGE_NETWORK": "bridge"}},
+			}}}},
+			reason: "sets no IN_IMAGE_MEMORY",
+		},
+		"another lint step at the govulncheck ceiling": {
+			wf: ciMemoryWorkflow{Jobs: map[string]ciMemoryJob{"lint": {Steps: []ciMemoryStep{
+				{Name: "make lint", Run: toolchainRun, Env: map[string]string{"IN_IMAGE_MEMORY": "20g"}},
+			}}}},
+			reason: "above the 16g ceiling",
+		},
+		"the govulncheck step name in another job": {
+			wf: ciMemoryWorkflow{Jobs: map[string]ciMemoryJob{"vet": {Steps: []ciMemoryStep{
+				{Name: "govulncheck (go.mod or go.sum changed, v1.81)", Run: toolchainRun, Env: map[string]string{"IN_IMAGE_MEMORY": "20g"}},
+			}}}},
+			reason: "above the 16g ceiling",
+		},
 		"toolchain step with a malformed size": {
 			wf: ciMemoryWorkflow{Jobs: map[string]ciMemoryJob{"image": {Steps: []ciMemoryStep{
 				{Name: "make test", Run: toolchainRun, Env: map[string]string{"IN_IMAGE_MEMORY": "16GB"}},
@@ -394,6 +437,7 @@ func TestCIMemoryFindingsAcceptBoundedSteps(t *testing.T) {
 		"soak": {Env: map[string]string{"IT_MEMORY": "16g", "CI_CGROUP_PARENT": "ci-soak.slice"}, Steps: []ciMemoryStep{{Name: "soak", Run: `make "$SOAK_TARGET"`}}},
 		"web":  {Steps: []ciMemoryStep{{Name: "web", Run: "make web-test-unit CI_CGROUP_PARENT="}}},
 		"vuln": {Env: map[string]string{"CI_CGROUP_PARENT": "ci.slice"}, Steps: []ciMemoryStep{{Name: "make vuln", Run: toolchainScript + " img make vuln", Env: map[string]string{"IN_IMAGE_MEMORY": "20g"}}}},
+		"lint": {Steps: []ciMemoryStep{{Name: "govulncheck (go.mod or go.sum changed, v1.81)", Run: toolchainScript + " img govulncheck", Env: map[string]string{"IN_IMAGE_NETWORK": "bridge", "IN_IMAGE_MEMORY": "20g"}}}},
 	}}
 	require.Empty(t, ciMemoryFindings(wf))
 }

@@ -611,7 +611,7 @@ on:
 # next push to main is a new group and never cancels the run in progress, and
 # a dispatch or the schedule never cancels the push run of the same commit.
 # Gitea 1.27.1 evaluates expressions in `group` but not in
-# `cancel-in-progress`, which stays the literal true.
+# `cancel-in-progress`; v1.81 makes that line an expression (see below).
 # v1.29.3 (ruling 255(10)/(11)(c)): a schedule run's group is
 # `schedule-{repository}`, with no sha, so a repository has one schedule run
 # at a time. It is tested first, so a schedule run never takes a main group.
@@ -1696,6 +1696,9 @@ jobs:
         if: ${{ !cancelled() && env.TOOLCHAIN_IMAGE != '' && github.event_name == 'pull_request' && needs.preflight.outputs.gomod == 'true' }}
         env:
           IN_IMAGE_NETWORK: bridge
+          # CUSTOMIZE (#1178, #1425): every toolchain container here carries a
+          # memory limit; govulncheck's symbol scan reached 16.7 GB.
+          IN_IMAGE_MEMORY: 20g
         run: |
           scripts/in-toolchain-image.sh "$TOOLCHAIN_IMAGE" "govulncheck -tags \"\$(make -s print-build-tags | tr -s ' ' ',')\" ./..."   # CUSTOMIZE: the Makefile derives the tag set
 
