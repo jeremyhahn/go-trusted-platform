@@ -401,7 +401,7 @@ func macFilterArg(value string) (string, error) {
 	}
 	prefix := strings.ReplaceAll(strings.ToLower(trimmed), "-", ":")
 	groups := strings.Split(prefix, ":")
-	if len(groups) > 6 && !(len(groups) == 7 && groups[6] == "") {
+	if len(groups) > 6 && (len(groups) != 7 || groups[6] != "") {
 		return "", &ErrInvalidMAC{Value: value}
 	}
 	for i, g := range groups {
