@@ -39,6 +39,10 @@ function TenantBarrierCardFor({ tenantId }: { tenantId: string }) {
   // answers (a failed read leaves it unknown, with a retry).
   const [statusUnknown, setStatusUnknown] = useState(false);
   const [initPassphrase, setInitPassphrase] = useState('');
+  // The init passphrase is typed twice: a typo would leave a barrier no one
+  // can unseal, so Initialize stays off until both entries match.
+  const [initConfirm, setInitConfirm] = useState('');
+  const initMismatch = initConfirm !== '' && initConfirm !== initPassphrase;
   const [unsealKey, setUnsealKey] = useState('');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -153,10 +157,35 @@ function TenantBarrierCardFor({ tenantId }: { tenantId: string }) {
             />
             <p className="text-xs text-muted-foreground">Sent once to initialize the barrier; never stored. The server refuses an empty passphrase.</p>
           </div>
+          <div className="space-y-1">
+            <Label htmlFor="tenant-barrier-init-passphrase-confirm">Confirm barrier passphrase</Label>
+            <Input
+              id="tenant-barrier-init-passphrase-confirm"
+              data-testid="tenant-barrier-init-passphrase-confirm"
+              type="password"
+              autoComplete="off"
+              disabled={noBarrier}
+              value={initConfirm}
+              onChange={(e) => setInitConfirm(e.target.value)}
+            />
+            {initMismatch && (
+              <p data-testid="tenant-barrier-init-mismatch" className="text-xs text-destructive">
+                The passphrases do not match.
+              </p>
+            )}
+          </div>
           <Gated op="POST /api/v1/tenants/{id}/barrier/init">
             <Button
-              disabled={noBarrier || busy || initPassphrase === ''}
-              onClick={() => run(() => barrier.init(tenantId, initPassphrase), () => setInitPassphrase(''))}
+              disabled={noBarrier || busy || initPassphrase === '' || initConfirm !== initPassphrase}
+              onClick={() =>
+                run(
+                  () => barrier.init(tenantId, initPassphrase),
+                  () => {
+                    setInitPassphrase('');
+                    setInitConfirm('');
+                  },
+                )
+              }
             >
               Initialize
             </Button>
