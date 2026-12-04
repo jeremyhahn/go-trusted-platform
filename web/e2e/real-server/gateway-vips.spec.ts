@@ -71,25 +71,50 @@ function answerOf(page: Page, path: string): Promise<Response> {
   return page.waitForResponse((r) => isGet(r.request(), path));
 }
 
+/** The system-tenant guard's reason (pkg/webservice/v1/middleware/iam/guard.go). */
+const SYSTEM_TENANT_ONLY = 'required tenant';
+
 /**
  * refusal checks a non-2xx answer is the server's JSON error envelope and
  * returns its text. A node without a gateway answers 503, a missing backend
  * 404, 409 or 500 from the backend; a missing route, a wrong method or a
- * non-JSON answer fails. The session is server-issued, so 401 or 403 fails.
+ * non-JSON answer fails. The session is server-issued, so 401 fails. The
+ * gateway routes admit only the system tenant (iam RequireTenant) and the
+ * E2E admin belongs to its own tenant, so a 403 passes only when its text
+ * is the guard's "required tenant" reason; any other 403 fails.
  */
 async function refusal(res: Response): Promise<string> {
-  expect([401, 403]).not.toContain(res.status());
+  expect(res.status(), 'the session is server-issued').not.toBe(401);
   const body: unknown = await res.json().catch(() => null);
   expect(body, 'refusal is the server JSON envelope, not a missing route').not.toBeNull();
   expect(typeof body).toBe('object');
   const envelope = body as { error?: unknown; message?: unknown };
+  const nested =
+    envelope.error && typeof envelope.error === 'object' && 'message' in envelope.error
+      ? (envelope.error as { message?: unknown }).message
+      : undefined;
   const message =
-    typeof envelope.error === 'string' && envelope.error !== '' ? envelope.error : envelope.message;
+    typeof envelope.error === 'string' && envelope.error !== ''
+      ? envelope.error
+      : typeof nested === 'string' && nested !== ''
+        ? nested
+        : envelope.message;
   expect(typeof message, 'refusal carries the server error text').toBe('string');
   expect(message).not.toBe('');
+  if (res.status() === 403) {
+    // The gateway LB, NAT64 and perf routes admit only the system tenant, and
+    // the E2E admin is the admin of its own tenant: only that 403 passes.
+    expect(message as string, 'the only 403 is the system-tenant guard').toContain(SYSTEM_TENANT_ONLY);
+    return message as string;
+  }
   expect(res.status()).not.toBe(405);
   expect([404, 409, 500, 503]).toContain(res.status());
   return message as string;
+}
+
+/** A 401 always fails; a 403 must be the system-tenant guard, checked by refusal. */
+function expectNotAuthRefused(res: Response): void {
+  expect(res.status(), 'the session is server-issued').not.toBe(401);
 }
 
 /** capabilitiesOf reads the capability answer the page itself received. */
@@ -116,12 +141,14 @@ async function expectGated(page: Page, testId: string, op: string, caps: Map<str
 test.describe('Gateway VIPs, LB/NAT64 status and perf counters (real server)', () => {
   test('the VIP card shows what GET /api/v1/gateway/lb/vips answered', async ({ adminPage }) => {
     const [res] = await Promise.all([answerOf(adminPage, VIPS_PATH), adminPage.goto('/networking/gateway')]);
-    expect([401, 403]).not.toContain(res.status());
+    expectNotAuthRefused(res);
 
     const card = adminPage.getByTestId('vips-card');
     await expect(card).toBeVisible();
     await expect(adminPage.getByTestId('vips-admin-only')).toHaveCount(0);
-    const error = adminPage.getByTestId('vips-error');
+    // A refused list shows under "VIPs could not be listed" (vips-list-error);
+    // vips-error is the write alert.
+    const error = adminPage.getByTestId('vips-list-error');
     if (res.ok()) {
       expect(res.status()).toBe(200);
       const vips = unwrapPayload<{ vips?: VIPEntry[] }>(await res.json()).vips ?? [];
@@ -153,7 +180,7 @@ test.describe('Gateway VIPs, LB/NAT64 status and perf counters (real server)', (
       [lb, 'lb-status'],
       [nat64, 'nat64-status'],
     ] as const) {
-      expect([401, 403]).not.toContain(res.status());
+      expectNotAuthRefused(res);
       const shown = card.getByTestId(name);
       const error = card.getByTestId(`${name}-error`);
       if (res.ok()) {
@@ -189,7 +216,7 @@ test.describe('Gateway VIPs, LB/NAT64 status and perf counters (real server)', (
         answerOf(adminPage, DATAPATH_PATH),
         adminPage.getByTestId('perf-datapath-load').click(),
       ]);
-      expect([401, 403]).not.toContain(res.status());
+      expectNotAuthRefused(res);
       // A retryable refusal is sent 1 + READ_RETRIES times before the card shows it.
       await expect.poll(() => reads.length, { timeout: RETRY_WAIT_MS }).toBe(expectedReads(res.status()));
       const result = adminPage.getByTestId('perf-datapath-result');
@@ -216,7 +243,7 @@ test.describe('Gateway VIPs, LB/NAT64 status and perf counters (real server)', (
         answerOf(adminPage, CONNTRACK_PATH),
         adminPage.getByTestId('perf-conntrack-load').click(),
       ]);
-      expect([401, 403]).not.toContain(res.status());
+      expectNotAuthRefused(res);
       // A retryable refusal is sent 1 + READ_RETRIES times before the card shows it.
       await expect.poll(() => reads.length, { timeout: RETRY_WAIT_MS }).toBe(expectedReads(res.status()));
       const result = adminPage.getByTestId('perf-conntrack-result');
@@ -274,12 +301,23 @@ test.describe('Gateway VIPs, LB/NAT64 status and perf counters (real server)', (
       ),
       adminPage.getByTestId('vip-add').click(),
     ]);
-    expect([401, 403]).not.toContain(addRes.status());
+    expectNotAuthRefused(addRes);
     const posts = requests.filter((r) => r.method() === 'POST' && new URL(r.url()).pathname === VIPS_PATH);
     expect(posts).toHaveLength(1);
     const sent = posts[0].postDataJSON() as { vip?: { address?: string; port?: number } };
     expect(sent.vip?.address).toBe(address);
     expect(sent.vip?.port).toBe(port);
+
+    if (addRes.status() === 403) {
+      // The system-tenant guard refused the add: the card shows the server's
+      // message, no row appears, and the row controls have nothing to drive.
+      const message = await refusal(addRes);
+      await expect(error).toBeVisible();
+      await expect(error).toContainText(message);
+      await expect(row).toHaveCount(0);
+      expect(lbWrites()).toHaveLength(1);
+      return;
+    }
 
     // The in-memory datapath accepts the add: the row controls run on it.
     expect(addRes.status()).toBe(201);

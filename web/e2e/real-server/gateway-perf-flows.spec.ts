@@ -62,8 +62,10 @@ test.describe('Gateway flow benchmark', () => {
     // the server writes as its JSON error envelope (no bridge: 404; no gateway
     // server: 503; 409 or 500 from the backend), and the page must show it; a
     // missing route, a wrong method or a non-JSON answer fails. A 200 must
-    // show the benchmark result.
-    expect([401, 403]).not.toContain(res.status());
+    // show the benchmark result. /api/v1/gateway/perf/* admits only the
+    // system tenant (iam RequireTenant) and the E2E admin belongs to its own
+    // tenant, so a 403 passes only with the guard's "required tenant" text.
+    expect(res.status(), 'the session is server-issued').not.toBe(401);
     const result = authenticatedPage.getByTestId('perf-flows-result');
     const error = authenticatedPage.getByTestId('perf-flows-error');
     if (res.ok()) {
@@ -78,12 +80,24 @@ test.describe('Gateway flow benchmark', () => {
       expect(body, 'refusal is the server JSON envelope, not a missing route').not.toBeNull();
       expect(typeof body).toBe('object');
       const envelope = body as { error?: unknown; message?: unknown };
+      const nested =
+        envelope.error && typeof envelope.error === 'object' && 'message' in envelope.error
+          ? (envelope.error as { message?: unknown }).message
+          : undefined;
       const message =
-        typeof envelope.error === 'string' && envelope.error !== '' ? envelope.error : envelope.message;
+        typeof envelope.error === 'string' && envelope.error !== ''
+          ? envelope.error
+          : typeof nested === 'string' && nested !== ''
+            ? nested
+            : envelope.message;
       expect(typeof message, 'refusal carries the server error text').toBe('string');
       expect(message).not.toBe('');
-      expect(res.status()).not.toBe(405);
-      expect([404, 409, 500, 503]).toContain(res.status());
+      if (res.status() === 403) {
+        expect(message as string, 'the only 403 is the system-tenant guard').toContain('required tenant');
+      } else {
+        expect(res.status()).not.toBe(405);
+        expect([404, 409, 500, 503]).toContain(res.status());
+      }
       await expect(authenticatedPage.getByText('Benchmark not run')).toBeVisible();
       await expect(error).toBeVisible();
       await expect(result).toHaveCount(0);
