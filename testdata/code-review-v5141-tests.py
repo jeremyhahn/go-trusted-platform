@@ -220,7 +220,7 @@ check(rc == 0 and ops(log) == ["get", "arm"] and "::warning::" in out,
       "F13 any refusal but clean status: no queue read, no enqueue, no merge (as before)")
 
 # H
-for hold in ("do-not-finish", "needs-owner", "needs-coordinator"):
+for hold in ("needs-owner",):  # v5.14.4: the only hold
     rc, out, log = run(queue=QUEUE, labels=("code-review", hold))
     check(rc == 0 and ops(log) == ["get"] and f"carries {hold}" in out,
           f"H1 {hold} under a queue: no arm, no queue read, no enqueue, no merge")

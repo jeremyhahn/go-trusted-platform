@@ -1,5 +1,5 @@
 """code-review-v5142-tests.py -- the regression tests for code-review.yml
-v5.14.2 (handbook issue 161): every reader of review attempts knows the
+v5.14.2: every reader of review attempts knows the
 folded job, and the merge queue job reads re-reviews and carried approvals as
 the gates do.
 
@@ -161,7 +161,7 @@ def section_j():
         ("J8 a skipped guard (no review asked): none", body(folded("skipped")), "", "none"),
         ("J9 a review step that failed: failed", body(folded("failed")), "", "failed"),
         ("J10 a review step that was cancelled: failed", body(folded("cancelled")), "", "failed"),
-        # v5.14.3 (issue 172): a requested review cancelled before its guard
+        # v5.14.3: a requested review cancelled before its guard
         # started is a failed attempt (fail closed), dated by the job.
         ("J11 a job cancelled before it started (no guard): failed", body(folded("cancelled-queued")), "", "failed"),
         ("J11b ... cancelled after an approval posted before it: failed",
@@ -190,7 +190,7 @@ def section_j():
 
 # --- A --------------------------------------------------------------------
 
-READERS = re.compile(r"\n( *)# v5\.14\.2 \(issue 161, P1-a and P1-b\): THE ATTEMPT AND LINEAGE READERS,.*?\n\1lineage\(\) \{.*?\n\1\}\n", re.S)
+READERS = re.compile(r"\n( *)# v5\.14\.2 \(P1-a and P1-b\): THE ATTEMPT AND LINEAGE READERS,.*?\n\1lineage\(\) \{.*?\n\1\}\n", re.S)
 
 
 def readers(text):

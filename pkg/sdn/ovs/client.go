@@ -75,7 +75,10 @@ type Client struct {
 	wg   sync.WaitGroup
 
 	// OpenFlow clients per bridge (pure Go implementation)
-	ofClients   map[string]*openflow.Client
+	ofClients map[string]*openflow.Client
+	// portMod sets or clears OFPPC_PORT_DOWN on a bridge's OpenFlow port
+	// (sendPortMod); tests replace it to stand in for the switch.
+	portMod     func(ctx context.Context, bridgeName string, portNo uint32, hwAddr net.HardwareAddr, down bool) error
 	ofClientsMu sync.RWMutex
 	ofSocketDir string // Directory for OpenFlow sockets
 
@@ -123,6 +126,7 @@ func NewClient(socketPath string, opts ...ClientOption) (*Client, error) {
 		ofSocketDir:  "/var/run/openvswitch",
 		appctlRunDir: DefaultAppCtlRunDir,
 	}
+	client.portMod = client.sendPortMod
 
 	for _, opt := range opts {
 		opt(client)
@@ -571,6 +575,16 @@ func (c *Client) getOpenFlowClient(ctx context.Context, bridgeName string) (*ope
 
 	c.ofClients[bridgeName] = ofClient
 	return ofClient, nil
+}
+
+// sendPortMod sends an OpenFlow PORT_MOD to the bridge's switch and waits
+// for its barrier, so a nil return means the datapath applied the change.
+func (c *Client) sendPortMod(ctx context.Context, bridgeName string, portNo uint32, hwAddr net.HardwareAddr, down bool) error {
+	ofClient, err := c.getOpenFlowClient(ctx, bridgeName)
+	if err != nil {
+		return err
+	}
+	return ofClient.SetPortDown(ctx, portNo, hwAddr, down)
 }
 
 // closeOpenFlowClient closes the OpenFlow client for a specific bridge
