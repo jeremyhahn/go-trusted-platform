@@ -339,11 +339,11 @@ func NewPXEIdentityHookWithProfiles(recorder PXEIdentityRecorder, profiles devic
 		// run the same check here.
 		mac, ok := VerifiedPXEMAC(ctx.Context)
 		if !ok {
-			var err error
-			mac, err = checkPXEBinding(ctx, recorder, profiles, logger)
+			binding, err := checkPXEBinding(ctx, recorder, profiles, logger)
 			if err != nil {
 				return err
 			}
+			mac = binding.mac
 		}
 		if mac == "" {
 			return nil
@@ -375,8 +375,16 @@ func NewPXEIdentityHookWithProfiles(recorder PXEIdentityRecorder, profiles devic
 }
 
 // pxeBindingKey carries, on the finalize request context, the profile MAC
-// the PXE binding hook verified against the enrolling EK.
+// and profile ID the PXE binding hook verified against the enrolling EK.
 type pxeBindingKey struct{}
+
+// pxeBinding is the PXE binding hook's answer: the profile MAC ("" when the
+// enrolment names no PXE device) and the ID of the profile whose bound EK
+// the submitted EK matched (0 when no profile was verified).
+type pxeBinding struct {
+	mac       string
+	profileID uint64
+}
 
 // VerifiedPXEMAC answers the profile MAC the PXE binding hook verified for
 // this finalize request ("" when the enrolment names no PXE device); ok is
@@ -385,8 +393,19 @@ func VerifiedPXEMAC(ctx context.Context) (mac string, ok bool) {
 	if ctx == nil {
 		return "", false
 	}
-	mac, ok = ctx.Value(pxeBindingKey{}).(string)
-	return mac, ok
+	b, ok := ctx.Value(pxeBindingKey{}).(pxeBinding)
+	return b.mac, ok
+}
+
+// VerifiedPXEProfileID answers the ID of the device profile whose bound EK
+// the PXE binding hook verified for this finalize request (0 when no
+// profile was verified); ok is false when no binding hook ran.
+func VerifiedPXEProfileID(ctx context.Context) (id uint64, ok bool) {
+	if ctx == nil {
+		return 0, false
+	}
+	b, ok := ctx.Value(pxeBindingKey{}).(pxeBinding)
+	return b.profileID, ok
 }
 
 // NewPXEBindingHook returns an ACME finalize hook that runs the PXE EK and
@@ -396,7 +415,7 @@ func VerifiedPXEMAC(ctx context.Context) (mac string, ok bool) {
 // context for the SDN hook and the PXE recorder (#2590 Codex items 3, 4).
 func NewPXEBindingHook(recorder PXEIdentityRecorder, profiles devicepkg.ConfigForDeviceFinder, logger *slog.Logger) trustedca.ACMEOrderFinalizeHook {
 	return func(ctx *trustedca.ACMEOrderFinalizeHookContext) error {
-		mac, err := checkPXEBinding(ctx, recorder, profiles, logger)
+		binding, err := checkPXEBinding(ctx, recorder, profiles, logger)
 		if err != nil {
 			return err
 		}
@@ -404,7 +423,7 @@ func NewPXEBindingHook(recorder PXEIdentityRecorder, profiles devicepkg.ConfigFo
 		if reqCtx == nil {
 			reqCtx = context.Background()
 		}
-		ctx.Context = context.WithValue(reqCtx, pxeBindingKey{}, mac)
+		ctx.Context = context.WithValue(reqCtx, pxeBindingKey{}, binding)
 		return nil
 	}
 }
@@ -413,20 +432,20 @@ func NewPXEBindingHook(recorder PXEIdentityRecorder, profiles devicepkg.ConfigFo
 // the profile MAC bound to the verified EK, or "" when the enrolment is
 // outside the PXE workflow. An unbound EK is refused only while its MAC
 // names a PXE install in progress.
-func checkPXEBinding(ctx *trustedca.ACMEOrderFinalizeHookContext, recorder PXEIdentityRecorder, profiles devicepkg.ConfigForDeviceFinder, logger *slog.Logger) (string, error) {
+func checkPXEBinding(ctx *trustedca.ACMEOrderFinalizeHookContext, recorder PXEIdentityRecorder, profiles devicepkg.ConfigForDeviceFinder, logger *slog.Logger) (pxeBinding, error) {
 	if !ctx.IsTCGCSR || ctx.Certificate == nil {
-		return "", nil
+		return pxeBinding{}, nil
 	}
 	// PXE disabled: no PXE record to bind, so no PXE-specific profile
 	// requirement may abort an ordinary TCG enrolment.
 	if recorder == nil || !recorder.Configured() {
-		return "", nil
+		return pxeBinding{}, nil
 	}
 	reqCtx := ctx.Context
 	if reqCtx == nil {
 		reqCtx = context.Background()
 	}
-	mac, err := boundProfileMAC(reqCtx, profiles, ctx.TCGData)
+	mac, profileID, err := boundProfileMAC(reqCtx, profiles, ctx.TCGData)
 	var notBound ErrPXEIdentityEKNotBound
 	if errors.As(err, &notBound) {
 		// A serial-only or otherwise unbound profile is refused only
@@ -435,27 +454,27 @@ func checkPXEBinding(ctx *trustedca.ACMEOrderFinalizeHookContext, recorder PXEId
 		// IDevID is never recorded on a PXE record.
 		active, activeErr := recorder.PXEInstallInProgressForMAC(reqCtx, mac)
 		if isServiceNotConfigured(activeErr) {
-			return "", nil
+			return pxeBinding{}, nil
 		}
 		if activeErr != nil {
-			return "", fmt.Errorf("check for a PXE install in progress: %w", activeErr)
+			return pxeBinding{}, fmt.Errorf("check for a PXE install in progress: %w", activeErr)
 		}
 		if active {
-			return "", err
+			return pxeBinding{}, err
 		}
 		logger.Debug("PXE identity: profile EK not bound and no PXE install in progress - IDevID not recorded",
 			slog.String("client_ip", ctx.ClientIP),
 			slog.String("reason", notBound.Reason))
-		return "", nil
+		return pxeBinding{}, nil
 	}
 	if err != nil {
-		return "", err
+		return pxeBinding{}, err
 	}
 	if mac == "" {
 		logger.Debug("PXE identity: no MAC bound to the verified EK - IDevID not recorded",
 			slog.String("client_ip", ctx.ClientIP))
 	}
-	return mac, nil
+	return pxeBinding{mac: mac, profileID: profileID}, nil
 }
 
 // boundProfileMAC returns the MAC of the device profile bound to the
@@ -465,9 +484,9 @@ func checkPXEBinding(ctx *trustedca.ACMEOrderFinalizeHookContext, recorder PXEId
 // ErrPXEIdentityProfileLookup. A profile with a MAC whose EK certificate
 // is missing or is not the submitted EK returns its MAC with
 // ErrPXEIdentityEKNotBound.
-func boundProfileMAC(ctx context.Context, profiles devicepkg.ConfigForDeviceFinder, tcg *trustedca.ACMETCGEnrollmentData) (string, error) {
+func boundProfileMAC(ctx context.Context, profiles devicepkg.ConfigForDeviceFinder, tcg *trustedca.ACMETCGEnrollmentData) (string, uint64, error) {
 	if profiles == nil || tcg == nil || tcg.EKCertificate == nil || tcg.EKCertificate.SerialNumber == nil {
-		return "", nil
+		return "", 0, nil
 	}
 	ekSerial := tcg.EKCertificate.SerialNumber.String()
 	profile, err := profiles.FindConfigForDevice(ctx, ekSerial, "")
@@ -475,14 +494,14 @@ func boundProfileMAC(ctx context.Context, profiles devicepkg.ConfigForDeviceFind
 		var noMatch devicepkg.ErrNoMatchingConfig
 		var noMatchPtr *devicepkg.ErrNoMatchingConfig
 		if errors.As(err, &noMatch) || errors.As(err, &noMatchPtr) {
-			return "", nil
+			return "", 0, nil
 		}
-		return "", ErrPXEIdentityProfileLookup{EKSerial: ekSerial, Err: err}
+		return "", 0, ErrPXEIdentityProfileLookup{EKSerial: ekSerial, Err: err}
 	}
 	// A profile with no MAC names no PXE device: it is outside the PXE
 	// workflow, so no EK binding is required of it.
 	if profile == nil || profile.MACAddress == "" {
-		return "", nil
+		return "", 0, nil
 	}
 	// The serial alone proves nothing: another machine can present an
 	// EK certificate with the victim's serial. The submitted EK must
@@ -491,16 +510,18 @@ func boundProfileMAC(ctx context.Context, profiles devicepkg.ConfigForDeviceFind
 	// enforces it only for a PXE install in progress.
 	mac := profile.MACAddress
 	if profile.EKCert == "" {
-		return mac, ErrPXEIdentityEKNotBound{EKSerial: ekSerial, Reason: "the matched profile has no registered EK certificate"}
+		return mac, 0, ErrPXEIdentityEKNotBound{EKSerial: ekSerial, Reason: "the matched profile has no registered EK certificate"}
 	}
 	bound, err := deviceentities.ParseEKCertPEM(profile.EKCert)
 	if err != nil {
-		return mac, ErrPXEIdentityEKNotBound{EKSerial: ekSerial, Reason: "the profile's EK certificate does not parse: " + err.Error()}
+		return mac, 0, ErrPXEIdentityEKNotBound{EKSerial: ekSerial, Reason: "the profile's EK certificate does not parse: " + err.Error()}
 	}
 	if !bytes.Equal(bound.RawSubjectPublicKeyInfo, tcg.EKCertificate.RawSubjectPublicKeyInfo) {
-		return mac, ErrPXEIdentityEKNotBound{EKSerial: ekSerial, Reason: "the submitted EK public key is not the one bound to the profile"}
+		return mac, 0, ErrPXEIdentityEKNotBound{EKSerial: ekSerial, Reason: "the submitted EK public key is not the one bound to the profile"}
 	}
-	return profile.MACAddress, nil
+	// Only here is the profile verified: its ID names the device's
+	// network policy for every later enrolment hook.
+	return profile.MACAddress, profile.ID, nil
 }
 
 // ErrPXEIdentityEKNotBound refuses an enrolment whose EK certificate
@@ -903,6 +924,11 @@ func NewSDNEnrollmentHookAdapter(hook *policy.SDNEnrollmentHook, logger *slog.Lo
 		// names the device, so this move and the PXE record agree.
 		if mac, ok := VerifiedPXEMAC(ctx.Context); ok {
 			event.VerifiedMAC = mac
+		}
+		// The EK-verified profile, not a serial-rule match, sets the
+		// policy for the port the verified MAC names.
+		if id, ok := VerifiedPXEProfileID(ctx.Context); ok {
+			event.VerifiedProfileID = id
 		}
 
 		// Populate TCG-specific fields if available
@@ -1326,8 +1352,8 @@ type RegistryParams struct {
 	// /api/v1/proxy (#2061); nil leaves the proxy routes unmounted.
 	ProxyServiceServer platformv1.ProxyServiceServer
 	// PXEWebhookEnabled is pxe.ServiceConfig.WebhookEnabled: it mounts
-	// POST /pxe/webhook/complete. Nothing in the daemon sets it today, so
-	// the route is not served.
+	// POST /pxe/webhook/complete. The daemon sets it from its pxe: section
+	// through SetPXEWebhook (serve.go).
 	PXEWebhookEnabled bool
 	// PXEWebhookSecret is pxe.ServiceConfig.WebhookSecret: the HMAC key the
 	// webhook verifies every report with (#240). Empty, an enabled webhook
