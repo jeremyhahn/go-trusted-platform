@@ -2,6 +2,7 @@ package daemon
 
 import (
 	"context"
+	"encoding/base64"
 	"testing"
 
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/platformtoken"
@@ -88,6 +89,55 @@ func TestMCPEAB_DispatchRefusesAnotherTenant(t *testing.T) {
 		if _, err := registry.ExecuteTool(ctx, tool, map[string]interface{}{"credential_id": float64(credA.ID)}); err != nil {
 			t.Fatalf("%s tenant-a: %v", tool, err)
 		}
+	}
+}
+
+// TestMCPEAB_ValidateRefusesAnotherTenant pins #2714: the validate tool
+// applies the gRPC ValidateCredential tenant rule after Validate, so
+// tenant-a holding tenant-b's KeyID and HMAC key gets PermissionDenied and
+// no record, while the owner, the system tenant and an operator are
+// admitted.
+func TestMCPEAB_ValidateRefusesAnotherTenant(t *testing.T) {
+	const tool = "platform_eab_validate_credential"
+	hmacKey := base64.RawURLEncoding.EncodeToString([]byte{0x01, 0x02, 0x03, 0x04})
+	p, credA, credB := newMCPEABTenantFixture(t)
+	registry := mcp.NewToolRegistry(p, logging.DefaultLogger())
+
+	res, err := registry.ExecuteTool(mcpCallerContext("tenant-a"), tool,
+		map[string]interface{}{"key_id": credB.KeyID, "hmac_key": hmacKey})
+	requireEABCode(t, "validate tenant-b", err, codes.PermissionDenied)
+	if res != nil {
+		t.Fatalf("validate tenant-b returned %v", res)
+	}
+
+	callers := map[string]context.Context{
+		"own":      mcpCallerContext("tenant-a"),
+		"owner":    mcpCallerContext("tenant-b"),
+		"system":   mcpCallerContext("system"),
+		"operator": operatorContext(),
+	}
+	for name, ctx := range callers {
+		keyID := credB.KeyID
+		if name == "own" {
+			keyID = credA.KeyID
+		}
+		res, err := registry.ExecuteTool(ctx, tool, map[string]interface{}{"key_id": keyID, "hmac_key": hmacKey})
+		if err != nil {
+			t.Fatalf("validate %s: %v", name, err)
+		}
+		if m, ok := res.(map[string]interface{}); !ok || m["valid"] != true {
+			t.Fatalf("validate %s: got %v, want valid", name, res)
+		}
+	}
+
+	// The invalid-key answer keeps its shape: valid=false, no error.
+	res, err = registry.ExecuteTool(mcpCallerContext("tenant-a"), tool,
+		map[string]interface{}{"key_id": "missing", "hmac_key": hmacKey})
+	if err != nil {
+		t.Fatalf("validate missing: %v", err)
+	}
+	if m, ok := res.(map[string]interface{}); !ok || m["valid"] != false {
+		t.Fatalf("validate missing: got %v, want valid=false", res)
 	}
 }
 

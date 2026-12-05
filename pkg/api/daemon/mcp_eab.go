@@ -395,6 +395,11 @@ func (p *MCPServiceProvider) EABValidateCredential(
 			"error_message": err.Error(),
 		}, nil
 	}
+	// Same tenant rule as gRPC ValidateCredential: a valid key of another
+	// tenant's credential is refused with no record (#2714).
+	if err := p.authorizeEABCredential(ctx, cred); err != nil {
+		return nil, err
+	}
 	return map[string]interface{}{
 		"valid":      true,
 		"credential": eabCredentialJSON(cred, false),
