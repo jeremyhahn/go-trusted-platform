@@ -352,7 +352,7 @@ test.describe('Gateway VIPs, LB/NAT64 status and perf counters (real server)', (
       await expect(error).toHaveCount(0);
 
       // The datapath holds the new backend: GetVIP reads it back.
-      const after = await sdk.gateway.getVIP('tcp', address, port);
+      const after = await sdk.gateway.getVIP({ protocol: 'tcp', address, port });
       expect(JSON.stringify(after.data ?? {})).toContain('192.0.2.202');
 
       // Remove asks first; only the confirm sends RemoveVIP.
@@ -370,10 +370,10 @@ test.describe('Gateway VIPs, LB/NAT64 status and perf counters (real server)', (
     } finally {
       const listed = await sdk.gateway.listVIPs();
       const still = (listed.data?.vips ?? []).some(
-        (v) => v.vip?.protocol === 'tcp' && v.vip?.address === address && v.vip?.port === port,
+        (v) => v.protocol === 'tcp' && v.address === address && v.port === port,
       );
       if (still) {
-        await sdk.gateway.removeVIP('tcp', address, port);
+        await sdk.gateway.removeVIP({ protocol: 'tcp', address, port });
       }
     }
   });

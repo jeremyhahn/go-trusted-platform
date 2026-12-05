@@ -234,7 +234,7 @@ export function GatewayVIPsCard({ refreshKey }: { refreshKey?: number } = {}) {
     if (!cfg) {
       return;
     }
-    await write(() => gateway.removeVIP(cfg$!1));
+    await write(() => gateway.removeVIP(cfg));
   };
 
   // Reads one VIP through GetVIP. A read: open to every role, no list re-read.
@@ -246,7 +246,7 @@ export function GatewayVIPsCard({ refreshKey }: { refreshKey?: number } = {}) {
     const key = keyOf(vip);
     setDetailBusy(true);
     try {
-      const res = await gateway.getVIP(cfg$!1);
+      const res = await gateway.getVIP(cfg);
       if (res.error) {
         setDetail({ key, vip: null, error: res.error.message || 'The gateway did not return the VIP' });
       } else {
@@ -344,7 +344,7 @@ export function GatewayVIPsCard({ refreshKey }: { refreshKey?: number } = {}) {
                         disabled={writesDisabled}
                         onClick={() => {
                           setEditKey(key);
-                          setEditText(formatBackends(cfg?.backends ?? []));
+                          setEditText(formatBackends((cfg?.backends ?? []).map((b) => b.backend)));
                         }}
                       >
                         Edit backends

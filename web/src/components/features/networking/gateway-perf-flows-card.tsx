@@ -27,7 +27,7 @@ import {
   DialogTitle,
 } from '@/components/ui/dialog';
 import { useGateway, useOptionalAuth } from '@/hooks';
-import type { GetPerfFlowsResponse } from 'trusted-platform-sdk';
+import type { PerfFlowsResult } from 'trusted-platform-sdk';
 import { Gated } from '@/components/features/capabilities/gated';
 
 /** The server's capability op for a benchmark run. */
@@ -54,7 +54,7 @@ export function GatewayPerfFlowsCard() {
   const isAdmin = auth?.user?.roles.includes('admin') ?? false;
   const [dialogOpen, setDialogOpen] = useState(false);
   const [running, setRunning] = useState(false);
-  const [result, setResult] = useState<GetPerfFlowsResponse | null>(null);
+  const [result, setResult] = useState<PerfFlowsResult | null>(null);
   const [error, setError] = useState<string | null>(null);
 
   const handleConfirm = async () => {

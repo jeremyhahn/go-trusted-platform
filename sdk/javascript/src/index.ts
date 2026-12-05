@@ -885,6 +885,7 @@ export type {
   PerfFlowsResult,
   PerfDatapath,
   PerfConntrack,
+  NAT64Status,
 } from './types/gateway.js';
 
 // SDN types

@@ -20,7 +20,7 @@ import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/com
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { useGateway, useOptionalAuth } from '@/hooks';
-import type { GetPerfConntrackResponse, GetPerfDatapathResponse } from 'trusted-platform-sdk';
+import type { PerfConntrack, PerfDatapath } from 'trusted-platform-sdk';
 import { Gated } from '@/components/features/capabilities/gated';
 
 /** The server's capability ops for the two reads. */
@@ -46,7 +46,7 @@ export function parseZone(text: string): number | undefined | null {
   return n <= MAX_ZONE ? n : null;
 }
 
-function Counter({ label, value }: { label: string; value: string | undefined }) {
+function Counter({ label, value }: { label: string; value: number | undefined }) {
   return (
     <div>
       <dt className="text-muted-foreground">{label}</dt>
@@ -62,8 +62,8 @@ export function GatewayPerfCountersCard() {
   const [bridge, setBridge] = useState('');
   const [zone, setZone] = useState('');
   const [loading, setLoading] = useState(false);
-  const [datapath, setDatapath] = useState<GetPerfDatapathResponse | null>(null);
-  const [conntrack, setConntrack] = useState<GetPerfConntrackResponse | null>(null);
+  const [datapath, setDatapath] = useState<PerfDatapath | null>(null);
+  const [conntrack, setConntrack] = useState<PerfConntrack | null>(null);
   const [error, setError] = useState<string | null>(null);
   const zoneValue = parseZone(zone);
 
