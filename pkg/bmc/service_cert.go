@@ -27,12 +27,9 @@ import (
 // Callers that obtain a ManagedCertificateManager via this helper must
 // Close it when finished to release any open backend resources.
 func (s *Service) certManagerFor(ctx context.Context, profileID uint64) (ManagedCertificateManager, error) {
-	if s.profiles == nil {
-		return nil, ErrProfileNotFound{ProfileID: profileID}
-	}
-	cfg, err := s.profiles.Get(ctx, profileID)
+	cfg, err := s.profileConfig(ctx, profileID)
 	if err != nil {
-		return nil, ErrProfileNotFound{ProfileID: profileID}
+		return nil, err
 	}
 	backend := cfg.Backend
 	if backend == "" {
