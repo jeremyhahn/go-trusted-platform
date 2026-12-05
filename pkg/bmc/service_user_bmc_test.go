@@ -609,23 +609,24 @@ func TestService_CreateUserEnabledAuthenticates_Simulator(t *testing.T) {
 	ctx := context.Background()
 	svc, addr := newSimUserServiceSim(t)
 
-	if err := svc.CreateUser(ctx, 1, bmc.User{Slot: 5, Username: "newop", Enabled: true, Privilege: bmc.PrivilegeOperator}, "n3w-op-pass"); err != nil {
+	// FIPS builds refuse IPMI passwords under 14 bytes (HMAC key length), so both passwords are longer.
+	if err := svc.CreateUser(ctx, 1, bmc.User{Slot: 5, Username: "newop", Enabled: true, Privilege: bmc.PrivilegeOperator}, "n3w-op-passw0rd"); err != nil {
 		t.Fatalf("CreateUser enabled: %v", err)
 	}
-	if err := svc.CreateUser(ctx, 1, bmc.User{Slot: 6, Username: "idleop", Enabled: false, Privilege: bmc.PrivilegeOperator}, "idle-op-pass"); err != nil {
+	if err := svc.CreateUser(ctx, 1, bmc.User{Slot: 6, Username: "idleop", Enabled: false, Privilege: bmc.PrivilegeOperator}, "idle-op-passw0rd"); err != nil {
 		t.Fatalf("CreateUser disabled: %v", err)
 	}
 
 	loginCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
-	enabled := newSimLoginService(t, addr, "newop", "n3w-op-pass")
+	enabled := newSimLoginService(t, addr, "newop", "n3w-op-passw0rd")
 	if _, err := enabled.ListUsers(loginCtx, 1); err != nil {
 		t.Errorf("session as the enabled new user: %v, want success", err)
 	}
 	// The refused handshake may end only at the deadline; keep it short.
 	refusedCtx, cancelRefused := context.WithTimeout(ctx, 2*time.Second)
 	defer cancelRefused()
-	disabled := newSimLoginService(t, addr, "idleop", "idle-op-pass")
+	disabled := newSimLoginService(t, addr, "idleop", "idle-op-passw0rd")
 	if _, err := disabled.ListUsers(refusedCtx, 1); err == nil {
 		t.Error("session as the disabled new user succeeded, want refusal")
 	}
