@@ -1,6 +1,6 @@
 package quicbaas
 
-// mcp-go compatibility (the version go.mod pins) for the pinned go-quicbaas MCP transport. for the pinned go-quicbaas MCP transport.
+// mcp-go compatibility (the version go.mod pins) for the pinned go-quicbaas MCP transport.
 //
 // The platform links mark3labs/mcp-go through go-quicbaas/sdk/go (the
 // ModuleMCPServer alias) and go-quicbaas/sdk/go/transport/mcp (the SDK's MCP
