@@ -49,18 +49,12 @@ const VIP_URL = "https://platform.test/api/v1/sdn/gateway/lb/vips/tcp/192.0.2.10
 const KEY = "tcp-192.0.2.10-443";
 
 const listedVIP = {
-  vip: {
-    address: "192.0.2.10",
-    port: 443,
-    protocol: "tcp",
-    algorithm: "hash",
-    backends: [
-      { address: "192.0.2.21", port: 8443, weight: 0 },
-      { address: "192.0.2.22", port: 8443, weight: 0 },
-    ],
-  },
-  ctZone: 7,
-  groupId: 3,
+  address: "192.0.2.10",
+  port: 443,
+  protocol: "tcp",
+  algorithm: "hash",
+  ct_zone: 7,
+  group_id: 3,
   backends: [
     { backend: { address: "192.0.2.21", port: 8443, weight: 0 }, healthy: true },
     { backend: { address: "192.0.2.22", port: 8443, weight: 0 }, healthy: false },
@@ -166,16 +160,13 @@ describe("GatewayVIPsCard", () => {
     const posts = calls("POST", LIST_URL);
     expect(posts).toHaveLength(1);
     expect(bodyOf(posts[0])).toEqual({
-      vip: {
-        protocol: "tcp",
-        address: "192.0.2.11",
-        port: 80,
-        algorithm: "",
-        backends: [
+      address: "192.0.2.11",
+      port: 80,
+      protocol: "tcp",
+      backends: [
           { address: "192.0.2.21", port: 8080, weight: 0 },
           { address: "192.0.2.22", port: 8080, weight: 3 },
-        ],
-      },
+      ],
     });
   });
 
@@ -349,7 +340,7 @@ describe("GatewayVIPsCard", () => {
 
   it("Details reads the VIP and shows its zone, group and backend health", async () => {
     writeAnswer = () =>
-      jsonResponse(200, { code: 200, success: true, payload: { vip: { ...listedVIP, ctZone: 9, groupId: 4 } } });
+      jsonResponse(200, { code: 200, success: true, payload: { ...listedVIP, ct_zone: 9, group_id: 4 } });
     await renderCard();
     await screen.findByTestId(`vip-${KEY}`);
 
@@ -367,7 +358,7 @@ describe("GatewayVIPsCard", () => {
   it("a non-admin can read the details", async () => {
     auth.current = { user: { roles: ["user"] } };
     writeAnswer = () =>
-      jsonResponse(200, { code: 200, success: true, payload: { vip: { ...listedVIP, ctZone: 9, groupId: 4 } } });
+      jsonResponse(200, { code: 200, success: true, payload: { ...listedVIP, ct_zone: 9, group_id: 4 } });
     await renderCard();
     await screen.findByTestId(`vip-${KEY}`);
 
@@ -409,15 +400,12 @@ describe("GatewayVIPsCard", () => {
     let resolveFirst!: (r: Response) => void;
     const first = new Promise<Response>((r) => (resolveFirst = r));
     const addedVIP = {
-      vip: {
-        address: "192.0.2.11",
-        port: 80,
-        protocol: "tcp",
-        algorithm: "",
-        backends: [{ address: "192.0.2.21", port: 8080, weight: 0 }],
-      },
-      ctZone: 8,
-      groupId: 5,
+      address: "192.0.2.11",
+      port: 80,
+      protocol: "tcp",
+      algorithm: "",
+      ct_zone: 8,
+      group_id: 5,
       backends: [{ backend: { address: "192.0.2.21", port: 8080, weight: 0 }, healthy: true }],
     };
     let listReads = 0;
