@@ -858,6 +858,8 @@ export interface BatchItemResult {
   ciphertext?: string;
   nonce?: string;
   plaintext?: string;
+  /** Key version that decrypted the item (batch-decrypt only) */
+  key_version?: number;
   error?: string;
 }
 
@@ -867,6 +869,8 @@ export interface BatchItemResult {
  */
 export interface BatchResponse {
   key_id: string;
+  /** Key version the items were encrypted under (batch-encrypt only) */
+  key_version?: number;
   results: BatchItemResult[];
   success_count: number;
   failure_count: number;

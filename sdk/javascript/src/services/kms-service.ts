@@ -386,11 +386,12 @@ export class KMSService extends BaseService {
    * Rewrap a ciphertext under the key's current version
    *
    * Reaches the served route POST /api/v1/kms/rewrap: the REST body is
-   * `{ source_key_id, ciphertext, source_context?, source_nonce? }` (base64
-   * strings; the key id goes in the body, not the path). The server
-   * re-encrypts under the key's current version and refuses a destination
-   * key other than the source, a dest_context and a pinned
-   * source_key_version, so the SDK does not send them.
+   * `{ source_key_id, destination_key_id, ciphertext, source_context?,
+   * source_nonce? }` (base64 strings; the key ids go in the body, not the
+   * path). The handler (pkg/api/rest/kms_handlers.go handleRewrap) refuses a
+   * body without destination_key_id, so the SDK sends the source key there:
+   * the rewrap re-encrypts under that key's current version. dest_context and
+   * a pinned source_key_version are not sent.
    *
    * @param request - Rewrap request
    * @returns The new key version, ciphertext and nonce
@@ -398,11 +399,13 @@ export class KMSService extends BaseService {
   async rewrap(request: RewrapRequest): Promise<ApiResponse<RewrapResponse>> {
     const body: {
       source_key_id: string;
+      destination_key_id: string;
       ciphertext: string;
       source_context?: string;
       source_nonce?: string;
     } = {
       source_key_id: request.sourceKeyId,
+      destination_key_id: request.sourceKeyId,
       ciphertext: request.ciphertext,
     };
     if (request.sourceContext !== undefined) {
