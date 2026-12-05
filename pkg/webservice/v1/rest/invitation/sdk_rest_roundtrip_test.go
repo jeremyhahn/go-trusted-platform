@@ -124,6 +124,26 @@ func serveInvitations(t *testing.T, srv platformv1.InvitationServiceServer) (*ht
 	return server, platformv1.NewInvitationServiceClient(adapter.Connection())
 }
 
+// serveInvitationsAs is serveInvitations behind a verified session for
+// userID in no tenant, so invitationInCallerTenant skips the tenant lookup.
+func serveInvitationsAs(t *testing.T, srv platformv1.InvitationServiceServer, userID string) (*httptest.Server, platformv1.InvitationServiceClient) {
+	t.Helper()
+
+	mux := invitationMux(srv)
+	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mux.ServeHTTP(w, withSession(r, "", userID))
+	}))
+	t.Cleanup(server.Close)
+
+	tlsConfig := server.Client().Transport.(*http.Transport).TLSClientConfig.Clone()
+	adapter, err := sdkrest.Connect(context.Background(),
+		platform.NewOptions(platform.WithRESTAddr(server.URL), platform.WithTLSConfig(tlsConfig)))
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, adapter.Close()) })
+
+	return server, platformv1.NewInvitationServiceClient(adapter.Connection())
+}
+
 // TestSDKREST_GetInvitationByToken: the token travels in the path of the
 // invitee route, and the invitation the handler returns reaches the caller.
 // Before #452 the SDK sent GET /api/v1/invitations/by-token, which 404'd.
@@ -154,18 +174,21 @@ func TestSDKREST_GetInvitationByToken_EmptyTokenNeverLeavesTheClient(t *testing.
 }
 
 // TestSDKREST_InvitationItemOperations: the invitation id travels in the
-// numeric {id} segment, and RevokeInvitation keeps revoker_id in the body.
+// numeric {id} segment, and RevokeInvitation records the revoker from the
+// verified session, never from the body.
 func TestSDKREST_InvitationItemOperations(t *testing.T) {
 	ctx := context.Background()
 	cases := []struct {
-		name string
-		call func(platformv1.InvitationServiceClient) error
-		want proto.Message
+		name    string
+		session string
+		call    func(platformv1.InvitationServiceClient) error
+		want    proto.Message
 	}{
 		{
-			name: "RevokeInvitation",
+			name:    "RevokeInvitation",
+			session: "7",
 			call: func(c platformv1.InvitationServiceClient) error {
-				_, err := c.RevokeInvitation(ctx, &platformv1.RevokeInvitationRequest{InvitationId: 42, RevokerId: 7})
+				_, err := c.RevokeInvitation(ctx, &platformv1.RevokeInvitationRequest{InvitationId: 42, RevokerId: 99})
 				return err
 			},
 			want: &platformv1.RevokeInvitationRequest{InvitationId: 42, RevokerId: 7},
@@ -183,7 +206,12 @@ func TestSDKREST_InvitationItemOperations(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			srv := &fakeInvitationServer{}
-			_, client := serveInvitations(t, srv)
+			var client platformv1.InvitationServiceClient
+			if tc.session != "" {
+				_, client = serveInvitationsAs(t, srv, tc.session)
+			} else {
+				_, client = serveInvitations(t, srv)
+			}
 
 			require.NoError(t, tc.call(client))
 

@@ -72,6 +72,11 @@ type EmbeddedServer struct {
 	// dispatches through it.
 	containerAttestor *ContainerAttestorAdapter
 
+	// adjustServerConfig, when set, edits the QuicBaaS native config Start
+	// builds before the server is created. Tests use it to start a real
+	// server with TLS disabled, where UpdateCA refuses every CA.
+	adjustServerConfig func(*quicbaassdk.ServerFullConfig)
+
 	started atomic.Bool
 	closed  atomic.Bool
 	mu      sync.RWMutex
@@ -128,6 +133,9 @@ func (s *EmbeddedServer) Start(ctx context.Context) error {
 
 	// Convert to QuicBaaS native config
 	dbConfig := s.config.ToQuicBaaSConfig()
+	if s.adjustServerConfig != nil {
+		s.adjustServerConfig(dbConfig)
+	}
 
 	// Log configuration for debugging
 	s.logger.Debug("QuicBaaS embedded server config",
@@ -363,19 +371,34 @@ func (s *EmbeddedServer) SetCA(ca xkmssdk.TrustedCA) error {
 	if !s.started.Load() || s.server == nil {
 		return ErrServerNotStarted{}
 	}
-	// Surface the CA to the ceremony adapter FIRST so that
-	// Security().Ceremony().Initialize() always sees the latest CA, even
-	// when the QuicBaaS CertificateService swap fails (e.g. TLS is
-	// disabled). The adapter is independent of the CertificateService —
-	// it backs the M6 gate's ceremony bootstrap, which the operator must
-	// be able to drive even on a transport-less server.
-	s.storeActiveCA(ca)
-	// Best-effort UpdateCA: errors are surfaced to the caller but the
-	// ceremony adapter still picks up the new CA above.
+	// UpdateCA first: a CA the QuicBaaS CertificateService refuses (e.g.
+	// TLS is disabled, so no CA adapter is wired) never reaches the
+	// ceremony adapter, so Security().Ceremony() keeps the CA it had.
 	if err := s.server.UpdateCA(ca); err != nil {
 		return err
 	}
+	s.storeActiveCA(ca)
 	return nil
+}
+
+// ActiveCA returns the CA the ceremony adapter serves, or nil when none is
+// installed. SetCA stores it only after UpdateCA took it, so a failed SetCA
+// leaves the earlier CA in place.
+func (s *EmbeddedServer) ActiveCA() xkmssdk.TrustedCA {
+	return s.loadActiveCA()
+}
+
+// RestoreActiveCA puts prev back as the ceremony adapter's CA (nil clears
+// it) without calling UpdateCA. A caller whose SetCA failed after the store
+// uses it to undo the store, so the ceremony does not run on a CA the rest
+// of the platform did not take.
+func (s *EmbeddedServer) RestoreActiveCA(prev xkmssdk.TrustedCA) {
+	if s == nil {
+		return
+	}
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	s.storeActiveCA(prev)
 }
 
 // loadActiveCA returns the currently-installed external CA, or nil when
