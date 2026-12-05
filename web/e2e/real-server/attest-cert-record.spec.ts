@@ -121,6 +121,9 @@ test.describe('Record attestation certificate (#491), real server', () => {
     await expect(adminPage.getByTestId('attest-cert-absent')).toBeVisible();
 
     const after = await sdk.device.getDevice(deviceId);
+    // A failed read has no data, which would read as "no certificate".
+    expect(after.success, `the server reads device ${deviceId}: ${JSON.stringify(after.error)}`).toBe(true);
+    expect(String(deviceOf(after.data).id ?? '')).toBe(deviceId);
     expect(deviceOf(after.data).attest_cert ?? '').toBe('');
   });
 });
