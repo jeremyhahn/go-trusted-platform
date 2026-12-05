@@ -166,6 +166,19 @@ describe('DeviceTable Attestation column', () => {
     }
   });
 
+  it('a failed attestation list read says Reports unavailable on every row, not Never collected', () => {
+    stubControlPlane({});
+    const devices = [device({ id: '1', name: 'Node-A', tpm }), device({ id: '2', name: 'Node-B', tpm })];
+    render(withControlPlane(<DeviceTable devices={devices} reports={new Map()} reportsState="error" />));
+
+    for (const name of ['Node-A', 'Node-B']) {
+      expect(row(name).getByText('Reports unavailable')).toBeDefined();
+      expect(row(name).queryByTestId('fleet-never-collected')).toBeNull();
+      expect(row(name).queryByText('Never collected')).toBeNull();
+      expect(row(name).queryByText('Reporting not configured')).toBeNull();
+    }
+  });
+
   it('Refresh attestation from the row menu enqueues and re-reads the fleet', async () => {
     const sent = stubControlPlane({ 'POST /api/v1/attestation/reports/7/refresh': accepted });
     const onDeviceChange = vi.fn();
