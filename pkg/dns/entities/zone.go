@@ -24,8 +24,8 @@ import (
 // When nil, the global DNSSECConfig defaults are used for zone signing.
 type Zone struct {
 	ID          uint64            `json:"id" yaml:"id" mapstructure:"id"`
-	Name        string            `json:"name" yaml:"name" mapstructure:"name"`
-	TenantID    string            `json:"tenant_id" yaml:"tenant_id" mapstructure:"tenant_id"`
+	Name        string            `json:"name" yaml:"name" mapstructure:"name" index:"unique,ci"`
+	TenantID    string            `json:"tenant_id" yaml:"tenant_id" mapstructure:"tenant_id" index:"true"`
 	TTL         uint32            `json:"ttl" yaml:"ttl" mapstructure:"ttl"`
 	KSK         *common.KeyConfig `json:"ksk,omitempty" yaml:"ksk,omitempty" mapstructure:"ksk"`
 	ZSK         *common.KeyConfig `json:"zsk,omitempty" yaml:"zsk,omitempty" mapstructure:"zsk"`
