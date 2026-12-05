@@ -1,6 +1,6 @@
 import type { Locator, Page, Response } from '@playwright/test';
 import type { PlatformClient } from 'trusted-platform-sdk';
-import { test, expect, sessionClaims } from './fixtures';
+import { test, expect, ensureMemberRole, sessionClaims } from './fixtures';
 import { unwrapPayload } from './fixtures/wire';
 
 /**
@@ -75,19 +75,6 @@ async function seed(sdk: PlatformClient, role = 'member'): Promise<Inv & { email
 // (#1992) and answers InvalidArgument for a role it does not hold. qrdb's
 // built-in roles include admin and owner but not member, the page's default:
 // give the fresh owner's tenant a member role so the page's create succeeds.
-async function ensureMemberRole(sdk: PlatformClient, tenantId: string): Promise<void> {
-  const listed = await sdk.iam.listRoles({ tenantId });
-  expect(listed.success, `listRoles: ${JSON.stringify(listed.error)}`).toBe(true);
-  const roles = ((listed.data ?? {}) as { roles?: { name?: string }[] }).roles ?? [];
-  if (roles.some((r) => r.name === 'member')) return;
-  const created = await sdk.iam.createRole({
-    tenantId,
-    name: 'member',
-    description: 'e2e invitation role (the invitations page default)',
-    permissions: ['devices:*'],
-  });
-  expect(created.success, `createRole(member): ${JSON.stringify(created.error)}`).toBe(true);
-}
 
 type View = { kind: 'login' } | { kind: 'denied' } | { kind: 'owner'; listed: Inv[] };
 

@@ -474,7 +474,16 @@ test.describe('Devices management, real server', () => {
   });
 
   test.describe('Access Control', () => {
-    // gap: should allow tenant members to view devices: the harness signs in only its admin; it cannot create a tenant-member session
+    test.describe('Tenant member', () => {
+      // The member is invited by the tenant owner: invitation.create checks ownership.
+      test.use({ freshOwner: true });
+
+      test('should allow tenant members to view devices', async ({ sdk, memberPage }) => {
+        const dev = await seed(sdk);
+        await openDevices(memberPage);
+        await expect(rowOf(memberPage, dev.serial)).toBeVisible();
+      });
+    });
 
     test('should redirect unauthenticated users to login', async ({ page }) => {
       await page.goto('/devices/');
