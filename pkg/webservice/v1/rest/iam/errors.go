@@ -264,6 +264,10 @@ func (e ErrConflictingQueryTenant) Error() string {
 // daemon wired no IAM PEP, so the route answers 503 rather than a verdict.
 type ErrPEPClientMissing struct{}
 
+// pepServiceName names the policy enforcement point in a
+// SERVICE_NOT_CONFIGURED 503.
+const pepServiceName = "IAM.PEP"
+
 func (e ErrPEPClientMissing) Error() string {
 	return "rest/iam: no policy enforcement point is wired to check permissions"
 }
