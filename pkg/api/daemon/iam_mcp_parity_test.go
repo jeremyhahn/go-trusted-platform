@@ -599,11 +599,12 @@ func TestCreateMCPServer_HandsTheIAMClientsToTheProvider(t *testing.T) {
 	require.NoError(t, err)
 	registry := mcp.NewToolRegistry(d.mcpProvider, logging.DefaultLogger())
 
-	user, err := registry.ExecuteTool(ctx, "iam_get_user", map[string]interface{}{"tenant_id": "acme", "user_id": "alice@acme.test"})
+	caller := mcpTenantCaller("acme")
+	user, err := registry.ExecuteTool(caller, "iam_get_user", map[string]interface{}{"tenant_id": "acme", "user_id": "alice@acme.test"})
 	require.NoError(t, err, "the user tools answer from the IAM client")
 	assert.Equal(t, "alice@acme.test", user.(map[string]interface{})["user"].(map[string]interface{})["email"])
 
-	decision, err := registry.ExecuteTool(ctx, "iam_check_permission", map[string]interface{}{
+	decision, err := registry.ExecuteTool(caller, "iam_check_permission", map[string]interface{}{
 		"tenant_id": "acme", "subject_id": "alice", "roles": []interface{}{"reader"},
 		"action": "device:read", "resource": "device://rack-1",
 	})

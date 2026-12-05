@@ -43,6 +43,11 @@ type GenerateKeyRequest struct {
 	Owner       string            `json:"owner,omitempty"`
 	KeySpec     *KMSKeySpec       `json:"keySpec,omitempty"`
 
+	// DaemonKeySpec is the daemon contract's nested key_spec (snake case,
+	// with exportable and deletion_protection inside it); Resolve fills
+	// the top-level fields from it.
+	DaemonKeySpec *DaemonKeySpec `json:"key_spec,omitempty"`
+
 	// Exportable marks the key material as exportable from the KMS.
 	Exportable bool `json:"exportable,omitempty"`
 
@@ -63,15 +68,44 @@ type KMSKeySpec struct {
 // Resolve flattens the optional KeySpec nested envelope into top-level
 // Algorithm/Usage so handlers can stay agnostic of the wire shape.
 func (r *GenerateKeyRequest) Resolve() {
-	if r.KeySpec == nil {
-		return
+	if r.KeySpec != nil {
+		if r.Algorithm == "" {
+			r.Algorithm = r.KeySpec.Algorithm
+		}
+		if len(r.Usage) == 0 {
+			r.Usage = r.KeySpec.Usage
+		}
 	}
-	if r.Algorithm == "" {
-		r.Algorithm = r.KeySpec.Algorithm
+	if s := r.DaemonKeySpec; s != nil {
+		r.Algorithm, r.Usage = s.fill(r.Algorithm, r.Usage)
+		r.Exportable = r.Exportable || s.Exportable
+		r.DeletionProtection = r.DeletionProtection || s.DeletionProtection
 	}
-	if len(r.Usage) == 0 {
-		r.Usage = r.KeySpec.Usage
+}
+
+// DaemonKeySpec is the nested key_spec object of the daemon REST contract
+// (docs/kms/api.md): its generate and import read the algorithm and usage
+// names there. This router serves those paths on the daemon listener ahead
+// of the daemon's own handlers, so it reads the same object and a request
+// the daemon took keeps working.
+type DaemonKeySpec struct {
+	Algorithm          string   `json:"algorithm,omitempty"`
+	KeySize            int32    `json:"key_size,omitempty"`
+	Usage              []string `json:"usage,omitempty"`
+	Exportable         bool     `json:"exportable,omitempty"`
+	DeletionProtection bool     `json:"deletion_protection,omitempty"`
+}
+
+// fill answers the algorithm and usage with the spec's in place of empty
+// top-level ones; a top-level value wins.
+func (s *DaemonKeySpec) fill(alg string, usage []string) (string, []string) {
+	if alg == "" {
+		alg = s.Algorithm
 	}
+	if len(usage) == 0 {
+		usage = s.Usage
+	}
+	return alg, usage
 }
 
 // GenerateKeyResponse is the response for key generation.
@@ -96,6 +130,18 @@ type ImportKeyRequest struct {
 	Algorithm     string            `json:"algorithm"`
 	Usage         []string          `json:"usage,omitempty"`
 	Tags          map[string]string `json:"tags,omitempty"`
+
+	// DaemonKeySpec is the daemon contract's nested key_spec; Resolve
+	// fills an empty Algorithm and Usage from it.
+	DaemonKeySpec *DaemonKeySpec `json:"key_spec,omitempty"`
+}
+
+// Resolve flattens the daemon contract's nested key_spec onto the
+// top-level Algorithm and Usage; a top-level value wins.
+func (r *ImportKeyRequest) Resolve() {
+	if r.DaemonKeySpec != nil {
+		r.Algorithm, r.Usage = r.DaemonKeySpec.fill(r.Algorithm, r.Usage)
+	}
 }
 
 // ImportKeyResponse is the response from importing a key.
@@ -116,9 +162,26 @@ type KeyInfoResponse struct {
 	RotatedAt time.Time `json:"rotated_at,omitempty"`
 }
 
+// KeyDetailResponse is GET /api/v1/kms/keys/{name}: the key's info and the
+// lifecycle and policy fields the KMS stored for it.
+type KeyDetailResponse struct {
+	KeyInfoResponse
+	Status             string            `json:"status"`
+	Exportable         bool              `json:"exportable"`
+	DeletionProtection bool              `json:"deletion_protection"`
+	Description        string            `json:"description,omitempty"`
+	Owner              string            `json:"owner,omitempty"`
+	Tags               map[string]string `json:"tags,omitempty"`
+	UpdatedAt          time.Time         `json:"updated_at,omitempty"`
+	LastUsedAt         time.Time         `json:"last_used_at,omitempty"`
+}
+
 // ListKeysResponse is the response from listing keys.
 type ListKeysResponse struct {
-	Keys []KeyInfoResponse `json:"keys"`
+	Keys       []KeyInfoResponse `json:"keys"`
+	NextCursor string            `json:"next_cursor,omitempty"`
+	HasMore    bool              `json:"has_more"`
+	TotalCount int               `json:"total_count"`
 }
 
 // RotateKeyResponse is the response from key rotation.
@@ -160,6 +223,17 @@ type ListKeyVersionsResponse struct {
 // call does not carry a reason field on the wire.
 type RevokeKeyRequest struct {
 	Reason string `json:"reason,omitempty"`
+}
+
+// DeleteKeyResponse confirms a key deletion with the fields the daemon's
+// DELETE /api/v1/kms/keys/{id} route has always answered: the key ID, its
+// status as the platform.v1 KeyStatus number (KEY_STATUS_DESTROYED), and the
+// deletion date and timestamp in Unix seconds.
+type DeleteKeyResponse struct {
+	KeyID        string `json:"key_id"`
+	Status       int32  `json:"status"`
+	DeletionDate int64  `json:"deletion_date,omitempty"`
+	Timestamp    int64  `json:"timestamp"`
 }
 
 // RevokeKeyResponse confirms a key revocation.

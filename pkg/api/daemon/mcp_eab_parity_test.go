@@ -271,7 +271,7 @@ func TestEABParity_UnknownStatusFilterRefused(t *testing.T) {
 	f := newEABParityFixture()
 	seedEABCredential(t, f.svc, "t", eab.StatusActive)
 
-	_, err := f.mcp.EABListCredentials(context.Background(), mcp.EABListParams{Status: "bogus"})
+	_, err := f.mcp.EABListCredentials(operatorContext(), mcp.EABListParams{Status: "bogus"})
 	if status.Code(err) != codes.InvalidArgument {
 		t.Fatalf("class = %v, want InvalidArgument", status.Code(err))
 	}

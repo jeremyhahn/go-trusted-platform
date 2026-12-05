@@ -15,6 +15,7 @@ import (
 
 	"github.com/jeremyhahn/go-trusted-platform/pkg/logging"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/webservice/v1/response"
+	platformv1 "github.com/jeremyhahn/go-trusted-platform/sdk/go/gen"
 
 	cryptoclient "github.com/jeremyhahn/go-quicbaas/sdk/go/client/crypto"
 	dekclient "github.com/jeremyhahn/go-quicbaas/sdk/go/client/dek"
@@ -66,6 +67,13 @@ func (f *covKMS) GetKey(_ context.Context, keyID string) (*kmsclient.KeyInfo, er
 		KeyID: keyID, Name: "named", Algorithm: kmsclient.AlgorithmED25519, Version: 3,
 		Usage: []kmsclient.KeyUsage{kmsclient.KeyUsageSign, kmsclient.KeyUsageVerify},
 	}, nil
+}
+
+func (f *covKMS) GetKeyMetadata(_ context.Context, keyID string) (*kmsclient.KeyMetadataResponse, error) {
+	if f.err != nil {
+		return nil, f.err
+	}
+	return &kmsclient.KeyMetadataResponse{KeyID: keyID, Name: "named", Status: kmsclient.KeyStatusEnabled}, nil
 }
 
 func (f *covKMS) DeleteKey(_ context.Context, keyID string) error {
@@ -514,6 +522,18 @@ func TestCoverage964_DeleteKeyAndUpdateStatusTargetNamedKey(t *testing.T) {
 	covStatus(t, w, http.StatusOK)
 	if f.kms.keyID != "key-1" {
 		t.Fatalf("deleted key = %q", f.kms.keyID)
+	}
+	// The reply keeps the daemon DeleteKey contract: key_id, the numeric
+	// KEY_STATUS_DESTROYED status, deletion_date and timestamp (#646).
+	var deleted map[string]interface{}
+	decodeEnvelope(t, w, &deleted)
+	if deleted["key_id"] != "key-1" || deleted["status"] != float64(platformv1.KeyStatus_KEY_STATUS_DESTROYED) {
+		t.Fatalf("delete response = %v", deleted)
+	}
+	for _, field := range []string{"deletion_date", "timestamp"} {
+		if v, ok := deleted[field].(float64); !ok || v <= 0 {
+			t.Fatalf("delete response %s = %v", field, deleted[field])
+		}
 	}
 
 	w = covServe(h.UpdateKeyStatus, covRequest(http.MethodPut, "/keys/key-1/status", `{"status":" pending_deletion ","version":7}`, nameVars))

@@ -216,6 +216,10 @@ func (p *MCPServiceProvider) EABCreateCredential(
 	if err := p.requireEABService(); err != nil {
 		return nil, err
 	}
+	tenantID, err := p.eabToolScope(ctx, tenantID)
+	if err != nil {
+		return nil, err
+	}
 	params := eab.GenerateParams{
 		ProfileID:  profileID,
 		TenantID:   tenantID,
@@ -232,6 +236,28 @@ func (p *MCPServiceProvider) EABCreateCredential(
 	}
 	// Include HMAC key only on create per RFC 8555.
 	return eabCredentialJSON(cred, true), nil
+}
+
+// eabSystemTenant is the platform (system) tenant the provider's IAM
+// service was given; empty when there is none, so no caller is the system
+// tenant.
+func (p *MCPServiceProvider) eabSystemTenant() string {
+	if p.iam == nil {
+		return ""
+	}
+	return p.iam.systemTenantID
+}
+
+// eabToolScope applies the EAB tenant rule of the gRPC EABService
+// (scopeEABTenant) to an EAB tool call and returns the tenant the call
+// may act on: an omitted tenant is the caller's own, and the system tenant
+// may name any tenant. A refusal is a PermissionDenied tool failure.
+func (p *MCPServiceProvider) eabToolScope(ctx context.Context, tenantID string) (string, error) {
+	scoped, err := scopeEABTenant(ctx, p.eabSystemTenant(), tenantID)
+	if err != nil {
+		return "", ErrEABToolFailure{Class: codes.PermissionDenied, Cause: err}
+	}
+	return scoped, nil
 }
 
 // EABGetCredential retrieves a credential by its numeric ID. The HMAC
@@ -301,6 +327,11 @@ func (p *MCPServiceProvider) EABListCredentials(
 		filter.status, filter.byStatus = statusFilter, true
 	}
 
+	tenantID, err := p.eabToolScope(ctx, params.TenantID)
+	if err != nil {
+		return nil, err
+	}
+	params.TenantID = tenantID
 	creds, err := collectEABCredentials(ctx, p.eabService, params.ProfileID, params.TenantID)
 	if err != nil {
 		return nil, eabServiceFailure(err)
@@ -441,6 +472,10 @@ func (p *MCPServiceProvider) EABMarkCredentialUsed(ctx context.Context, credenti
 // CleanupExpiredCredentials RPC does.
 func (p *MCPServiceProvider) EABCleanupExpiredCredentials(ctx context.Context, tenantID string) (interface{}, error) {
 	if err := p.requireEABService(); err != nil {
+		return nil, err
+	}
+	tenantID, err := p.eabToolScope(ctx, tenantID)
+	if err != nil {
 		return nil, err
 	}
 	deleted, err := cleanupExpiredEABCredentials(ctx, p.eabService, tenantID)

@@ -19,6 +19,7 @@ import (
 	"net/http/httptest"
 	"reflect"
 	"testing"
+	"time"
 
 	"github.com/gorilla/mux"
 	"google.golang.org/grpc/codes"
@@ -157,6 +158,86 @@ func TestSDKRoundTrip_RotateUnknownKeyIsNotFound(t *testing.T) {
 	_, err := client.RotateKey(context.Background(), &platformv1.RotateKeyRequest{KeyId: "missing"})
 	if status.Code(err) != codes.NotFound {
 		t.Fatalf("code = %v, want NotFound (err %v)", status.Code(err), err)
+	}
+}
+
+// storedKMS holds one key the caller's tenant owns ("kek"); its metadata
+// read is not tenant scoped, so it also answers for a key the tenant does
+// not own, which GetKey must never expose.
+type storedKMS struct {
+	kmsclient.Client
+	metaKeyID string
+}
+
+func (storedKMS) GetKey(_ context.Context, keyID string) (*kmsclient.KeyInfo, error) {
+	if keyID != "kek" {
+		return nil, errKeyNotFound
+	}
+	return &kmsclient.KeyInfo{KeyID: "kek", Name: "payroll", Algorithm: kmsclient.AlgorithmED25519, Version: 4,
+		Usage: []kmsclient.KeyUsage{kmsclient.KeyUsageSign}, CreatedAt: time.Unix(1700000000, 0)}, nil
+}
+
+func (s storedKMS) GetKeyMetadata(_ context.Context, keyID string) (*kmsclient.KeyMetadataResponse, error) {
+	id := keyID
+	if s.metaKeyID != "" {
+		id = s.metaKeyID
+	}
+	return &kmsclient.KeyMetadataResponse{
+		KeyID: id, Name: "payroll", Description: "payroll signing key", Status: kmsclient.KeyStatusDisabled,
+		Exportable: true, DeletionProtection: true, Owner: "alice",
+		Tags:      map[string]string{"team": "finance"},
+		UpdatedAt: time.Unix(1700000500, 0), LastUsedAt: time.Unix(1700000900, 0),
+	}, nil
+}
+
+// TestSDKRoundTrip_GetKeyKeepsStoredMetadata: a disabled, exportable,
+// deletion-protected key with description, owner and tags reaches the SDK
+// caller with every stored value, not the defaults.
+func TestSDKRoundTrip_GetKeyKeepsStoredMetadata(t *testing.T) {
+	client := kmsOverSDK(t, storedKMS{}, nil)
+
+	resp, err := client.GetKey(context.Background(), &platformv1.GetKeyRequest{KeyId: "kek"})
+	if err != nil {
+		t.Fatalf("GetKey: %v", err)
+	}
+	m := resp.GetMetadata()
+	if m.GetKeyId() != "kek" || m.GetName() != "payroll" || m.GetVersion() != 4 {
+		t.Fatalf("identity = %v", m)
+	}
+	if m.GetStatus() != platformv1.KeyStatus_KEY_STATUS_DISABLED || resp.GetKey().GetStatus() != platformv1.KeyStatus_KEY_STATUS_DISABLED {
+		t.Fatalf("status = %v / %v, want DISABLED", m.GetStatus(), resp.GetKey().GetStatus())
+	}
+	if !m.GetExportable() || !m.GetDeletionProtection() {
+		t.Fatalf("flags exportable=%v deletion_protection=%v, want both true", m.GetExportable(), m.GetDeletionProtection())
+	}
+	if m.GetDescription() != "payroll signing key" || m.GetOwner() != "alice" || m.GetTags()["team"] != "finance" {
+		t.Fatalf("description/owner/tags = %q %q %v", m.GetDescription(), m.GetOwner(), m.GetTags())
+	}
+	if m.GetUpdatedAt() != 1700000500 || m.GetLastUsedAt() != 1700000900 || m.GetCreatedAt() != 1700000000 {
+		t.Fatalf("times created=%d updated=%d last_used=%d", m.GetCreatedAt(), m.GetUpdatedAt(), m.GetLastUsedAt())
+	}
+}
+
+// TestSDKRoundTrip_GetKeyOfAnotherTenantIsNotFound: the tenant-scoped lookup
+// still gates GetKey; the unscoped metadata read never answers for a key the
+// caller's tenant does not own.
+func TestSDKRoundTrip_GetKeyOfAnotherTenantIsNotFound(t *testing.T) {
+	client := kmsOverSDK(t, storedKMS{}, nil)
+
+	_, err := client.GetKey(context.Background(), &platformv1.GetKeyRequest{KeyId: "other-tenant-key"})
+	if status.Code(err) != codes.NotFound {
+		t.Fatalf("code = %v, want NotFound (err %v)", status.Code(err), err)
+	}
+}
+
+// TestSDKRoundTrip_GetKeyRefusesMetadataOfAnotherKey: metadata naming a key
+// other than the one the scoped lookup found is refused, not served.
+func TestSDKRoundTrip_GetKeyRefusesMetadataOfAnotherKey(t *testing.T) {
+	client := kmsOverSDK(t, storedKMS{metaKeyID: "other-tenant-key"}, nil)
+
+	_, err := client.GetKey(context.Background(), &platformv1.GetKeyRequest{KeyId: "kek"})
+	if status.Code(err) != codes.Internal {
+		t.Fatalf("code = %v, want Internal (err %v)", status.Code(err), err)
 	}
 }
 

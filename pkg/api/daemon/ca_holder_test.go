@@ -162,8 +162,10 @@ func TestCAHolder_AuthFactorRoutesFollowTheHolder(t *testing.T) {
 
 	assert.Equal(t, http.StatusServiceUnavailable, issue())
 
+	// With a CA held the route passes its 503 check and reaches the IAM
+	// decision, which a server with no guard or PEP refuses (#646).
 	holder.Set(lifecycleCA(t))
-	assert.Equal(t, http.StatusBadRequest, issue())
+	assert.Equal(t, http.StatusForbidden, issue())
 }
 
 func TestCAHolder_ServiceWithoutHolderKeepsItsCA(t *testing.T) {

@@ -247,6 +247,52 @@ func TestAuthorizeIAMTenant(t *testing.T) {
 	})
 }
 
+func TestAuthorizeSystemCaller_UnboundCaller(t *testing.T) {
+	t.Run("unbound caller is refused", func(t *testing.T) {
+		err := authorizeSystemCaller(context.Background(), "system", "CreateTenant")
+		if status.Code(err) != codes.PermissionDenied {
+			t.Fatalf("code = %v, want PermissionDenied (err %v)", status.Code(err), err)
+		}
+	})
+
+	t.Run("Unix-socket operator is allowed", func(t *testing.T) {
+		if err := authorizeSystemCaller(operatorContext(), "system", "CreateTenant"); err != nil {
+			t.Fatalf("authorizeSystemCaller() = %v, want nil", err)
+		}
+	})
+}
+
+func TestTenantGRPCServer_UnboundCaller(t *testing.T) {
+	s := &TenantGRPCServer{}
+	s.SetSystemTenant("system")
+
+	t.Run("unbound caller is refused by authorizeTenant", func(t *testing.T) {
+		err := s.authorizeTenant(context.Background(), "tenant-a")
+		if status.Code(err) != codes.PermissionDenied {
+			t.Fatalf("code = %v, want PermissionDenied (err %v)", status.Code(err), err)
+		}
+	})
+
+	t.Run("unbound caller is refused by authorizeTenantName", func(t *testing.T) {
+		err := s.authorizeTenantName(context.Background(), "tenant-a")
+		if status.Code(err) != codes.PermissionDenied {
+			t.Fatalf("code = %v, want PermissionDenied (err %v)", status.Code(err), err)
+		}
+	})
+
+	t.Run("Unix-socket operator is allowed by authorizeTenant", func(t *testing.T) {
+		if err := s.authorizeTenant(operatorContext(), "tenant-a"); err != nil {
+			t.Fatalf("authorizeTenant() = %v, want nil", err)
+		}
+	})
+
+	t.Run("Unix-socket operator is allowed by authorizeTenantName", func(t *testing.T) {
+		if err := s.authorizeTenantName(operatorContext(), "tenant-a"); err != nil {
+			t.Fatalf("authorizeTenantName() = %v, want nil", err)
+		}
+	})
+}
+
 // TestIAMGRPCService_TenantBinding is the gRPC half of #401: the same three
 // cases the SDK REST adapter test asserts over HTTP. A tenant-bound caller is
 // served from its own tenant, refused with PermissionDenied for another one,
@@ -332,7 +378,7 @@ func TestIAMGRPCService_CrossTenantRPCsAreSystemOnly(t *testing.T) {
 
 			listed, err := svc.ListTenants(operatorContext(), &platformv1.ListIAMTenantsRequest{})
 			if err != nil {
-				t.Fatalf("ListTenants as the local caller: %v", err)
+				t.Fatalf("ListTenants as the Unix-socket operator: %v", err)
 			}
 			wantTenants := 0
 			if tc.wantCode == codes.OK {

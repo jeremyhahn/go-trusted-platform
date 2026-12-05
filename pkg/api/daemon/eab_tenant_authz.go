@@ -63,16 +63,11 @@ func eabTenantScope(systemTenantID, caller string, bound bool, requested string)
 	return caller, nil
 }
 
-// scopeTenant applies eabTenantScope to the authenticated caller of ctx and
-// returns the tenant the RPC may act on. An unbound caller needs kernel peer
-// credentials. A refusal is codes.PermissionDenied.
-func (s *EABGRPCService) scopeTenant(ctx context.Context, requested string) (string, error) {
-	return scopeEABTenant(ctx, s.systemTenantID, requested)
-}
-
-// scopeEABTenant is the one EAB tenant decision the gRPC service and the MCP
-// tools share: an unbound caller needs kernel peer credentials, and a bound
-// caller is scoped by eabTenantScope. A refusal is codes.PermissionDenied.
+// scopeEABTenant applies eabTenantScope to the authenticated caller of ctx
+// and returns the tenant the call may act on. An unbound caller needs kernel
+// peer credentials. A refusal is codes.PermissionDenied. The gRPC, QUIC and
+// MCP EAB surfaces all scope through it, so an omitted tenant and the system
+// tenant mean the same on every transport.
 func scopeEABTenant(ctx context.Context, systemTenantID, requested string) (string, error) {
 	caller, bound := eabCallerTenant(ctx)
 	if !bound {
@@ -87,6 +82,11 @@ func scopeEABTenant(ctx context.Context, systemTenantID, requested string) (stri
 	return scoped, nil
 }
 
+// scopeTenant is scopeEABTenant with the service's system tenant.
+func (s *EABGRPCService) scopeTenant(ctx context.Context, requested string) (string, error) {
+	return scopeEABTenant(ctx, s.systemTenantID, requested)
+}
+
 // authorizeCredential refuses, with codes.PermissionDenied, a credential
 // owned by a tenant other than the authenticated caller's.
 func (s *EABGRPCService) authorizeCredential(ctx context.Context, cred *eab.Credential) error {
@@ -97,11 +97,8 @@ func (s *EABGRPCService) authorizeCredential(ctx context.Context, cred *eab.Cred
 	return err
 }
 
-// ownedCredential refuses, before any mutation, credential id when another
-// tenant owns it. An unbound caller with kernel peer credentials and the
-// system tenant may act on any credential, so for them the credential is not
-// fetched and the mutation reports the store's own error, as before the
-// tenant check. An unbound caller without peer credentials is refused.
+// ownedCredential applies eabCredentialOwned to credential id of the
+// service's store, mapping a store error to its gRPC status.
 func (s *EABGRPCService) ownedCredential(ctx context.Context, id uint64) error {
 	return eabCredentialOwned(ctx, s.service, s.systemTenantID, id, eabErrorToStatus)
 }

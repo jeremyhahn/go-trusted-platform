@@ -14,12 +14,14 @@
 package kms
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
 	"io"
 	"net/http"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -180,9 +182,9 @@ func parseKeyUsage(ss []string) ([]kmsclient.KeyUsage, error) {
 			out = append(out, kmsclient.KeyUsageSign)
 		case "VERIFY":
 			out = append(out, kmsclient.KeyUsageVerify)
-		case "WRAP":
+		case "WRAP", "WRAP_KEY": // WRAP_KEY: the daemon contract's alias
 			out = append(out, kmsclient.KeyUsageWrap)
-		case "UNWRAP":
+		case "UNWRAP", "UNWRAP_KEY":
 			out = append(out, kmsclient.KeyUsageUnwrap)
 		default:
 			return nil, &ErrInvalidRequest{Field: "usage", Reason: "unknown usage " + s}
@@ -273,6 +275,18 @@ func (h *Handlers) GenerateKey(w http.ResponseWriter, r *http.Request) {
 		h.fail(w, r, err)
 		return
 	}
+	// The key service takes no metadata on generate; description and tags
+	// go through its UpdateKeyMetadata, as the legacy daemon handler kept them.
+	if req.Description != "" || len(req.Tags) > 0 {
+		if _, err := h.kms.UpdateKeyMetadata(ctx, &kmsclient.UpdateKeyMetadataRequest{
+			KeyID:       resp.KeyID,
+			Description: req.Description,
+			Tags:        req.Tags,
+		}); err != nil {
+			h.fail(w, r, err)
+			return
+		}
+	}
 	h.success201(w, r, &GenerateKeyResponse{
 		KeyID:              resp.KeyID,
 		Version:            resp.Version,
@@ -292,6 +306,7 @@ func (h *Handlers) ImportKey(w http.ResponseWriter, r *http.Request) {
 		h.respWriter.Error400(w, r, err)
 		return
 	}
+	req.Resolve()
 	alg, err := parseKeyAlgorithm(req.Algorithm)
 	if err != nil {
 		h.respWriter.Error400(w, r, err)
@@ -329,6 +344,27 @@ func (h *Handlers) ListKeys(w http.ResponseWriter, r *http.Request) {
 	if !h.ensureKMS(w, r) {
 		return
 	}
+	query := r.URL.Query()
+	var limit int
+	if raw := query.Get("limit"); raw != "" {
+		n, err := strconv.Atoi(raw)
+		if err != nil || n < 0 {
+			h.respWriter.Error400(w, r, &ErrInvalidRequest{Field: "limit", Reason: "must be a non-negative integer"})
+			return
+		}
+		limit = n
+	}
+	filter := map[string]string{}
+	for key := range query {
+		switch key {
+		case "limit", "cursor":
+		case "name", "algorithm":
+			filter[key] = query.Get(key)
+		default:
+			h.respWriter.Error400(w, r, &ErrInvalidRequest{Field: key, Reason: "unsupported filter (name, algorithm)"})
+			return
+		}
+	}
 	ctx, cancel := h.ctx(r)
 	defer cancel()
 	resp, err := h.kms.ListKeys(ctx)
@@ -336,8 +372,19 @@ func (h *Handlers) ListKeys(w http.ResponseWriter, r *http.Request) {
 		h.fail(w, r, err)
 		return
 	}
-	out := &ListKeysResponse{Keys: make([]KeyInfoResponse, 0, len(resp.Keys))}
-	for _, k := range resp.Keys {
+	keys := listKeysFilterSort(resp.Keys, filter)
+	start, end, next, more, ok := listKeysPage(len(keys), limit, query.Get("cursor"))
+	if !ok {
+		h.respWriter.Error400(w, r, &ErrInvalidRequest{Field: "cursor", Reason: "must be a non-negative offset"})
+		return
+	}
+	out := &ListKeysResponse{
+		Keys:       make([]KeyInfoResponse, 0, end-start),
+		NextCursor: next,
+		HasMore:    more,
+		TotalCount: len(keys),
+	}
+	for _, k := range keys[start:end] {
 		out.Keys = append(out.Keys, KeyInfoResponse{
 			KeyID:     k.KeyID,
 			Name:      k.Name,
@@ -351,6 +398,53 @@ func (h *Handlers) ListKeys(w http.ResponseWriter, r *http.Request) {
 	h.success200(w, r, out)
 }
 
+// listKeysFilterSort keeps the keys matching filter ("name" exact,
+// "algorithm" case-insensitive) sorted by key ID then version, as the
+// legacy daemon route did.
+func listKeysFilterSort(keys []kmsclient.KeyInfo, filter map[string]string) []kmsclient.KeyInfo {
+	out := make([]kmsclient.KeyInfo, 0, len(keys))
+	for _, k := range keys {
+		if name, ok := filter["name"]; ok && k.Name != name {
+			continue
+		}
+		if alg, ok := filter["algorithm"]; ok && !strings.EqualFold(k.Algorithm.String(), alg) {
+			continue
+		}
+		out = append(out, k)
+	}
+	slices.SortFunc(out, func(a, b kmsclient.KeyInfo) int {
+		if c := cmp.Compare(a.KeyID, b.KeyID); c != 0 {
+			return c
+		}
+		return cmp.Compare(a.Version, b.Version)
+	})
+	return out
+}
+
+// listKeysPage applies the legacy offset cursor (a decimal string) and
+// limit (0 = all) to a collection of total entries.
+func listKeysPage(total, limit int, cursor string) (start, end int, next string, more, ok bool) {
+	if cursor != "" {
+		offset, err := strconv.Atoi(cursor)
+		if err != nil || offset < 0 {
+			return 0, 0, "", false, false
+		}
+		start = offset
+	}
+	if start > total {
+		start = total
+	}
+	end = total
+	// limit is compared with the room left, never added to start first:
+	// both come from the query, so start+limit can overflow (Codex, #1906).
+	if limit > 0 && limit < total-start {
+		end = start + limit
+		more = true
+		next = strconv.Itoa(end)
+	}
+	return start, end, next, more, true
+}
+
 // GetKey handles GET /api/v1/kms/keys/{name}.
 func (h *Handlers) GetKey(w http.ResponseWriter, r *http.Request) {
 	if !h.ensureKMS(w, r) {
@@ -358,19 +452,43 @@ func (h *Handlers) GetKey(w http.ResponseWriter, r *http.Request) {
 	}
 	ctx, cancel := h.ctx(r)
 	defer cancel()
+	// GetKey is the tenant-scoped lookup: a key the caller's tenant does not
+	// hold is not found here, and nothing else is read for it.
 	k, err := h.kms.GetKey(ctx, h.name(r))
 	if err != nil {
 		h.fail(w, r, err)
 		return
 	}
-	h.success200(w, r, &KeyInfoResponse{
-		KeyID:     k.KeyID,
-		Name:      k.Name,
-		Algorithm: k.Algorithm.String(),
-		Version:   k.Version,
-		Usage:     keyUsageToStrings(k.Usage),
-		CreatedAt: k.CreatedAt,
-		RotatedAt: k.RotatedAt,
+	// KeyInfo carries no lifecycle or policy fields, so the stored
+	// metadata of that same key ID completes the record, as the daemon's
+	// earlier GetKey route answered it.
+	meta, err := h.kms.GetKeyMetadata(ctx, k.KeyID)
+	if err != nil {
+		h.fail(w, r, err)
+		return
+	}
+	if meta == nil || meta.KeyID != k.KeyID {
+		h.respWriter.Error500(w, r, &ErrKeyMetadataMismatch{KeyID: k.KeyID})
+		return
+	}
+	h.success200(w, r, &KeyDetailResponse{
+		KeyInfoResponse: KeyInfoResponse{
+			KeyID:     k.KeyID,
+			Name:      k.Name,
+			Algorithm: k.Algorithm.String(),
+			Version:   k.Version,
+			Usage:     keyUsageToStrings(k.Usage),
+			CreatedAt: k.CreatedAt,
+			RotatedAt: k.RotatedAt,
+		},
+		Status:             meta.Status.String(),
+		Exportable:         meta.Exportable,
+		DeletionProtection: meta.DeletionProtection,
+		Description:        meta.Description,
+		Owner:              meta.Owner,
+		Tags:               meta.Tags,
+		UpdatedAt:          meta.UpdatedAt,
+		LastUsedAt:         meta.LastUsedAt,
 	})
 }
 
@@ -381,11 +499,18 @@ func (h *Handlers) DeleteKey(w http.ResponseWriter, r *http.Request) {
 	}
 	ctx, cancel := h.ctx(r)
 	defer cancel()
-	if err := h.kms.DeleteKey(ctx, h.name(r)); err != nil {
+	name := h.name(r)
+	if err := h.kms.DeleteKey(ctx, name); err != nil {
 		h.fail(w, r, err)
 		return
 	}
-	h.success200(w, r, struct{}{})
+	now := time.Now().Unix()
+	h.success200(w, r, &DeleteKeyResponse{
+		KeyID:        name,
+		Status:       int32(platformv1.KeyStatus_KEY_STATUS_DESTROYED),
+		DeletionDate: now,
+		Timestamp:    now,
+	})
 }
 
 // RotateKey handles POST /api/v1/kms/keys/{name}/rotate.

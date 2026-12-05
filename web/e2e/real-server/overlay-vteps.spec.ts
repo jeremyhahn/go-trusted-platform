@@ -14,15 +14,44 @@ import { unwrapPayload } from './fixtures/wire';
  */
 
 type AdminPage = Parameters<Parameters<typeof test>[2]>[0]['adminPage'];
-type ApiResponse = Awaited<ReturnType<AdminPage['waitForResponse']>>;
+/** A response whose body was read the moment it arrived. */
+type ApiResponse = {
+  ok(): boolean;
+  status(): number;
+  url(): string;
+  json(): Promise<unknown>;
+};
 
 const PAGE = '/networking/overlays/vteps';
 
-/** Waits for the page's own GET of exactly `path`. */
-function ownGet(page: AdminPage, path: string): Promise<ApiResponse> {
-  return page.waitForResponse(
-    (r) => r.request().method() === 'GET' && new URL(r.url()).pathname === path,
-  );
+/**
+ * Waits for the page's own GET of exactly `path`.
+ *
+ * The body is read inside the waitForResponse chain, the moment the response
+ * arrives: once the page moves on (a refetch, a redirect after the session
+ * check) the browser may drop it, and a later r.json() fails with "No
+ * resource with given identifier found" (same as platform-config.spec.ts).
+ */
+async function ownGet(page: AdminPage, path: string): Promise<ApiResponse> {
+  // A response whose body is already gone does not count: the predicate
+  // waits for the next GET of the same path.
+  let text = '';
+  const r = await page.waitForResponse(async (res) => {
+    if (res.request().method() !== 'GET' || new URL(res.url()).pathname !== path) return false;
+    try {
+      text = await res.text();
+      return true;
+    } catch {
+      return false;
+    }
+  });
+  const [ok, status, url] = [r.ok(), r.status(), r.url()];
+  return {
+    ok: () => ok,
+    status: () => status,
+    url: () => url,
+    json: async () => JSON.parse(text) as unknown,
+  };
 }
 
 /** The refusal text of a server JSON error envelope; fails on anything else. */

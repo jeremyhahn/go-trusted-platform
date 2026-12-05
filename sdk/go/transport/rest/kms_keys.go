@@ -14,6 +14,7 @@ package rest
 
 import (
 	"encoding/json"
+	"time"
 
 	platformv1 "github.com/jeremyhahn/go-trusted-platform/sdk/go/gen"
 )
@@ -68,6 +69,38 @@ func init() {
 
 	restResponseDecoders[platformv1.KeyManagementService_GenerateKey_FullMethodName] =
 		wireDecoder(platformv1.KeyManagementService_GenerateKey_FullMethodName, decodeKMSGenerateKey)
+	restResponseDecoders[platformv1.KeyManagementService_GetKey_FullMethodName] =
+		wireDecoder(platformv1.KeyManagementService_GetKey_FullMethodName, decodeKMSGetKey)
+	restResponseDecoders[platformv1.KeyManagementService_ListKeys_FullMethodName] =
+		wireDecoder(platformv1.KeyManagementService_ListKeys_FullMethodName, decodeKMSListKeys)
+	restResponseDecoders[platformv1.KeyManagementService_DeleteKey_FullMethodName] =
+		wireDecoder(platformv1.KeyManagementService_DeleteKey_FullMethodName, decodeKMSDeleteKey)
+}
+
+// kmsDeleteKeyReply is the server's DELETE /api/v1/kms/keys/{name} reply:
+// status is the platform.v1 KeyStatus number, the dates Unix seconds.
+type kmsDeleteKeyReply struct {
+	KeyID        string `json:"key_id"`
+	Status       int32  `json:"status"`
+	DeletionDate int64  `json:"deletion_date"`
+	Timestamp    int64  `json:"timestamp"`
+}
+
+// decodeKMSDeleteKey fills DeleteKeyResponse from the server's reply. The
+// reply's numeric status is the key's status (key_status), not the
+// response's Status message, which the default protojson decoding would
+// refuse.
+func decodeKMSDeleteKey(raw []byte) (*platformv1.DeleteKeyResponse, error) {
+	var reply kmsDeleteKeyReply
+	if err := json.Unmarshal(raw, &reply); err != nil {
+		return nil, ErrUnmarshalFailed{Err: err}
+	}
+	return &platformv1.DeleteKeyResponse{
+		KeyId:        reply.KeyID,
+		KeyStatus:    platformv1.KeyStatus(reply.Status),
+		DeletionDate: reply.DeletionDate,
+		Timestamp:    reply.Timestamp,
+	}, nil
 }
 
 // encodeKMSGenerateKey flattens the key spec onto the route's top-level
@@ -175,6 +208,139 @@ func decodeKMSGenerateKey(raw []byte) (*platformv1.GenerateKeyResponse, error) {
 			Exportable:         reply.Exportable,
 			DeletionProtection: reply.DeletionProtection,
 		},
+	}, nil
+}
+
+// kmsKeyInfoReply is the KMS router's GET /api/v1/kms/keys/{name} payload,
+// the webservice's KeyInfoResponse: a flat key record, not the
+// {key, metadata} shape of GetKeyResponse.
+type kmsKeyInfoReply struct {
+	KeyID     string    `json:"key_id"`
+	Name      string    `json:"name"`
+	Algorithm string    `json:"algorithm"`
+	Version   uint64    `json:"version"`
+	Usage     []string  `json:"usage"`
+	CreatedAt time.Time `json:"created_at"`
+	RotatedAt time.Time `json:"rotated_at"`
+
+	// The stored metadata GetKey carries; ListKeys leaves them zero.
+	Status             string            `json:"status,omitempty"`
+	Exportable         bool              `json:"exportable,omitempty"`
+	DeletionProtection bool              `json:"deletion_protection,omitempty"`
+	Description        string            `json:"description,omitempty"`
+	Owner              string            `json:"owner,omitempty"`
+	Tags               map[string]string `json:"tags,omitempty"`
+	UpdatedAt          time.Time         `json:"updated_at,omitempty"`
+	LastUsedAt         time.Time         `json:"last_used_at,omitempty"`
+}
+
+// kmsKeyStatusesByName maps the router's key status names onto the platform
+// enum the way the daemon's own KMS service does: a rotating key is enabled,
+// a compromised one disabled, a deleted one destroyed.
+var kmsKeyStatusesByName = map[string]platformv1.KeyStatus{
+	"ENABLED":          platformv1.KeyStatus_KEY_STATUS_ENABLED,
+	"ROTATING":         platformv1.KeyStatus_KEY_STATUS_ENABLED,
+	"DISABLED":         platformv1.KeyStatus_KEY_STATUS_DISABLED,
+	"COMPROMISED":      platformv1.KeyStatus_KEY_STATUS_DISABLED,
+	"PENDING_DELETION": platformv1.KeyStatus_KEY_STATUS_PENDING_DELETION,
+	"DELETED":          platformv1.KeyStatus_KEY_STATUS_DESTROYED,
+}
+
+// kmsKeyUsagesByName is kmsKeyUsageNames inverted.
+var kmsKeyUsagesByName = func() map[string]platformv1.KeyUsage {
+	out := make(map[string]platformv1.KeyUsage, len(kmsKeyUsageNames))
+	for usage, name := range kmsKeyUsageNames {
+		out[name] = usage
+	}
+	return out
+}()
+
+// kmsUnixSeconds is t in unix seconds, 0 for the zero time.
+func kmsUnixSeconds(t time.Time) int64 {
+	if t.IsZero() {
+		return 0
+	}
+	return t.Unix()
+}
+
+// decodeKMSGetKey fills GetKeyResponse's key handle and metadata from the
+// router's key record, stored status, flags, description, owner and tags
+// included; with no stored update time the last rotation stands in for it.
+func decodeKMSGetKey(raw []byte) (*platformv1.GetKeyResponse, error) {
+	var reply kmsKeyInfoReply
+	if err := json.Unmarshal(raw, &reply); err != nil {
+		return nil, ErrUnmarshalFailed{Err: err}
+	}
+	algorithm := kmsKeyAlgorithmsByName[reply.Algorithm]
+	created := kmsUnixSeconds(reply.CreatedAt)
+	usage := make([]platformv1.KeyUsage, 0, len(reply.Usage))
+	for _, name := range reply.Usage {
+		if u, ok := kmsKeyUsagesByName[name]; ok {
+			usage = append(usage, u)
+		}
+	}
+	status := kmsKeyStatusesByName[reply.Status]
+	updated := reply.UpdatedAt
+	if updated.IsZero() {
+		updated = reply.RotatedAt
+	}
+	return &platformv1.GetKeyResponse{
+		Key: &platformv1.KMSKeyHandle{
+			KeyId:     reply.KeyID,
+			Version:   reply.Version,
+			Algorithm: algorithm,
+			Status:    status,
+			CreatedAt: created,
+		},
+		Metadata: &platformv1.KMSKeyMetadata{
+			KeyId:              reply.KeyID,
+			Name:               reply.Name,
+			Description:        reply.Description,
+			Algorithm:          algorithm,
+			Status:             status,
+			Usage:              usage,
+			Version:            reply.Version,
+			Exportable:         reply.Exportable,
+			DeletionProtection: reply.DeletionProtection,
+			CreatedAt:          created,
+			UpdatedAt:          kmsUnixSeconds(updated),
+			LastUsedAt:         kmsUnixSeconds(reply.LastUsedAt),
+			Tags:               reply.Tags,
+			Owner:              reply.Owner,
+		},
+	}, nil
+}
+
+// kmsListKeysReply is the KMS router's ListKeys reply: each key as the flat
+// key-info object GetKey answers, plus the pagination fields.
+type kmsListKeysReply struct {
+	Keys       []kmsKeyInfoReply `json:"keys"`
+	NextCursor string            `json:"next_cursor"`
+	HasMore    bool              `json:"has_more"`
+	TotalCount int32             `json:"total_count"`
+}
+
+// decodeKMSListKeys maps the router's ListKeys reply, whose algorithm is a
+// name and created_at an RFC 3339 time, onto ListKeysResponse.
+func decodeKMSListKeys(raw []byte) (*platformv1.ListKeysResponse, error) {
+	var reply kmsListKeysReply
+	if err := json.Unmarshal(raw, &reply); err != nil {
+		return nil, ErrUnmarshalFailed{Err: err}
+	}
+	keys := make([]*platformv1.KMSKeyHandle, 0, len(reply.Keys))
+	for _, k := range reply.Keys {
+		keys = append(keys, &platformv1.KMSKeyHandle{
+			KeyId:     k.KeyID,
+			Version:   k.Version,
+			Algorithm: kmsKeyAlgorithmsByName[k.Algorithm],
+			CreatedAt: kmsUnixSeconds(k.CreatedAt),
+		})
+	}
+	return &platformv1.ListKeysResponse{
+		Keys:       keys,
+		NextCursor: reply.NextCursor,
+		HasMore:    reply.HasMore,
+		TotalCount: reply.TotalCount,
 	}, nil
 }
 

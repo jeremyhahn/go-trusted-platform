@@ -24,6 +24,16 @@ func (e *ErrServiceUnavailable) Error() string {
 	return fmt.Sprintf("kms %s service is not available", e.Service)
 }
 
+// ErrKeyMetadataMismatch reports a key whose stored metadata is missing or
+// names another key ID than the tenant-scoped key lookup returned.
+type ErrKeyMetadataMismatch struct {
+	KeyID string
+}
+
+func (e *ErrKeyMetadataMismatch) Error() string {
+	return fmt.Sprintf("kms key %s: the stored metadata does not match the key", e.KeyID)
+}
+
 // ErrInvalidRequest is returned when a request fails validation before
 // it can be sent to the SDK.
 type ErrInvalidRequest struct {
