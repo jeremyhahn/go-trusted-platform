@@ -233,19 +233,6 @@ func gatewayRouteCases() []gatewayRouteCase {
 func newGatewayTestRouter(svc platformv1.GatewayServiceServer) *mux.Router {
 	logger := logging.NewLogger(slog.LevelError, io.Discard)
 	parent := mux.NewRouter()
-	r := NewGatewayRouter(logger, svc, response.NewResponseWriter(logger, nil))
-	// The forward tests exercise the handlers, not the system tenant guard:
-	// a pass-through guard admits every request.
-	r.SetSystemTenantGuard(func(h http.Handler) http.Handler { return h })
-	r.RegisterRoutes(parent.PathPrefix("/api/v1").Subrouter())
-	return parent
-}
-
-// newUnguardedGatewayTestRouter mounts the gateway routes with no
-// system-tenant guard, as a mis-wired caller would.
-func newUnguardedGatewayTestRouter(svc platformv1.GatewayServiceServer) *mux.Router {
-	logger := logging.NewLogger(slog.LevelError, io.Discard)
-	parent := mux.NewRouter()
 	NewGatewayRouter(logger, svc, response.NewResponseWriter(logger, nil)).
 		RegisterRoutes(parent.PathPrefix("/api/v1").Subrouter())
 	return parent
