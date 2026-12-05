@@ -580,9 +580,10 @@ func DefaultPolicyOptions(policyID, bridgeID string) PolicyApplyOptions {
 			{
 				RuleID:   "rule-1",
 				Priority: 100,
+				// No Direction: policy flows do not enforce it, and the SDN
+				// service refuses a rule naming it (#2553).
 				Match: PolicyMatch{
-					Protocol:  "tcp",
-					Direction: "ingress",
+					Protocol: "tcp",
 				},
 				Action: "allow",
 			},
