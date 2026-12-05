@@ -5,10 +5,10 @@ import (
 	"errors"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-	"time"
 
 	quicbaassdk "github.com/jeremyhahn/go-quicbaas/sdk/go"
 
@@ -171,4 +171,46 @@ func TestMigratingKVStore_ServesWhenRewriteFailsClosed(t *testing.T) {
 
 	mustExist(t, real, rawKey, true)
 	mustExist(t, real, entityTypeUser+"/7301", false)
+}
+
+// readThroughBetweenDeletesKVStore forwards every call to the real store and,
+// right after the first Delete, lets a second facade over the same store read
+// the facade key through and write back what it read: a reader running
+// between the two deletes of a facade Delete.
+type readThroughBetweenDeletesKVStore struct {
+	quicbaassdk.QRDBKVStore
+	reader    *migratingKVStore
+	facadeKey string
+	once      sync.Once
+}
+
+func (s *readThroughBetweenDeletesKVStore) Delete(ctx context.Context, key string) error {
+	err := s.QRDBKVStore.Delete(ctx, key)
+	if err == nil {
+		s.once.Do(func() {
+			v, getErr := s.reader.Get(ctx, s.facadeKey)
+			if getErr == nil && v != nil {
+				_ = s.reader.Put(ctx, s.facadeKey, v)
+			}
+		})
+	}
+	return err
+}
+
+func TestMigratingKVStore_DeleteDoesNotResurrectRawRecord(t *testing.T) {
+	real := startRealQRDBStore(t)
+	rawKey := entityTypeUser + ":7401"
+	facadeKey := entityTypeUser + "/7401"
+	mustPut(t, real, rawKey, `{"id":7401}`)
+
+	racing := &readThroughBetweenDeletesKVStore{
+		QRDBKVStore: real,
+		reader:      newMigratingKVStore(real, logging.DefaultLogger(), entityTypeUser),
+		facadeKey:   facadeKey,
+	}
+	m := newMigratingKVStore(racing, logging.DefaultLogger(), entityTypeUser)
+	require.NoError(t, m.Delete(context.Background(), facadeKey))
+
+	mustExist(t, real, facadeKey, false)
+	mustExist(t, real, rawKey, false)
 }
