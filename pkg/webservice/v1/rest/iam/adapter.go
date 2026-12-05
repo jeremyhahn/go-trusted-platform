@@ -393,6 +393,11 @@ func (a *QuicBaaSIAMAdapter) RemoveGroupMember(ctx context.Context, tenantID, gr
 	return a.client.Group().RemoveMember(ctx, tenantID, groupID, userID)
 }
 
+// ListGroupMembers answers the members of the group.
+func (a *QuicBaaSIAMAdapter) ListGroupMembers(ctx context.Context, tenantID, groupID string) (*iamsdk.ListMembersResponse, error) {
+	return a.client.Group().ListMembers(ctx, tenantID, groupID)
+}
+
 // -----------------------------------------------------------------------------
 // Role operations.
 // -----------------------------------------------------------------------------
