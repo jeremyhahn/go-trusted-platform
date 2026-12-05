@@ -462,7 +462,6 @@ func (ErrGatewayControlNotConfigured) Error() string {
 	return "gateway: control-plane not configured on this daemon"
 }
 
-// ErrGatewayIDRequired signals a missing path or body parameter.
 // ErrGatewayOverlayNotReported is returned when the gateway's latest
 // snapshot carries no overlay section (the gRPC handlers' wording).
 type ErrGatewayOverlayNotReported struct{}
@@ -486,6 +485,7 @@ func (e ErrGatewayAdmittedVTEPNotFound) Error() string {
 	return "gateway admitted VTEP " + e.VTEP + " was not found"
 }
 
+// ErrGatewayIDRequired signals a missing path or body parameter.
 type ErrGatewayIDRequired struct{}
 
 func (ErrGatewayIDRequired) Error() string {
