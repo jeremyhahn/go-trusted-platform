@@ -202,7 +202,10 @@ func TestPerTenantBarrierClient_SlowLookupDoesNotBlockCachedTenant(t *testing.T)
 	waitDone(t, slowDone, "slow-tenant status")
 }
 
-func TestPerTenantBarrierClient_DiscardedClientClosed(t *testing.T) {
+// TestPerTenantBarrierClient_DiscardedClientNotClosed: a discarded factory
+// client is never closed, because the SDK tenant client is the shared QRDB
+// transport and closing it would cut the daemon's only QRDB connection.
+func TestPerTenantBarrierClient_DiscardedClientNotClosed(t *testing.T) {
 	t.Run("unknown tenant", func(t *testing.T) {
 		var closed atomic.Int32
 		bc := NewPerTenantBarrierClient(func() (quicbaassdk.QRDBTenantClient, error) {
@@ -213,8 +216,8 @@ func TestPerTenantBarrierClient_DiscardedClientClosed(t *testing.T) {
 		if _, err := bc.TenantBarrierStatus(context.Background(), &quicbaassdk.QRDBTenantBarrierStatusRequest{TenantID: "ghost"}); err == nil {
 			t.Fatal("status for an unknown tenant succeeded")
 		}
-		if n := closed.Load(); n != 1 {
-			t.Fatalf("closed %d clients for an unknown tenant, want 1", n)
+		if n := closed.Load(); n != 0 {
+			t.Fatalf("closed %d clients for an unknown tenant, want 0", n)
 		}
 	})
 	t.Run("losing concurrent lookup", func(t *testing.T) {
@@ -248,8 +251,8 @@ func TestPerTenantBarrierClient_DiscardedClientClosed(t *testing.T) {
 				t.Fatalf("caller %d: %v", i, err)
 			}
 		}
-		if n := closed.Load(); n != 1 {
-			t.Fatalf("closed %d clients after two concurrent lookups, want 1 (the loser)", n)
+		if n := closed.Load(); n != 0 {
+			t.Fatalf("closed %d clients after two concurrent lookups, want 0", n)
 		}
 		p := bc.(*perTenantBarrierClient)
 		p.mu.Lock()
@@ -542,9 +545,10 @@ func TestManager_DeleteTenantEvictsPerTenantBarrierClient(t *testing.T) {
 	}
 }
 
-// TestPerTenantBarrierClient_ForgetClosesClient: forgetting a deleted
-// tenant closes the client bound to it, like the discard paths do.
-func TestPerTenantBarrierClient_ForgetClosesClient(t *testing.T) {
+// TestPerTenantBarrierClient_ForgetDoesNotCloseClient: forgetting a deleted
+// tenant drops its cached client without closing it: the SDK tenant client
+// is the shared QRDB transport.
+func TestPerTenantBarrierClient_ForgetDoesNotCloseClient(t *testing.T) {
 	var closed atomic.Int32
 	bc := NewPerTenantBarrierClient(func() (quicbaassdk.QRDBTenantClient, error) {
 		return &gatedTenantClient{fakeQRDBTenants: newFakeQRDBTenants(), closed: &closed}, nil
@@ -557,12 +561,18 @@ func TestPerTenantBarrierClient_ForgetClosesClient(t *testing.T) {
 	}
 	p := bc.(*perTenantBarrierClient)
 	p.forget("t")
-	if n := closed.Load(); n != 1 {
-		t.Fatalf("forget closed %d clients, want 1", n)
+	if n := closed.Load(); n != 0 {
+		t.Fatalf("forget closed %d clients, want 0", n)
+	}
+	p.mu.Lock()
+	_, cached := p.clients["t"]
+	p.mu.Unlock()
+	if cached {
+		t.Fatal("forget left the client cached")
 	}
 	p.forget("t")
-	if n := closed.Load(); n != 1 {
-		t.Fatalf("second forget closed %d clients in total, want 1", n)
+	if n := closed.Load(); n != 0 {
+		t.Fatalf("second forget closed %d clients in total, want 0", n)
 	}
 }
 
@@ -587,8 +597,10 @@ func TestProbeTenantClientFactory_UnusableFactoryRefused(t *testing.T) {
 	if err != nil {
 		t.Fatalf("usable factory: %v", err)
 	}
-	if closed.Load() != 1 {
-		t.Fatalf("probe client closed %d times, want 1", closed.Load())
+	// the SDK tenant client is the shared QRDB transport: the probe must
+	// never close it.
+	if closed.Load() != 0 {
+		t.Fatalf("probe client closed %d times, want 0", closed.Load())
 	}
 }
 
