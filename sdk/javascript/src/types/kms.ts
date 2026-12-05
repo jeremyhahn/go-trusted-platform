@@ -313,8 +313,6 @@ export interface EncryptRequest {
   plaintext: string;
   /** Additional authenticated data (base64) */
   context?: string;
-  /** Nonce (base64) */
-  nonce?: string;
 }
 
 /**
@@ -327,8 +325,6 @@ export interface DecryptRequest {
   ciphertext: string;
   /** Additional authenticated data (base64) */
   context?: string;
-  /** Nonce (base64) */
-  nonce?: string;
   /** Key version used for encryption */
   keyVersion?: number;
 }
@@ -548,16 +544,12 @@ export interface RotateKeyResponse {
  * Update key status response
  */
 export interface UpdateKeyStatusResponse {
-  /** Operation status */
-  status: KMSStatus;
-  /** Key ID */
+  /** Key ID (wire `key_id`) */
   keyId: string;
-  /** Key version */
+  /** Key version the status applies to */
   version: number;
-  /** New key status */
-  keyStatus: KeyStatus;
-  /** Timestamp (unix epoch) */
-  timestamp: number;
+  /** The key's status after the update, as the server names it */
+  status: string;
 }
 
 /**
@@ -602,34 +594,20 @@ export interface GetKeyVersionsResponse {
  * Encrypt response
  */
 export interface EncryptResponse {
-  /** Operation status */
-  status: KMSStatus;
-  /** Key ID */
+  /** Key ID (wire `key_id`) */
   keyId: string;
-  /** Key version used */
+  /** Key version used (wire `version`) */
   keyVersion: number;
-  /** Ciphertext (base64) */
+  /** Ciphertext (base64); any nonce is carried inside it */
   ciphertext: string;
-  /** Nonce (base64) */
-  nonce?: string;
-  /** Timestamp (unix epoch) */
-  timestamp: number;
 }
 
 /**
  * Decrypt response
  */
 export interface DecryptResponse {
-  /** Operation status */
-  status: KMSStatus;
-  /** Key ID */
-  keyId: string;
-  /** Key version used */
-  keyVersion: number;
   /** Plaintext (base64) */
   plaintext: string;
-  /** Timestamp (unix epoch) */
-  timestamp: number;
 }
 
 /**

@@ -50,9 +50,9 @@ describe('KMSService.updateKeyStatus', () => {
     expect(client.patch).not.toHaveBeenCalled();
   });
 
-  it('returns the PUT response unchanged', async () => {
+  it('maps the PUT response key_id onto keyId', async () => {
     const result = await service.updateKeyStatus({ keyId: 'k1', status: 'DISABLED', version: 2 });
-    expect(result).toBe(ok);
+    expect(result).toEqual({ success: true, data: { keyId: 'k1', version: 2, status: 'DISABLED' } });
   });
 
   it('returns a PUT error response unchanged', async () => {
