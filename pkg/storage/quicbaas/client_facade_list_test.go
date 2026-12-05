@@ -53,7 +53,7 @@ func TestClient_ListFacade(t *testing.T) {
 	assert.Error(t, err)
 
 	// A non-migrated type does not read the facade: with no SDK it refuses.
-	_, _, err = c.List(ctx, "Zone", 2, "", 0)
+	_, _, err = c.List(ctx, "Device", 2, "", 0)
 	assert.ErrorIs(t, err, ErrServerNotStarted{})
 }
 
@@ -271,6 +271,6 @@ func TestClient_FacadeCRUDUsesSlashKeys(t *testing.T) {
 	assert.NotContains(t, store.data, "User/5")
 
 	// A non-migrated type does not touch the facade: with no SDK it refuses.
-	err = c.Put(ctx, "Zone", 1, []byte(`{"id":1}`), 0)
+	err = c.Put(ctx, "Device", 1, []byte(`{"id":1}`), 0)
 	assert.ErrorIs(t, err, ErrServerNotStarted{})
 }
