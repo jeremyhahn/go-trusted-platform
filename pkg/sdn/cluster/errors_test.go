@@ -262,3 +262,12 @@ func TestErrOVSConnectionFailed_Error_NilCause(t *testing.T) {
 	assert.Equal(t, "OVS connection failed", err.Error())
 	assert.Nil(t, err.Unwrap())
 }
+
+func TestErrNaturalKeyCollision_Error(t *testing.T) {
+	err := ErrNaturalKeyCollision{
+		EntityType:  "Bridge",
+		RequestedID: "br-123",
+		StoredID:    "br-456",
+	}
+	assert.Equal(t, "natural key collision: type=Bridge requested=br-123 stored=br-456", err.Error())
+}

@@ -97,11 +97,18 @@ func (d *BridgeDAO) Create(ctx context.Context, bridge *BridgeState) error {
 	entityID := bridge.EntityID()
 
 	// Check if bridge already exists
-	_, found, err := d.storage.Get(ctx, entityTypeBridge, entityID, d.shardID)
+	existing, found, err := d.storage.Get(ctx, entityTypeBridge, entityID, d.shardID)
 	if err != nil {
 		return ErrOperationFailed{Operation: "create_bridge_check", Cause: err}
 	}
 	if found {
+		var stored BridgeState
+		if err := json.Unmarshal(existing, &stored); err != nil {
+			return ErrDeserializationFailed{EntityType: entityTypeBridge, Cause: err}
+		}
+		if err := checkNaturalKey(entityTypeBridge, bridge.ID, stored.ID); err != nil {
+			return err
+		}
 		return ErrBridgeAlreadyExists{BridgeID: bridge.ID}
 	}
 
@@ -148,6 +155,9 @@ func (d *BridgeDAO) Get(ctx context.Context, bridgeID string) (*BridgeState, err
 	if err := json.Unmarshal(data, &bridge); err != nil {
 		return nil, ErrDeserializationFailed{EntityType: entityTypeBridge, Cause: err}
 	}
+	if err := checkNaturalKey(entityTypeBridge, bridgeID, bridge.ID); err != nil {
+		return nil, err
+	}
 
 	return &bridge, nil
 }
@@ -185,6 +195,9 @@ func (d *BridgeDAO) Update(
 	var current BridgeState
 	if err := json.Unmarshal(data, &current); err != nil {
 		return ErrDeserializationFailed{EntityType: entityTypeBridge, Cause: err}
+	}
+	if err := checkNaturalKey(entityTypeBridge, bridgeID, current.ID); err != nil {
+		return err
 	}
 
 	// Check version for optimistic locking
@@ -241,6 +254,9 @@ func (d *BridgeDAO) Delete(ctx context.Context, bridgeID string, expectedVersion
 	var current BridgeState
 	if err := json.Unmarshal(data, &current); err != nil {
 		return ErrDeserializationFailed{EntityType: entityTypeBridge, Cause: err}
+	}
+	if err := checkNaturalKey(entityTypeBridge, bridgeID, current.ID); err != nil {
+		return err
 	}
 
 	// Check version for optimistic locking
@@ -363,10 +379,21 @@ func (d *BridgeDAO) Exists(ctx context.Context, bridgeID string) (bool, error) {
 
 	entityID := hashString(bridgeID)
 
-	_, found, err := d.storage.Get(ctx, entityTypeBridge, entityID, d.shardID)
+	data, found, err := d.storage.Get(ctx, entityTypeBridge, entityID, d.shardID)
 	if err != nil {
 		return false, ErrOperationFailed{Operation: "exists_bridge", Cause: err}
 	}
+	if !found {
+		return false, nil
+	}
 
-	return found, nil
+	var bridge BridgeState
+	if err := json.Unmarshal(data, &bridge); err != nil {
+		return false, ErrDeserializationFailed{EntityType: entityTypeBridge, Cause: err}
+	}
+	if err := checkNaturalKey(entityTypeBridge, bridgeID, bridge.ID); err != nil {
+		return false, err
+	}
+
+	return true, nil
 }
