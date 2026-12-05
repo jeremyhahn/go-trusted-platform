@@ -16,6 +16,7 @@ package daemon
 import (
 	"context"
 	"errors"
+	"log/slog"
 	"strings"
 	"time"
 
@@ -42,6 +43,51 @@ type InvitationGRPCService struct {
 
 	logger *logging.Logger
 	svc    platformservice.InvitationServicer
+	// inviters maps a caller whose subject is not a numeric user id (a
+	// login session carries an email) to its IAM user id, recorded as the
+	// inviter on create and as the revoker on revoke.
+	inviters inviterResolver
+}
+
+// SetInviterResolver sets the IAM lookup that maps a non-numeric caller
+// subject to its IAM user id. Without it such a caller has no user id to
+// record and create and revoke are refused.
+func (s *InvitationGRPCService) SetInviterResolver(r inviterResolver) {
+	s.inviters = r
+}
+
+// callerUserID returns the caller's IAM user id, resolving an email subject
+// through the inviter resolver, as the initial-admin flow does.
+func (s *InvitationGRPCService) callerUserID(ctx context.Context) (uint64, error) {
+	var logger *slog.Logger
+	if s.logger != nil {
+		logger = s.logger.Slog()
+	}
+	return resolveCallerUserID(ctx, s.inviters, logger)
+}
+
+// verifiedActor is the user recorded as the inviter or revoker: always the
+// verified caller, never a request value. A request value that names
+// another user is refused with PermissionDenied. The one caller without an
+// IAM user, the local Unix-socket operator (no tenant binding, admitted by
+// peer credentials), may name the actor itself, as the CLI does.
+func (s *InvitationGRPCService) verifiedActor(ctx context.Context, requested uint64, field string) (uint64, error) {
+	if _, bound := callerTenant(ctx); !bound && requested != 0 {
+		if _, ok := callerUserID(ctx); !ok {
+			if err := admitUnboundCaller(ctx); err != nil {
+				return 0, err
+			}
+			return requested, nil
+		}
+	}
+	id, err := s.callerUserID(ctx)
+	if err != nil {
+		return 0, err
+	}
+	if requested != 0 && requested != id {
+		return 0, status.Errorf(codes.PermissionDenied, "invitation: %s is not the caller", field)
+	}
+	return id, nil
 }
 
 // NewInvitationGRPCService creates a new Invitation gRPC service instance.
@@ -174,11 +220,15 @@ func (s *InvitationGRPCService) CreateInvitation(
 	if err := authorizeIAMTenant(ctx, req.TenantId); err != nil {
 		return nil, err
 	}
+	inviterID, err := s.verifiedActor(ctx, req.InvitedById, "invited_by_id")
+	if err != nil {
+		return nil, err
+	}
 	createReq := &platformservice.CreateInvitationRequest{
 		TenantID:    req.TenantId,
 		Email:       req.Email,
 		Role:        req.Role,
-		InvitedByID: req.InvitedById,
+		InvitedByID: inviterID,
 	}
 	if req.ExpiresInSeconds > 0 {
 		createReq.ExpiresIn = time.Duration(req.ExpiresInSeconds) * time.Second
@@ -207,6 +257,12 @@ func (s *InvitationGRPCService) GetInvitation(
 	inv, err := s.svc.GetByID(ctx, req.InvitationId)
 	if err != nil {
 		return nil, s.toGRPCError("GetInvitation", err)
+	}
+	// Own-tenant rule, as CreateInvitation and ListInvitations apply it.
+	if inv != nil {
+		if err := authorizeIAMTenant(ctx, inv.TenantID); err != nil {
+			return nil, err
+		}
 	}
 	return &platformv1.GetInvitationResponse{
 		Invitation: invitationToProto(inv),
@@ -293,7 +349,21 @@ func (s *InvitationGRPCService) RevokeInvitation(
 	if req == nil {
 		return nil, status.Error(codes.InvalidArgument, "invitation: request is required")
 	}
-	if err := s.svc.Revoke(ctx, req.InvitationId, req.RevokerId); err != nil {
+	// Own-tenant rule, as CreateInvitation and ListInvitations apply it.
+	inv, err := s.svc.GetByID(ctx, req.InvitationId)
+	if err != nil {
+		return nil, s.toGRPCError("RevokeInvitation", err)
+	}
+	if inv != nil {
+		if err := authorizeIAMTenant(ctx, inv.TenantID); err != nil {
+			return nil, err
+		}
+	}
+	revokerID, err := s.verifiedActor(ctx, req.RevokerId, "revoker_id")
+	if err != nil {
+		return nil, err
+	}
+	if err := s.svc.Revoke(ctx, req.InvitationId, revokerID); err != nil {
 		return nil, s.toGRPCError("RevokeInvitation", err)
 	}
 	return &platformv1.RevokeInvitationResponse{
@@ -351,6 +421,16 @@ func (s *InvitationGRPCService) DeleteInvitation(
 	}
 	if req == nil {
 		return nil, status.Error(codes.InvalidArgument, "invitation: request is required")
+	}
+	// Own-tenant rule, as CreateInvitation and ListInvitations apply it.
+	inv, err := s.svc.GetByID(ctx, req.InvitationId)
+	if err != nil {
+		return nil, s.toGRPCError("DeleteInvitation", err)
+	}
+	if inv != nil {
+		if err := authorizeIAMTenant(ctx, inv.TenantID); err != nil {
+			return nil, err
+		}
 	}
 	if err := s.svc.Delete(ctx, req.InvitationId); err != nil {
 		return nil, s.toGRPCError("DeleteInvitation", err)
