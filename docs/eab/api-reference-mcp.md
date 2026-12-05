@@ -14,7 +14,7 @@
 
 | Tool | Scope | Arguments |
 |------|-------|-----------|
-| `platform_eab_create_credential` | `eab:write` | `profile_id` (required), `tenant_id` (required), `expires_in_seconds` (negative is `InvalidArgument`), `hmac_key_length` |
+| `platform_eab_create_credential` | `eab:write` | `profile_id` (required), `tenant_id` (required; a caller bound to a tenant is refused another tenant's with `PermissionDenied`), `expires_in_seconds` (negative is `InvalidArgument`), `hmac_key_length` |
 | `platform_eab_get_credential` | `eab:read` | `credential_id` (required) |
 | `platform_eab_get_credential_by_key_id` | `eab:read` | `key_id` (required) |
 | `platform_eab_list_credentials` | `eab:read` | `tenant_id`, `profile_id`, `active_only`, `status`, `page`, `page_size` — all optional; empty tenant + zero profile lists the full store (same cascade as gRPC) |
