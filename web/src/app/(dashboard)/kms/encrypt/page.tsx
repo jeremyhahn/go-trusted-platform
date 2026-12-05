@@ -61,7 +61,11 @@ const VERIFY_OP = "POST /api/v1/kms/hmac/{name}/verify";
 // The pinned go-quicbaas (v0.12.0-alpha) keys each MAC with a fresh random
 // data key (go-quicbaas#1782), so a verify of a MAC it just computed answers
 // Invalid. HMAC compute and verify stay withheld until the pin bump (#906,
-// #937) adopts the fix; drop this and re-gate both buttons then.
+// #937) adopts the fix; drop this and re-gate both buttons then, and restore
+// with it the page.test.tsx HMAC tests this withholding removed: 'computes and
+// verifies an HMAC through /kms/hmac/{name}' and the stale-verdict pair 'hides
+// the HMAC verdict once an input changes' and 'never marks new inputs with a
+// late verdict for old ones' (and Compute/Verify HMAC in the capability loop).
 const HMAC_WITHHELD = "HMAC waits on the go-quicbaas pin bump (#906)";
 const DATA_KEY_OP = "POST /api/v1/kms/data-keys";
 const WRAPPED_OP = "POST /api/v1/kms/data-keys/wrapped";
