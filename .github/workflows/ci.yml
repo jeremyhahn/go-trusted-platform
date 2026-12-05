@@ -3935,6 +3935,17 @@ jobs:
           fi
           echo "Template harness: $(grep -c '^--- PASS' "$log") wrapper test(s) passed with python3"
 
+      # code-review v5.16.0 carrier (Tenant Agent order 2026-12-05 09:46Z,
+      # ruling 1084 (2)): the carried code-review suites run against the
+      # workflow on every run, so a stale suite or a drifted workflow fails CI.
+      - name: Code review suites (python3 required)
+        run: |
+          set -eu
+          for v in 5130 5142 5145 5147 5150 5152 5160; do
+            echo "== code-review-v$v-tests.py"
+            python3 -I "testdata/code-review-v$v-tests.py" .github/workflows/code-review.yml
+          done
+
   # ==========================================================================
 
   # v1.80 (Tenant Agent order 2026-12-03 15:33Z): secret scanning stays on
