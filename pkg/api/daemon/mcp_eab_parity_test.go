@@ -457,3 +457,39 @@ func TestEABParity_TenantScopedCleanup(t *testing.T) {
 		t.Error("MCP tenant-a cleanup deleted tenant-b's credential")
 	}
 }
+
+// TestEABParity_TenantBinding_Create pins that gRPC and MCP create decide the
+// same for a tenant-bound caller (and an unbound one without peer
+// credentials): the same gRPC class and the same store state.
+func TestEABParity_TenantBinding_Create(t *testing.T) {
+	cases := []struct {
+		name      string
+		caller    string
+		bound     bool
+		requested string
+	}{
+		{name: "own tenant", caller: "tenant-a", bound: true, requested: "tenant-a"},
+		{name: "another tenant", caller: "tenant-a", bound: true, requested: "tenant-b"},
+		{name: "unbound", requested: "tenant-b"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			grpcCtx, mcpCtx := context.Background(), context.Background()
+			if tc.bound {
+				grpcCtx, mcpCtx = tokenCallerContext(tc.caller), mcpCallerContext(tc.caller)
+			}
+			viaGRPC, viaMCP := newEABParityFixture(), newEABParityFixture()
+			_, grpcErr := viaGRPC.grpc.CreateCredential(grpcCtx, &platformv1.CreateEABCredentialRequest{ProfileId: 1, TenantId: tc.requested})
+			_, mcpErr := viaMCP.mcp.EABCreateCredential(mcpCtx, 1, tc.requested, 0, 0)
+			if g, m := status.Code(grpcErr), status.Code(mcpErr); g != m {
+				t.Fatalf("gRPC class = %v (err %v), MCP class = %v (err %v)", g, grpcErr, m, mcpErr)
+			}
+			if g, m := len(viaGRPC.svc.byID), len(viaMCP.svc.byID); g != m {
+				t.Fatalf("store size: gRPC %d, MCP %d", g, m)
+			}
+			if g, m := viaGRPC.svc.lastGenerate.TenantID, viaMCP.svc.lastGenerate.TenantID; g != m {
+				t.Fatalf("generated for tenant: gRPC %q, MCP %q", g, m)
+			}
+		})
+	}
+}
