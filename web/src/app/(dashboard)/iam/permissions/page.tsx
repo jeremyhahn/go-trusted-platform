@@ -9,6 +9,7 @@
  * - /api/v1/iam/tenants/{tenant}/groups
  * - /api/v1/iam/tenants/{tenant}/policies
  * - /api/v1/iam/tenants/{tenant}/roles (for extracting permission strings)
+ * - POST /api/v1/iam/tenants/{tenant}/permissions/check (Check permission card)
  */
 
 import React, { useMemo } from 'react';
@@ -23,11 +24,205 @@ import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert';
 import { Badge } from '@/components/ui/badge';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
+import { Button } from '@/components/ui/button';
+import { Input } from '@/components/ui/input';
+import { Label } from '@/components/ui/label';
+import { Gated } from '@/components/features/capabilities/gated';
+import { backendUnavailableReason, errorMessage } from '@/lib/backend-unavailable';
 import { Shield, Key, FileText, AlertCircle, Loader2, Users } from 'lucide-react';
+
+const CHECK_OP = 'POST /api/v1/iam/tenants/{tenant}/permissions/check';
+
+interface CheckResult {
+  /** The request this verdict answers. */
+  subject: string;
+  resource: string;
+  action: string;
+  allowed: boolean;
+  matchedPolicy?: string | undefined;
+  reason?: string | undefined;
+}
+
+/**
+ * Check permission card: asks the server whether a subject may take an action
+ * on a resource (POST /api/v1/iam/tenants/{tenant}/permissions/check). Held
+ * unavailable while the embedded IAM decision point is not configured.
+ */
+/** The subject's IAM record as GetUser answers it: its assigned roles and groups. */
+interface SubjectWire {
+  id?: string;
+  attributes?: Record<string, string> | null;
+  roles?: string[] | null;
+  groups?: string[] | null;
+}
+
+function CheckPermissionCard({ tenantId }: { tenantId: string }) {
+  const iam = useIAM();
+  const [subject, setSubject] = React.useState('');
+  const [resource, setResource] = React.useState('');
+  const [action, setAction] = React.useState('');
+  const [busy, setBusy] = React.useState(false);
+  const [result, setResult] = React.useState<CheckResult | null>(null);
+  const [failure, setFailure] = React.useState<string | null>(null);
+  // Set only when the server answers 501/503: the decision point is not
+  // configured on this deployment (e.g. embedded without a PEP backend).
+  const [unavailable, setUnavailable] = React.useState<string | undefined>(undefined);
+
+  const onCheck = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (unavailable) return;
+    setBusy(true);
+    setFailure(null);
+    setResult(null);
+    // The verdict is kept with the exact request it answers: it is shown
+    // only while the form still holds these inputs.
+    const asked = { subject, resource, action };
+    try {
+      // The decision point evaluates only the roles and groups the request
+      // carries: resolve the subject's assigned ones first, so a user
+      // granted the action through a role is not shown as Denied.
+      const subjectRes = await iam.getUser(tenantId, asked.subject);
+      if (subjectRes.success === false) throw subjectRes.error;
+      // Only a record of the very subject asked for is evaluated: an empty
+      // body, a null user or a record of another id is no subject at all.
+      const raw = subjectRes.data as { user?: SubjectWire | null } | SubjectWire | null | undefined;
+      const candidate: SubjectWire | null | undefined =
+        raw && typeof raw === 'object' && 'user' in raw ? raw.user : (raw as SubjectWire | null | undefined);
+      const subjectRecord =
+        candidate && typeof candidate === 'object' && candidate.id === asked.subject ? candidate : undefined;
+      if (!subjectRecord) {
+        setFailure(`The server returned no record for subject ${asked.subject}`);
+        return;
+      }
+      const res = await iam.checkPermission({
+        tenantId,
+        subjectId: asked.subject,
+        roles: subjectRecord.roles ?? [],
+        groups: subjectRecord.groups ?? [],
+        ...(subjectRecord.attributes && Object.keys(subjectRecord.attributes).length > 0
+          ? { attributes: subjectRecord.attributes }
+          : {}),
+        resource: asked.resource,
+        action: asked.action,
+      });
+      if (res.success === false) throw res.error;
+      if (!res.data) {
+        setFailure('The server returned no answer');
+        return;
+      }
+      setResult({
+        ...asked,
+        allowed: res.data.allowed,
+        matchedPolicy: res.data.matchedPolicy,
+        reason: res.data.reason,
+      });
+    } catch (err) {
+      const reason = backendUnavailableReason(err);
+      if (reason) setUnavailable(reason);
+      else setFailure(errorMessage(err, 'Permission check failed'));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  // A verdict for other inputs than the form now holds is never shown.
+  const shownResult =
+    result &&
+    result.subject === subject &&
+    result.resource === resource &&
+    result.action === action
+      ? result
+      : null;
+
+  return (
+    <Card data-testid="iam-permission-check">
+      <CardHeader>
+        <CardTitle>Check permission</CardTitle>
+        <p className="text-sm text-muted-foreground">
+          Ask the server whether a subject may take an action on a resource
+        </p>
+        {unavailable && (
+          <p data-testid="iam-permission-check-unavailable" className="text-sm text-muted-foreground">
+            {unavailable}
+          </p>
+        )}
+      </CardHeader>
+      <CardContent>
+        <form onSubmit={onCheck} className="grid gap-4 md:grid-cols-4 items-end">
+          <div className="space-y-1">
+            <Label htmlFor="perm-check-subject">Subject</Label>
+            <Input
+              id="perm-check-subject"
+              value={subject}
+              onChange={(e) => setSubject(e.target.value)}
+              required
+              disabled={!!unavailable || busy}
+            />
+          </div>
+          <div className="space-y-1">
+            <Label htmlFor="perm-check-resource">Resource</Label>
+            <Input
+              id="perm-check-resource"
+              value={resource}
+              onChange={(e) => setResource(e.target.value)}
+              required
+              disabled={!!unavailable || busy}
+            />
+          </div>
+          <div className="space-y-1">
+            <Label htmlFor="perm-check-action">Action</Label>
+            <Input
+              id="perm-check-action"
+              value={action}
+              onChange={(e) => setAction(e.target.value)}
+              required
+              disabled={!!unavailable || busy}
+            />
+          </div>
+          <Gated op={CHECK_OP} unavailableReason={unavailable}>
+            <Button type="submit" disabled={busy || !subject || !resource || !action}>
+              {busy && <Loader2 className="mr-2 h-4 w-4 animate-spin" />}
+              Check permission
+            </Button>
+          </Gated>
+        </form>
+        {shownResult && (
+          <div data-testid="iam-permission-check-result" className="mt-4 flex items-center gap-2">
+            <Badge variant={shownResult.allowed ? 'default' : 'destructive'}>
+              {shownResult.allowed ? 'Allowed' : 'Denied'}
+            </Badge>
+            {shownResult.matchedPolicy && (
+              <span className="text-sm">Policy: {shownResult.matchedPolicy}</span>
+            )}
+            {shownResult.reason && (
+              <span className="text-sm text-muted-foreground">{shownResult.reason}</span>
+            )}
+          </div>
+        )}
+        {failure && (
+          <Alert variant="destructive" className="mt-4">
+            <AlertCircle className="h-4 w-4" />
+            <AlertTitle>Permission check failed</AlertTitle>
+            <AlertDescription>{failure}</AlertDescription>
+          </Alert>
+        )}
+      </CardContent>
+    </Card>
+  );
+}
 
 /**
  * Permissions list page component
  */
+/** Stands in for a table whose list request failed: unknown, not empty. */
+function ListNotLoaded({ list }: { list: string }) {
+  return (
+    <p data-testid={`iam-permissions-${list}-not-loaded`} className="text-sm text-muted-foreground">
+      The {list} list could not be loaded; see the error above.
+    </p>
+  );
+}
+
 export default function PermissionsPage() {
   const { tenantId, isLoading: authLoading } = useAuth();
   const iam = useIAM();
@@ -89,6 +284,10 @@ export default function PermissionsPage() {
   const roles = rolesData?.roles || [];
   const loading = capsLoading || groupsLoading || policiesLoading || rolesLoading;
   const error = groupsError || policiesError || rolesError;
+  // A failed list is unknown, not empty: its counts and table say so rather
+  // than showing 0 (Codex round 16). Permissions and resources come from roles.
+  const failed = { groups: !!groupsError, policies: !!policiesError, permissions: !!rolesError };
+  const count = (n: number, listFailed: boolean) => (listFailed ? '—' : String(n));
 
   // Extract unique permissions from roles — derived, not stored: a setState
   // inside useMemo re-renders on every recompute.
@@ -307,20 +506,10 @@ export default function PermissionsPage() {
             </p>
           </CardContent>
         </Card>
-      </div>
-    );
-  }
-
-  if (error) {
-    return (
-      <div className="container mx-auto py-6">
-        <Alert variant="destructive">
-          <AlertCircle className="h-4 w-4" />
-          <AlertTitle>Error Loading Data</AlertTitle>
-          <AlertDescription>
-            {error instanceof Error ? error.message : 'Failed to load data'}
-          </AlertDescription>
-        </Alert>
+        {/* The check needs none of the lists: it follows its own capability. */}
+        <div className="mt-6">
+          <CheckPermissionCard tenantId={tenantId} />
+        </div>
       </div>
     );
   }
@@ -335,6 +524,16 @@ export default function PermissionsPage() {
         </p>
       </div>
 
+      {error && (
+        <Alert variant="destructive">
+          <AlertCircle className="h-4 w-4" />
+          <AlertTitle>Error Loading Data</AlertTitle>
+          <AlertDescription>
+            {error instanceof Error ? error.message : 'Failed to load data'}
+          </AlertDescription>
+        </Alert>
+      )}
+
       {/* Stats Cards */}
       <div className="grid gap-4 md:grid-cols-4">
         <Card>
@@ -343,7 +542,7 @@ export default function PermissionsPage() {
             <Users className="h-4 w-4 text-muted-foreground" />
           </CardHeader>
           <CardContent>
-            <div className="text-2xl font-bold">{groups.length}</div>
+            <div className="text-2xl font-bold" data-testid="iam-permissions-count-groups">{count(groups.length, failed.groups)}</div>
           </CardContent>
         </Card>
         <Card>
@@ -352,7 +551,7 @@ export default function PermissionsPage() {
             <FileText className="h-4 w-4 text-muted-foreground" />
           </CardHeader>
           <CardContent>
-            <div className="text-2xl font-bold">{policies.length}</div>
+            <div className="text-2xl font-bold" data-testid="iam-permissions-count-policies">{count(policies.length, failed.policies)}</div>
           </CardContent>
         </Card>
         <Card>
@@ -363,7 +562,7 @@ export default function PermissionsPage() {
             <Key className="h-4 w-4 text-muted-foreground" />
           </CardHeader>
           <CardContent>
-            <div className="text-2xl font-bold">{permissions.length}</div>
+            <div className="text-2xl font-bold" data-testid="iam-permissions-count-permissions">{count(permissions.length, failed.permissions)}</div>
           </CardContent>
         </Card>
         <Card>
@@ -372,20 +571,26 @@ export default function PermissionsPage() {
             <Shield className="h-4 w-4 text-muted-foreground" />
           </CardHeader>
           <CardContent>
-            <div className="text-2xl font-bold">{groupedPermissions.size}</div>
+            <div className="text-2xl font-bold" data-testid="iam-permissions-count-resources">{count(groupedPermissions.size, failed.permissions)}</div>
           </CardContent>
         </Card>
       </div>
 
+      <CheckPermissionCard tenantId={tenantId} />
+
       {/* Tabs for Groups, Policies, and Permissions */}
       <Tabs defaultValue="groups" className="space-y-4">
         <TabsList>
-          <TabsTrigger value="groups">Groups ({groups.length})</TabsTrigger>
-          <TabsTrigger value="policies">Policies ({policies.length})</TabsTrigger>
-          <TabsTrigger value="permissions">Permissions ({permissions.length})</TabsTrigger>
+          <TabsTrigger value="groups">Groups ({count(groups.length, failed.groups)})</TabsTrigger>
+          <TabsTrigger value="policies">Policies ({count(policies.length, failed.policies)})</TabsTrigger>
+          <TabsTrigger value="permissions">Permissions ({count(permissions.length, failed.permissions)})</TabsTrigger>
         </TabsList>
 
         <TabsContent value="groups" className="space-y-4">
+          {failed.groups ? (
+            <ListNotLoaded list="groups" />
+          ) : (
+            <>
           <Card>
             <CardHeader>
               <CardTitle>Groups</CardTitle>
@@ -405,9 +610,15 @@ export default function PermissionsPage() {
               />
             </CardContent>
           </Card>
+            </>
+          )}
         </TabsContent>
 
         <TabsContent value="policies" className="space-y-4">
+          {failed.policies ? (
+            <ListNotLoaded list="policies" />
+          ) : (
+            <>
           <Card>
             <CardHeader>
               <CardTitle>Policies</CardTitle>
@@ -427,9 +638,15 @@ export default function PermissionsPage() {
               />
             </CardContent>
           </Card>
+            </>
+          )}
         </TabsContent>
 
         <TabsContent value="permissions" className="space-y-4">
+          {failed.permissions ? (
+            <ListNotLoaded list="permissions" />
+          ) : (
+            <>
           {/* Permissions by Resource */}
           <div className="space-y-4">
             <h2 className="text-xl font-semibold">Permissions by Resource</h2>
@@ -505,6 +722,8 @@ export default function PermissionsPage() {
               />
             </CardContent>
           </Card>
+            </>
+          )}
         </TabsContent>
       </Tabs>
     </div>

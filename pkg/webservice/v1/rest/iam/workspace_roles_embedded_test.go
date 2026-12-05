@@ -5,15 +5,19 @@ package iam_test
 import (
 	"context"
 	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"slices"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/gorilla/mux"
 	iamsdk "github.com/jeremyhahn/go-quicbaas/sdk/go/client/iam"
 	sdkerrors "github.com/jeremyhahn/go-quicbaas/sdk/go/errors"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/logging"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/storage/quicbaas"
+	"github.com/jeremyhahn/go-trusted-platform/pkg/webservice/v1/response"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/webservice/v1/rest/iam"
 )
 
@@ -118,4 +122,96 @@ func TestWorkspaceRoleResolverRefusesAnIncompleteEmbeddedListing(t *testing.T) {
 	if roles != nil {
 		t.Fatalf("an incomplete listing must grant no roles, got %v", roles)
 	}
+}
+
+// Over the embedded SDK a readable group stays readable: GET group answers
+// 200 with the group's metadata even when the backend cannot list its
+// members, and says why in members_unavailable (Codex round 9 P1 on #2521).
+func TestEmbeddedGetGroupAnswersTheGroupWhenMembersAreUnavailable(t *testing.T) {
+	const tenantID = "groups-e2e"
+	adapter := newEmbeddedIAMAdapter(t, tenantID, 0)
+	group, err := adapter.CreateGroup(context.Background(), tenantID, &iamsdk.CreateGroupRequest{
+		ID:   "engineering",
+		Name: "engineering",
+	})
+	if err != nil {
+		t.Fatalf("CreateGroup: %v", err)
+	}
+
+	handlers := iam.NewIAMHandlers(logging.DefaultLogger(), adapter, nil, response.NewResponseWriter(logging.DefaultLogger(), nil))
+	req := httptest.NewRequest(http.MethodGet, "/api/v1/iam/tenants/"+tenantID+"/groups/"+group.ID, nil)
+	req.Header.Set("Accept", "application/json")
+	req = mux.SetURLVars(req, map[string]string{"tenant": tenantID, "id": group.ID})
+	rec := httptest.NewRecorder()
+
+	handlers.GetGroup(rec, req)
+
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected 200 for a readable group, got %d: %s", rec.Code, rec.Body.String())
+	}
+	body := rec.Body.String()
+	if !strings.Contains(body, `"engineering"`) {
+		t.Fatalf("expected the group in the answer, got %s", body)
+	}
+	if _, err := adapter.ListGroupMembers(context.Background(), tenantID, group.ID); err == nil {
+		// The pinned SDK serves ListMembers: the answer carries no reason.
+		if strings.Contains(body, `"members_unavailable"`) {
+			t.Fatalf("members are listable, yet the answer says unavailable: %s", body)
+		}
+		return
+	}
+	if !strings.Contains(body, `"members_unavailable":"`) {
+		t.Fatalf("expected members_unavailable in the answer, got %s", body)
+	}
+}
+
+// TestEmbeddedGroupMemberWritesAnswer501WhenUnsupported drives the group
+// member writes through the real embedded adapter and handler: an operation
+// the pinned backend does not serve must answer 501, which the console reads
+// as unavailable, never 500.
+func TestEmbeddedGroupMemberWritesAnswer501WhenUnsupported(t *testing.T) {
+	const tenantID = "groups-members"
+	ctx := context.Background()
+	adapter := newEmbeddedIAMAdapter(t, tenantID, 0)
+	for _, id := range []string{"ops", "probe"} {
+		if _, err := adapter.CreateGroup(ctx, tenantID, &iamsdk.CreateGroupRequest{ID: id, Name: id}); err != nil {
+			t.Fatalf("CreateGroup %s: %v", id, err)
+		}
+	}
+	user, err := adapter.CreateUser(ctx, tenantID, &iamsdk.CreateUserRequest{
+		Username: "member",
+		Email:    "member@example.com",
+	})
+	if err != nil {
+		t.Fatalf("CreateUser: %v", err)
+	}
+
+	// Probe the backend on a separate group, so the handler call below sees
+	// the same answer on a fresh group.
+	addErr := adapter.AddGroupMember(ctx, tenantID, "probe", user.ID)
+	removeErr := adapter.RemoveGroupMember(ctx, tenantID, "probe", user.ID)
+
+	handlers := iam.NewIAMHandlers(logging.DefaultLogger(), adapter, nil, response.NewResponseWriter(logging.DefaultLogger(), nil))
+	call := func(method string, fn http.HandlerFunc) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(method, "/api/v1/iam/tenants/"+tenantID+"/groups/ops/members/"+user.ID, nil)
+		req.Header.Set("Accept", "application/json")
+		req = mux.SetURLVars(req, map[string]string{"tenant": tenantID, "id": "ops", "user": user.ID})
+		rec := httptest.NewRecorder()
+		fn(rec, req)
+		return rec
+	}
+	check := func(op string, rec *httptest.ResponseRecorder, opErr error) {
+		t.Helper()
+		if opErr != nil {
+			if rec.Code != http.StatusNotImplemented {
+				t.Fatalf("%s: backend answered %v, expected 501, got %d: %s", op, opErr, rec.Code, rec.Body.String())
+			}
+			return
+		}
+		if rec.Code != http.StatusOK {
+			t.Fatalf("%s: backend serves it, expected 200, got %d: %s", op, rec.Code, rec.Body.String())
+		}
+	}
+	check("AddGroupMember", call(http.MethodPost, handlers.AddGroupMember), addErr)
+	check("RemoveGroupMember", call(http.MethodDelete, handlers.RemoveGroupMember), removeErr)
 }

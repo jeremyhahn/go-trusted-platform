@@ -47,6 +47,8 @@ var bmcToolMap = map[string]string{
 	platformv1.BMCService_CreateUser_FullMethodName:            "platform_bmc_create_user",
 	platformv1.BMCService_DeleteUser_FullMethodName:            "platform_bmc_delete_user",
 	platformv1.BMCService_SetUserPassword_FullMethodName:       "platform_bmc_set_user_password",
+	platformv1.BMCService_EnableUser_FullMethodName:            "platform_bmc_enable_user",
+	platformv1.BMCService_DisableUser_FullMethodName:           "platform_bmc_disable_user",
 	platformv1.BMCService_SetUserPrivilege_FullMethodName:      "platform_bmc_set_user_privilege",
 }
 

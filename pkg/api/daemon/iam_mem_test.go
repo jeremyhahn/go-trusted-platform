@@ -340,6 +340,23 @@ func (g memGroups) AddMember(_ context.Context, tenantID, groupID, userID string
 	return nil
 }
 
+// ListMembers answers the tenant's users whose groups name groupID, as the
+// server's member listing that GetGroup reads (#2053).
+func (g memGroups) ListMembers(_ context.Context, tenantID, groupID string) (*sdkiam.ListMembersResponse, error) {
+	g.m.mu.Lock()
+	defer g.m.mu.Unlock()
+	if _, err := memFind(g.m.groups, "iam.group.list_members", tenantID, groupID); err != nil {
+		return nil, err
+	}
+	resp := &sdkiam.ListMembersResponse{}
+	for _, user := range memList(g.m.users, tenantID) {
+		if slices.Contains(user.Groups, groupID) {
+			resp.Members = append(resp.Members, sdkiam.GroupMember{UserID: user.ID})
+		}
+	}
+	return resp, nil
+}
+
 func (g memGroups) RemoveMember(_ context.Context, tenantID, groupID, userID string) error {
 	g.m.mu.Lock()
 	defer g.m.mu.Unlock()

@@ -60,13 +60,24 @@ func newDeviceProfileStore(profileSvc device.DeviceProfileService, tlsProvider b
 	}
 }
 
+// bmcProfileLookupError classifies a device.ProfileService.Get failure: a
+// real miss (or an ID that names no profile) is bmc.ErrProfileNotFound, any
+// other failure is bmc.ErrProfileLookup carrying the storage error, so an
+// outage never reaches the caller as a 404.
+func bmcProfileLookupError(id uint64, err error) error {
+	if device.IsProfileNotFound(err) {
+		return bmc.ErrProfileNotFound{ProfileID: id}
+	}
+	return bmc.ErrProfileLookup{ProfileID: id, Cause: err}
+}
+
 // Get retrieves the DeviceProfile by id, extracts its BMC sub-config, and
 // maps it into a *bmc.Config. Returns bmc.ErrProfileNotFound when the profile
 // is absent or has no BMC configuration.
 func (s *deviceProfileStore) Get(ctx context.Context, id uint64) (*bmc.Config, error) {
 	profile, err := s.profileSvc.Get(ctx, id)
 	if err != nil {
-		return nil, bmc.ErrProfileNotFound{ProfileID: id}
+		return nil, bmcProfileLookupError(id, err)
 	}
 	if profile.BMC == nil {
 		return nil, bmc.ErrProfileNotFound{ProfileID: id}
@@ -136,7 +147,7 @@ func (a *profileLookupAdapter) BMCConfig(ctx context.Context, profileID uint64, 
 	}
 	profile, err := a.profileSvc.Get(ctx, profileID)
 	if err != nil {
-		return nil, bmc.ErrProfileNotFound{ProfileID: profileID}
+		return nil, bmcProfileLookupError(profileID, err)
 	}
 	if profile.BMC == nil {
 		return nil, bmc.ErrProfileNotFound{ProfileID: profileID}
