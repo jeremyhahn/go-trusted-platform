@@ -642,8 +642,6 @@ func (s *service) RemoveDevice(ctx context.Context, deviceID string) error {
 		return ErrServiceNotInitialized{}
 	}
 	defer s.ops.RUnlock()
-	defer s.lockDevice(deviceID)()
-
 	unlock := s.lockDevice(deviceID)
 	defer unlock()
 
@@ -746,9 +744,6 @@ func (s *service) updateDeviceStateLocked(ctx context.Context, deviceID string, 
 		}
 	}
 
-	unlock := s.lockDevice(deviceID)
-	defer unlock()
-
 	device, err := s.stateManager.Get(deviceID)
 	if err != nil {
 		return ErrDeviceNotFound{DeviceID: deviceID}
@@ -824,8 +819,6 @@ func (s *service) SetDeviceEnrolled(ctx context.Context, deviceID, certSerial st
 		return ErrServiceNotInitialized{}
 	}
 	defer s.ops.RUnlock()
-	defer s.lockDevice(deviceID)()
-
 	unlock := s.lockDevice(deviceID)
 	defer unlock()
 
@@ -953,8 +946,6 @@ func (s *service) AuthorizeDevice(ctx context.Context, deviceID string, targetVL
 		return ErrServiceNotInitialized{}
 	}
 	defer s.ops.RUnlock()
-	defer s.lockDevice(deviceID)()
-
 	if targetVLAN < MinVLANID || targetVLAN > MaxVLANID {
 		return ErrVLANTransitionFailed{
 			DeviceID: deviceID,
@@ -1033,8 +1024,6 @@ func (s *service) QuarantineDevice(ctx context.Context, deviceID string, reason 
 		return ErrServiceNotInitialized{}
 	}
 	defer s.ops.RUnlock()
-	defer s.lockDevice(deviceID)()
-
 	unlock := s.lockDevice(deviceID)
 	defer unlock()
 
@@ -1096,8 +1085,6 @@ func (s *service) RetryDevice(ctx context.Context, deviceID string) error {
 		return ErrServiceNotInitialized{}
 	}
 	defer s.ops.RUnlock()
-	defer s.lockDevice(deviceID)()
-
 	unlock := s.lockDevice(deviceID)
 	defer unlock()
 
