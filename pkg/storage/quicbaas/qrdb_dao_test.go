@@ -15,12 +15,14 @@ package quicbaas
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"sort"
 	"strings"
 	"sync"
 	"testing"
 
+	qbservice "github.com/jeremyhahn/go-quicbaas/pkg/service"
 	quicbaassdk "github.com/jeremyhahn/go-quicbaas/sdk/go"
 
 	"github.com/jeremyhahn/go-trusted-platform/pkg/store/datastore"
@@ -284,6 +286,75 @@ func TestTenantQRDBGenericDAO_Isolation(t *testing.T) {
 	}
 	if _, ok := store.data["a/widgets/1"]; !ok {
 		t.Fatal("expected tenant key a/widgets/1")
+	}
+}
+
+// TestQRDBGenericDAO_RawKVKeyCompatibility checks whether records stored
+// through the raw-KV path (Client.Put(ctx, entityType, id, json, shard), the
+// path the adapter GenericDAO and the factory getters use today) stay
+// readable through QRDBGenericDAO, and the reverse. The raw-KV key is the one
+// the quicbaas service builds with its KeyspaceResolver; the facade key is
+// the one the qrdb DAO writes into the store.
+func TestQRDBGenericDAO_RawKVKeyCompatibility(t *testing.T) {
+	ctx := context.Background()
+	const entityType = "widgets"
+	const id uint64 = 42
+
+	rawKeyBytes, err := qbservice.NewKeyspaceResolver().BuildKey(ctx, entityType, id)
+	if err != nil {
+		t.Fatalf("BuildKey: %v", err)
+	}
+	rawKey := string(rawKeyBytes)
+
+	// Facade write: capture the key the qrdb DAO stores.
+	store := newCountingKVStore()
+	dao, err := NewQRDBGenericDAO(store, entityType, newQRDBTestEntity)
+	if err != nil {
+		t.Fatalf("NewQRDBGenericDAO: %v", err)
+	}
+	if err := dao.Save(ctx, &qrdbTestEntity{ID: id, Name: "facade"}); err != nil {
+		t.Fatalf("Save: %v", err)
+	}
+	keys := store.sortedKeys("")
+	if len(keys) != 1 {
+		t.Fatalf("facade wrote keys %q, want exactly one", keys)
+	}
+	facadeKey := keys[0]
+	t.Logf("raw-KV key %q, facade key %q", rawKey, facadeKey)
+
+	// Old write: the adapter stores json.Marshal(entity) at the raw-KV key.
+	old := newCountingKVStore()
+	data, err := json.Marshal(&qrdbTestEntity{ID: id, Name: "raw"})
+	if err != nil {
+		t.Fatalf("json.Marshal: %v", err)
+	}
+	old.data[rawKey] = data
+	oldDAO, err := NewQRDBGenericDAO(old, entityType, newQRDBTestEntity)
+	if err != nil {
+		t.Fatalf("NewQRDBGenericDAO: %v", err)
+	}
+	_, getErr := oldDAO.Get(ctx, id)
+	page, pageErr := oldDAO.Page(ctx, datastore.PageQuery{Page: 1, PageSize: 10})
+	if pageErr != nil {
+		t.Fatalf("Page over raw-KV record: %v", pageErr)
+	}
+	_, rawReadable := store.data[rawKey]
+
+	// The two key shapes differ ("{entityType}:{id}" against
+	// "{entityType}/{id}"), so a record written before the rewire is not
+	// found by the facade, and a facade record is not found by the old path.
+	// Rewiring the factory onto the facade needs a data migration first.
+	if facadeKey == rawKey {
+		t.Fatalf("key formats now match (%q): the factory can be rewired; update this test", rawKey)
+	}
+	if !quicbaassdk.IsDAONotFound(getErr) {
+		t.Fatalf("facade Get of raw-KV record = %v, want not found (keys differ)", getErr)
+	}
+	if len(page.Entities) != 0 {
+		t.Fatalf("facade Page over raw-KV record = %+v, want empty (keys differ)", page.Entities)
+	}
+	if rawReadable {
+		t.Fatalf("old path finds the facade record at %q", rawKey)
 	}
 }
 
