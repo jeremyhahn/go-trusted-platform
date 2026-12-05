@@ -231,8 +231,9 @@ func (f *Factory) Start(ctx context.Context) error {
 
 // adoptQRDBStore serves the user, registration and WebAuthn DAOs, and the
 // client's facade reads, from the store through a migratingKVStore. The
-// one-time raw-KV to facade key rewrite for those entity types only (owner
-// ruling (a) for #2412: no compatibility path, no dual-key read) runs on the
+// one-time raw-KV to facade key rewrite for those entity types only (reads go
+// to the facade key and fall back to the raw key while a raw record is still
+// in place: read-through, pending the owner's ruling on #2412) runs on the
 // first use of the store, not here: the store stays sealed until the barrier
 // gate unseals it after Start. A run after migration finds no raw keys and
 // moves nothing.
