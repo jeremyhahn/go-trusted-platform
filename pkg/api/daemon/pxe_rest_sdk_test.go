@@ -64,7 +64,7 @@ func (v scopedPlatformToken) Validate(context.Context, string, string, string, s
 //
 // pxeRESTWebhookSecret is the install-completion webhook HMAC key the
 // REST test server configures (pxe.ServiceConfig.WebhookSecret, #240).
-const pxeRESTWebhookSecret = "sdk-rest-test-webhook-secret"
+const pxeRESTWebhookSecret = "sdk-rest-test-webhook-secret-32b"
 
 // connectPXEREST connects the SDK REST transport with the webhook key the
 // test server verifies, so WebhookComplete is signed by the real client.
@@ -157,7 +157,7 @@ func TestSDKREST_PXEMethodsRefuse(t *testing.T) {
 func TestSDKREST_PXEWebhookNeedsClientKey(t *testing.T) {
 	const method = "/platform.v1.PXEService/WebhookComplete"
 	req := pxeSDKRequests()[method]
-	for name, key := range map[string][]byte{"no key": nil, "wrong key": []byte("not-the-secret")} {
+	for name, key := range map[string][]byte{"no key": nil, "wrong key": []byte("not-the-sdk-rest-test-webhook-secret")} {
 		t.Run(name, func(t *testing.T) {
 			via := newPXESDKFixture()
 			untouched := via.svc.recorded()
