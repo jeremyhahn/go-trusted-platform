@@ -7,6 +7,9 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"go/ast"
+	"go/parser"
+	"go/token"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -67,7 +70,7 @@ func TestSDKTenantBarrierClient_InitRefusesShareStrategyResponse(t *testing.T) {
 		TotalShares: 3,
 		ShareCount:  3,
 	}
-	bc := NewTenantBarrierClient(fake)
+	bc := newSDKTenantBarrierClient(fake)
 	err := bc.TenantBarrierInit(context.Background(), &quicbaassdk.QRDBTenantBarrierInitRequest{TenantID: "tenant-s", Passphrase: []byte("p")})
 	if !errors.Is(err, ErrBarrierInitShares) {
 		t.Fatalf("init with a share-strategy response: err = %v, want ErrBarrierInitShares", err)
@@ -77,7 +80,7 @@ func TestSDKTenantBarrierClient_InitRefusesShareStrategyResponse(t *testing.T) {
 func TestSDKTenantBarrierClient_InitPassphraseResponseAccepted(t *testing.T) {
 	fake := newFakeQRDBTenants()
 	fake.initResp = &quicbaassdk.QRDBTenantBarrierInitResponse{TenantID: "tenant-p", Strategy: "passphrase"}
-	bc := NewTenantBarrierClient(fake)
+	bc := newSDKTenantBarrierClient(fake)
 	if err := bc.TenantBarrierInit(context.Background(), &quicbaassdk.QRDBTenantBarrierInitRequest{TenantID: "tenant-p", Passphrase: []byte("p")}); err != nil {
 		t.Fatalf("init with a passphrase response: %v", err)
 	}
@@ -123,7 +126,7 @@ func TestSDKTenantBarrierClient_InitShareStrategyMakesNoInitCall(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			fake := newFakeQRDBTenants()
-			bc := NewTenantBarrierClient(fake)
+			bc := newSDKTenantBarrierClient(fake)
 			err := bc.TenantBarrierInit(context.Background(), req)
 			if !errors.Is(err, ErrBarrierInitShares) {
 				t.Fatalf("share-strategy init: err = %v, want ErrBarrierInitShares", err)
@@ -336,8 +339,30 @@ func (f *fakeQRDBTenants) GetTenant(ctx context.Context, tenantID string) (*quic
 	return &quicbaassdk.QRDBGetTenantResponse{Tenant: info}, nil
 }
 
-func TestNewTenantBarrierClient_NilIsNil(t *testing.T) {
-	bc := NewTenantBarrierClient(nil)
+// TestBarrierClient_NoExportedUnboundConstructor covers F9: the package
+// exports no constructor that returns a TenantBarrierClient other than the
+// tenant-bound NewPerTenantBarrierClient.
+func TestBarrierClient_NoExportedUnboundConstructor(t *testing.T) {
+	fset := token.NewFileSet()
+	f, err := parser.ParseFile(fset, "barrier_client.go", nil, 0)
+	if err != nil {
+		t.Fatalf("parse barrier_client.go: %v", err)
+	}
+	for _, d := range f.Decls {
+		fn, ok := d.(*ast.FuncDecl)
+		if !ok || fn.Recv != nil || !fn.Name.IsExported() || fn.Type.Results == nil {
+			continue
+		}
+		for _, r := range fn.Type.Results.List {
+			if id, ok := r.Type.(*ast.Ident); ok && id.Name == "TenantBarrierClient" && fn.Name.Name != "NewPerTenantBarrierClient" {
+				t.Errorf("exported %s returns a TenantBarrierClient not bound to one tenant", fn.Name.Name)
+			}
+		}
+	}
+}
+
+func TestNewSDKTenantBarrierClient_NilIsNil(t *testing.T) {
+	bc := newSDKTenantBarrierClient(nil)
 	if bc != nil {
 		t.Fatalf("NewTenantBarrierClient(nil) = %#v, want a nil interface", bc)
 	}
@@ -359,7 +384,7 @@ func TestNewTenantBarrierClient_NilIsNil(t *testing.T) {
 
 func TestSDKTenantBarrierClient_ForwardsEachVerb(t *testing.T) {
 	fake := newFakeQRDBTenants()
-	bc := NewTenantBarrierClient(fake)
+	bc := newSDKTenantBarrierClient(fake)
 	if bc == nil {
 		t.Fatal("NewTenantBarrierClient(fake) = nil")
 	}
@@ -579,7 +604,7 @@ func TestManager_DeleteTenantWhenBarrierClientUnresolvable(t *testing.T) {
 func TestSDKTenantBarrierClient_InitErrorPropagates(t *testing.T) {
 	fake := newFakeQRDBTenants()
 	fake.initErr = errors.New("barrier backend down")
-	bc := NewTenantBarrierClient(fake)
+	bc := newSDKTenantBarrierClient(fake)
 
 	err := bc.TenantBarrierInit(context.Background(), &quicbaassdk.QRDBTenantBarrierInitRequest{TenantID: "t", Passphrase: []byte("operator-pass")})
 	if !errors.Is(err, fake.initErr) {
@@ -593,7 +618,7 @@ func TestManager_BarrierLifecycleThroughSDKAdapter(t *testing.T) {
 	cfg := &ManagerConfig{
 		IAMTenantClient:     iamClient,
 		IAMRoleClient:       iamClient,
-		TenantBarrierClient: NewTenantBarrierClient(fake),
+		TenantBarrierClient: newSDKTenantBarrierClient(fake),
 		Config:              DefaultConfig(),
 		Logger:              newTestLogger(),
 	}
@@ -661,7 +686,7 @@ func TestManager_BarrierLifecycleThroughSDKAdapter(t *testing.T) {
 // refused and the tenant stays sealed; the init passphrase opens it.
 func TestSDKTenantBarrierClient_UnsealRefusesWrongKey(t *testing.T) {
 	fake := newFakeQRDBTenants()
-	bc := NewTenantBarrierClient(fake)
+	bc := newSDKTenantBarrierClient(fake)
 	ctx := context.Background()
 	const id = "t"
 
@@ -699,7 +724,7 @@ func TestSDKTenantBarrierClient_UnsealRefusesWrongKey(t *testing.T) {
 // barrier was never initialized cannot be unsealed.
 func TestSDKTenantBarrierClient_UnsealUninitializedRefused(t *testing.T) {
 	fake := newFakeQRDBTenants()
-	bc := NewTenantBarrierClient(fake)
+	bc := newSDKTenantBarrierClient(fake)
 	if err := bc.TenantBarrierUnseal(context.Background(), &quicbaassdk.QRDBTenantBarrierUnsealRequest{TenantID: "never-init", Key: []byte("operator-pass")}); err == nil {
 		t.Fatal("TenantBarrierUnseal of a never-initialized tenant = nil, want a refusal")
 	}
@@ -769,7 +794,7 @@ func newSDKAdapterManager(t *testing.T, fake *fakeQRDBTenants) *Manager {
 	cfg := &ManagerConfig{
 		IAMTenantClient:     iamClient,
 		IAMRoleClient:       iamClient,
-		TenantBarrierClient: NewTenantBarrierClient(fake),
+		TenantBarrierClient: newSDKTenantBarrierClient(fake),
 		Config:              DefaultConfig(),
 		Logger:              newTestLogger(),
 	}
