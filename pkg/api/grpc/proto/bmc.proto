@@ -48,6 +48,12 @@ service BMCService {
   rpc DeleteUser(BMCDeleteUserRequest) returns (BMCDeleteUserResponse);
   rpc SetUserPassword(BMCSetUserPasswordRequest) returns (BMCSetUserPasswordResponse);
   rpc SetUserPrivilege(BMCSetUserPrivilegeRequest) returns (BMCSetUserPrivilegeResponse);
+  // EnableUser sets a BMC user's enable flag. Password, privilege and
+  // channel access are unchanged.
+  rpc EnableUser(BMCEnableUserRequest) returns (BMCEnableUserResponse);
+  // DisableUser clears a BMC user's enable flag. Password, privilege and
+  // channel access are unchanged.
+  rpc DisableUser(BMCDisableUserRequest) returns (BMCDisableUserResponse);
 }
 
 // BMCPowerState represents the power state of a BMC-managed system.
@@ -452,3 +458,25 @@ message BMCSetUserPrivilegeRequest {
 
 // BMCSetUserPrivilegeResponse confirms the privilege was updated.
 message BMCSetUserPrivilegeResponse {}
+
+// BMCEnableUserRequest re-enables a BMC user without changing its password,
+// privilege or channel access.
+message BMCEnableUserRequest {
+  uint64 profile_id = 1;
+  // Slot is the IPMI user slot (Redfish account ID).
+  uint32 slot = 2;
+}
+
+// BMCEnableUserResponse confirms the user was enabled.
+message BMCEnableUserResponse {}
+
+// BMCDisableUserRequest disables a BMC user without changing its password,
+// privilege or channel access.
+message BMCDisableUserRequest {
+  uint64 profile_id = 1;
+  // Slot is the IPMI user slot (Redfish account ID).
+  uint32 slot = 2;
+}
+
+// BMCDisableUserResponse confirms the user was disabled.
+message BMCDisableUserResponse {}
