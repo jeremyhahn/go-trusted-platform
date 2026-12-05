@@ -128,7 +128,8 @@ func (s *migratingKVStore) ensure(ctx context.Context) error {
 
 // Put writes key. A facade key whose id still belongs to a raw record (no
 // facade record yet) is refused with errFacadeConflict unless the record was
-// read through that key first: then the write is an update and the record
+// read through that key first (by Get, Scan or List): then the write is an
+// update and the record
 // moves to its facade key.
 func (s *migratingKVStore) Put(ctx context.Context, key string, value []byte) error {
 	if err := s.ensure(ctx); err != nil {
@@ -291,6 +292,7 @@ func (s *migratingKVStore) Scan(ctx context.Context, prefix string, fn func(key 
 		return err
 	}
 	for _, rec := range raws {
+		s.markReadThrough(rec.facadeKey)
 		if err := fn(rec.facadeKey, rec.value); err != nil {
 			return err
 		}
@@ -330,6 +332,7 @@ func (s *migratingKVStore) List(ctx context.Context, prefix string) ([]string, e
 			continue
 		}
 		seen[facadeKey] = struct{}{}
+		s.markReadThrough(facadeKey)
 		keys = append(keys, facadeKey)
 	}
 	return keys, nil
