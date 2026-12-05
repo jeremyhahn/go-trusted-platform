@@ -11,7 +11,9 @@ import { Loader2, Copy, Check } from "lucide-react";
 import type { Key } from "@/types/security";
 
 interface KeyOperationsProps {
-  keyItem: Key;
+  /** Only an "active" status enables the operations; the key page passes
+   *  statuses (deleted, compromised, unknown) that Key does not name. */
+  keyItem: Omit<Key, "status"> & { status: string };
   onEncrypt?: (plaintext: string) => Promise<string>;
   onDecrypt?: (ciphertext: string) => Promise<string>;
   onSign?: (data: string) => Promise<string>;
