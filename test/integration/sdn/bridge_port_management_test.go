@@ -309,59 +309,77 @@ func TestPortStateManagement(t *testing.T) {
 	_, err = client.CreateBridge(ctx, bridgeName)
 	require.NoError(t, err)
 
+	// SetPortState sends an OpenFlow PORT_MOD, which needs the port's
+	// OpenFlow number: the port is an internal interface, so ovs-vswitchd
+	// creates its netdev and assigns it one (asynchronously).
+	addStatePort := func(t *testing.T, portName string) {
+		t.Helper()
+		_, err := client.AddPortWithType(ctx, bridgeName, portName, "internal")
+		require.NoError(t, err)
+		t.Cleanup(func() { _ = client.DeletePort(context.Background(), bridgeName, portName) })
+		require.Positive(t, waitForOFPort(ctx, t, portName), "ovs-vswitchd assigned %s no OpenFlow port", portName)
+	}
+
+	// admin_state is a status column ovs-vswitchd writes after it applies
+	// the PORT_MOD, so the test polls it rather than reading it once.
+	requireAdminState := func(t *testing.T, portName, want string) {
+		t.Helper()
+		var got string
+		require.Eventually(t, func() bool {
+			iface, err := client.GetInterface(ctx, portName)
+			if err != nil {
+				return false
+			}
+			got = iface.AdminState
+			return got == want
+		}, 15*time.Second, 100*time.Millisecond, "admin_state of %s: want %q, last read %q", portName, want, got)
+	}
+
 	t.Run("SetPortStateUp", func(t *testing.T) {
 		portName := "test-port-up"
+		addStatePort(t, portName)
 
-		_, err := client.AddPort(ctx, bridgeName, portName)
-		require.NoError(t, err)
-		defer client.DeletePort(ctx, bridgeName, portName)
-
-		// Set state to up
-		err = client.SetPortState(ctx, portName, ovs.PortStateUp)
-		require.NoError(t, err)
-
-		// Verify interface state
-		iface, err := client.GetInterface(ctx, portName)
-		require.NoError(t, err)
-		assert.Equal(t, "up", iface.AdminState)
+		require.NoError(t, client.SetPortState(ctx, portName, ovs.PortStateUp))
+		requireAdminState(t, portName, "up")
 	})
 
 	t.Run("SetPortStateDown", func(t *testing.T) {
 		portName := "test-port-down"
+		addStatePort(t, portName)
 
-		_, err := client.AddPort(ctx, bridgeName, portName)
-		require.NoError(t, err)
-		defer client.DeletePort(ctx, bridgeName, portName)
-
-		// Set state to down
-		err = client.SetPortState(ctx, portName, ovs.PortStateDown)
-		require.NoError(t, err)
-
-		// Verify interface state
-		iface, err := client.GetInterface(ctx, portName)
-		require.NoError(t, err)
-		assert.Equal(t, "down", iface.AdminState)
+		require.NoError(t, client.SetPortState(ctx, portName, ovs.PortStateDown))
+		requireAdminState(t, portName, "down")
 	})
 
 	t.Run("TogglePortState", func(t *testing.T) {
 		portName := "pt-toggle" // Max 15 chars for Linux interface names
-
-		_, err := client.AddPort(ctx, bridgeName, portName)
-		require.NoError(t, err)
-		defer client.DeletePort(ctx, bridgeName, portName)
+		addStatePort(t, portName)
 
 		// Test state transitions
 		states := []ovs.PortState{ovs.PortStateUp, ovs.PortStateDown, ovs.PortStateUp}
 		expectedStates := []string{"up", "down", "up"}
 
 		for i, state := range states {
-			err = client.SetPortState(ctx, portName, state)
-			require.NoError(t, err)
-
-			iface, err := client.GetInterface(ctx, portName)
-			require.NoError(t, err)
-			assert.Equal(t, expectedStates[i], iface.AdminState)
+			require.NoError(t, client.SetPortState(ctx, portName, state))
+			requireAdminState(t, portName, expectedStates[i])
 		}
+	})
+
+	// A port added with no interface type has no netdev, so ovs-vswitchd
+	// never gives it an OpenFlow port: bringing it up is a no-op, and
+	// taking it down is refused because the switch cannot confirm it.
+	t.Run("NoOpenFlowPortContract", func(t *testing.T) {
+		portName := "pt-no-ofport"
+
+		_, err := client.AddPort(ctx, bridgeName, portName)
+		require.NoError(t, err)
+		t.Cleanup(func() { _ = client.DeletePort(context.Background(), bridgeName, portName) })
+
+		require.NoError(t, client.SetPortState(ctx, portName, ovs.PortStateUp))
+
+		err = client.SetPortState(ctx, portName, ovs.PortStateDown)
+		require.Error(t, err)
+		assert.Contains(t, err.Error(), "no OpenFlow port number")
 	})
 }
 

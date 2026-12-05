@@ -138,7 +138,7 @@ describe('ZonesPage capability gate', () => {
     expect(sdn.listNetworkZones).not.toHaveBeenCalled();
     expect(screen.queryByTestId('zones-table')).toBeNull();
     expect(screen.queryByTestId('row-lab')).toBeNull();
-    const refresh = button('Refresh');
+    const refresh = button('Refresh zones');
     expect(refresh.disabled).toBe(true);
     expect(refresh.getAttribute('title')).toBe(reason);
     expect(refresh.getAttribute('data-capability-op')).toBe(listOp);
@@ -192,7 +192,7 @@ describe('ZonesPage capability gate', () => {
     expect(sdn.listNetworkZones).toHaveBeenCalledTimes(1);
     expect(screen.getByTestId('zones-table')).toBeTruthy();
     for (const b of [
-      button('Refresh'),
+      button('Refresh zones'),
       screen.getByTestId('zone-create') as HTMLButtonElement,
       button('Edit', row),
       button('Delete', row),
