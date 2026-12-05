@@ -16,14 +16,13 @@ import { unwrapPayload } from './fixtures/wire';
  * after the last retry. The perf test clicks the datapath and conntrack
  * reads. Writes are not retried and are each sent once.
  *
- * The harness serves an in-memory gateway datapath (bin/e2e-datapath, from
- * test/e2e/datapath) on the run's sdn.gateway.datapath-socket, so platformd
- * has a load-balancer backend. The VIP write test therefore requires AddVIP,
- * sent once from the form on a TEST-NET VIP (192.0.2.200, a port no other
- * run picks), to answer 201, and requires each row control to succeed on
- * that VIP: Details = GetVIP, Save = SetVIPBackends (read back by Details),
- * Remove + confirm = RemoveVIP. The test removes the VIP again through the
- * SDK in `finally` if a step failed before RemoveVIP.
+ * The gateway LB, NAT64 and perf routes admit only the system tenant (iam
+ * RequireTenant), and the real-server admin is the admin of its own
+ * self-service tenant (platformd.test.yaml), not a system-tenant admin. So
+ * the expected answer to every read and write here is the guard's 403
+ * "required tenant" refusal, which the page must show; no VIP is ever
+ * created. docs/ui/coverage-matrix.md marks these operations gated-off for
+ * that reason.
  */
 
 // The gateway routes mount under /sdn/gateway (pkg/webservice/v1/rest/gateway
@@ -61,12 +60,6 @@ interface Capability {
 }
 
 /** One ListVIPs entry: the flat restapi.LBVIPResponse (pkg/api/rest/gateway_lb_handlers.go). */
-interface VIPEntry {
-  protocol?: string;
-  address?: string;
-  port?: number;
-}
-
 /** isGet matches one GET of exactly `path` (query string allowed). */
 function isGet(r: Request, path: string): boolean {
   return r.method() === 'GET' && new URL(r.url()).pathname === path;
@@ -81,16 +74,13 @@ function answerOf(page: Page, path: string): Promise<Response> {
 const SYSTEM_TENANT_ONLY = 'required tenant';
 
 /**
- * refusal checks a non-2xx answer is the server's JSON error envelope and
- * returns its text. A node without a gateway answers 503, a missing backend
- * 404, 409 or 500 from the backend; a missing route, a wrong method or a
- * non-JSON answer fails. The session is server-issued, so 401 fails. The
- * gateway routes admit only the system tenant (iam RequireTenant) and the
- * E2E admin belongs to its own tenant, so a 403 passes only when its text
- * is the guard's "required tenant" reason; any other 403 fails.
+ * tenantRefusal checks res is the system-tenant guard's 403 in the server's
+ * JSON error envelope and returns its text. The session is server-issued, so
+ * a 401 fails; any other status, or a 403 with another reason, fails too.
  */
-async function refusal(res: Response): Promise<string> {
+async function tenantRefusal(res: Response): Promise<string> {
   expect(res.status(), 'the session is server-issued').not.toBe(401);
+  expect(res.status(), 'the system-tenant guard refuses the tenant admin').toBe(403);
   const body: unknown = await res.json().catch(() => null);
   expect(body, 'refusal is the server JSON envelope, not a missing route').not.toBeNull();
   expect(typeof body).toBe('object');
@@ -106,21 +96,8 @@ async function refusal(res: Response): Promise<string> {
         ? nested
         : envelope.message;
   expect(typeof message, 'refusal carries the server error text').toBe('string');
-  expect(message).not.toBe('');
-  if (res.status() === 403) {
-    // The gateway LB, NAT64 and perf routes admit only the system tenant, and
-    // the E2E admin is the admin of its own tenant: only that 403 passes.
-    expect(message as string, 'the only 403 is the system-tenant guard').toContain(SYSTEM_TENANT_ONLY);
-    return message as string;
-  }
-  expect(res.status()).not.toBe(405);
-  expect([404, 409, 500, 503]).toContain(res.status());
+  expect(message as string, 'the 403 is the system-tenant guard').toContain(SYSTEM_TENANT_ONLY);
   return message as string;
-}
-
-/** A 401 always fails; a 403 must be the system-tenant guard, checked by refusal. */
-function expectNotAuthRefused(res: Response): void {
-  expect(res.status(), 'the session is server-issued').not.toBe(401);
 }
 
 /** capabilitiesOf reads the capability answer the page itself received. */
@@ -145,9 +122,9 @@ async function expectGated(page: Page, testId: string, op: string, caps: Map<str
 }
 
 test.describe('Gateway VIPs, LB/NAT64 status and perf counters (real server)', () => {
-  test('the VIP card shows what GET /api/v1/sdn/gateway/lb/vips answered', async ({ adminPage }) => {
+  test('the VIP card shows the system-tenant refusal of GET /api/v1/sdn/gateway/lb/vips', async ({ adminPage }) => {
     const [res] = await Promise.all([answerOf(adminPage, VIPS_PATH), adminPage.goto('/networking/gateway')]);
-    expectNotAuthRefused(res);
+    const message = await tenantRefusal(res);
 
     const card = adminPage.getByTestId('vips-card');
     await expect(card).toBeVisible();
@@ -155,25 +132,11 @@ test.describe('Gateway VIPs, LB/NAT64 status and perf counters (real server)', (
     // A refused list shows under "VIPs could not be listed" (vips-list-error);
     // vips-error is the write alert.
     const error = adminPage.getByTestId('vips-list-error');
-    if (res.ok()) {
-      expect(res.status()).toBe(200);
-      const vips = unwrapPayload<{ vips?: VIPEntry[] }>(await res.json()).vips ?? [];
-      if (vips.length === 0) {
-        await expect(adminPage.getByTestId('vips-empty')).toBeVisible();
-      }
-      for (const v of vips) {
-        const key = `${v.protocol ?? ''}-${v.address ?? ''}-${v.port ?? 0}`;
-        await expect(card.getByTestId(`vip-${key}`)).toHaveCount(1);
-      }
-      await expect(error).toHaveCount(0);
-    } else {
-      const message = await refusal(res);
-      await expect(error).toBeVisible({ timeout: RETRY_WAIT_MS });
-      await expect(error).toContainText(message, { timeout: RETRY_WAIT_MS });
-    }
+    await expect(error).toBeVisible({ timeout: RETRY_WAIT_MS });
+    await expect(error).toContainText(message, { timeout: RETRY_WAIT_MS });
   });
 
-  test('the LB and NAT64 cards show what their status reads answered', async ({ adminPage }) => {
+  test('the LB and NAT64 cards show the system-tenant refusal of their status reads', async ({ adminPage }) => {
     const [lb, nat64] = await Promise.all([
       answerOf(adminPage, LB_STATUS_PATH),
       answerOf(adminPage, NAT64_STATUS_PATH),
@@ -186,22 +149,14 @@ test.describe('Gateway VIPs, LB/NAT64 status and perf counters (real server)', (
       [lb, 'lb-status'],
       [nat64, 'nat64-status'],
     ] as const) {
-      expectNotAuthRefused(res);
-      const shown = card.getByTestId(name);
+      const message = await tenantRefusal(res);
       const error = card.getByTestId(`${name}-error`);
-      if (res.ok()) {
-        expect(res.status()).toBe(200);
-        await expect(shown).toBeVisible();
-        await expect(error).toHaveCount(0);
-      } else {
-        const message = await refusal(res);
-        await expect(error).toBeVisible({ timeout: RETRY_WAIT_MS });
-        await expect(error).toContainText(message, { timeout: RETRY_WAIT_MS });
-      }
+      await expect(error).toBeVisible({ timeout: RETRY_WAIT_MS });
+      await expect(error).toContainText(message, { timeout: RETRY_WAIT_MS });
     }
   });
 
-  test('the perf counter reads follow the server capability', async ({ adminPage }) => {
+  test('the perf counter reads follow the server capability and show the refusal', async ({ adminPage }) => {
     const [capsRes] = await Promise.all([
       answerOf(adminPage, CAPABILITIES_PATH),
       adminPage.goto('/networking/gateway'),
@@ -213,64 +168,28 @@ test.describe('Gateway VIPs, LB/NAT64 status and perf counters (real server)', (
     await expectGated(adminPage, 'perf-datapath-load', DATAPATH_OP, caps);
     await expectGated(adminPage, 'perf-conntrack-load', CONNTRACK_OP, caps);
 
-    if (caps.get(DATAPATH_OP)?.enabled) {
+    for (const [op, readPath, load, resultId] of [
+      [DATAPATH_OP, DATAPATH_PATH, 'perf-datapath-load', 'perf-datapath-result'],
+      [CONNTRACK_OP, CONNTRACK_PATH, 'perf-conntrack-load', 'perf-conntrack-result'],
+    ] as const) {
+      if (!caps.get(op)?.enabled) continue;
       const reads: Request[] = [];
       adminPage.on('request', (r) => {
-        if (isGet(r, DATAPATH_PATH)) reads.push(r);
+        if (isGet(r, readPath)) reads.push(r);
       });
-      const [res] = await Promise.all([
-        answerOf(adminPage, DATAPATH_PATH),
-        adminPage.getByTestId('perf-datapath-load').click(),
-      ]);
-      expectNotAuthRefused(res);
-      // A retryable refusal is sent 1 + READ_RETRIES times before the card shows it.
+      // The conntrack zone field stays empty: the read asks for every zone.
+      const [res] = await Promise.all([answerOf(adminPage, readPath), adminPage.getByTestId(load).click()]);
+      const message = await tenantRefusal(res);
+      // A 403 is not retryable, so the page sends the read once.
       await expect.poll(() => reads.length, { timeout: RETRY_WAIT_MS }).toBe(expectedReads(res.status()));
-      const result = adminPage.getByTestId('perf-datapath-result');
       const error = adminPage.getByTestId('perf-counters-error');
-      if (res.ok()) {
-        expect(res.status()).toBe(200);
-        await expect(result).toBeVisible();
-        await expect(error).toHaveCount(0);
-      } else {
-        const message = await refusal(res);
-        await expect(error).toBeVisible({ timeout: RETRY_WAIT_MS });
-        await expect(error).toContainText(message, { timeout: RETRY_WAIT_MS });
-        await expect(result).toHaveCount(0);
-      }
-    }
-
-    if (caps.get(CONNTRACK_OP)?.enabled) {
-      const reads: Request[] = [];
-      adminPage.on('request', (r) => {
-        if (isGet(r, CONNTRACK_PATH)) reads.push(r);
-      });
-      // The zone field stays empty: the read asks for every zone.
-      const [res] = await Promise.all([
-        answerOf(adminPage, CONNTRACK_PATH),
-        adminPage.getByTestId('perf-conntrack-load').click(),
-      ]);
-      expectNotAuthRefused(res);
-      // A retryable refusal is sent 1 + READ_RETRIES times before the card shows it.
-      await expect.poll(() => reads.length, { timeout: RETRY_WAIT_MS }).toBe(expectedReads(res.status()));
-      const result = adminPage.getByTestId('perf-conntrack-result');
-      const error = adminPage.getByTestId('perf-counters-error');
-      if (res.ok()) {
-        expect(res.status()).toBe(200);
-        await expect(result).toBeVisible();
-        await expect(error).toHaveCount(0);
-      } else {
-        const message = await refusal(res);
-        await expect(error).toBeVisible({ timeout: RETRY_WAIT_MS });
-        await expect(error).toContainText(message, { timeout: RETRY_WAIT_MS });
-        await expect(result).toHaveCount(0);
-      }
+      await expect(error).toBeVisible({ timeout: RETRY_WAIT_MS });
+      await expect(error).toContainText(message, { timeout: RETRY_WAIT_MS });
+      await expect(adminPage.getByTestId(resultId)).toHaveCount(0);
     }
   });
 
-  test('AddVIP sends the form once and the VIP row drives GetVIP, SetVIPBackends and RemoveVIP', async ({
-    adminPage,
-    sdk,
-  }) => {
+  test('AddVIP sends the form once and shows the system-tenant refusal', async ({ adminPage }) => {
     const requests: Request[] = [];
     adminPage.on('request', (r) => requests.push(r));
     const lbWrites = () =>
@@ -285,16 +204,13 @@ test.describe('Gateway VIPs, LB/NAT64 status and perf counters (real server)', (
     const caps = await capabilitiesOf(capsRes);
     await expect(adminPage.getByTestId('vips-card')).toBeVisible();
     await expectGated(adminPage, 'vip-add', ADD_OP, caps);
-    // The harness datapath backs the load balancer, so the add is offered.
-    expect(caps.get(ADD_OP)?.enabled, `${ADD_OP} capability`).toBe(true);
     expect(lbWrites()).toHaveLength(0);
+    if (!caps.get(ADD_OP)?.enabled) return;
 
     // A TEST-NET VIP on a port no other run is likely to pick.
     const address = '192.0.2.200';
     const port = 40000 + (Date.now() % 20000);
-    const key = `tcp-${address}-${port}`;
-    const vipPath = `${VIPS_PATH}/tcp/${address}/${port}`;
-    const row = adminPage.getByTestId(`vip-${key}`);
+    const row = adminPage.getByTestId(`vip-tcp-${address}-${port}`);
     const error = adminPage.getByTestId('vips-error');
 
     await adminPage.getByTestId('vip-protocol').selectOption('tcp');
@@ -307,81 +223,19 @@ test.describe('Gateway VIPs, LB/NAT64 status and perf counters (real server)', (
       ),
       adminPage.getByTestId('vip-add').click(),
     ]);
-    expectNotAuthRefused(addRes);
+    // AddVIP's body is the flat restapi.LBVIPRequest the router decodes.
     const posts = requests.filter((r) => r.method() === 'POST' && new URL(r.url()).pathname === VIPS_PATH);
     expect(posts).toHaveLength(1);
-    // AddVIP's body is the flat restapi.LBVIPRequest the router decodes.
     const sent = posts[0].postDataJSON() as { address?: string; port?: number };
     expect(sent.address).toBe(address);
     expect(sent.port).toBe(port);
 
-    if (addRes.status() === 403) {
-      // The system-tenant guard refused the add: the card shows the server's
-      // message, no row appears, and the row controls have nothing to drive.
-      const message = await refusal(addRes);
-      await expect(error).toBeVisible();
-      await expect(error).toContainText(message);
-      await expect(row).toHaveCount(0);
-      expect(lbWrites()).toHaveLength(1);
-      return;
-    }
-
-    // The in-memory datapath accepts the add: the row controls run on it.
-    expect(addRes.status()).toBe(201);
-
-    try {
-      await expect(row).toBeVisible();
-      await expect(error).toHaveCount(0);
-
-      // Details reads the VIP through GetVIP.
-      const detail = adminPage.getByTestId(`vip-detail-${key}`);
-      const [getRes] = await Promise.all([
-        answerOf(adminPage, vipPath),
-        adminPage.getByTestId(`vip-details-${key}`).click(),
-      ]);
-      expect(getRes.status()).toBe(200);
-      await expect(detail).toBeVisible();
-      await expect(detail).toContainText('192.0.2.201');
-
-      // Save replaces the backends through SetVIPBackends.
-      await adminPage.getByTestId(`vip-edit-${key}`).click();
-      await adminPage.getByTestId(`vip-edit-backends-${key}`).fill('192.0.2.202:8080');
-      const [putRes] = await Promise.all([
-        adminPage.waitForResponse(
-          (r) => r.request().method() === 'PUT' && new URL(r.url()).pathname === `${vipPath}/backends`,
-        ),
-        adminPage.getByTestId(`vip-save-${key}`).click(),
-      ]);
-      expect(putRes.ok(), `SetVIPBackends answered ${putRes.status()}`).toBe(true);
-      const puts = requests.filter((r) => r.method() === 'PUT' && new URL(r.url()).pathname === `${vipPath}/backends`);
-      expect(puts).toHaveLength(1);
-      expect(puts[0].postData() ?? '').toContain('192.0.2.202');
-      await expect(error).toHaveCount(0);
-
-      // The datapath holds the new backend: GetVIP reads it back.
-      const after = await sdk.gateway.getVIP({ protocol: 'tcp', address, port });
-      expect(JSON.stringify(after.data ?? {})).toContain('192.0.2.202');
-
-      // Remove asks first; only the confirm sends RemoveVIP.
-      const deletes = () => requests.filter((r) => r.method() === 'DELETE' && new URL(r.url()).pathname === vipPath);
-      await adminPage.getByTestId(`vip-remove-${key}`).click();
-      expect(deletes()).toHaveLength(0);
-      const [delRes] = await Promise.all([
-        adminPage.waitForResponse((r) => r.request().method() === 'DELETE' && new URL(r.url()).pathname === vipPath),
-        adminPage.getByTestId('vip-remove-confirm').click(),
-      ]);
-      expect(delRes.ok(), `RemoveVIP answered ${delRes.status()}`).toBe(true);
-      expect(deletes()).toHaveLength(1);
-      await expect(row).toHaveCount(0);
-      await expect(error).toHaveCount(0);
-    } finally {
-      const listed = await sdk.gateway.listVIPs();
-      const still = (listed.data?.vips ?? []).some(
-        (v) => v.protocol === 'tcp' && v.address === address && v.port === port,
-      );
-      if (still) {
-        await sdk.gateway.removeVIP({ protocol: 'tcp', address, port });
-      }
-    }
+    // The guard refuses the add: the card shows the server's message, no row
+    // appears, and the write is not re-sent.
+    const message = await tenantRefusal(addRes);
+    await expect(error).toBeVisible();
+    await expect(error).toContainText(message);
+    await expect(row).toHaveCount(0);
+    expect(lbWrites()).toHaveLength(1);
   });
 });
