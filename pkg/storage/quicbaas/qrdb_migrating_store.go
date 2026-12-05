@@ -47,6 +47,8 @@ type migratingKVStore struct {
 	inner  quicbaassdk.QRDBKVStore
 	types  []string
 	logger *logging.Logger
+	// canCreate: the store has PutIfAbsent, so the rewrite can move records.
+	canCreate bool
 
 	mu            sync.Mutex
 	done          bool
@@ -68,11 +70,16 @@ const migratingRewriteRetryInterval = time.Minute
 var _ quicbaassdk.QRDBKVStore = (*migratingKVStore)(nil)
 
 func newMigratingKVStore(inner quicbaassdk.QRDBKVStore, logger *logging.Logger, entityTypes ...string) *migratingKVStore {
+	_, canCreate := inner.(putIfAbsentKVStore)
+	if !canCreate && logger != nil {
+		logger.Info("qrdb facade key rewrite off: the store has no guarded create; raw records are read through")
+	}
 	return &migratingKVStore{
 		QRDBKVStore: inner,
 		inner:       inner,
 		types:       entityTypes,
 		logger:      logger,
+		canCreate:   canCreate,
 
 		retryInterval: migratingRewriteRetryInterval,
 	}
@@ -81,6 +88,11 @@ func newMigratingKVStore(inner quicbaassdk.QRDBKVStore, logger *logging.Logger, 
 // ensure runs the raw-KV key rewrite once. It marks the rewrite done only on
 // success.
 func (s *migratingKVStore) ensure(ctx context.Context) error {
+	if !s.canCreate {
+		// Decided at construction: a store with no guarded create can never
+		// move a record, so no request waits on a rescan.
+		return nil
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.done {
@@ -114,11 +126,50 @@ func (s *migratingKVStore) ensure(ctx context.Context) error {
 	return nil
 }
 
+// Put writes key. A facade key whose id still belongs to a raw record (no
+// facade record yet) is refused with errFacadeConflict unless the record was
+// read through that key first: then the write is an update and the record
+// moves to its facade key.
 func (s *migratingKVStore) Put(ctx context.Context, key string, value []byte) error {
 	if err := s.ensure(ctx); err != nil {
 		return err
 	}
-	return s.inner.Put(ctx, key, value)
+	rawKey, ok := s.rawKeyFor(key)
+	if !ok {
+		return s.inner.Put(ctx, key, value)
+	}
+	exists, err := s.inner.Exists(ctx, key)
+	if err != nil {
+		return fmt.Errorf("qrdb facade put %q: check: %w", key, err)
+	}
+	if exists {
+		return s.inner.Put(ctx, key, value)
+	}
+	rawExists, err := s.inner.Exists(ctx, rawKey)
+	if err != nil {
+		return fmt.Errorf("qrdb facade put %q: check raw key %q: %w", key, rawKey, err)
+	}
+	if !rawExists {
+		return s.inner.Put(ctx, key, value)
+	}
+	s.readMu.Lock()
+	_, read := s.readThrough[key]
+	s.readMu.Unlock()
+	if !read {
+		return fmt.Errorf("qrdb facade put %q: raw key %q holds a record written before the facade: %w",
+			key, rawKey, errFacadeConflict)
+	}
+	if err := s.inner.Put(ctx, key, value); err != nil {
+		return err
+	}
+	if err := s.inner.Delete(ctx, rawKey); err != nil && s.logger != nil {
+		// The facade record wins every read; the raw record is only shadowed.
+		s.logger.Warn("qrdb facade put: raw key left after update", "key", rawKey, "error", err)
+	}
+	s.readMu.Lock()
+	delete(s.readThrough, key)
+	s.readMu.Unlock()
+	return nil
 }
 
 // rawKeyFor maps the facade key <type>/<id> of a migrated entity type to the
