@@ -16,6 +16,8 @@ package quicbaas
 import (
 	"context"
 	"errors"
+	"fmt"
+	"strings"
 	"sync"
 	"time"
 
@@ -51,6 +53,11 @@ type migratingKVStore struct {
 	warned        bool
 	retryAt       time.Time
 	retryInterval time.Duration
+
+	// readThrough holds the facade keys served from their raw record; a Put
+	// of one of them updates that record. Guarded by readMu, never by mu.
+	readMu      sync.Mutex
+	readThrough map[string]struct{}
 }
 
 // migratingRewriteRetryInterval spaces out reruns of a rewrite that left
@@ -114,39 +121,185 @@ func (s *migratingKVStore) Put(ctx context.Context, key string, value []byte) er
 	return s.inner.Put(ctx, key, value)
 }
 
+// rawKeyFor maps the facade key <type>/<id> of a migrated entity type to the
+// raw key <type>:<id> the previous DAOs wrote it under.
+func (s *migratingKVStore) rawKeyFor(key string) (string, bool) {
+	for _, entityType := range s.types {
+		if rest, ok := strings.CutPrefix(key, entityType+"/"); ok {
+			if _, ok := rawKVID(rest); ok {
+				return entityType + ":" + rest, true
+			}
+		}
+	}
+	return "", false
+}
+
+// Get reads the facade key; when it holds no record and the raw key does,
+// the raw record is served (read-through), so records written before the
+// facade stay visible on a store that cannot move them.
 func (s *migratingKVStore) Get(ctx context.Context, key string) ([]byte, error) {
 	if err := s.ensure(ctx); err != nil {
 		return nil, err
 	}
-	return s.inner.Get(ctx, key)
+	data, err := s.inner.Get(ctx, key)
+	if err == nil && data != nil {
+		return data, nil
+	}
+	rawKey, ok := s.rawKeyFor(key)
+	if !ok {
+		return data, err
+	}
+	raw, rerr := s.inner.Get(ctx, rawKey)
+	if rerr != nil || raw == nil {
+		return data, err
+	}
+	s.markReadThrough(key)
+	return raw, nil
 }
 
+// markReadThrough records that key was served from its raw record, so a
+// later Put of key is an update of that record, not a create.
+func (s *migratingKVStore) markReadThrough(key string) {
+	s.readMu.Lock()
+	defer s.readMu.Unlock()
+	if s.readThrough == nil {
+		s.readThrough = make(map[string]struct{})
+	}
+	s.readThrough[key] = struct{}{}
+}
+
+// Delete removes the facade key and the raw key behind it, so a deleted
+// record does not reappear through read-through.
 func (s *migratingKVStore) Delete(ctx context.Context, key string) error {
 	if err := s.ensure(ctx); err != nil {
 		return err
 	}
-	return s.inner.Delete(ctx, key)
+	if err := s.inner.Delete(ctx, key); err != nil {
+		return err
+	}
+	rawKey, ok := s.rawKeyFor(key)
+	if !ok {
+		return nil
+	}
+	exists, err := s.inner.Exists(ctx, rawKey)
+	if err != nil {
+		return fmt.Errorf("qrdb facade delete %q: check raw key %q: %w", key, rawKey, err)
+	}
+	if exists {
+		if err := s.inner.Delete(ctx, rawKey); err != nil {
+			return fmt.Errorf("qrdb facade delete %q: delete raw key %q: %w", key, rawKey, err)
+		}
+	}
+	s.readMu.Lock()
+	delete(s.readThrough, key)
+	s.readMu.Unlock()
+	return nil
 }
 
+// rawPrefixesFor returns, for a facade prefix under <type>/, the raw prefix
+// <type>: with the same remainder, and the entity type.
+func (s *migratingKVStore) rawPrefixesFor(prefix string) (entityType, rawPrefix string, ok bool) {
+	for _, t := range s.types {
+		if rest, found := strings.CutPrefix(prefix, t+"/"); found {
+			return t, t + ":" + rest, true
+		}
+	}
+	return "", "", false
+}
+
+// Scan visits the facade records under prefix, then every raw record of the
+// same entity type and id range whose facade key holds no record, under its
+// facade key.
 func (s *migratingKVStore) Scan(ctx context.Context, prefix string, fn func(key string, value []byte) error) error {
 	if err := s.ensure(ctx); err != nil {
 		return err
 	}
-	return s.inner.Scan(ctx, prefix, fn)
+	entityType, rawPrefix, ok := s.rawPrefixesFor(prefix)
+	if !ok {
+		return s.inner.Scan(ctx, prefix, fn)
+	}
+	seen := make(map[string]struct{})
+	if err := s.inner.Scan(ctx, prefix, func(key string, value []byte) error {
+		seen[key] = struct{}{}
+		return fn(key, value)
+	}); err != nil {
+		return err
+	}
+	var raws []rawKVRecord
+	if err := s.inner.Scan(ctx, rawPrefix, func(key string, value []byte) error {
+		id, ok := rawKVID(strings.TrimPrefix(key, entityType+":"))
+		if !ok {
+			return nil
+		}
+		facadeKey := entityType + "/" + id
+		if _, dup := seen[facadeKey]; dup {
+			return nil
+		}
+		raws = append(raws, rawKVRecord{rawKey: key, facadeKey: facadeKey, value: append([]byte(nil), value...)})
+		return nil
+	}); err != nil {
+		return err
+	}
+	for _, rec := range raws {
+		if err := fn(rec.facadeKey, rec.value); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
+// List lists the facade keys under prefix plus the facade key of every raw
+// record behind it that has no facade record.
 func (s *migratingKVStore) List(ctx context.Context, prefix string) ([]string, error) {
 	if err := s.ensure(ctx); err != nil {
 		return nil, err
 	}
-	return s.inner.List(ctx, prefix)
+	keys, err := s.inner.List(ctx, prefix)
+	if err != nil {
+		return nil, err
+	}
+	entityType, rawPrefix, ok := s.rawPrefixesFor(prefix)
+	if !ok {
+		return keys, nil
+	}
+	rawKeys, err := s.inner.List(ctx, rawPrefix)
+	if err != nil {
+		return nil, err
+	}
+	seen := make(map[string]struct{}, len(keys))
+	for _, k := range keys {
+		seen[k] = struct{}{}
+	}
+	for _, rk := range rawKeys {
+		id, ok := rawKVID(strings.TrimPrefix(rk, entityType+":"))
+		if !ok {
+			continue
+		}
+		facadeKey := entityType + "/" + id
+		if _, dup := seen[facadeKey]; dup {
+			continue
+		}
+		seen[facadeKey] = struct{}{}
+		keys = append(keys, facadeKey)
+	}
+	return keys, nil
 }
 
+// Exists reports a facade key as present when it or its raw key holds a
+// record.
 func (s *migratingKVStore) Exists(ctx context.Context, key string) (bool, error) {
 	if err := s.ensure(ctx); err != nil {
 		return false, err
 	}
-	return s.inner.Exists(ctx, key)
+	exists, err := s.inner.Exists(ctx, key)
+	if err != nil || exists {
+		return exists, err
+	}
+	rawKey, ok := s.rawKeyFor(key)
+	if !ok {
+		return false, nil
+	}
+	return s.inner.Exists(ctx, rawKey)
 }
 
 func (s *migratingKVStore) QueryIndex(ctx context.Context, indexName string, value []byte) ([][]byte, error) {
