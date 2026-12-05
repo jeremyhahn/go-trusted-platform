@@ -214,3 +214,31 @@ func TestMigratingKVStore_DeleteDoesNotResurrectRawRecord(t *testing.T) {
 	mustExist(t, real, facadeKey, false)
 	mustExist(t, real, rawKey, false)
 }
+
+// A raw-backed record the caller got from Scan or List is an update when it is
+// saved back under its facade key, the same as one read through Get.
+func TestMigratingKVStore_UpdateAfterScanAndList(t *testing.T) {
+	real := startRealQRDBStore(t)
+	ctx := context.Background()
+
+	t.Run("scan", func(t *testing.T) {
+		rawKey, facadeKey := entityTypeUser+":7402", entityTypeUser+"/7402"
+		mustPut(t, real, rawKey, `{"id":7402}`)
+		m := newMigratingKVStore(real, logging.DefaultLogger(), entityTypeUser)
+		require.NoError(t, m.Scan(ctx, entityTypeUser+"/", func(string, []byte) error { return nil }))
+		require.NoError(t, m.Put(ctx, facadeKey, []byte(`{"id":7402,"v":2}`)))
+		mustExist(t, real, facadeKey, true)
+		mustExist(t, real, rawKey, false)
+	})
+
+	t.Run("list", func(t *testing.T) {
+		rawKey, facadeKey := entityTypeUser+":7403", entityTypeUser+"/7403"
+		mustPut(t, real, rawKey, `{"id":7403}`)
+		m := newMigratingKVStore(real, logging.DefaultLogger(), entityTypeUser)
+		_, err := m.List(ctx, entityTypeUser+"/")
+		require.NoError(t, err)
+		require.NoError(t, m.Put(ctx, facadeKey, []byte(`{"id":7403,"v":2}`)))
+		mustExist(t, real, facadeKey, true)
+		mustExist(t, real, rawKey, false)
+	})
+}
