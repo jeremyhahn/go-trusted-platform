@@ -113,8 +113,11 @@ func newRedfishTransport(ctx context.Context, cfg *Config, logger *slog.Logger, 
 	}
 	return &redfishTransport{
 		httpClient: &http.Client{
-			Timeout:   30 * time.Second,
-			Transport: &http.Transport{TLSClientConfig: tlsConfig},
+			Timeout: 30 * time.Second,
+			Transport: &http.Transport{
+				TLSClientConfig: tlsConfig,
+				IdleConnTimeout: 90 * time.Second,
+			},
 		},
 		baseURL:  fmt.Sprintf("https://%s:%d", cfg.Address, cfg.Port),
 		username: cfg.Username,
@@ -135,8 +138,13 @@ func (t *redfishTransport) BaseURL() string {
 	return t.baseURL
 }
 
-// Close releases the transport's password material.
+// Close releases the transport's password material and closes the HTTP
+// client's idle keep-alive connections, so a short-lived transport leaves
+// no socket or connection goroutine behind.
 func (t *redfishTransport) Close() error {
+	if t.httpClient != nil {
+		t.httpClient.CloseIdleConnections()
+	}
 	if t.password != nil {
 		t.password.Destroy()
 	}
@@ -157,6 +165,12 @@ func (t *redfishTransport) applyAuth(req *http.Request) error {
 // response. Caller closes resp.Body. body may be nil. Non-2xx responses
 // are still returned (no error) so the caller can inspect the status.
 func (t *redfishTransport) doRequest(ctx context.Context, method, path string, body any) (*http.Response, error) {
+	return t.doRequestHeader(ctx, method, path, body, nil)
+}
+
+// doRequestHeader is doRequest with extra request headers (If-Match for a
+// conditional account write).
+func (t *redfishTransport) doRequestHeader(ctx context.Context, method, path string, body any, header http.Header) (*http.Response, error) {
 	var reader io.Reader
 	if body != nil {
 		buf, err := json.Marshal(body)
@@ -171,6 +185,11 @@ func (t *redfishTransport) doRequest(ctx context.Context, method, path string, b
 	}
 	if err := t.applyAuth(req); err != nil {
 		return nil, ErrRedfishRequest{Method: method, Path: path, Cause: err}
+	}
+	for k, vs := range header {
+		for _, v := range vs {
+			req.Header.Add(k, v)
+		}
 	}
 	if body != nil {
 		req.Header.Set("Content-Type", "application/json")
@@ -292,8 +311,19 @@ func isRedfishServiceRoot(root *redfishServiceRoot) bool {
 
 // parseRedfishError decodes a Redfish-style error body into a typed
 // error. Falls back to the raw body if the JSON shape doesn't match.
+// redfishMaxErrorBody bounds how much of a non-success reply is read;
+// redfishMaxErrorText bounds the raw excerpt of a non-Redfish error body
+// carried in ErrRedfishRequest.
+const (
+	redfishMaxErrorBody = 64 << 10
+	redfishMaxErrorText = 1 << 10
+)
+
 func parseRedfishError(resp *http.Response, method, path string) error {
-	body, err := io.ReadAll(resp.Body)
+	// A controller's error reply is read only up to redfishMaxErrorBody: a
+	// faulty or hostile controller must not make the daemon buffer an
+	// unbounded body.
+	body, err := io.ReadAll(io.LimitReader(resp.Body, redfishMaxErrorBody))
 	if err != nil {
 		return ErrRedfishRequest{
 			Method: method, Path: path,
@@ -319,6 +349,11 @@ func parseRedfishError(resp *http.Response, method, path string) error {
 			Method: method, Path: path,
 			StatusCode: resp.StatusCode, Message: msg,
 		}
+	}
+	if len(body) > redfishMaxErrorText {
+		// A body that is not a Redfish error is copied into the error
+		// (and so into logs) only as a bounded excerpt.
+		body = body[:redfishMaxErrorText]
 	}
 	msg := string(body)
 	if msg == "" {

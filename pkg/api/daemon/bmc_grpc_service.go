@@ -24,6 +24,8 @@ import (
 	"google.golang.org/grpc/status"
 	"google.golang.org/protobuf/types/known/timestamppb"
 
+	"github.com/jeremyhahn/go-trusted-platform/pkg/api/mcp"
+	"github.com/jeremyhahn/go-trusted-platform/pkg/api/quic"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/bmc"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/device"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/provisioning/baremetal"
@@ -110,6 +112,17 @@ func (ErrMissingKeyPEM) Error() string {
 }
 
 // ErrInvalidSlot indicates a slot value that does not fit in a uint8.
+// ErrBMCTokenTenantUnknown refuses a platform-token caller whose tenant was
+// not verified on its transport (a legacy bool-only token validation): the
+// BMC account toggles admit token callers of the system tenant only.
+type ErrBMCTokenTenantUnknown struct {
+	Method string
+}
+
+func (e ErrBMCTokenTenantUnknown) Error() string {
+	return e.Method + ": the platform token's tenant could not be established; only system-tenant callers may change BMC accounts"
+}
+
 type ErrInvalidSlot struct {
 	Slot uint32
 }
@@ -158,6 +171,7 @@ type BMCServicer interface {
 	CreateUser(ctx context.Context, profileID uint64, user bmc.User, password string) error
 	DeleteUser(ctx context.Context, profileID uint64, slot uint8) error
 	SetUserPassword(ctx context.Context, profileID uint64, slot uint8, password string) error
+	SetUserEnabled(ctx context.Context, profileID uint64, slot uint8, enabled bool) error
 	SetUserPrivilege(ctx context.Context, profileID uint64, slot, channel uint8, privilege bmc.Privilege) error
 }
 
@@ -265,6 +279,63 @@ type BMCGRPCService struct {
 	profileSvc device.DeviceProfileService
 	// restorer is wired via SetRestorer for the RestoreFactoryCert RPC.
 	restorer BMCRestorer
+	// systemTenantID is the platform's operating tenant: BMC profiles are
+	// system resources, so a platform-token caller of any other tenant may
+	// not change BMC accounts (EnableUser, DisableUser).
+	systemTenantID string
+}
+
+// SetSystemTenant sets the platform's operating (system) tenant, the only
+// tenant whose platform-token callers may enable or disable BMC users. An
+// empty ID admits no token caller.
+func (s *BMCGRPCService) SetSystemTenant(tenantID string) {
+	s.systemTenantID = tenantID
+}
+
+// authorizeSystemTenant refuses a platform-token caller whose tenant is not
+// the system tenant, before any profile is loaded: the BMC profile store
+// resolves a profile by ID alone, whatever tenant asks.
+func (s *BMCGRPCService) authorizeSystemTenant(ctx context.Context, method string) error {
+	caller, isToken, tenantKnown := tokenCaller(ctx)
+	if !isToken {
+		// An mTLS caller: the certificate's subject OU is its tenant, from
+		// the gRPC identity or the QUIC or MCP peer grant. The operator
+		// certificate (OU = the system tenant) passes; a trusted
+		// certificate of any other tenant is refused. With no system
+		// tenant configured the certificate keeps operator access, and the
+		// embedded host or Unix-socket caller (no certificate) is admitted.
+		certTenant, hasCert := certCallerTenant(ctx)
+		if !hasCert || s.systemTenantID == "" {
+			return nil
+		}
+		if err := systemCallerDecision(s.systemTenantID, certTenant, method); err != nil {
+			return status.Error(codes.PermissionDenied, err.Error())
+		}
+		return nil
+	}
+	if !tenantKnown {
+		return status.Error(codes.PermissionDenied, ErrBMCTokenTenantUnknown{Method: method}.Error())
+	}
+	if err := systemCallerDecision(s.systemTenantID, caller, method); err != nil {
+		return status.Error(codes.PermissionDenied, err.Error())
+	}
+	return nil
+}
+
+// certCallerTenant returns the tenant of a client-certificate caller with no
+// token: the gRPC mTLS identity, or the QUIC or MCP peer grant the transport
+// bound for a verified certificate. ok is false when ctx carries none.
+func certCallerTenant(ctx context.Context) (tenantID string, ok bool) {
+	if identity := IdentityFromContext(ctx); identity != nil {
+		return identity.TenantID, true
+	}
+	if authCtx, found := quic.AuthorizedContextFromContext(ctx); found && authCtx != nil {
+		return authCtx.TenantID, true
+	}
+	if authCtx, found := mcp.AuthorizedContextFromContext(ctx); found && authCtx != nil {
+		return authCtx.TenantID, true
+	}
+	return "", false
 }
 
 // Compile-time interface check.
@@ -710,6 +781,47 @@ func (s *BMCGRPCService) SetUserPassword(ctx context.Context, req *platformv1.BM
 	return &platformv1.BMCSetUserPasswordResponse{}, nil
 }
 
+// setUserEnabled validates a slot request and turns the BMC user in it on or off.
+func (s *BMCGRPCService) setUserEnabled(ctx context.Context, op string, profileID uint64, rawSlot uint32, enabled bool) error {
+	if err := s.authorizeSystemTenant(ctx, op); err != nil {
+		return err
+	}
+	if s.service == nil {
+		return bmcNotConfigured(ErrBMCServiceNotConfigured{})
+	}
+	if profileID == 0 {
+		return status.Error(codes.InvalidArgument, ErrInvalidProfileID{}.Error())
+	}
+	slot, err := slotFromProto(rawSlot)
+	if err != nil {
+		return status.Error(codes.InvalidArgument, err.Error())
+	}
+	if slot == 0 {
+		return status.Error(codes.InvalidArgument, ErrInvalidSlot{Slot: 0}.Error())
+	}
+	if err := s.service.SetUserEnabled(ctx, profileID, slot, enabled); err != nil {
+		return s.toGRPCError(op, err)
+	}
+	return nil
+}
+
+// EnableUser turns on the BMC user in the given slot.
+func (s *BMCGRPCService) EnableUser(ctx context.Context, req *platformv1.BMCEnableUserRequest) (*platformv1.BMCEnableUserResponse, error) {
+	if err := s.setUserEnabled(ctx, "enable_user", req.GetProfileId(), req.GetSlot(), true); err != nil {
+		return nil, err
+	}
+	return &platformv1.BMCEnableUserResponse{}, nil
+}
+
+// DisableUser turns off the BMC user in the given slot. The profile's own
+// connection account cannot be disabled.
+func (s *BMCGRPCService) DisableUser(ctx context.Context, req *platformv1.BMCDisableUserRequest) (*platformv1.BMCDisableUserResponse, error) {
+	if err := s.setUserEnabled(ctx, "disable_user", req.GetProfileId(), req.GetSlot(), false); err != nil {
+		return nil, err
+	}
+	return &platformv1.BMCDisableUserResponse{}, nil
+}
+
 // SetUserPrivilege updates the channel privilege for the BMC user.
 func (s *BMCGRPCService) SetUserPrivilege(ctx context.Context, req *platformv1.BMCSetUserPrivilegeRequest) (*platformv1.BMCSetUserPrivilegeResponse, error) {
 	if s.service == nil {
@@ -875,6 +987,12 @@ func (s *BMCGRPCService) toGRPCError(operation string, err error) error {
 	var connAccount bmc.ErrConnectionAccount
 	if errors.As(err, &connAccount) {
 		return status.Error(codes.FailedPrecondition, connAccount.Error())
+	}
+	// A Redfish toggle the service accepted as a task that had not ended
+	// when the request's deadline did: the change may still complete.
+	var pending bmc.ErrRedfishPending
+	if errors.As(err, &pending) {
+		return status.Error(codes.DeadlineExceeded, pending.Error())
 	}
 	var nilConfig bmc.ErrNilConfig
 	if errors.As(err, &nilConfig) {
