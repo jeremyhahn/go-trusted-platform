@@ -38,7 +38,6 @@ describe('KMSService encrypt and decrypt paths', () => {
     await service.encrypt(request);
     expect(mockClient.post).toHaveBeenCalledTimes(1);
     expect(mockClient.post).toHaveBeenCalledWith('/v1/kms/encrypt/k1', {
-      keyId: 'k1',
       plaintext: 'aGk=',
     });
   });
@@ -65,7 +64,6 @@ describe('KMSService encrypt and decrypt paths', () => {
   it('encrypt encodes the key name path segment', async () => {
     await service.encrypt({ keyId: 'a/b', plaintext: 'aGk=' });
     expect(mockClient.post).toHaveBeenCalledWith('/v1/kms/encrypt/a%2Fb', {
-      keyId: 'a/b',
       plaintext: 'aGk=',
     });
   });

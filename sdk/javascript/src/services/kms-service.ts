@@ -222,10 +222,17 @@ export class KMSService extends BaseService {
     if (request.version !== undefined) {
       body.version = request.version;
     }
-    return this.client.put<UpdateKeyStatusResponse>(
+    const res = await this.client.put<{ key_id: string; version: number; status: string }>(
       this.buildUrl(`/keys/${this.encodePathSegment(request.keyId)}/status`),
       body
     );
+    if (!res?.success || !res.data) {
+      return res as ApiResponse<never>;
+    }
+    return {
+      success: true,
+      data: { keyId: res.data.key_id, version: res.data.version, status: res.data.status },
+    };
   }
 
   /**
@@ -274,10 +281,21 @@ export class KMSService extends BaseService {
    * @returns Ciphertext
    */
   async encrypt(request: EncryptRequest): Promise<ApiResponse<EncryptResponse>> {
-    return this.client.post<EncryptResponse>(
+    const body = {
+      plaintext: request.plaintext,
+      ...(request.context !== undefined ? { context: request.context } : {}),
+    };
+    const res = await this.client.post<{ key_id: string; version: number; ciphertext: string }>(
       this.buildUrl(`/encrypt/${this.encodePathSegment(request.keyId)}`),
-      request
+      body
     );
+    if (!res?.success || !res.data) {
+      return res as ApiResponse<never>;
+    }
+    return {
+      success: true,
+      data: { keyId: res.data.key_id, keyVersion: res.data.version, ciphertext: res.data.ciphertext },
+    };
   }
 
   /**
