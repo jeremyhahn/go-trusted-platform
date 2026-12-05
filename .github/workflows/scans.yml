@@ -1,4 +1,11 @@
-# scans-template: v1.1.0 (customized) — the scheduled scans on main.
+# scans-template: v1.1.1 (customized) — the scheduled scans on main.
+# scans-template v1.1.1 (ci-template v1.81, review of handbook #209): the
+# reusable workflow's output `issue` is the scan issue this run opened or
+# updated (empty when it wrote none). nightly.yml v1.14 passes it, as its
+# `scans` job's output, to failure-issue.yml v1, which links that issue
+# instead of opening a second one for a failed `scans` job. go-trusted-platform has
+# the one `scans` job (CUSTOMIZE below), so the output is that job's issue.
+# Nothing else changes from v1.1.0.
 # v1.1.0 (2026-12-03, Tenant Agent order 15:33Z; ci-template v1.80): ci.yml
 # v1.80 drops its gosec job and govulncheck step, so this workflow is the
 # one place gosec and govulncheck run. It is a reusable workflow:
@@ -43,6 +50,11 @@ on:
   # cron that was here ('23 6 * * *') is gone, so the scans do not run twice
   # a night.
   workflow_call:
+    # v1.1.1: the issue this run wrote, for failure-issue.yml.
+    outputs:
+      issue:
+        description: 'the scan issue number this run opened or updated, empty when none'
+        value: ${{ jobs.scans.outputs.issue }}
   workflow_dispatch:
 
 permissions:
@@ -59,14 +71,16 @@ env:
 jobs:
   scans:
     name: Scheduled scans
-    # GitHub only, as the template: the issue calls are GitHub's API (gh).
+    # GitHub only, as the template: the issue calls are GitHub's API (curl).
     if: ${{ github.server_url == 'https://github.com' && github.ref == 'refs/heads/main' && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') }}
     runs-on: [self-hosted, linux, x64, bigdisk-docker]  # self-hosted: oversize: measured 16.7 GB for govulncheck (#1425), runs at a 20g container limit; a standard hosted runner has 16 GB RAM (ruling 999)
     timeout-minutes: 120
+    outputs:
+      issue: ${{ steps.scan-issue.outputs.number }}   # v1.1.1
     env:
       GH_TOKEN: ${{ github.token }}
       REPO: ${{ github.repository }}
-      BUILDX_BUILDER: go-trusted-platform-ci-slice
+      BUILDX_BUILDER: go-trusted-platform-ci-${{ github.run_id }}-${{ github.run_attempt }}-${{ github.job }}-${{ strategy.job-index }}
       BUILDKIT_KEEP_STORAGE: 40gb
       IT_IMAGE: go-trusted-platform-ci-it:${{ github.run_id }}-${{ github.run_attempt }}-scans
     steps:
@@ -94,7 +108,7 @@ jobs:
       - name: Prepare the project's BuildKit builder
         run: |
           docker buildx inspect "$BUILDX_BUILDER" >/dev/null 2>&1 ||
-            docker buildx create --name "$BUILDX_BUILDER" --driver docker-container --driver-opt cgroup-parent=ci.slice --driver-opt default-load=true --driver-opt network=host >/dev/null ||
+            docker buildx create --name "$BUILDX_BUILDER" --driver docker-container --driver-opt image=moby/buildkit:v0.35.1@sha256:baf6138eb8c37644800c7c913fba051e840ebb9ba13eaf92d92ef9a1712d0b4c --driver-opt cgroup-parent=ci.slice --driver-opt default-load=true --driver-opt network=host >/dev/null ||
             docker buildx inspect "$BUILDX_BUILDER" >/dev/null
           docker buildx inspect --bootstrap "$BUILDX_BUILDER" >/dev/null ||
             docker buildx inspect --bootstrap "$BUILDX_BUILDER" >/dev/null
@@ -197,38 +211,71 @@ jobs:
       # no finding. v1.1.0: the issue carries the `security` label, created
       # here when the repository lacks it.
       - name: Open, update or close the scan issue
+        id: scan-issue
         if: ${{ !cancelled() && steps.scans.outcome == 'success' }}
         env:
           FIRED: ${{ steps.scans.outputs.fired }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
         run: |
           set -euo pipefail
-          issue=$(gh api --paginate "repos/$REPO/issues?state=open&per_page=100" \
-            --jq ".[] | select(.pull_request == null and .title == \"$SCAN_ISSUE_TITLE\") | .number" | head -n1)
+          # The runner has no gh: the GitHub REST API through curl, parsed with jq.
+          if ! command -v jq >/dev/null 2>&1; then
+            if [ "$(id -u)" = 0 ]; then
+              apt-get update -qq && apt-get install -y -qq jq >/dev/null
+            else
+              sudo -n apt-get update -qq && sudo -n apt-get install -y -qq jq >/dev/null
+            fi
+          fi
+          api_url=${GITHUB_API_URL:-https://api.github.com}
+          # api METHOD PATH: a request body, when there is one, comes on stdin.
+          api() {
+            local method=$1 path=$2
+            shift 2
+            curl -fsS -X "$method" \
+              -H "Authorization: Bearer $GH_TOKEN" \
+              -H 'Accept: application/vnd.github+json' \
+              -H 'X-GitHub-Api-Version: 2022-11-28' \
+              "$@" "$api_url/$path"
+          }
+          api_body() { api "$1" "$2" -H 'Content-Type: application/json' --data-binary @-; }
+          issue=
+          page=1
+          while :; do
+            batch=$(api GET "repos/$REPO/issues?state=open&per_page=100&page=$page")
+            [ "$(jq 'length' <<<"$batch")" -gt 0 ] || break
+            issue=$(jq -r --arg t "$SCAN_ISSUE_TITLE" \
+              '[.[] | select(.pull_request == null and .title == $t) | .number][0] // empty' <<<"$batch")
+            [ -z "$issue" ] || break
+            page=$((page + 1))
+          done
           if [ -z "$FIRED" ]; then
             if [ -n "$issue" ]; then
-              gh api "repos/$REPO/issues/$issue/comments" -f body="The scheduled scans found nothing. Run: $RUN_URL" >/dev/null
-              gh api -X PATCH "repos/$REPO/issues/$issue" -f state=closed -f state_reason=completed >/dev/null
+              jq -n --arg b "The scheduled scans found nothing. Run: $RUN_URL" '{body: $b}' |
+                api_body POST "repos/$REPO/issues/$issue/comments" >/dev/null
+              jq -n '{state: "closed", state_reason: "completed"}' |
+                api_body PATCH "repos/$REPO/issues/$issue" >/dev/null
               echo "closed #$issue"
             fi
             exit 0
           fi
-          if ! gh api "repos/$REPO/labels/security" >/dev/null 2>&1; then
-            gh api "repos/$REPO/labels" -f name=security -f color=b60205 \
-              -f description='Nightly security scan findings' >/dev/null || true
+          if ! api GET "repos/$REPO/labels/security" >/dev/null 2>&1; then
+            jq -n '{name: "security", color: "b60205", description: "Nightly security scan findings"}' |
+              api_body POST "repos/$REPO/labels" >/dev/null || true
           fi
           body=$(printf '%s\n\n%s\n\n%s\n' \
             'The scheduled scans on main (scans.yml, ruling 742 (1)) fired: a dependency behind its latest release with no reason comment, a vulnerable version, or an image package. Each needs a fix PR or a documented reason (devops.md §9). The failed steps of the run name each finding.' \
             "Firing: $FIRED." \
             "Run: $RUN_URL")
           if [ -z "$issue" ]; then
-            issue=$(jq -n --arg t "$SCAN_ISSUE_TITLE" --arg b "$body" '{title: $t, body: $b, labels: ["security"]}' | gh api "repos/$REPO/issues" --input - --jq .number)
+            issue=$(jq -n --arg t "$SCAN_ISSUE_TITLE" --arg b "$body" '{title: $t, body: $b, labels: ["security"]}' |
+              api_body POST "repos/$REPO/issues" | jq -r .number)
             echo "opened #$issue"
           else
-            jq -n --arg b "$body" '{body: $b}' | gh api -X PATCH "repos/$REPO/issues/$issue" --input - >/dev/null
-            gh api "repos/$REPO/issues/$issue/labels" -f 'labels[]=security' >/dev/null || true
+            jq -n --arg b "$body" '{body: $b}' | api_body PATCH "repos/$REPO/issues/$issue" >/dev/null
+            jq -n '{labels: ["security"]}' | api_body POST "repos/$REPO/issues/$issue/labels" >/dev/null || true
             echo "updated #$issue"
           fi
+          echo "number=$issue" >> "$GITHUB_OUTPUT"   # v1.1.1
 
       # A finding fails the run, after the issue is open, so it is seen and
       # fixed. This is not CI: no PR and no main commit status reads it.
@@ -245,4 +292,4 @@ jobs:
         run: |
           rm -f "$RUNNER_TEMP/gomodauth.env" "$RUNNER_TEMP/it-image.tar"
           docker image rm "$IT_IMAGE" >/dev/null 2>&1 || true
-          docker buildx prune --builder "$BUILDX_BUILDER" --force --keep-storage "$BUILDKIT_KEEP_STORAGE" || true
+          docker buildx rm "$BUILDX_BUILDER" >/dev/null 2>&1 || true
