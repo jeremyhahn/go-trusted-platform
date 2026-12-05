@@ -14,16 +14,12 @@
 package invitation
 
 import (
-	"context"
 	"errors"
-	"fmt"
 	"net/http"
 	"strconv"
 	"strings"
 
 	"github.com/gorilla/mux"
-	iamsdk "github.com/jeremyhahn/go-quicbaas/sdk/go/client/iam"
-	sdkerrors "github.com/jeremyhahn/go-quicbaas/sdk/go/errors"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 
@@ -40,7 +36,6 @@ type Handlers struct {
 	logger     *logging.Logger
 	server     platformv1.InvitationServiceServer
 	respWriter response.HttpWriter
-	users      UserResolver
 }
 
 // NewHandlers wires the supplied server.
@@ -50,56 +45,6 @@ func NewHandlers(
 	respWriter response.HttpWriter,
 ) *Handlers {
 	return &Handlers{logger: logger, server: server, respWriter: respWriter}
-}
-
-// UserResolver looks a user up by email in a tenant. The IAM client the
-// webservice already holds satisfies it.
-type UserResolver interface {
-	GetUserByEmail(ctx context.Context, tenantID, email string) (*iamsdk.User, error)
-}
-
-// WithUserResolver wires the lookup that turns a session whose subject is
-// a login name or email into the stored user id.
-func (h *Handlers) WithUserResolver(users UserResolver) *Handlers {
-	h.users = users
-	return h
-}
-
-// sessionUserID returns the canonical user id of the verified session: a
-// decimal subject is that id; a login-name or email subject is looked up
-// by the session's email (then the subject itself) in the session's
-// tenant, as TenantGRPCServer.resolveInviterID does. It is 0 with no
-// error when no session is present, no resolver is wired, or no user
-// matches; a lookup failure other than not-found is returned.
-func (h *Handlers) sessionUserID(r *http.Request) (uint64, error) {
-	if id := resolveUserID(r); id != 0 {
-		return id, nil
-	}
-	session, ok := iammw.GetSessionFromContext(r.Context())
-	if !ok || session == nil || h.users == nil {
-		return 0, nil
-	}
-	seen := map[string]bool{}
-	for _, email := range []string{session.Email(), session.UserID()} {
-		if email == "" || seen[email] || !strings.Contains(email, "@") {
-			continue
-		}
-		seen[email] = true
-		user, err := h.users.GetUserByEmail(r.Context(), session.TenantID(), email)
-		if err != nil {
-			if sdkerrors.IsNotFound(err) {
-				continue
-			}
-			return 0, fmt.Errorf("invitation: resolve the session user: %w", err)
-		}
-		if user == nil {
-			continue
-		}
-		if id, parseErr := strconv.ParseUint(user.ID, 10, 64); parseErr == nil && id != 0 {
-			return id, nil
-		}
-	}
-	return 0, nil
 }
 
 func (h *Handlers) ensure(w http.ResponseWriter, r *http.Request) bool {
@@ -154,9 +99,10 @@ func resolveTenantID(r *http.Request) string {
 // merely attacker-triggered — it would attribute the invitation to a real,
 // innocent user id with nothing to distinguish it from a genuine one.
 //
-// Returns 0 when the session carries no numeric user id, which the service
-// treats as "unattributed" — the same as before, but now unattributed
-// honestly rather than attributed falsely.
+// Returns 0 when the session carries no numeric user id. A login session
+// carries an email as its subject: the invitation server it delegates to
+// resolves that subject to the caller's IAM user id, and refuses the call
+// when the caller is no stored IAM user, so no record goes unattributed.
 func resolveUserID(r *http.Request) uint64 {
 	session, ok := iammw.GetSessionFromContext(r.Context())
 	if !ok || session == nil {
@@ -251,13 +197,16 @@ func (h *Handlers) CreateInvitation(w http.ResponseWriter, r *http.Request) {
 		h.respWriter.Error403(w, r, errors.New("invitation: tenant_id is not the caller's tenant"), nil)
 		return
 	}
-	if req.InvitedById == 0 {
-		inviterID, err := h.sessionUserID(r)
-		if err != nil {
-			protorest.WriteError(w, r, h.respWriter, status.Error(codes.Internal, err.Error()))
+	// The inviter is the verified session's user, never a body value: a
+	// body invited_by_id naming anyone else is refused. A non-numeric
+	// subject leaves the body value for the invitation server, which
+	// resolves the caller and refuses a mismatch the same way.
+	if userID := resolveUserID(r); userID != 0 {
+		if req.InvitedById != 0 && req.InvitedById != userID {
+			h.respWriter.Error403(w, r, errors.New("invitation: invited_by_id is not the caller"), nil)
 			return
 		}
-		req.InvitedById = inviterID
+		req.InvitedById = userID
 	}
 	resp, err := h.server.CreateInvitation(r.Context(), req)
 	if err != nil {
@@ -327,24 +276,9 @@ func (h *Handlers) RevokeInvitation(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	req.InvitationId = id
-	// The revoker is the verified session's user, as CreateInvitation takes
-	// its inviter from it: the browser and the JS SDK send no revoker_id, and
-	// the service refuses a zero revoker. A body value never outranks the
-	// session; without a session the body's revoker_id stands. A session
-	// whose user does not resolve to a user ID revokes nothing, and the
-	// service refuses a revoker the user store does not hold.
-	if session, ok := iammw.GetSessionFromContext(r.Context()); ok && session != nil {
-		userID, err := h.sessionUserID(r)
-		if err != nil {
-			protorest.WriteError(w, r, h.respWriter, status.Error(codes.Internal, err.Error()))
-			return
-		}
-		if userID == 0 {
-			h.respWriter.Error403(w, r, errors.New("invitation: the session's user is not a known user"), nil)
-			return
-		}
-		req.RevokerId = userID
-	}
+	// The revoker is the verified session's user, never a body value. A
+	// non-numeric subject leaves it 0 for the invitation server to resolve.
+	req.RevokerId = resolveUserID(r)
 	resp, err := h.server.RevokeInvitation(r.Context(), req)
 	if err != nil {
 		protorest.WriteError(w, r, h.respWriter, err)

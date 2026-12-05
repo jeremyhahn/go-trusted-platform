@@ -233,8 +233,8 @@ func TestInvitationGRPCService_WithService_GetByID_Error(t *testing.T) {
 
 // TestInvitationGRPCService_GetInvitation_CallerTenantEnforced pins the
 // own-tenant rule on GetInvitation by id (#2056): a caller bound to another
-// tenant is refused, a same-tenant caller or the unbound local operator is
-// served, and an unbound caller without Unix peer credentials is refused.
+// tenant is refused, a same-tenant or operator caller is served, and an
+// unbound caller without peer credentials is refused (#2536).
 func TestInvitationGRPCService_GetInvitation_CallerTenantEnforced(t *testing.T) {
 	fake := &fakeInvitationServicer{getByIDResult: newTestInvitation()}
 	svc := NewInvitationGRPCService(logging.DefaultLogger(), fake)
@@ -258,18 +258,19 @@ func TestInvitationGRPCService_GetInvitation_CallerTenantEnforced(t *testing.T) 
 
 	resp, err = svc.GetInvitation(operatorContext(), req)
 	if err != nil {
-		t.Fatalf("unbound operator GetInvitation: unexpected error: %v", err)
+		t.Fatalf("operator GetInvitation: unexpected error: %v", err)
 	}
 	if got := resp.GetInvitation().GetId(); got != 42 {
-		t.Fatalf("unbound operator GetInvitation: want id 42, got %d", got)
+		t.Fatalf("operator GetInvitation: want id 42, got %d", got)
 	}
 
+	// An unbound caller without peer credentials is refused (#2536).
 	resp, err = svc.GetInvitation(context.Background(), req)
 	if status.Code(err) != codes.PermissionDenied {
-		t.Fatalf("unbound GetInvitation without peercred: want PermissionDenied, got %v", err)
+		t.Fatalf("unbound GetInvitation: want PermissionDenied, got %v", err)
 	}
 	if resp != nil {
-		t.Fatalf("unbound GetInvitation without peercred: want nil response, got %v", resp)
+		t.Fatalf("unbound GetInvitation: want nil response, got %v", resp)
 	}
 }
 
@@ -380,10 +381,12 @@ func TestInvitationGRPCService_CallerTenantEnforced(t *testing.T) {
 		}
 	}
 
-	if _, err = svc.CreateInvitation(tenantA, &platformv1.CreateInvitationRequest{
-		TenantId: "tenant-a",
-		Email:    "alice@example.com",
-		Role:     "admin",
+	// The inviter is the verified caller (subject 99), never a request value.
+	if _, err = svc.CreateInvitation(verifiedUserContext("tenant-a", "99"), &platformv1.CreateInvitationRequest{
+		TenantId:    "tenant-a",
+		Email:       "alice@example.com",
+		Role:        "admin",
+		InvitedById: 99,
 	}); err != nil {
 		t.Fatalf("same-tenant CreateInvitation: unexpected error: %v", err)
 	}

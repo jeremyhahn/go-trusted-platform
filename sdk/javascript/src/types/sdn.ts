@@ -823,3 +823,24 @@ export interface GetFlowStatsResponse {
   /** Statistics */
   stats: FlowStats;
 }
+
+// =============================================================================
+// Network Zone Types
+// =============================================================================
+//
+// The zone wire types live in ./sdn-zones.ts (the REST zone shape of
+// pkg/webservice/v1/rest/sdn/zones.go). They are re-exported here under
+// the names the SDK index publishes.
+
+export type {
+  NetworkZonePathSpec as NetworkZonePath,
+  NetworkZonePrivilegedAccess,
+  NetworkZoneSpec,
+  NetworkZoneNumbering,
+  NetworkZone,
+  CreateNetworkZoneRequest,
+  UpdateNetworkZoneRequest,
+  ListNetworkZonesRequest,
+  ListNetworkZonesResponse,
+  NetworkZoneDeleteResponse as DeleteNetworkZoneResponse,
+} from './sdn-zones.js';

@@ -1,6 +1,7 @@
-import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, renderHook, screen, waitFor } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
+import { useToast } from '@/hooks/use-toast';
 import { ok, refused, stubControlPlane, withControlPlane, type Answer, type SentRequest } from '@/test/control-plane-fetch';
 import { DeviceActivateCard } from './device-activate-card';
 
@@ -45,6 +46,13 @@ describe('DeviceActivateCard', () => {
   afterEach(() => {
     cleanup();
     vi.unstubAllGlobals();
+    // #2677: toasts live in a module-wide store for 5 s; drop them so one
+    // test's toast is never read by the next test's findByTestId('toast').
+    const { result, unmount } = renderHook(() => useToast());
+    act(() => {
+      for (const t of result.current.toasts) result.current.dismiss(t.id);
+    });
+    unmount();
   });
 
   it('checks the activation with the serial and MAC', async () => {

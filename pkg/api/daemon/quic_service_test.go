@@ -45,10 +45,9 @@ func newTestQUICServiceHandler(logger *logging.Logger, opts ...QUICServiceHandle
 // quicScopeValidator is a quic.ClaimsTokenValidator double that accepts any
 // token and grants a fixed scope set.
 type quicScopeValidator struct {
-	scopes []string
-	tenant string
-	// subject is the verified caller subject; empty means "test".
-	subject string
+	scopes  []string
+	tenant  string
+	subject string // the verified caller's subject; "test" when empty
 }
 
 func (v *quicScopeValidator) ValidateToken(ctx context.Context, token string) (bool, error) {

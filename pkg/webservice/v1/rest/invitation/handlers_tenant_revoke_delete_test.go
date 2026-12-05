@@ -91,13 +91,23 @@ func TestRevokeDeleteInvitation_RefusesAnotherTenantsInvitation(t *testing.T) {
 	})
 }
 
-// TestRevokeInvitation_RefusesASessionUserWithNoUserID covers a session whose
-// user does not resolve to a user ID: the body's revoker_id must not stand in
-// for it, so the revoke is refused before the service.
-func TestRevokeInvitation_RefusesASessionUserWithNoUserID(t *testing.T) {
-	srv := &tenantBInvitationServer{}
-	req := httptest.NewRequest(http.MethodPost, "/api/v1/invitations/42/revoke", strings.NewReader(`{"revoker_id": 99}`))
-	rec := serve(srv, withSession(req, "tenant-b", "alice"))
-	assert.Equal(t, http.StatusForbidden, rec.Code, rec.Body.String())
-	assert.False(t, srv.revoked, "RevokeInvitation must not reach the service")
+// revokerCapturingServer records the RevokerId the REST handler delegates.
+type revokerCapturingServer struct {
+	tenantBInvitationServer
+	revokerID uint64
+}
+
+func (s *revokerCapturingServer) RevokeInvitation(ctx context.Context, req *platformv1.RevokeInvitationRequest) (*platformv1.RevokeInvitationResponse, error) {
+	s.revokerID = req.GetRevokerId()
+	return s.tenantBInvitationServer.RevokeInvitation(ctx, req)
+}
+
+// The revoker is the verified session's user, never a value from the body.
+func TestRevokeInvitation_RevokerComesFromTheSession(t *testing.T) {
+	srv := &revokerCapturingServer{}
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/invitations/42/revoke", strings.NewReader(`{"revokerId":"99"}`))
+	rec := serve(srv, withSession(req, "tenant-b", "42"))
+	assert.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	assert.True(t, srv.revoked)
+	assert.Equal(t, uint64(42), srv.revokerID)
 }

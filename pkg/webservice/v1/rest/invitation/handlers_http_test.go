@@ -183,11 +183,24 @@ func TestCreateInvitation_KeepsExplicitTenantAndInviter(t *testing.T) {
 
 		rec := serve(srv, req)
 
+		// invited_by_id 5 is not the session user 42: refused, never recorded.
+		assert.Equal(t, http.StatusForbidden, rec.Code)
+		assert.Nil(t, srv.last, "the service must not be called")
+	})
+
+	t.Run("own tenant, own inviter", func(t *testing.T) {
+		srv := &fakeInvitationServer{}
+		req := httptest.NewRequest(http.MethodPost, "/api/v1/invitations",
+			strings.NewReader(`{"tenant_id":"caller-tenant","email":"new@example.com","invited_by_id":42}`))
+		req = withSession(req, "caller-tenant", "42")
+
+		rec := serve(srv, req)
+
 		assert.Equal(t, http.StatusCreated, rec.Code)
 		got, ok := srv.last.(*platformv1.CreateInvitationRequest)
 		require.True(t, ok, "service received %T", srv.last)
 		assert.Equal(t, "caller-tenant", got.GetTenantId())
-		assert.Equal(t, uint64(5), got.GetInvitedById())
+		assert.Equal(t, uint64(42), got.GetInvitedById())
 	})
 }
 

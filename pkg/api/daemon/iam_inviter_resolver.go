@@ -39,18 +39,36 @@ func (e ErrInviterIDNotUsable) Error() string {
 type iamInviterResolver struct {
 	client   restiam.IAMClient
 	tenantID string
+	// callerTenant looks the inviter up in the caller's bound tenant when
+	// there is one, with tenantID as the fallback.
+	callerTenant bool
 }
 
 func newIAMInviterResolver(client restiam.IAMClient, tenantID string) *iamInviterResolver {
 	return &iamInviterResolver{client: client, tenantID: tenantID}
 }
 
-// GetByEmail looks the login email up in the resolver's IAM tenant. An IAM
+// newCallerTenantInviterResolver resolves the inviter in the caller's own
+// tenant, so a workspace administrator who exists only in that tenant
+// resolves; an unbound caller (the Unix operator) is looked up in
+// fallbackTenantID.
+func newCallerTenantInviterResolver(client restiam.IAMClient, fallbackTenantID string) *iamInviterResolver {
+	return &iamInviterResolver{client: client, tenantID: fallbackTenantID, callerTenant: true}
+}
+
+// GetByEmail looks the login email up in the resolver's IAM tenant (the
+// caller's bound tenant for a caller-tenant resolver). An IAM
 // not-found answers platformservice.ErrUserNotFound so the caller tries the
 // next name; an id that is not a positive decimal answers
 // ErrInviterIDNotUsable.
 func (r *iamInviterResolver) GetByEmail(ctx context.Context, email string) (*entities.User, error) {
-	user, err := r.client.GetUserByEmail(ctx, r.tenantID, email)
+	tenantID := r.tenantID
+	if r.callerTenant {
+		if bound, ok := callerTenant(ctx); ok && bound != "" {
+			tenantID = bound
+		}
+	}
+	user, err := r.client.GetUserByEmail(ctx, tenantID, email)
 	if err != nil {
 		if sdkerrors.IsNotFound(err) {
 			return nil, platformservice.ErrUserNotFound{Email: email}

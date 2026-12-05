@@ -16,6 +16,7 @@ package daemon
 import (
 	"context"
 	"errors"
+	"log/slog"
 	"strings"
 	"time"
 
@@ -42,53 +43,36 @@ type InvitationGRPCService struct {
 
 	logger *logging.Logger
 	svc    platformservice.InvitationServicer
-
-	// inviters resolves a login-email caller subject to its IAM user id
-	// (#2362); nil leaves only numeric subjects resolvable.
+	// inviters maps a caller whose subject is not a numeric user id (a
+	// login session carries an email) to its IAM user id, recorded as the
+	// inviter on create and as the revoker on revoke.
 	inviters inviterResolver
 }
 
-// SetInviterResolver wires the IAM lookup that turns a non-numeric caller
-// subject into the user id recorded as the inviter or revoker.
+// SetInviterResolver sets the IAM lookup that maps a non-numeric caller
+// subject to its IAM user id. Without it such a caller has no user id to
+// record and create and revoke are refused.
 func (s *InvitationGRPCService) SetInviterResolver(r inviterResolver) {
 	s.inviters = r
 }
 
-// callerActorID returns the verified caller's IAM user id: a decimal
-// subject is that id; a login email is resolved through the wired resolver.
-func (s *InvitationGRPCService) callerActorID(ctx context.Context) (uint64, error) {
-	if id, ok := callerUserID(ctx); ok {
-		return id, nil
+// callerUserID returns the caller's IAM user id, resolving an email subject
+// through the inviter resolver, as the initial-admin flow does.
+func (s *InvitationGRPCService) callerUserID(ctx context.Context) (uint64, error) {
+	var logger *slog.Logger
+	if s.logger != nil {
+		logger = s.logger.Slog()
 	}
-	if s.inviters != nil {
-		for _, email := range callerEmails(ctx) {
-			user, err := s.inviters.GetByEmail(ctx, email)
-			if err != nil {
-				var notFound platformservice.ErrUserNotFound
-				if errors.As(err, &notFound) {
-					continue
-				}
-				var unusable ErrInviterIDNotUsable
-				if errors.As(err, &unusable) {
-					return 0, status.Error(codes.FailedPrecondition, unusable.Error())
-				}
-				return 0, status.Error(codes.Internal, "invitation: failed to resolve the caller")
-			}
-			if user != nil && user.ID != 0 {
-				return user.ID, nil
-			}
-		}
-	}
-	return 0, status.Error(codes.PermissionDenied, "invitation: the caller is not a known IAM user")
+	return resolveCallerUserID(ctx, s.inviters, logger)
 }
 
 // verifiedActor is the user recorded as the inviter or revoker: always the
-// verified caller, never a request value. A request value naming another
-// user is refused with PermissionDenied. Only the local Unix-socket
-// operator (no tenant binding, admitted by peer credentials, no IAM user)
-// may name the actor itself, as the CLI does.
+// verified caller, never a request value. A request value that names
+// another user is refused with PermissionDenied. The one caller without an
+// IAM user, the local Unix-socket operator (no tenant binding, admitted by
+// peer credentials), may name the actor itself, as the CLI does.
 func (s *InvitationGRPCService) verifiedActor(ctx context.Context, requested uint64, field string) (uint64, error) {
-	if _, bound := callerTenant(ctx); !bound {
+	if _, bound := callerTenant(ctx); !bound && requested != 0 {
 		if _, ok := callerUserID(ctx); !ok {
 			if err := admitUnboundCaller(ctx); err != nil {
 				return 0, err
@@ -96,7 +80,7 @@ func (s *InvitationGRPCService) verifiedActor(ctx context.Context, requested uin
 			return requested, nil
 		}
 	}
-	id, err := s.callerActorID(ctx)
+	id, err := s.callerUserID(ctx)
 	if err != nil {
 		return 0, err
 	}

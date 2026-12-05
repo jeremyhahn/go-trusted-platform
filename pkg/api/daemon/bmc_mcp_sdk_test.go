@@ -14,12 +14,17 @@
 package daemon
 
 import (
+	"context"
 	"testing"
 
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/platformtoken"
+	"github.com/stretchr/testify/require"
 	"google.golang.org/grpc"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 
 	"github.com/jeremyhahn/go-trusted-platform/pkg/api/mcp"
+	"github.com/jeremyhahn/go-trusted-platform/pkg/bmc"
 	platformv1 "github.com/jeremyhahn/go-trusted-platform/sdk/go/gen"
 )
 
@@ -27,12 +32,19 @@ import (
 // the SDK's MCP adapter as a caller holding scopes.
 func connectBMCMCP(t *testing.T, server platformv1.BMCServiceServer, scopes ...string) grpc.ClientConnInterface {
 	t.Helper()
+	return connectBMCMCPTenant(t, server, bmcSDKSystemTenant, scopes...)
+}
+
+// connectBMCMCPTenant connects with a token of tenant holding scopes.
+func connectBMCMCPTenant(t *testing.T, server platformv1.BMCServiceServer, tenant string, scopes ...string) grpc.ClientConnInterface {
+	t.Helper()
 	provider := &MCPServiceProvider{}
 	provider.SetBMCServer(server)
 	config := mcp.DefaultConfig()
 	config.AuthManager = tenantMCPTokens{tokenContexts{phase35MCPToken: &platformtoken.AuthorizedContext{
-		Subject: "operator",
-		Scopes:  scopes,
+		Subject:  "operator",
+		TenantID: tenant,
+		Scopes:   scopes,
 	}}}
 	return serveMCPConfig(t, provider, config).Connection()
 }
@@ -48,4 +60,31 @@ func TestSDKMCP_BMCMethods(t *testing.T) {
 func TestSDKMCP_BMCMethodsRefuse(t *testing.T) {
 	testSDKBMCRefusesScope(t, "MCP", connectBMCMCP)
 	testSDKBMCRefusesNotFound(t, "MCP", connectBMCMCP)
+	testSDKBMCTogglesRefuseOtherTenant(t, "MCP", connectBMCMCPTenant)
+}
+
+// TestSDKMCP_BMCTogglePendingIsDeadlineExceeded pins that a Redfish toggle
+// still running as a task reaches an MCP SDK caller as DeadlineExceeded, as
+// it does on gRPC, not as an internal error.
+func TestSDKMCP_BMCTogglePendingIsDeadlineExceeded(t *testing.T) {
+	cases := map[string]struct {
+		req  any
+		resp any
+	}{
+		platformv1.BMCService_EnableUser_FullMethodName: {
+			&platformv1.BMCEnableUserRequest{ProfileId: bmcSDKProfile, Slot: 3}, &platformv1.BMCEnableUserResponse{},
+		},
+		platformv1.BMCService_DisableUser_FullMethodName: {
+			&platformv1.BMCDisableUserRequest{ProfileId: bmcSDKProfile, Slot: 3}, &platformv1.BMCDisableUserResponse{},
+		},
+	}
+	for method, tc := range cases {
+		t.Run(method, func(t *testing.T) {
+			f := newBMCSDKFixture(goodEnrollResult(), goodRestoreResult())
+			f.bmc.setEnabledErr = bmc.ErrRedfishPending{Method: "PATCH", Path: "/redfish/v1/AccountService/Accounts/3", TaskMonitor: "/redfish/v1/TaskService/Tasks/7"}
+			conn := connectBMCMCP(t, f.server, "*:*")
+			err := conn.Invoke(context.Background(), method, tc.req, tc.resp)
+			require.Equal(t, codes.DeadlineExceeded, status.Code(err), "MCP: %v", err)
+		})
+	}
 }
