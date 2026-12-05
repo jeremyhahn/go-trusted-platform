@@ -82,7 +82,11 @@ describe('DeviceSerialCard', () => {
 
     await editAndSave('node-08');
 
-    const toast = await screen.findByTestId('toast');
+    // A success toast from an earlier test can still sit in the module toast store, so pick the destructive one.
+    const destructive = () =>
+      screen.queryAllByTestId('toast').filter((t) => t.getAttribute('data-variant') === 'destructive');
+    await waitFor(() => expect(destructive()).toHaveLength(1));
+    const toast = destructive()[0];
     expect(toast.getAttribute('data-variant')).toBe('destructive');
     expect(toast.textContent).toContain('already exists');
     expect(onSaved).not.toHaveBeenCalled();

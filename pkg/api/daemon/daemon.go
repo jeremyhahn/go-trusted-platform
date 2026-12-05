@@ -472,7 +472,9 @@ func New(config *Config, opts ...DaemonOption) (*Daemon, error) {
 	// gRPC/Unix zone RPCs remain available.
 	if config.OVSSocketPath != "" {
 		var sdnErr error
-		sdnService, sdnErr = NewSDNService(config.OVSSocketPath)
+		var sdnOpts []SDNServiceOption
+		sdnOpts = append(sdnOpts, WithSDNSystemTenant(config.PlatformTenantID))
+		sdnService, sdnErr = NewSDNService(config.OVSSocketPath, sdnOpts...)
 		if sdnErr != nil {
 			logger.Warn("SDN service creation failed; falling back to zone-only stub", "error", sdnErr)
 			sdnService = &SDNService{}
@@ -1490,18 +1492,31 @@ func New(config *Config, opts ...DaemonOption) (*Daemon, error) {
 			if daemon.invitationGRPCService != nil {
 				daemon.invitationGRPCService.SetService(svc)
 			}
+			// A session or certificate subject is a login email that
+			// IAM resolves to the inviter's user id: the platform-local
+			// user store has no record of the unclaimed /init admin or
+			// of an IAM-only system administrator (#2362).
+			// The invitation service resolves in the caller's own tenant
+			// (a workspace administrator may exist only there); the
+			// tenant server's initial-admin path stays on the system tenant.
+			var inviters, callerInviters inviterResolver
+			if iamService != nil {
+				iamClient := restiam.NewQuicBaaSIAMAdapter(iamService.Client())
+				inviters = newIAMInviterResolver(iamClient, config.PlatformTenantID)
+				callerInviters = newCallerTenantInviterResolver(iamClient, config.PlatformTenantID)
+			}
+			// The REST invitation routes record an email-subject login
+			// session's IAM user id as inviter and revoker the same way.
+			if callerInviters != nil && daemon.invitationGRPCService != nil {
+				daemon.invitationGRPCService.SetInviterResolver(callerInviters)
+			}
 			// The owner-invitation path reaches the tenant server through
 			// its own narrow capability; InvitationServicer stays unwidened.
 			if inv, ok := svc.(initialAdminInviter); ok && daemon.TenantGRPCServer() != nil {
 				tenantServer := daemon.TenantGRPCServer()
 				tenantServer.SetInitialAdminInviter(inv)
-				// A session or certificate subject is a login email that
-				// IAM resolves to the inviter's user id: the platform-local
-				// user store has no record of the unclaimed /init admin or
-				// of an IAM-only system administrator (#2362).
-				if iamService != nil {
-					tenantServer.SetInviterResolver(
-						newIAMInviterResolver(restiam.NewQuicBaaSIAMAdapter(iamService.Client()), config.PlatformTenantID))
+				if inviters != nil {
+					tenantServer.SetInviterResolver(inviters)
 				}
 			}
 		}
