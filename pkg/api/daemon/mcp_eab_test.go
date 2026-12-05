@@ -590,7 +590,7 @@ func TestEAB_ValidateCredential_HappyPath(t *testing.T) {
 	p := newEABProvider(svc, nil)
 
 	encoded := base64.RawURLEncoding.EncodeToString(cred.HMACKey)
-	result, err := p.EABValidateCredential(context.Background(), cred.KeyID, encoded)
+	result, err := p.EABValidateCredential(operatorContext(), cred.KeyID, encoded)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -611,7 +611,7 @@ func TestEAB_ValidateCredential_StdBase64(t *testing.T) {
 
 	// Use std base64 (with padding) to confirm fallback decoders work.
 	encoded := base64.StdEncoding.EncodeToString(cred.HMACKey)
-	if _, err := p.EABValidateCredential(context.Background(), cred.KeyID, encoded); err != nil {
+	if _, err := p.EABValidateCredential(operatorContext(), cred.KeyID, encoded); err != nil {
 		t.Fatalf("unexpected error with std base64: %v", err)
 	}
 }
