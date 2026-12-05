@@ -42,6 +42,36 @@ func TestIAMInviterResolver_ResolvesIAMUser(t *testing.T) {
 	}
 }
 
+// TestIAMInviterResolver_CallerTenantResolvesInTheCallerTenant pins the
+// invitation service's resolver: a tenant-bound caller is looked up in its own
+// tenant, so a workspace administrator who exists only there resolves; an
+// unbound caller or the Unix operator falls back to the system tenant.
+func TestIAMInviterResolver_CallerTenantResolvesInTheCallerTenant(t *testing.T) {
+	cases := map[string]struct {
+		ctx  context.Context
+		want string
+	}{
+		"tenant-bound caller": {ctx: tokenCallerContext("tenant-a"), want: "tenant-a"},
+		"unbound caller":      {ctx: context.Background(), want: "system"},
+		"unix operator":       {ctx: operatorContext(), want: "system"},
+	}
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			client := &fakeInviterIAMClient{user: &iamsdk.User{ID: "42", Email: "admin@example.com"}}
+			user, err := newCallerTenantInviterResolver(client, "system").GetByEmail(tc.ctx, "admin@example.com")
+			if err != nil {
+				t.Fatalf("GetByEmail: %v", err)
+			}
+			if user == nil || user.ID != 42 {
+				t.Fatalf("got %+v, want id 42", user)
+			}
+			if client.tenantID != tc.want || client.email != "admin@example.com" {
+				t.Fatalf("lookup used tenant %q email %q, want tenant %q", client.tenantID, client.email, tc.want)
+			}
+		})
+	}
+}
+
 func TestIAMInviterResolver_NotFoundIsUserNotFound(t *testing.T) {
 	client := &fakeInviterIAMClient{err: sdkerrors.NewNotFound("iam.GetUserByEmail", "x")}
 	_, err := newIAMInviterResolver(client, "system").GetByEmail(context.Background(), "nobody@example.com")
