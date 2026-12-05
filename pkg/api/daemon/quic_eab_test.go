@@ -321,6 +321,80 @@ func TestEABQUIC_CleanupRoundTrip(t *testing.T) {
 	}
 }
 
+// seedEABQUICTenantB returns a QUIC handler whose EAB store holds one
+// tenant-b credential, for the cross-tenant refusal pins below.
+func seedEABQUICTenantB(t *testing.T) (*QUICServiceHandler, *fakeEABService, *eab.Credential) {
+	t.Helper()
+	handler, svc, _ := newEABQUICHandler(t, true)
+	cred, err := svc.Generate(context.Background(), eab.GenerateParams{ProfileID: 1, TenantID: "tenant-b"})
+	if err != nil {
+		t.Fatalf("seed tenant-b: %v", err)
+	}
+	return handler, svc, cred
+}
+
+func requireEABQUICPermissionDenied(t *testing.T, what string, resp *quicwire.Response) {
+	t.Helper()
+	if resp.Status != quicwire.StatusPermissionDenied {
+		t.Fatalf("%s: status = 0x%02x (payload: %s), want StatusPermissionDenied 0x%02x",
+			what, resp.Status, resp.Payload, quicwire.StatusPermissionDenied)
+	}
+}
+
+func TestEABQUIC_CreateOtherTenant_PermissionDenied(t *testing.T) {
+	handler, svc, credB := seedEABQUICTenantB(t)
+	before := len(svc.byID)
+
+	resp := handler.HandleRequest(tokenCallerContext("tenant-a"),
+		eabQUICRequest(t, quicwire.EABSubCreateCredential,
+			&platformv1.CreateEABCredentialRequest{ProfileId: 1, TenantId: "tenant-b"}))
+	requireEABQUICPermissionDenied(t, "create tenant-b", resp)
+	if got := len(svc.byID); got != before {
+		t.Fatalf("credentials = %d after a refused create, want %d", got, before)
+	}
+	requireEABUntouched(t, svc, credB.ID)
+}
+
+func TestEABQUIC_ListOtherTenant_PermissionDenied(t *testing.T) {
+	handler, svc, credB := seedEABQUICTenantB(t)
+
+	resp := handler.HandleRequest(tokenCallerContext("tenant-a"),
+		eabQUICRequest(t, quicwire.EABSubListCredentials,
+			&platformv1.ListEABCredentialsRequest{TenantId: "tenant-b"}))
+	requireEABQUICPermissionDenied(t, "list tenant-b", resp)
+	requireEABUntouched(t, svc, credB.ID)
+}
+
+func TestEABQUIC_CleanupOtherTenant_PermissionDenied(t *testing.T) {
+	handler, svc, credB := seedEABQUICTenantB(t)
+
+	resp := handler.HandleRequest(tokenCallerContext("tenant-a"),
+		eabQUICRequest(t, quicwire.EABSubCleanupExpiredCredentials,
+			&platformv1.CleanupExpiredEABCredentialsRequest{TenantId: "tenant-b"}))
+	requireEABQUICPermissionDenied(t, "cleanup tenant-b", resp)
+	requireEABUntouched(t, svc, credB.ID)
+}
+
+// A tenant-bound caller's cleanup with no tenant never runs the store-wide
+// cleanup. What it does instead is the owner's question Q2 (plan line 144),
+// so only the store-wide sentinel and tenant-b's credential are pinned.
+func TestEABQUIC_CleanupNoTenant_TenantBoundNeverStoreWide(t *testing.T) {
+	handler, svc, credB := seedEABQUICTenantB(t)
+	svc.cleanupCount = 99
+
+	resp := handler.HandleRequest(tokenCallerContext("tenant-a"),
+		eabQUICRequest(t, quicwire.EABSubCleanupExpiredCredentials,
+			&platformv1.CleanupExpiredEABCredentialsRequest{}))
+	if resp.Status == quicwire.StatusOK {
+		var cleanupResp platformv1.CleanupExpiredEABCredentialsResponse
+		decodeEABOK(t, resp, &cleanupResp)
+		if cleanupResp.GetDeletedCount() == 99 {
+			t.Fatal("a tenant-bound cleanup ran the store-wide cleanup")
+		}
+	}
+	requireEABUntouched(t, svc, credB.ID)
+}
+
 // TestEABQUIC_TimestampRoundTrip pins that pb Timestamp messages survive
 // the msgpack field-name codec both ways.
 func TestEABQUIC_TimestampRoundTrip(t *testing.T) {

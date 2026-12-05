@@ -32,7 +32,7 @@
 
 | Parameter | Meaning |
 |-----------|---------|
-| `tenant_id` | tenant scope (empty = all tenants) |
+| `tenant_id` | tenant scope; a caller bound to a tenant is refused another tenant's (403) |
 | `profile_id` | device profile scope (0 = all profiles) |
 | `active_only` | `true` returns only valid (active, unexpired) credentials |
 | `status` | `active` \| `revoked` \| `expired` \| `used` (full proto enum names also accepted) |
