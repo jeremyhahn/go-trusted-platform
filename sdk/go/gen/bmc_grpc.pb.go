@@ -42,6 +42,8 @@ const (
 	BMCService_DeleteUser_FullMethodName            = "/platform.v1.BMCService/DeleteUser"
 	BMCService_SetUserPassword_FullMethodName       = "/platform.v1.BMCService/SetUserPassword"
 	BMCService_SetUserPrivilege_FullMethodName      = "/platform.v1.BMCService/SetUserPrivilege"
+	BMCService_EnableUser_FullMethodName            = "/platform.v1.BMCService/EnableUser"
+	BMCService_DisableUser_FullMethodName           = "/platform.v1.BMCService/DisableUser"
 )
 
 // BMCServiceClient is the client API for BMCService service.
@@ -83,6 +85,12 @@ type BMCServiceClient interface {
 	DeleteUser(ctx context.Context, in *BMCDeleteUserRequest, opts ...grpc.CallOption) (*BMCDeleteUserResponse, error)
 	SetUserPassword(ctx context.Context, in *BMCSetUserPasswordRequest, opts ...grpc.CallOption) (*BMCSetUserPasswordResponse, error)
 	SetUserPrivilege(ctx context.Context, in *BMCSetUserPrivilegeRequest, opts ...grpc.CallOption) (*BMCSetUserPrivilegeResponse, error)
+	// EnableUser sets a BMC user's enable flag. Password, privilege and
+	// channel access are unchanged.
+	EnableUser(ctx context.Context, in *BMCEnableUserRequest, opts ...grpc.CallOption) (*BMCEnableUserResponse, error)
+	// DisableUser clears a BMC user's enable flag. Password, privilege and
+	// channel access are unchanged.
+	DisableUser(ctx context.Context, in *BMCDisableUserRequest, opts ...grpc.CallOption) (*BMCDisableUserResponse, error)
 }
 
 type bMCServiceClient struct {
@@ -323,6 +331,26 @@ func (c *bMCServiceClient) SetUserPrivilege(ctx context.Context, in *BMCSetUserP
 	return out, nil
 }
 
+func (c *bMCServiceClient) EnableUser(ctx context.Context, in *BMCEnableUserRequest, opts ...grpc.CallOption) (*BMCEnableUserResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(BMCEnableUserResponse)
+	err := c.cc.Invoke(ctx, BMCService_EnableUser_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *bMCServiceClient) DisableUser(ctx context.Context, in *BMCDisableUserRequest, opts ...grpc.CallOption) (*BMCDisableUserResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(BMCDisableUserResponse)
+	err := c.cc.Invoke(ctx, BMCService_DisableUser_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
 // BMCServiceServer is the server API for BMCService service.
 // All implementations must embed UnimplementedBMCServiceServer
 // for forward compatibility.
@@ -362,6 +390,12 @@ type BMCServiceServer interface {
 	DeleteUser(context.Context, *BMCDeleteUserRequest) (*BMCDeleteUserResponse, error)
 	SetUserPassword(context.Context, *BMCSetUserPasswordRequest) (*BMCSetUserPasswordResponse, error)
 	SetUserPrivilege(context.Context, *BMCSetUserPrivilegeRequest) (*BMCSetUserPrivilegeResponse, error)
+	// EnableUser sets a BMC user's enable flag. Password, privilege and
+	// channel access are unchanged.
+	EnableUser(context.Context, *BMCEnableUserRequest) (*BMCEnableUserResponse, error)
+	// DisableUser clears a BMC user's enable flag. Password, privilege and
+	// channel access are unchanged.
+	DisableUser(context.Context, *BMCDisableUserRequest) (*BMCDisableUserResponse, error)
 	mustEmbedUnimplementedBMCServiceServer()
 }
 
@@ -440,6 +474,12 @@ func (UnimplementedBMCServiceServer) SetUserPassword(context.Context, *BMCSetUse
 }
 func (UnimplementedBMCServiceServer) SetUserPrivilege(context.Context, *BMCSetUserPrivilegeRequest) (*BMCSetUserPrivilegeResponse, error) {
 	return nil, status.Error(codes.Unimplemented, "method SetUserPrivilege not implemented")
+}
+func (UnimplementedBMCServiceServer) EnableUser(context.Context, *BMCEnableUserRequest) (*BMCEnableUserResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method EnableUser not implemented")
+}
+func (UnimplementedBMCServiceServer) DisableUser(context.Context, *BMCDisableUserRequest) (*BMCDisableUserResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method DisableUser not implemented")
 }
 func (UnimplementedBMCServiceServer) mustEmbedUnimplementedBMCServiceServer() {}
 func (UnimplementedBMCServiceServer) testEmbeddedByValue()                    {}
@@ -876,6 +916,42 @@ func _BMCService_SetUserPrivilege_Handler(srv interface{}, ctx context.Context, 
 	return interceptor(ctx, in, info, handler)
 }
 
+func _BMCService_EnableUser_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(BMCEnableUserRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(BMCServiceServer).EnableUser(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: BMCService_EnableUser_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(BMCServiceServer).EnableUser(ctx, req.(*BMCEnableUserRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _BMCService_DisableUser_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(BMCDisableUserRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(BMCServiceServer).DisableUser(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: BMCService_DisableUser_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(BMCServiceServer).DisableUser(ctx, req.(*BMCDisableUserRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
 // BMCService_ServiceDesc is the grpc.ServiceDesc for BMCService service.
 // It's only intended for direct use with grpc.RegisterService,
 // and not to be introspected or modified (even as a copy)
@@ -974,6 +1050,14 @@ var BMCService_ServiceDesc = grpc.ServiceDesc{
 		{
 			MethodName: "SetUserPrivilege",
 			Handler:    _BMCService_SetUserPrivilege_Handler,
+		},
+		{
+			MethodName: "EnableUser",
+			Handler:    _BMCService_EnableUser_Handler,
+		},
+		{
+			MethodName: "DisableUser",
+			Handler:    _BMCService_DisableUser_Handler,
 		},
 	},
 	Streams:  []grpc.StreamDesc{},
