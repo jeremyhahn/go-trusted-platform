@@ -216,9 +216,13 @@ func (p *MCPServiceProvider) EABCreateCredential(
 	if err := p.requireEABService(); err != nil {
 		return nil, err
 	}
+	scoped, err := scopeEABTenant(ctx, p.eabSystemTenantID(), tenantID)
+	if err != nil {
+		return nil, ErrEABToolFailure{Class: codes.PermissionDenied, Cause: err}
+	}
 	params := eab.GenerateParams{
 		ProfileID:  profileID,
-		TenantID:   tenantID,
+		TenantID:   scoped,
 		HMACKeyLen: hmacKeyLength,
 	}
 	if expiresInSeconds > 0 {

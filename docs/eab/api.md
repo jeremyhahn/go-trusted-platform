@@ -28,8 +28,11 @@ For EAB specifically:
 
 **One implementation backs all six.** `EABGRPCService`
 (`pkg/api/daemon/eab_grpc_service.go`) wraps the canonical `eab.Service`; the
-REST router, the QUIC dispatcher and the MCP provider all delegate to it, so
-semantics and error mapping are identical everywhere.
+REST router and the QUIC dispatcher delegate to it, so semantics and error
+mapping are identical everywhere. The MCP provider (`pkg/api/daemon/mcp_eab.go`)
+does not call `EABGRPCService`: it calls the same `eab.Service` and the same
+tenant decision, `scopeEABTenant` (`pkg/api/daemon/eab_tenant_authz.go`), and
+answers with the same gRPC class (§4).
 
 Sub-opcode allocation under `0xCF`:
 
