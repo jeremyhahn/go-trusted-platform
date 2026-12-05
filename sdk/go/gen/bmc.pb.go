@@ -2814,6 +2814,190 @@ func (*BMCSetUserPrivilegeResponse) Descriptor() ([]byte, []int) {
 	return file_bmc_proto_rawDescGZIP(), []int{43}
 }
 
+// BMCEnableUserRequest re-enables a BMC user without changing its password,
+// privilege or channel access.
+type BMCEnableUserRequest struct {
+	state     protoimpl.MessageState `protogen:"open.v1"`
+	ProfileId uint64                 `protobuf:"varint,1,opt,name=profile_id,json=profileId,proto3" json:"profile_id,omitempty"`
+	// Slot is the IPMI user slot (Redfish account ID).
+	Slot          uint32 `protobuf:"varint,2,opt,name=slot,proto3" json:"slot,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *BMCEnableUserRequest) Reset() {
+	*x = BMCEnableUserRequest{}
+	mi := &file_bmc_proto_msgTypes[44]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *BMCEnableUserRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*BMCEnableUserRequest) ProtoMessage() {}
+
+func (x *BMCEnableUserRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_bmc_proto_msgTypes[44]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use BMCEnableUserRequest.ProtoReflect.Descriptor instead.
+func (*BMCEnableUserRequest) Descriptor() ([]byte, []int) {
+	return file_bmc_proto_rawDescGZIP(), []int{44}
+}
+
+func (x *BMCEnableUserRequest) GetProfileId() uint64 {
+	if x != nil {
+		return x.ProfileId
+	}
+	return 0
+}
+
+func (x *BMCEnableUserRequest) GetSlot() uint32 {
+	if x != nil {
+		return x.Slot
+	}
+	return 0
+}
+
+// BMCEnableUserResponse confirms the user was enabled.
+type BMCEnableUserResponse struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *BMCEnableUserResponse) Reset() {
+	*x = BMCEnableUserResponse{}
+	mi := &file_bmc_proto_msgTypes[45]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *BMCEnableUserResponse) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*BMCEnableUserResponse) ProtoMessage() {}
+
+func (x *BMCEnableUserResponse) ProtoReflect() protoreflect.Message {
+	mi := &file_bmc_proto_msgTypes[45]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use BMCEnableUserResponse.ProtoReflect.Descriptor instead.
+func (*BMCEnableUserResponse) Descriptor() ([]byte, []int) {
+	return file_bmc_proto_rawDescGZIP(), []int{45}
+}
+
+// BMCDisableUserRequest disables a BMC user without changing its password,
+// privilege or channel access.
+type BMCDisableUserRequest struct {
+	state     protoimpl.MessageState `protogen:"open.v1"`
+	ProfileId uint64                 `protobuf:"varint,1,opt,name=profile_id,json=profileId,proto3" json:"profile_id,omitempty"`
+	// Slot is the IPMI user slot (Redfish account ID).
+	Slot          uint32 `protobuf:"varint,2,opt,name=slot,proto3" json:"slot,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *BMCDisableUserRequest) Reset() {
+	*x = BMCDisableUserRequest{}
+	mi := &file_bmc_proto_msgTypes[46]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *BMCDisableUserRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*BMCDisableUserRequest) ProtoMessage() {}
+
+func (x *BMCDisableUserRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_bmc_proto_msgTypes[46]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use BMCDisableUserRequest.ProtoReflect.Descriptor instead.
+func (*BMCDisableUserRequest) Descriptor() ([]byte, []int) {
+	return file_bmc_proto_rawDescGZIP(), []int{46}
+}
+
+func (x *BMCDisableUserRequest) GetProfileId() uint64 {
+	if x != nil {
+		return x.ProfileId
+	}
+	return 0
+}
+
+func (x *BMCDisableUserRequest) GetSlot() uint32 {
+	if x != nil {
+		return x.Slot
+	}
+	return 0
+}
+
+// BMCDisableUserResponse confirms the user was disabled.
+type BMCDisableUserResponse struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *BMCDisableUserResponse) Reset() {
+	*x = BMCDisableUserResponse{}
+	mi := &file_bmc_proto_msgTypes[47]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *BMCDisableUserResponse) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*BMCDisableUserResponse) ProtoMessage() {}
+
+func (x *BMCDisableUserResponse) ProtoReflect() protoreflect.Message {
+	mi := &file_bmc_proto_msgTypes[47]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use BMCDisableUserResponse.ProtoReflect.Descriptor instead.
+func (*BMCDisableUserResponse) Descriptor() ([]byte, []int) {
+	return file_bmc_proto_rawDescGZIP(), []int{47}
+}
+
 var File_bmc_proto protoreflect.FileDescriptor
 
 const file_bmc_proto_rawDesc = "" +
@@ -3006,7 +3190,17 @@ const file_bmc_proto_rawDesc = "" +
 	"\x04slot\x18\x02 \x01(\rR\x04slot\x12\x18\n" +
 	"\achannel\x18\x03 \x01(\rR\achannel\x12;\n" +
 	"\tprivilege\x18\x04 \x01(\x0e2\x1d.platform.v1.BMCUserPrivilegeR\tprivilege\"\x1d\n" +
-	"\x1bBMCSetUserPrivilegeResponse*~\n" +
+	"\x1bBMCSetUserPrivilegeResponse\"I\n" +
+	"\x14BMCEnableUserRequest\x12\x1d\n" +
+	"\n" +
+	"profile_id\x18\x01 \x01(\x04R\tprofileId\x12\x12\n" +
+	"\x04slot\x18\x02 \x01(\rR\x04slot\"\x17\n" +
+	"\x15BMCEnableUserResponse\"J\n" +
+	"\x15BMCDisableUserRequest\x12\x1d\n" +
+	"\n" +
+	"profile_id\x18\x01 \x01(\x04R\tprofileId\x12\x12\n" +
+	"\x04slot\x18\x02 \x01(\rR\x04slot\"\x18\n" +
+	"\x16BMCDisableUserResponse*~\n" +
 	"\rBMCPowerState\x12\x1f\n" +
 	"\x1bBMC_POWER_STATE_UNSPECIFIED\x10\x00\x12\x16\n" +
 	"\x12BMC_POWER_STATE_ON\x10\x01\x12\x17\n" +
@@ -3036,7 +3230,7 @@ const file_bmc_proto_rawDesc = "" +
 	"\x17BMC_USER_PRIVILEGE_USER\x10\x02\x12\x1f\n" +
 	"\x1bBMC_USER_PRIVILEGE_OPERATOR\x10\x03\x12$\n" +
 	" BMC_USER_PRIVILEGE_ADMINISTRATOR\x10\x04\x12 \n" +
-	"\x1cBMC_USER_PRIVILEGE_NO_ACCESS\x10\x0f2\x8b\x10\n" +
+	"\x1cBMC_USER_PRIVILEGE_NO_ACCESS\x10\x0f2\xb8\x11\n" +
 	"\n" +
 	"BMCService\x12F\n" +
 	"\aPowerOn\x12\x1c.platform.v1.BMCPowerRequest\x1a\x1d.platform.v1.BMCPowerResponse\x12G\n" +
@@ -3067,7 +3261,10 @@ const file_bmc_proto_rawDesc = "" +
 	"\n" +
 	"DeleteUser\x12!.platform.v1.BMCDeleteUserRequest\x1a\".platform.v1.BMCDeleteUserResponse\x12b\n" +
 	"\x0fSetUserPassword\x12&.platform.v1.BMCSetUserPasswordRequest\x1a'.platform.v1.BMCSetUserPasswordResponse\x12e\n" +
-	"\x10SetUserPrivilege\x12'.platform.v1.BMCSetUserPrivilegeRequest\x1a(.platform.v1.BMCSetUserPrivilegeResponseBAZ?github.com/jeremyhahn/go-trusted-platform/sdk/go/gen;platformv1b\x06proto3"
+	"\x10SetUserPrivilege\x12'.platform.v1.BMCSetUserPrivilegeRequest\x1a(.platform.v1.BMCSetUserPrivilegeResponse\x12S\n" +
+	"\n" +
+	"EnableUser\x12!.platform.v1.BMCEnableUserRequest\x1a\".platform.v1.BMCEnableUserResponse\x12V\n" +
+	"\vDisableUser\x12\".platform.v1.BMCDisableUserRequest\x1a#.platform.v1.BMCDisableUserResponseBAZ?github.com/jeremyhahn/go-trusted-platform/sdk/go/gen;platformv1b\x06proto3"
 
 var (
 	file_bmc_proto_rawDescOnce sync.Once
@@ -3082,7 +3279,7 @@ func file_bmc_proto_rawDescGZIP() []byte {
 }
 
 var file_bmc_proto_enumTypes = make([]protoimpl.EnumInfo, 4)
-var file_bmc_proto_msgTypes = make([]protoimpl.MessageInfo, 44)
+var file_bmc_proto_msgTypes = make([]protoimpl.MessageInfo, 48)
 var file_bmc_proto_goTypes = []any{
 	(BMCPowerState)(0),                       // 0: platform.v1.BMCPowerState
 	(BMCBootDevice)(0),                       // 1: platform.v1.BMCBootDevice
@@ -3132,7 +3329,11 @@ var file_bmc_proto_goTypes = []any{
 	(*BMCSetUserPasswordResponse)(nil),       // 45: platform.v1.BMCSetUserPasswordResponse
 	(*BMCSetUserPrivilegeRequest)(nil),       // 46: platform.v1.BMCSetUserPrivilegeRequest
 	(*BMCSetUserPrivilegeResponse)(nil),      // 47: platform.v1.BMCSetUserPrivilegeResponse
-	(*timestamppb.Timestamp)(nil),            // 48: google.protobuf.Timestamp
+	(*BMCEnableUserRequest)(nil),             // 48: platform.v1.BMCEnableUserRequest
+	(*BMCEnableUserResponse)(nil),            // 49: platform.v1.BMCEnableUserResponse
+	(*BMCDisableUserRequest)(nil),            // 50: platform.v1.BMCDisableUserRequest
+	(*BMCDisableUserResponse)(nil),           // 51: platform.v1.BMCDisableUserResponse
+	(*timestamppb.Timestamp)(nil),            // 52: google.protobuf.Timestamp
 }
 var file_bmc_proto_depIdxs = []int32{
 	0,  // 0: platform.v1.BMCPowerResponse.previous_state:type_name -> platform.v1.BMCPowerState
@@ -3145,13 +3346,13 @@ var file_bmc_proto_depIdxs = []int32{
 	0,  // 7: platform.v1.BMCGetSystemInfoResponse.power_state:type_name -> platform.v1.BMCPowerState
 	2,  // 8: platform.v1.BMCProvisionResponse.status:type_name -> platform.v1.BMCProvisioningStatus
 	2,  // 9: platform.v1.BMCProvisionStatusResponse.status:type_name -> platform.v1.BMCProvisioningStatus
-	48, // 10: platform.v1.BMCProvisionStatusResponse.started_at:type_name -> google.protobuf.Timestamp
-	48, // 11: platform.v1.BMCProvisionStatusResponse.updated_at:type_name -> google.protobuf.Timestamp
-	48, // 12: platform.v1.BMCGetWebCertificateResponse.not_before:type_name -> google.protobuf.Timestamp
-	48, // 13: platform.v1.BMCGetWebCertificateResponse.not_after:type_name -> google.protobuf.Timestamp
-	48, // 14: platform.v1.BMCFactoryCertMeta.not_before:type_name -> google.protobuf.Timestamp
-	48, // 15: platform.v1.BMCFactoryCertMeta.not_after:type_name -> google.protobuf.Timestamp
-	48, // 16: platform.v1.BMCFactoryCertMeta.captured_at:type_name -> google.protobuf.Timestamp
+	52, // 10: platform.v1.BMCProvisionStatusResponse.started_at:type_name -> google.protobuf.Timestamp
+	52, // 11: platform.v1.BMCProvisionStatusResponse.updated_at:type_name -> google.protobuf.Timestamp
+	52, // 12: platform.v1.BMCGetWebCertificateResponse.not_before:type_name -> google.protobuf.Timestamp
+	52, // 13: platform.v1.BMCGetWebCertificateResponse.not_after:type_name -> google.protobuf.Timestamp
+	52, // 14: platform.v1.BMCFactoryCertMeta.not_before:type_name -> google.protobuf.Timestamp
+	52, // 15: platform.v1.BMCFactoryCertMeta.not_after:type_name -> google.protobuf.Timestamp
+	52, // 16: platform.v1.BMCFactoryCertMeta.captured_at:type_name -> google.protobuf.Timestamp
 	32, // 17: platform.v1.BMCEnrollResponse.factory_cert_meta:type_name -> platform.v1.BMCFactoryCertMeta
 	33, // 18: platform.v1.BMCEnrollResponse.steps:type_name -> platform.v1.BMCEnrollStep
 	32, // 19: platform.v1.BMCRestoreResponse.new_cert_meta:type_name -> platform.v1.BMCFactoryCertMeta
@@ -3183,31 +3384,35 @@ var file_bmc_proto_depIdxs = []int32{
 	42, // 45: platform.v1.BMCService.DeleteUser:input_type -> platform.v1.BMCDeleteUserRequest
 	44, // 46: platform.v1.BMCService.SetUserPassword:input_type -> platform.v1.BMCSetUserPasswordRequest
 	46, // 47: platform.v1.BMCService.SetUserPrivilege:input_type -> platform.v1.BMCSetUserPrivilegeRequest
-	5,  // 48: platform.v1.BMCService.PowerOn:output_type -> platform.v1.BMCPowerResponse
-	5,  // 49: platform.v1.BMCService.PowerOff:output_type -> platform.v1.BMCPowerResponse
-	5,  // 50: platform.v1.BMCService.PowerReset:output_type -> platform.v1.BMCPowerResponse
-	5,  // 51: platform.v1.BMCService.PowerCycle:output_type -> platform.v1.BMCPowerResponse
-	7,  // 52: platform.v1.BMCService.PowerStatus:output_type -> platform.v1.BMCPowerStatusResponse
-	9,  // 53: platform.v1.BMCService.SetBootDevice:output_type -> platform.v1.BMCSetBootDeviceResponse
-	11, // 54: platform.v1.BMCService.GetBootDevice:output_type -> platform.v1.BMCGetBootDeviceResponse
-	13, // 55: platform.v1.BMCService.MountISO:output_type -> platform.v1.BMCMountISOResponse
-	15, // 56: platform.v1.BMCService.UnmountISO:output_type -> platform.v1.BMCUnmountISOResponse
-	17, // 57: platform.v1.BMCService.VirtualMediaStatus:output_type -> platform.v1.BMCVirtualMediaStatusResponse
-	20, // 58: platform.v1.BMCService.GetSensors:output_type -> platform.v1.BMCGetSensorsResponse
-	22, // 59: platform.v1.BMCService.GetSystemInfo:output_type -> platform.v1.BMCGetSystemInfoResponse
-	24, // 60: platform.v1.BMCService.Provision:output_type -> platform.v1.BMCProvisionResponse
-	26, // 61: platform.v1.BMCService.ProvisionStatus:output_type -> platform.v1.BMCProvisionStatusResponse
-	28, // 62: platform.v1.BMCService.GetWebCertificate:output_type -> platform.v1.BMCGetWebCertificateResponse
-	30, // 63: platform.v1.BMCService.ReplaceWebCertificate:output_type -> platform.v1.BMCReplaceWebCertificateResponse
-	34, // 64: platform.v1.BMCService.EnrollBMC:output_type -> platform.v1.BMCEnrollResponse
-	36, // 65: platform.v1.BMCService.RestoreFactoryCert:output_type -> platform.v1.BMCRestoreResponse
-	39, // 66: platform.v1.BMCService.ListUsers:output_type -> platform.v1.BMCListUsersResponse
-	41, // 67: platform.v1.BMCService.CreateUser:output_type -> platform.v1.BMCCreateUserResponse
-	43, // 68: platform.v1.BMCService.DeleteUser:output_type -> platform.v1.BMCDeleteUserResponse
-	45, // 69: platform.v1.BMCService.SetUserPassword:output_type -> platform.v1.BMCSetUserPasswordResponse
-	47, // 70: platform.v1.BMCService.SetUserPrivilege:output_type -> platform.v1.BMCSetUserPrivilegeResponse
-	48, // [48:71] is the sub-list for method output_type
-	25, // [25:48] is the sub-list for method input_type
+	48, // 48: platform.v1.BMCService.EnableUser:input_type -> platform.v1.BMCEnableUserRequest
+	50, // 49: platform.v1.BMCService.DisableUser:input_type -> platform.v1.BMCDisableUserRequest
+	5,  // 50: platform.v1.BMCService.PowerOn:output_type -> platform.v1.BMCPowerResponse
+	5,  // 51: platform.v1.BMCService.PowerOff:output_type -> platform.v1.BMCPowerResponse
+	5,  // 52: platform.v1.BMCService.PowerReset:output_type -> platform.v1.BMCPowerResponse
+	5,  // 53: platform.v1.BMCService.PowerCycle:output_type -> platform.v1.BMCPowerResponse
+	7,  // 54: platform.v1.BMCService.PowerStatus:output_type -> platform.v1.BMCPowerStatusResponse
+	9,  // 55: platform.v1.BMCService.SetBootDevice:output_type -> platform.v1.BMCSetBootDeviceResponse
+	11, // 56: platform.v1.BMCService.GetBootDevice:output_type -> platform.v1.BMCGetBootDeviceResponse
+	13, // 57: platform.v1.BMCService.MountISO:output_type -> platform.v1.BMCMountISOResponse
+	15, // 58: platform.v1.BMCService.UnmountISO:output_type -> platform.v1.BMCUnmountISOResponse
+	17, // 59: platform.v1.BMCService.VirtualMediaStatus:output_type -> platform.v1.BMCVirtualMediaStatusResponse
+	20, // 60: platform.v1.BMCService.GetSensors:output_type -> platform.v1.BMCGetSensorsResponse
+	22, // 61: platform.v1.BMCService.GetSystemInfo:output_type -> platform.v1.BMCGetSystemInfoResponse
+	24, // 62: platform.v1.BMCService.Provision:output_type -> platform.v1.BMCProvisionResponse
+	26, // 63: platform.v1.BMCService.ProvisionStatus:output_type -> platform.v1.BMCProvisionStatusResponse
+	28, // 64: platform.v1.BMCService.GetWebCertificate:output_type -> platform.v1.BMCGetWebCertificateResponse
+	30, // 65: platform.v1.BMCService.ReplaceWebCertificate:output_type -> platform.v1.BMCReplaceWebCertificateResponse
+	34, // 66: platform.v1.BMCService.EnrollBMC:output_type -> platform.v1.BMCEnrollResponse
+	36, // 67: platform.v1.BMCService.RestoreFactoryCert:output_type -> platform.v1.BMCRestoreResponse
+	39, // 68: platform.v1.BMCService.ListUsers:output_type -> platform.v1.BMCListUsersResponse
+	41, // 69: platform.v1.BMCService.CreateUser:output_type -> platform.v1.BMCCreateUserResponse
+	43, // 70: platform.v1.BMCService.DeleteUser:output_type -> platform.v1.BMCDeleteUserResponse
+	45, // 71: platform.v1.BMCService.SetUserPassword:output_type -> platform.v1.BMCSetUserPasswordResponse
+	47, // 72: platform.v1.BMCService.SetUserPrivilege:output_type -> platform.v1.BMCSetUserPrivilegeResponse
+	49, // 73: platform.v1.BMCService.EnableUser:output_type -> platform.v1.BMCEnableUserResponse
+	51, // 74: platform.v1.BMCService.DisableUser:output_type -> platform.v1.BMCDisableUserResponse
+	50, // [50:75] is the sub-list for method output_type
+	25, // [25:50] is the sub-list for method input_type
 	25, // [25:25] is the sub-list for extension type_name
 	25, // [25:25] is the sub-list for extension extendee
 	0,  // [0:25] is the sub-list for field type_name
@@ -3225,7 +3430,7 @@ func file_bmc_proto_init() {
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_bmc_proto_rawDesc), len(file_bmc_proto_rawDesc)),
 			NumEnums:      4,
-			NumMessages:   44,
+			NumMessages:   48,
 			NumExtensions: 0,
 			NumServices:   1,
 		},
