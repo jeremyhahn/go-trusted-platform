@@ -66,7 +66,7 @@ describe('coverage matrix: PXEService', () => {
   it('counts the gated-off rows as partial in the status summary', () => {
     expect(matrix.filter((line) => line === '| PXEService | 15 | 3 | 11 | 0 | 1 | 0 |')).toHaveLength(1)
     expect(
-      matrix.filter((line) => line === '| **Total** | **530** | **304** | **52** | **89** | **54** | **31** |'),
+      matrix.filter((line) => line === '| **Total** | **530** | **307** | **52** | **83** | **54** | **34** |'),
     ).toHaveLength(1)
   })
 
