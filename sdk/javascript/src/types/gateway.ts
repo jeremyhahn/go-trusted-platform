@@ -549,3 +549,116 @@ export interface NAT64Status {
 
 /** Response of the NAT64 status endpoint. */
 export type GetNAT64StatusResponse = NAT64Status;
+
+// ============================================================================
+// Load balancer (/api/v1/sdn/gateway/lb, pkg/api/rest/gateway_lb_handlers.go)
+// ============================================================================
+
+/** Identifies one VIP: the route's {protocol}/{address}/{port} segments. */
+export interface LBVIPKey {
+  /** Transport protocol, e.g. `tcp` or `udp`. */
+  protocol: string;
+  /** VIP address, IPv4 or IPv6. */
+  address: string;
+  /** VIP port, 1-65535. */
+  port: number;
+}
+
+/** A load balancer backend (wire: LBBackend). */
+export interface LBBackend {
+  address: string;
+  port: number;
+  /** Relative weight; absent means the server default. */
+  weight?: number;
+}
+
+/** Request to create a VIP (wire: LBVIPRequest). */
+export interface AddVIPRequest extends LBVIPKey {
+  /** Selection algorithm; absent means the server default. */
+  algorithm?: string;
+  backends: LBBackend[];
+}
+
+/** A backend with its health (wire: LBBackendStatus). */
+export interface LBBackendStatus {
+  backend: LBBackend;
+  healthy: boolean;
+}
+
+/** A configured VIP (wire: LBVIPResponse). */
+export interface LBVIP extends LBVIPKey {
+  algorithm: string;
+  /** Conntrack zone the VIP's flows use (wire: ct_zone). */
+  ctZone: number;
+  /** OpenFlow select group id (wire: group_id). */
+  groupId: number;
+  backends: LBBackendStatus[];
+}
+
+/** Every configured VIP (wire: LBVIPListResponse). */
+export interface ListVIPsResponse {
+  vips: LBVIP[];
+  count: number;
+  timestamp: string;
+}
+
+/** Outcome of a gateway action such as a VIP removal (wire: GatewayActionResponse). */
+export interface GatewayActionResult {
+  resourceId: string;
+  resourceType: string;
+  action: string;
+  success: boolean;
+  message?: string;
+}
+
+/** Load balancer service status (wire: LBStatusResponse). */
+export interface LBStatus {
+  active: boolean;
+  vipCount: number;
+  healthyBackends: number;
+  totalBackends: number;
+  /** When the VIPs were last converged; absent if never. */
+  lastReconcile?: string;
+  timestamp: string;
+}
+
+// ============================================================================
+// Performance verification (/api/v1/sdn/gateway/perf, gateway_perf_handlers.go)
+// ============================================================================
+
+/** Request a flow install/teardown measurement (wire: PerfFlowsRequest). */
+export interface PerfFlowsRequest {
+  /** Number of flows to install. */
+  count: number;
+  /** Install in one OpenFlow bundle rather than one by one. */
+  batch: boolean;
+  /** Bridge to measure on; absent means the daemon default. */
+  bridge?: string;
+}
+
+/** Flow install measurement (wire: PerfFlowsResponse). */
+export interface PerfFlowsResult {
+  installed: number;
+  durationNs: number;
+  flowsPerSecond: number;
+  batched: boolean;
+  bridge: string;
+}
+
+/** Live datapath counters (wire: PerfDatapathResponse). */
+export interface PerfDatapath {
+  hits: number;
+  misses: number;
+  lost: number;
+  offloadedFlowCount: number;
+  hwOffloadEnabled: boolean;
+  datapathType: string;
+  bridge: string;
+}
+
+/** Conntrack table summary (wire: PerfConntrackResponse). */
+export interface PerfConntrack {
+  totalEntries: number;
+  /** Entry count per conntrack zone, keyed by zone number. */
+  perZone: Record<string, number>;
+}
