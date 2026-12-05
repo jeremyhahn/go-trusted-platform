@@ -100,6 +100,10 @@ var restConflictCodes = map[string]func(message string) codes.Code{
 	},
 	platformv1.PlatformDaemon_StopService_FullMethodName:    alwaysFailedPrecondition,
 	platformv1.PlatformDaemon_RestartService_FullMethodName: alwaysFailedPrecondition,
+	// The BMC handler's 409 on a user enable or disable is the refusal to
+	// change the profile's connection account, FailedPrecondition on gRPC.
+	platformv1.BMCService_EnableUser_FullMethodName:  alwaysFailedPrecondition,
+	platformv1.BMCService_DisableUser_FullMethodName: alwaysFailedPrecondition,
 }
 
 // alwaysFailedPrecondition is the conflict code of a route whose every 409
