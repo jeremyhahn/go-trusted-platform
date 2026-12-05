@@ -67,13 +67,20 @@ func eabTenantScope(systemTenantID, caller string, bound bool, requested string)
 // returns the tenant the RPC may act on. An unbound caller needs kernel peer
 // credentials. A refusal is codes.PermissionDenied.
 func (s *EABGRPCService) scopeTenant(ctx context.Context, requested string) (string, error) {
+	return scopeEABTenant(ctx, s.systemTenantID, requested)
+}
+
+// scopeEABTenant is the one EAB tenant decision the gRPC service and the MCP
+// tools share: an unbound caller needs kernel peer credentials, and a bound
+// caller is scoped by eabTenantScope. A refusal is codes.PermissionDenied.
+func scopeEABTenant(ctx context.Context, systemTenantID, requested string) (string, error) {
 	caller, bound := eabCallerTenant(ctx)
 	if !bound {
 		if err := admitUnboundCaller(ctx); err != nil {
 			return "", err
 		}
 	}
-	scoped, err := eabTenantScope(s.systemTenantID, caller, bound, requested)
+	scoped, err := eabTenantScope(systemTenantID, caller, bound, requested)
 	if err != nil {
 		return "", status.Error(codes.PermissionDenied, err.Error())
 	}

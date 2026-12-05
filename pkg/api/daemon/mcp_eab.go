@@ -154,6 +154,24 @@ func (p *MCPServiceProvider) SetEABService(svc EABServicer) {
 	p.eabService = svc
 }
 
+// authorizeEABCredential applies the gRPC EAB service's tenant rule
+// (scopeEABTenant) to a fetched credential: another tenant's credential is
+// refused with codes.PermissionDenied (#2704). The system tenant is the one
+// the provider's IAM service was configured with.
+func (p *MCPServiceProvider) authorizeEABCredential(ctx context.Context, cred *eab.Credential) error {
+	if cred == nil {
+		return nil
+	}
+	systemTenantID := ""
+	if p.iam != nil {
+		systemTenantID = p.iam.systemTenantID
+	}
+	if _, err := scopeEABTenant(ctx, systemTenantID, cred.TenantID); err != nil {
+		return ErrEABToolFailure{Class: codes.PermissionDenied, Cause: err}
+	}
+	return nil
+}
+
 // SetEABDelivery injects the EAB delivery handler after construction.
 func (p *MCPServiceProvider) SetEABDelivery(d EABDeliveryServicer) {
 	p.eabDelivery = d
@@ -204,6 +222,9 @@ func (p *MCPServiceProvider) EABGetCredential(ctx context.Context, credentialID 
 	if err != nil {
 		return nil, eabServiceFailure(err)
 	}
+	if err := p.authorizeEABCredential(ctx, cred); err != nil {
+		return nil, err
+	}
 	return eabCredentialJSON(cred, false), nil
 }
 
@@ -216,6 +237,9 @@ func (p *MCPServiceProvider) EABGetCredentialByKeyID(ctx context.Context, keyID 
 	cred, err := p.eabService.GetByKeyID(ctx, keyID)
 	if err != nil {
 		return nil, eabServiceFailure(err)
+	}
+	if err := p.authorizeEABCredential(ctx, cred); err != nil {
+		return nil, err
 	}
 	return eabCredentialJSON(cred, false), nil
 }
@@ -413,6 +437,9 @@ func (p *MCPServiceProvider) EABGetCredentialQRCode(
 	if err != nil {
 		return nil, eabServiceFailure(err)
 	}
+	if err := p.authorizeEABCredential(ctx, cred); err != nil {
+		return nil, err
+	}
 	png, err := p.eabDelivery.ToQRCodeSized(cred, size)
 	if err != nil {
 		return nil, eabServiceFailure(err)
@@ -441,6 +468,9 @@ func (p *MCPServiceProvider) EABGetEnrollmentURL(
 	cred, err := p.eabService.Get(ctx, credentialID)
 	if err != nil {
 		return nil, eabServiceFailure(err)
+	}
+	if err := p.authorizeEABCredential(ctx, cred); err != nil {
+		return nil, err
 	}
 	var url string
 	if path != "" {
