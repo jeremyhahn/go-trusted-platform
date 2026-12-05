@@ -24,6 +24,8 @@ import (
 	"github.com/jeremyhahn/go-trusted-platform/pkg/api/mcp"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/eab"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/store/datastore"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 )
 
 // =============================================================================
@@ -314,7 +316,7 @@ func TestEAB_NotConfigured(t *testing.T) {
 func TestEAB_CreateCredential_HappyPath(t *testing.T) {
 	svc := newFakeEABService()
 	p := newEABProvider(svc, nil)
-	ctx := context.Background()
+	ctx := tokenCallerContext("tenant-1")
 
 	result, err := p.EABCreateCredential(ctx, 7, "tenant-1", 3600, 64)
 	if err != nil {
@@ -344,7 +346,7 @@ func TestEAB_CreateCredential_HappyPath(t *testing.T) {
 func TestEAB_CreateCredential_NoExpiry(t *testing.T) {
 	svc := newFakeEABService()
 	p := newEABProvider(svc, nil)
-	result, err := p.EABCreateCredential(context.Background(), 1, "t", 0, 0)
+	result, err := p.EABCreateCredential(tokenCallerContext("t"), 1, "t", 0, 0)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -361,10 +363,68 @@ func TestEAB_CreateCredential_PropagatesError(t *testing.T) {
 	svc := newFakeEABService()
 	svc.errGenerate = eab.ErrInvalidProfileID{ProfileID: 0}
 	p := newEABProvider(svc, nil)
-	_, err := p.EABCreateCredential(context.Background(), 0, "", 0, 0)
+	_, err := p.EABCreateCredential(tokenCallerContext("t"), 0, "t", 0, 0)
 	if err == nil {
 		t.Fatal("expected error from underlying service")
 	}
+}
+
+// requireMCPEABNotGenerated requires that a refused create reached neither
+// Generate nor the store.
+func requireMCPEABNotGenerated(t *testing.T, svc *fakeEABService, storeSize int) {
+	t.Helper()
+	if svc.lastGenerate.TenantID != "" || svc.lastGenerate.ProfileID != 0 {
+		t.Fatalf("refused create reached Generate: %+v", svc.lastGenerate)
+	}
+	if len(svc.byID) != storeSize {
+		t.Fatalf("store size = %d, want %d", len(svc.byID), storeSize)
+	}
+}
+
+func TestEAB_CreateCredential_OtherTenantPermissionDenied(t *testing.T) {
+	p, _, credB := newMCPEABTenantFixture(t)
+	svc := p.eabService.(*fakeEABService)
+	svc.lastGenerate = eab.GenerateParams{}
+	before := len(svc.byID)
+
+	_, err := p.EABCreateCredential(mcpCallerContext("tenant-a"), 1, "tenant-b", 0, 0)
+	if got := status.Code(err); got != codes.PermissionDenied {
+		t.Fatalf("create tenant-b: code = %v (err %v), want PermissionDenied", got, err)
+	}
+	requireMCPEABNotGenerated(t, svc, before)
+	requireEABUntouched(t, svc, credB.ID)
+}
+
+func TestEAB_CreateCredential_OwnTenantSucceeds(t *testing.T) {
+	p, _, _ := newMCPEABTenantFixture(t)
+	svc := p.eabService.(*fakeEABService)
+
+	result, err := p.EABCreateCredential(mcpCallerContext("tenant-a"), 1, "tenant-a", 0, 0)
+	if err != nil {
+		t.Fatalf("create own tenant: %v", err)
+	}
+	if svc.lastGenerate.TenantID != "tenant-a" {
+		t.Fatalf("created for tenant %q, want tenant-a", svc.lastGenerate.TenantID)
+	}
+	if result.(map[string]interface{})["hmac_key"] == nil {
+		t.Fatal("own-tenant create returned no hmac_key")
+	}
+}
+
+func TestEAB_CreateCredential_UnboundCallerPermissionDenied(t *testing.T) {
+	p, _, credB := newMCPEABTenantFixture(t)
+	svc := p.eabService.(*fakeEABService)
+	svc.lastGenerate = eab.GenerateParams{}
+	before := len(svc.byID)
+
+	for _, tenant := range []string{"tenant-b", ""} {
+		_, err := p.EABCreateCredential(context.Background(), 1, tenant, 0, 0)
+		if got := status.Code(err); got != codes.PermissionDenied {
+			t.Fatalf("unbound create %q: code = %v (err %v), want PermissionDenied", tenant, got, err)
+		}
+	}
+	requireMCPEABNotGenerated(t, svc, before)
+	requireEABUntouched(t, svc, credB.ID)
 }
 
 func TestEAB_GetCredential(t *testing.T) {

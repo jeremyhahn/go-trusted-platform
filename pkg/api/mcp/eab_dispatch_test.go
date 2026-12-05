@@ -29,6 +29,9 @@ import (
 // eabStubProvider is a minimal EABProvider that records the last invoked
 // method and the arguments seen so tests can assert dispatch & arg-marshal.
 type eabStubProvider struct {
+	// lastCtx is the context the create, list and cleanup tools handed
+	// the provider; the tenant binding reads the caller from it.
+	lastCtx  context.Context
 	lastCall string
 	// Captured args for the last Create/Validate/List/Revoke calls — used
 	// to verify that the dispatcher correctly threaded arguments through.
@@ -48,8 +51,9 @@ type eabStubProvider struct {
 	lastPath         string
 }
 
-func (s *eabStubProvider) EABCreateCredential(_ context.Context, profileID uint64, tenantID string, expiresInSeconds int64, hmacKeyLength int) (interface{}, error) {
+func (s *eabStubProvider) EABCreateCredential(ctx context.Context, profileID uint64, tenantID string, expiresInSeconds int64, hmacKeyLength int) (interface{}, error) {
 	s.lastCall = "create"
+	s.lastCtx = ctx
 	s.lastProfileID = profileID
 	s.lastTenantID = tenantID
 	s.lastExpiresIn = expiresInSeconds
@@ -69,8 +73,9 @@ func (s *eabStubProvider) EABGetCredentialByKeyID(_ context.Context, keyID strin
 	return map[string]interface{}{"key_id": keyID}, nil
 }
 
-func (s *eabStubProvider) EABListCredentials(_ context.Context, params EABListParams) (interface{}, error) {
+func (s *eabStubProvider) EABListCredentials(ctx context.Context, params EABListParams) (interface{}, error) {
 	s.lastCall = "list"
+	s.lastCtx = ctx
 	s.lastTenantID = params.TenantID
 	s.lastProfileID = params.ProfileID
 	s.lastActiveOnly = params.ActiveOnly
@@ -106,8 +111,9 @@ func (s *eabStubProvider) EABMarkCredentialUsed(_ context.Context, credentialID 
 	return map[string]interface{}{"credential_id": credentialID, "status": "used"}, nil
 }
 
-func (s *eabStubProvider) EABCleanupExpiredCredentials(_ context.Context, tenantID string) (interface{}, error) {
+func (s *eabStubProvider) EABCleanupExpiredCredentials(ctx context.Context, tenantID string) (interface{}, error) {
 	s.lastCall = "cleanup"
+	s.lastCtx = ctx
 	s.lastTenantID = tenantID
 	return map[string]interface{}{"deleted_count": 0, "tenant_id": tenantID}, nil
 }
@@ -542,5 +548,39 @@ func TestEABDispatchUnknown(t *testing.T) {
 	}
 	if err != nil {
 		t.Errorf("expected nil err, got %v", err)
+	}
+}
+
+// eabDispatchCtxKey marks the request context in
+// TestEABDispatch_ProviderReceivesRequestContext.
+type eabDispatchCtxKey struct{}
+
+// TestEABDispatch_ProviderReceivesRequestContext proves the create, list and
+// cleanup tool handlers hand the provider the request context, which is where
+// the provider's tenant binding reads the caller from.
+func TestEABDispatch_ProviderReceivesRequestContext(t *testing.T) {
+	stub := &eabStubProvider{}
+	registry := NewToolRegistry(&eabCombinedProvider{
+		mockServiceProvider: newMockServiceProvider(),
+		eabStubProvider:     stub,
+	}, logging.DefaultLogger())
+	ctx := context.WithValue(context.Background(), eabDispatchCtxKey{}, "request")
+
+	tools := map[string]map[string]interface{}{
+		"platform_eab_create_credential":           {"profile_id": 1, "tenant_id": "tenant-a"},
+		"platform_eab_list_credentials":            {"tenant_id": "tenant-a"},
+		"platform_eab_cleanup_expired_credentials": {"tenant_id": "tenant-a"},
+	}
+	for name, args := range tools {
+		stub.lastCtx = nil
+		if _, err := registry.ExecuteTool(ctx, name, args); err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		if stub.lastCtx == nil {
+			t.Fatalf("%s: provider received no context", name)
+		}
+		if got := stub.lastCtx.Value(eabDispatchCtxKey{}); got != "request" {
+			t.Fatalf("%s: provider context value = %v, want the request context's", name, got)
+		}
 	}
 }
