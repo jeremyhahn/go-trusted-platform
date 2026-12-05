@@ -32,9 +32,11 @@ const rows: Array<[string, string, string]> = [
 ];
 
 describe('coverage matrix: GatewayService VIPs, status and perf', () => {
-  it('lists each slice-15 operation as covered', () => {
+  it('lists each slice-15 operation as gated-off for the tenant e2e admin', () => {
+    // The real-server admin is not a system-tenant admin, so every one of
+    // these routes answers the guard's 403 in e2e: none may claim covered.
     for (const [op, route, spec] of rows) {
-      const want = `| \`GatewayService.${op}\` | \`${route}\` | ${page} | - | ${spec} | covered |`;
+      const want = `| \`GatewayService.${op}\` | \`${route}\` | ${page} | - | ${spec} | gated-off: e2e admin is not a system-tenant admin |`;
       expect(
         matrix.filter((line) => line === want),
         `GatewayService.${op} row`,
@@ -69,28 +71,20 @@ describe('coverage matrix: GatewayService VIPs, status and perf', () => {
     }
   });
 
-  it('the VIP spec drives each VIP write, the VIP read and the conntrack read through its control', () => {
-    // Codex round 4 on #2163: rows marked covered must be exercised, not
-    // only visited. AddVIP from the form, GetVIP through Details,
-    // SetVIPBackends through Save, RemoveVIP through the confirm, and
-    // GetPerfConntrack through its load button; each write counted once.
-    const text = fs.readFileSync(path.resolve(process.cwd(), 'e2e/real-server/gateway-vips.spec.ts'), 'utf8');
-    for (const want of [
-      "getByTestId('vip-add').click()",
-      'vip-details-',
-      'vip-save-',
-      'vip-remove-confirm',
-      "getByTestId('perf-conntrack-load').click()",
-      "r.method() === 'POST'",
-      "r.method() === 'PUT'",
-      "r.method() === 'DELETE'",
-      'VIPS_PATH',
-      'toHaveLength(1)',
-      'sdk.gateway.removeVIP(',
-    ]) {
-      expect(text, want).toContain(want);
+  it('the gateway specs expect the system-tenant 403 instead of branching on it', () => {
+    // Tenant round 23 on #2703: the 201/200 branches never ran in e2e, so the
+    // specs assert the guard's refusal as the outcome.
+    for (const file of ['e2e/real-server/gateway-vips.spec.ts', 'e2e/real-server/gateway-perf-flows.spec.ts']) {
+      const text = fs.readFileSync(webPath(file), 'utf8');
+      expect(text, file).toContain('required tenant');
+      expect(text, file).toMatch(/\.toBe\(403\)/);
+      expect(text, file).not.toContain('res.ok()');
+      expect(text, file).not.toContain('status() === 403');
     }
-    expect(text).not.toContain('send nothing');
+    const vips = fs.readFileSync(webPath('e2e/real-server/gateway-vips.spec.ts'), 'utf8');
+    for (const want of ["getByTestId('vip-add').click()", 'VIPS_PATH', 'toHaveLength(1)']) {
+      expect(vips, want).toContain(want);
+    }
   });
 
   it('the VIP spec counts reads with the page retry policy', () => {
@@ -117,33 +111,18 @@ describe('coverage matrix: GatewayService VIPs, status and perf', () => {
     expect(text).not.toContain("waitForLoadState('networkidle');\n      expect(reads)");
   });
 
-  it('the real-server harness serves the e2e datapath and the VIP spec requires AddVIP to succeed', () => {
-    // Codex round 5 on #2163: without a datapath socket platformd refuses
-    // AddVIP with 503 and the row controls never ran. The harness serves an
-    // in-memory datapath platformd reaches through sdn.gateway.datapath-socket.
+  it('the real-server harness starts no e2e datapath', () => {
+    // Tenant round 23 on #2703: no spec reaches a datapath, so the harness
+    // carries none.
     const read = (rel: string) => fs.readFileSync(webPath(rel), 'utf8');
-
-    const yaml = read('e2e/real-server/platformd.test.yaml');
-    const sdn = /^sdn:\n((?:[ \t#].*\n|\n)*)/m.exec(yaml)?.[1] ?? '';
-    expect(sdn, 'platformd.test.yaml sdn: section').not.toBe('');
-    expect(sdn).toMatch(/^ {2}gateway:\n(?: {4}.*\n)*? {4}datapath-socket: __E2E_DATAPATH_SOCKET__$/m);
-
-    const setup = read('e2e/real-server/global-setup.ts');
-    expect(setup).toContain('E2E_DATAPATH_BIN');
-    expect(setup).toContain('__E2E_DATAPATH_SOCKET__');
-
+    expect(read('e2e/real-server/platformd.test.yaml')).not.toContain('__E2E_DATAPATH_SOCKET__');
+    expect(read('e2e/real-server/global-setup.ts')).not.toContain('E2E_DATAPATH_BIN');
     const makefile = fs.readFileSync(path.resolve(process.cwd(), '..', 'Makefile'), 'utf8');
-    const recipe = /^web-e2e-platformd:.*\n((?:\t.*\n)*)/m.exec(makefile)?.[1] ?? '';
-    expect(recipe, 'web-e2e-platformd recipe').not.toBe('');
-    expect(recipe).toContain('./test/e2e/datapath');
-
-    const spec = read('e2e/real-server/gateway-vips.spec.ts');
-    const addTest = spec.slice(spec.indexOf('AddVIP'));
-    expect(addTest).not.toContain('if (!addRes.ok())');
-    expect(addTest).toContain('expect(addRes.status()).toBe(201)');
+    expect(makefile).not.toContain('./test/e2e/datapath');
+    expect(fs.existsSync(path.resolve(process.cwd(), '..', 'test', 'e2e', 'datapath'))).toBe(false);
   });
 
-  it('the status summary and proposed slice 15 count the ten operations as covered', () => {
+  it('the status summary and proposed slice 15 count the ten operations as partial (gated-off)', () => {
     // The area row counts the GatewayService operation rows by status (a
     // gated-off row counts as partial), so other gateway slices landing on
     // main move its numbers; derive them instead of pinning them.
@@ -159,7 +138,7 @@ describe('coverage matrix: GatewayService VIPs, status and perf', () => {
     const missing = count((s) => s.startsWith('missing'));
     const notUI = count((s) => s.startsWith('not-UI'));
     const blocked = count((s) => s.startsWith('blocked'));
-    expect(covered, 'covered GatewayService rows').toBeGreaterThanOrEqual(rows.length);
+    expect(partial, 'partial GatewayService rows').toBeGreaterThanOrEqual(rows.length);
     expect(covered + partial + missing + notUI + blocked, 'every GatewayService row classified').toBe(statuses.length);
     const area = `| GatewayService | ${statuses.length} | ${covered} | ${partial} | ${missing} | ${notUI} | ${blocked} |`;
     expect(
@@ -174,12 +153,13 @@ describe('coverage matrix: GatewayService VIPs, status and perf', () => {
     const slice = matrix.filter((line) => line.startsWith('15. **GatewayService (2/2)'));
     expect(slice, 'proposed slice 15').toHaveLength(1);
     const text = slice[0] ?? '';
-    expect(text).toContain('0 operations left');
+    expect(text).toContain('10 operations (0 missing, 10 partial)');
+    expect(text).toContain('gated-off');
     expect(text).toContain('#2052');
     for (const [op] of rows) {
       expect(text, op).toContain(op);
     }
-    expect(text).not.toContain('missing,');
-    expect(text).not.toContain('partial)');
+    expect(text).not.toContain('0 operations left');
+    expect(text).not.toContain('are covered');
   });
 });
