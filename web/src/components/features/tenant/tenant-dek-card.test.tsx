@@ -97,8 +97,6 @@ describe('TenantDEKCard', () => {
     await waitFor(() => expect(statusReads(sent)).toBe(2));
   });
 
-);
-
   it('drops a status read that a rotation overtook (F11)', async () => {
     const sent = stubControlPlane({
       'GET /api/v1/capabilities': caps(),
@@ -115,8 +113,9 @@ describe('TenantDEKCard', () => {
       if (!held && (init?.method ?? 'GET').toUpperCase() === 'GET' && url.pathname === '/api/v1/tenants/t1/dek') {
         held = true;
         await new Promise<void>((r) => (release = r));
-        return new Response(JSON.stringify({ success: true, data: { dekStatus: { tenantId: 't1', version: 3 } } }), {
-          status: 200,
+        const stale = ok({ dekStatus: { tenantId: 't1', version: 3 } });
+        return new Response(JSON.stringify(stale.body), {
+          status: stale.status,
           headers: { 'Content-Type': 'application/json' },
         });
       }
@@ -135,7 +134,7 @@ describe('TenantDEKCard', () => {
     await new Promise((r) => setTimeout(r, 20));
     expect(status.textContent).toContain('version 4');
     expect(status.textContent).not.toContain('version 3');
-  }
+  });
 
   it('withholds the status read and rotate the server does not offer', async () => {
     const sent = stubControlPlane({
