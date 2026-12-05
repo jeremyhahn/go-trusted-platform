@@ -217,3 +217,36 @@ func TestRewriteRawKVKeys_RefusesBadTenant(t *testing.T) {
 		}
 	}
 }
+
+// TestRewriteRawKVKeys_TenantScopedRawKeyFailsClosed: the facade serves only
+// the system tenant's keyspace, so a tenant-scoped raw key of a requested
+// entity type has nowhere to move; the rewrite refuses it and changes nothing.
+func TestRewriteRawKVKeys_TenantScopedRawKeyFailsClosed(t *testing.T) {
+	ctx := context.Background()
+	store := newCountingKVStore()
+	putRawKV(t, store, "widgets:7", &qrdbTestEntity{ID: 7, Name: "system"})
+	putRawKV(t, store, "__t:acme:widgets:42", &qrdbTestEntity{ID: 42, Name: "tenant"})
+	before := make(map[string]string, len(store.data))
+	for k, v := range store.data {
+		before[k] = string(v)
+	}
+
+	moved, err := RewriteRawKVKeys(ctx, store, "widgets")
+	if err == nil {
+		t.Fatal("tenant-scoped raw key accepted, want error")
+	}
+	if !strings.Contains(err.Error(), "__t:acme:widgets:42") {
+		t.Fatalf("error %q does not name the tenant-scoped key", err)
+	}
+	if moved != 0 {
+		t.Fatalf("moved = %d, want 0", moved)
+	}
+	if len(store.data) != len(before) {
+		t.Fatalf("store has %d keys after refusal, want %d", len(store.data), len(before))
+	}
+	for k, v := range before {
+		if got, ok := store.data[k]; !ok || string(got) != v {
+			t.Fatalf("key %q changed after refusal", k)
+		}
+	}
+}
