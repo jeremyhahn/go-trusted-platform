@@ -6,7 +6,7 @@
  * SDK's TenantService.checkQuota), in the capability gate on that op (#2067).
  */
 
-import { useState } from 'react';
+import { useRef, useState } from 'react';
 
 import { Gated } from '@/components/features/capabilities/gated';
 import { Button } from '@/components/ui/button';
@@ -50,19 +50,36 @@ export function TenantQuotaCheck({ tenantId }: { tenantId: string }) {
   const amountValid = amountDecimal && !amountTooLarge;
   const parsed = amountValid ? Number(digits) : NaN;
 
+  // checkGeneration drops an answer whose inputs changed while it was in
+  // flight: it would answer for a resource or amount no longer shown (F13).
+  const checkGeneration = useRef(0);
+
+  // An input edit clears the answer and error shown for the previous inputs.
+  const inputsChanged = () => {
+    checkGeneration.current += 1;
+    setAnswer(null);
+    setError(null);
+  };
+
   const check = async () => {
+    const generation = ++checkGeneration.current;
     setBusy(true);
     setError(null);
     setAnswer(null);
     try {
       const res = await tenant.checkQuota({ tenantId, resource, amount: parsed });
+      if (generation !== checkGeneration.current) {
+        return;
+      }
       if (res.success && res.data) {
         setAnswer({ available: Boolean(res.data.available), message: res.data.message });
       } else {
         setError(res.error?.message ?? 'request failed');
       }
     } catch (e) {
-      setError(e instanceof Error ? e.message : 'request failed');
+      if (generation === checkGeneration.current) {
+        setError(e instanceof Error ? e.message : 'request failed');
+      }
     } finally {
       setBusy(false);
     }
@@ -82,7 +99,10 @@ export function TenantQuotaCheck({ tenantId }: { tenantId: string }) {
               id="tenant-quota-check-resource"
               className="flex h-10 rounded-md border border-input bg-background px-3 py-2 text-sm"
               value={resource}
-              onChange={(e) => setResource(e.target.value)}
+              onChange={(e) => {
+                setResource(e.target.value);
+                inputsChanged();
+              }}
             >
               {QUOTA_CHECK_RESOURCES.map((r) => (
                 <option key={r} value={r}>
@@ -99,7 +119,10 @@ export function TenantQuotaCheck({ tenantId }: { tenantId: string }) {
               min={1}
               step={1}
               value={amount}
-              onChange={(e) => setAmount(e.target.value)}
+              onChange={(e) => {
+                setAmount(e.target.value);
+                inputsChanged();
+              }}
             />
             {amountTooLarge && (
               <p data-testid="tenant-quota-check-amount-too-large" className="text-xs text-destructive">
