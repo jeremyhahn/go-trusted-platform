@@ -47,6 +47,9 @@ func tenantBoundIAMServer(t *testing.T, servedTenant *string) *httptest.Server {
 			*servedTenant = tenantID
 			return &iamsdk.Group{ID: groupID, TenantID: tenantID}, nil
 		},
+		listGroupMembersFn: func(_ context.Context, _, _ string) (*iamsdk.ListMembersResponse, error) {
+			return &iamsdk.ListMembersResponse{}, nil
+		},
 		createUserFn: func(_ context.Context, tenantID string, req *iamsdk.CreateUserRequest) (*iamsdk.User, error) {
 			*servedTenant = tenantID
 			return &iamsdk.User{ID: "u-new", TenantID: tenantID, Email: req.Email}, nil

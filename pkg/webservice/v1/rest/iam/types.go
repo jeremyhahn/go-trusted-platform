@@ -108,13 +108,16 @@ type UpdateGroupRequest struct {
 
 // GroupResponse is the response for group operations
 type GroupResponse struct {
-	ID          string     `json:"id"`
-	TenantID    string     `json:"tenant_id"`
-	Name        string     `json:"name,omitempty"`
-	Description string     `json:"description,omitempty"`
-	Members     []string   `json:"members,omitempty"`
-	CreatedAt   *time.Time `json:"created_at,omitempty"`
-	UpdatedAt   *time.Time `json:"updated_at,omitempty"`
+	ID          string   `json:"id"`
+	TenantID    string   `json:"tenant_id"`
+	Name        string   `json:"name,omitempty"`
+	Description string   `json:"description,omitempty"`
+	Members     []string `json:"members,omitempty"`
+	// MembersUnavailable says why the members could not be listed; the
+	// group's metadata is still answered.
+	MembersUnavailable string     `json:"members_unavailable,omitempty"`
+	CreatedAt          *time.Time `json:"created_at,omitempty"`
+	UpdatedAt          *time.Time `json:"updated_at,omitempty"`
 }
 
 // CreateRoleRequest is the request body for creating a role
