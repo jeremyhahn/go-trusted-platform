@@ -45,7 +45,10 @@ type QRDBGenericDAO[E entities.KeyValueEntity] struct {
 
 var _ datastore.GenericDAO[entities.KeyValueEntity] = (*QRDBGenericDAO[entities.KeyValueEntity])(nil)
 
-// NewQRDBGenericDAO builds an untenanted qrdb-backed DAO for entityType.
+// NewQRDBGenericDAO builds a qrdb-backed DAO for entityType in the system
+// tenant's keyspace only: the SDK client is bound to it, and system-level
+// records live in the system tenant. Tenancy is never expressed by a key
+// prefix; each tenant's data belongs in its own go-qrdb tenant (SPEC.md).
 func NewQRDBGenericDAO[E entities.KeyValueEntity](
 	store quicbaassdk.QRDBKVStore,
 	entityType string,
@@ -65,29 +68,6 @@ func NewQRDBGenericDAO[E entities.KeyValueEntity](
 		entityType: entityType,
 		prefix:     entityType + "/",
 	}, nil
-}
-
-// NewTenantQRDBGenericDAO builds a qrdb-backed DAO whose entity type is
-// "{tenantID}/{entityType}", so its keys are "{tenantID}/{entityType}/{id}"
-// and its scans use the prefix "{tenantID}/{entityType}/". A tenant ID that is
-// empty or contains "/" is refused: with no separator inside the tenant ID,
-// one tenant's prefix can never be a prefix of another tenant's keys.
-func NewTenantQRDBGenericDAO[E entities.KeyValueEntity](
-	store quicbaassdk.QRDBKVStore,
-	tenantID string,
-	entityType string,
-	newEntity func() E,
-) (*QRDBGenericDAO[E], error) {
-	if tenantID == "" {
-		return nil, fmt.Errorf("qrdb generic dao %q: tenant ID is required", entityType)
-	}
-	if strings.Contains(tenantID, "/") {
-		return nil, fmt.Errorf("qrdb generic dao %q: tenant ID %q must not contain '/'", entityType, tenantID)
-	}
-	if entityType == "" {
-		return nil, fmt.Errorf("qrdb generic dao: entity type is required")
-	}
-	return NewQRDBGenericDAO(store, tenantID+"/"+entityType, newEntity)
 }
 
 // qrdbNotFoundError reports a missing entity so that errors.As finds

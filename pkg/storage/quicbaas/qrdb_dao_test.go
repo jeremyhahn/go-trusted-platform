@@ -252,49 +252,12 @@ func TestQRDBGenericDAO_NotFoundMatchesBothChecks(t *testing.T) {
 	}
 }
 
-func TestTenantQRDBGenericDAO_Isolation(t *testing.T) {
-	ctx := context.Background()
-	store := newCountingKVStore()
-	daoA, err := NewTenantQRDBGenericDAO(store, "a", "widgets", newQRDBTestEntity)
-	if err != nil {
-		t.Fatalf("tenant a: %v", err)
-	}
-	daoAB, err := NewTenantQRDBGenericDAO(store, "ab", "widgets", newQRDBTestEntity)
-	if err != nil {
-		t.Fatalf("tenant ab: %v", err)
-	}
-
-	if err := daoAB.Save(ctx, &qrdbTestEntity{ID: 9, Name: "ab-row"}); err != nil {
-		t.Fatalf("Save ab: %v", err)
-	}
-	if err := daoA.Save(ctx, &qrdbTestEntity{ID: 1, Name: "a-row"}); err != nil {
-		t.Fatalf("Save a: %v", err)
-	}
-
-	if _, err := daoA.Get(ctx, 9); !quicbaassdk.IsDAONotFound(err) {
-		t.Fatalf("tenant a Get of tenant ab row: %v, want not found", err)
-	}
-	if n, err := daoA.Count(ctx); err != nil || n != 1 {
-		t.Fatalf("tenant a Count = %d, %v; want 1", n, err)
-	}
-	res, err := daoA.Page(ctx, datastore.PageQuery{Page: 1, PageSize: 10})
-	if err != nil || len(res.Entities) != 1 || res.Entities[0].ID != 1 {
-		t.Fatalf("tenant a Page = %+v, %v; want only ID 1", res.Entities, err)
-	}
-	if n, err := daoAB.Count(ctx); err != nil || n != 1 {
-		t.Fatalf("tenant ab Count = %d, %v; want 1", n, err)
-	}
-	if _, ok := store.data["a/widgets/1"]; !ok {
-		t.Fatal("expected tenant key a/widgets/1")
-	}
-}
-
-// TestQRDBGenericDAO_RawKVKeyCompatibility stores records the way the raw-KV
+// TestQRDBGenericDAO_RawKVKeyCompatibility stores a record the way the raw-KV
 // path does (json.Marshal(entity) at the key the quicbaas KeyspaceResolver
-// builds, "{entityType}:{id}" or "__t:{tenant}:{entityType}:{id}"), runs the
-// one-time RewriteRawKVKeys, and reads every record back through
-// NewQRDBGenericDAO and NewTenantQRDBGenericDAO with every field equal. There
-// is no dual-key read: before the rewrite the facade finds nothing.
+// builds in the system keyspace, "{entityType}:{id}"), runs the one-time
+// RewriteRawKVKeys, and reads it back through NewQRDBGenericDAO with every
+// field equal. There is no dual-key read: before the rewrite the facade finds
+// nothing.
 func TestQRDBGenericDAO_RawKVKeyCompatibility(t *testing.T) {
 	ctx := context.Background()
 	const entityType = "widgets"
@@ -310,57 +273,36 @@ func TestQRDBGenericDAO_RawKVKeyCompatibility(t *testing.T) {
 	}
 
 	store := newCountingKVStore()
-	wantPlain := &qrdbTestEntity{ID: id, Name: "raw"}
-	wantTenant := &qrdbTestEntity{ID: id, Name: "raw-tenant"}
-	for key, e := range map[string]*qrdbTestEntity{rawKey: wantPlain, "__t:acme:widgets:42": wantTenant} {
-		data, err := json.Marshal(e)
-		if err != nil {
-			t.Fatalf("json.Marshal: %v", err)
-		}
-		store.data[key] = data
+	want := &qrdbTestEntity{ID: id, Name: "raw"}
+	data, err := json.Marshal(want)
+	if err != nil {
+		t.Fatalf("json.Marshal: %v", err)
 	}
+	store.data[rawKey] = data
 
 	dao, err := NewQRDBGenericDAO(store, entityType, newQRDBTestEntity)
 	if err != nil {
 		t.Fatalf("NewQRDBGenericDAO: %v", err)
-	}
-	tenantDAO, err := NewTenantQRDBGenericDAO(store, "acme", entityType, newQRDBTestEntity)
-	if err != nil {
-		t.Fatalf("NewTenantQRDBGenericDAO: %v", err)
 	}
 	if _, err := dao.Get(ctx, id); !quicbaassdk.IsDAONotFound(err) {
 		t.Fatalf("facade Get before rewrite = %v, want not found (no dual-key read)", err)
 	}
 
 	moved, err := RewriteRawKVKeys(ctx, store, entityType)
-	if err != nil || moved != 2 {
-		t.Fatalf("RewriteRawKVKeys = %d, %v; want 2, nil", moved, err)
+	if err != nil || moved != 1 {
+		t.Fatalf("RewriteRawKVKeys = %d, %v; want 1, nil", moved, err)
 	}
 
-	for _, c := range []struct {
-		name string
-		dao  *QRDBGenericDAO[*qrdbTestEntity]
-		want *qrdbTestEntity
-	}{{"plain", dao, wantPlain}, {"tenant", tenantDAO, wantTenant}} {
-		got, err := c.dao.Get(ctx, id)
-		if err != nil || *got != *c.want {
-			t.Fatalf("%s Get after rewrite = %+v, %v; want %+v", c.name, got, err, c.want)
-		}
-		page, err := c.dao.Page(ctx, datastore.PageQuery{Page: 1, PageSize: 10})
-		if err != nil || len(page.Entities) != 1 || *page.Entities[0] != *c.want {
-			t.Fatalf("%s Page after rewrite = %+v, %v; want [%+v]", c.name, page.Entities, err, c.want)
-		}
+	got, err := dao.Get(ctx, id)
+	if err != nil || *got != *want {
+		t.Fatalf("Get after rewrite = %+v, %v; want %+v", got, err, want)
+	}
+	page, err := dao.Page(ctx, datastore.PageQuery{Page: 1, PageSize: 10})
+	if err != nil || len(page.Entities) != 1 || *page.Entities[0] != *want {
+		t.Fatalf("Page after rewrite = %+v, %v; want [%+v]", page.Entities, err, want)
 	}
 	if _, ok := store.data[rawKey]; ok {
 		t.Fatalf("raw-KV key %q still present after rewrite", rawKey)
-	}
-}
-
-func TestTenantQRDBGenericDAO_RefusesBadTenant(t *testing.T) {
-	for _, tenant := range []string{"", "a/b"} {
-		if _, err := NewTenantQRDBGenericDAO(newCountingKVStore(), tenant, "widgets", newQRDBTestEntity); err == nil {
-			t.Fatalf("tenant %q accepted, want error", tenant)
-		}
 	}
 }
 

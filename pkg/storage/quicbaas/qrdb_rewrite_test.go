@@ -88,54 +88,6 @@ func TestRewriteRawKVKeys_SingleTenantReadBack(t *testing.T) {
 	}
 }
 
-func TestRewriteRawKVKeys_TenantReadBack(t *testing.T) {
-	ctx := context.Background()
-	store := newCountingKVStore()
-	putRawKV(t, store, "__t:acme:widgets:7", &qrdbTestEntity{ID: 7, Name: "acme-seven"})
-	putRawKV(t, store, "__t:acme:widgets:8", &qrdbTestEntity{ID: 8, Name: "acme-eight"})
-	putRawKV(t, store, "__t:other:gadgets:7", &qrdbTestEntity{ID: 7, Name: "other-gadget"})
-
-	moved, err := RewriteRawKVKeys(ctx, store, "widgets")
-	if err != nil || moved != 2 {
-		t.Fatalf("RewriteRawKVKeys = %d, %v; want 2, nil", moved, err)
-	}
-	if _, ok := store.data["acme/widgets/7"]; !ok {
-		t.Fatalf("expected facade key acme/widgets/7, have %q", store.sortedKeys(""))
-	}
-	if _, ok := store.data["__t:other:gadgets:7"]; !ok {
-		t.Fatal("unlisted entity type key was touched")
-	}
-
-	acme, err := NewTenantQRDBGenericDAO(store, "acme", "widgets", newQRDBTestEntity)
-	if err != nil {
-		t.Fatalf("tenant acme: %v", err)
-	}
-	got, err := acme.Get(ctx, 7)
-	if err != nil || got.ID != 7 || got.Name != "acme-seven" {
-		t.Fatalf("acme Get(7) = %+v, %v", got, err)
-	}
-	if n, err := acme.Count(ctx); err != nil || n != 2 {
-		t.Fatalf("acme Count = %d, %v; want 2", n, err)
-	}
-	res, err := acme.Page(ctx, datastore.PageQuery{Page: 1, PageSize: 10})
-	if err != nil || len(res.Entities) != 2 || res.Entities[0].Name != "acme-seven" || res.Entities[1].Name != "acme-eight" {
-		t.Fatalf("acme Page = %+v, %v", res.Entities, err)
-	}
-
-	other, err := NewTenantQRDBGenericDAO(store, "other", "widgets", newQRDBTestEntity)
-	if err != nil {
-		t.Fatalf("tenant other: %v", err)
-	}
-	if n, err := other.Count(ctx); err != nil || n != 0 {
-		t.Fatalf("other Count = %d, %v; want 0", n, err)
-	}
-
-	moved, err = RewriteRawKVKeys(ctx, store, "widgets")
-	if err != nil || moved != 0 {
-		t.Fatalf("second RewriteRawKVKeys = %d, %v; want 0, nil", moved, err)
-	}
-}
-
 func TestRewriteRawKVKeys_IdenticalFacadeKeyDeletesRaw(t *testing.T) {
 	ctx := context.Background()
 	store := newCountingKVStore()
@@ -201,19 +153,6 @@ func TestRewriteRawKVKeys_UnrelatedKeysUntouched(t *testing.T) {
 	for _, k := range untouched {
 		if _, ok := store.data[k]; !ok {
 			t.Fatalf("key %q was touched", k)
-		}
-	}
-}
-
-func TestRewriteRawKVKeys_RefusesBadTenant(t *testing.T) {
-	for _, key := range []string{"__t:a/b:widgets:1", "__t::widgets:1"} {
-		store := newCountingKVStore()
-		putRawKV(t, store, key, &qrdbTestEntity{ID: 1, Name: "bad"})
-		if _, err := RewriteRawKVKeys(context.Background(), store, "widgets"); err == nil {
-			t.Fatalf("raw key %q accepted, want error", key)
-		}
-		if _, ok := store.data[key]; !ok {
-			t.Fatalf("raw key %q deleted although refused", key)
 		}
 	}
 }
