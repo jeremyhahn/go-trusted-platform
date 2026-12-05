@@ -11,6 +11,9 @@ import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { GatewayService } from '../gateway-service.js';
 import type { ApiClient } from '../../client/api-client.js';
 
+// The LB and perf writes are never retried (gateway-service.ts NO_RETRY).
+const NO_RETRY = { retry: { enabled: false } };
+
 function createMockApiClient(): ApiClient {
   return {
     get: vi.fn().mockResolvedValue({ success: true, data: {} }),
@@ -102,6 +105,254 @@ describe('GatewayService', () => {
 
       expectOnly('get');
       expect(mockClient.get).toHaveBeenCalledWith('/v1/sdn/gateway/nat64/status');
+    });
+  });
+
+  // The load balancer and perf routes are served under /api/v1/sdn/gateway
+  // (pkg/webservice/v1/testdata/routes.golden), not under this service's
+  // /v1/gateway basePath, so every path below is absolute.
+  describe('load balancer', () => {
+    const vipKey = { protocol: 'tcp', address: '2001:db8::10', port: 443 };
+    const vipPath = '/v1/sdn/gateway/lb/vips/tcp/2001%3Adb8%3A%3A10/443';
+    const wireVIP = {
+      address: '2001:db8::10',
+      port: 443,
+      protocol: 'tcp',
+      algorithm: 'maglev',
+      ct_zone: 7,
+      group_id: 42,
+      backends: [
+        { backend: { address: '2001:db8::21', port: 8443, weight: 2 }, healthy: true },
+        { backend: { address: '2001:db8::22', port: 8443 }, healthy: false },
+      ],
+    };
+    const mappedVIP = {
+      address: '2001:db8::10',
+      port: 443,
+      protocol: 'tcp',
+      algorithm: 'maglev',
+      ctZone: 7,
+      groupId: 42,
+      backends: [
+        { backend: { address: '2001:db8::21', port: 8443, weight: 2 }, healthy: true },
+        { backend: { address: '2001:db8::22', port: 8443 }, healthy: false },
+      ],
+    };
+
+    it('addVIP POSTs /v1/sdn/gateway/lb/vips with the wire body and maps the created VIP', async () => {
+      vi.mocked(mockClient.post).mockResolvedValue({ success: true, data: wireVIP });
+
+      const result = await service.addVIP({
+        address: '2001:db8::10',
+        port: 443,
+        protocol: 'tcp',
+        algorithm: 'maglev',
+        backends: [{ address: '2001:db8::21', port: 8443, weight: 2 }],
+      }, NO_RETRY);
+
+      expectOnly('post');
+      expect(mockClient.post).toHaveBeenCalledWith('/v1/sdn/gateway/lb/vips', {
+        address: '2001:db8::10',
+        port: 443,
+        protocol: 'tcp',
+        algorithm: 'maglev',
+        backends: [{ address: '2001:db8::21', port: 8443, weight: 2 }],
+      }, NO_RETRY);
+      expect(result).toEqual({ success: true, data: mappedVIP });
+    });
+
+    it('addVIP leaves out an unset algorithm and weight', async () => {
+      await service.addVIP({
+        address: '192.0.2.10',
+        port: 80,
+        protocol: 'udp',
+        backends: [{ address: '192.0.2.21', port: 8080 }],
+      }, NO_RETRY);
+
+      expect(mockClient.post).toHaveBeenCalledWith('/v1/sdn/gateway/lb/vips', {
+        address: '192.0.2.10',
+        port: 80,
+        protocol: 'udp',
+        backends: [{ address: '192.0.2.21', port: 8080 }],
+      }, NO_RETRY);
+    });
+
+    it('listVIPs GETs /v1/sdn/gateway/lb/vips and maps each VIP', async () => {
+      vi.mocked(mockClient.get).mockResolvedValue({
+        success: true,
+        data: { vips: [wireVIP], count: 1, timestamp: '2026-12-05T00:00:00Z' },
+      });
+
+      const result = await service.listVIPs();
+
+      expectOnly('get');
+      expect(mockClient.get).toHaveBeenCalledWith('/v1/sdn/gateway/lb/vips');
+      expect(result).toEqual({
+        success: true,
+        data: { vips: [mappedVIP], count: 1, timestamp: '2026-12-05T00:00:00Z' },
+      });
+    });
+
+    it('getVIP GETs the VIP path with an IPv6 address encoded and maps the VIP', async () => {
+      vi.mocked(mockClient.get).mockResolvedValue({ success: true, data: wireVIP });
+
+      const result = await service.getVIP(vipKey);
+
+      expectOnly('get');
+      expect(mockClient.get).toHaveBeenCalledWith(vipPath);
+      expect(result).toEqual({ success: true, data: mappedVIP });
+    });
+
+    it('removeVIP DELETEs the VIP path and maps the action result', async () => {
+      vi.mocked(mockClient.delete).mockResolvedValue({
+        success: true,
+        data: { resource_id: 'tcp/[2001:db8::10]:443', resource_type: 'lb_vip', action: 'delete', success: true },
+      });
+
+      const result = await service.removeVIP(vipKey);
+
+      expectOnly('delete');
+      expect(mockClient.delete).toHaveBeenCalledWith(vipPath, NO_RETRY);
+      expect(result).toEqual({
+        success: true,
+        data: { resourceId: 'tcp/[2001:db8::10]:443', resourceType: 'lb_vip', action: 'delete', success: true },
+      });
+    });
+
+    it('setVIPBackends PUTs the backends to the VIP backends path and maps the VIP', async () => {
+      vi.mocked(mockClient.put).mockResolvedValue({ success: true, data: wireVIP });
+
+      const result = await service.setVIPBackends(vipKey, [
+        { address: '2001:db8::21', port: 8443, weight: 2 },
+        { address: '2001:db8::22', port: 8443 },
+      ]);
+
+      expect(mockClient.get).not.toHaveBeenCalled();
+      expect(mockClient.post).not.toHaveBeenCalled();
+      expect(mockClient.delete).not.toHaveBeenCalled();
+      expect(mockClient.put).toHaveBeenCalledTimes(1);
+      expect(mockClient.put).toHaveBeenCalledWith(`${vipPath}/backends`, {
+        backends: [
+          { address: '2001:db8::21', port: 8443, weight: 2 },
+          { address: '2001:db8::22', port: 8443 },
+        ],
+      }, NO_RETRY);
+      expect(result).toEqual({ success: true, data: mappedVIP });
+    });
+
+    it('getLBStatus GETs /v1/sdn/gateway/lb/status and maps the counters', async () => {
+      vi.mocked(mockClient.get).mockResolvedValue({
+        success: true,
+        data: {
+          active: true,
+          vip_count: 2,
+          healthy_backends: 3,
+          total_backends: 4,
+          last_reconcile: '2026-12-05T00:00:01Z',
+          timestamp: '2026-12-05T00:00:02Z',
+        },
+      });
+
+      const result = await service.getLBStatus();
+
+      expectOnly('get');
+      expect(mockClient.get).toHaveBeenCalledWith('/v1/sdn/gateway/lb/status');
+      expect(result).toEqual({
+        success: true,
+        data: {
+          active: true,
+          vipCount: 2,
+          healthyBackends: 3,
+          totalBackends: 4,
+          lastReconcile: '2026-12-05T00:00:01Z',
+          timestamp: '2026-12-05T00:00:02Z',
+        },
+      });
+    });
+  });
+
+  describe('perf', () => {
+    it('getPerfFlows POSTs /v1/sdn/gateway/perf/flows with the wire body and maps the result', async () => {
+      vi.mocked(mockClient.post).mockResolvedValue({
+        success: true,
+        data: { installed: 1000, duration_ns: 5000000, flows_per_second: 200000, batched: true, bridge: 'br-int' },
+      });
+
+      const result = await service.getPerfFlows({ count: 1000, batch: true, bridge: 'br-int' });
+
+      expectOnly('post');
+      expect(mockClient.post).toHaveBeenCalledWith('/v1/sdn/gateway/perf/flows', {
+        count: 1000,
+        batch: true,
+        bridge: 'br-int',
+      }, NO_RETRY);
+      expect(result).toEqual({
+        success: true,
+        data: { installed: 1000, durationNs: 5000000, flowsPerSecond: 200000, batched: true, bridge: 'br-int' },
+      });
+    });
+
+    it('getPerfFlows leaves out an unset bridge', async () => {
+      await service.getPerfFlows({ count: 10, batch: false });
+
+      expect(mockClient.post).toHaveBeenCalledWith('/v1/sdn/gateway/perf/flows', { count: 10, batch: false }, NO_RETRY);
+    });
+
+    it('getPerfDatapath GETs /v1/sdn/gateway/perf/datapath and maps the counters', async () => {
+      vi.mocked(mockClient.get).mockResolvedValue({
+        success: true,
+        data: {
+          hits: 10,
+          misses: 2,
+          lost: 1,
+          offloaded_flow_count: 5,
+          hw_offload_enabled: true,
+          datapath_type: 'system',
+          bridge: 'br-int',
+        },
+      });
+
+      const result = await service.getPerfDatapath();
+
+      expectOnly('get');
+      expect(mockClient.get).toHaveBeenCalledWith('/v1/sdn/gateway/perf/datapath');
+      expect(result).toEqual({
+        success: true,
+        data: {
+          hits: 10,
+          misses: 2,
+          lost: 1,
+          offloadedFlowCount: 5,
+          hwOffloadEnabled: true,
+          datapathType: 'system',
+          bridge: 'br-int',
+        },
+      });
+    });
+
+    it('getPerfDatapath sends the bridge in the bridge query, encoded', async () => {
+      await service.getPerfDatapath('br ext/1');
+
+      expect(mockClient.get).toHaveBeenCalledWith('/v1/sdn/gateway/perf/datapath?bridge=br%20ext%2F1');
+    });
+
+    it('getPerfConntrack GETs /v1/sdn/gateway/perf/conntrack and maps the totals', async () => {
+      vi.mocked(mockClient.get).mockResolvedValue({
+        success: true,
+        data: { total_entries: 9, per_zone: { '0': 4, '7': 5 } },
+      });
+
+      const result = await service.getPerfConntrack();
+
+      expectOnly('get');
+      expect(mockClient.get).toHaveBeenCalledWith('/v1/sdn/gateway/perf/conntrack');
+      expect(result).toEqual({ success: true, data: { totalEntries: 9, perZone: { '0': 4, '7': 5 } } });
+    });
+
+    it('getPerfConntrack sends a zone, zero included, in the zone query', async () => {
+      await service.getPerfConntrack(0);
+
+      expect(mockClient.get).toHaveBeenCalledWith('/v1/sdn/gateway/perf/conntrack?zone=0');
     });
   });
 
@@ -216,7 +467,17 @@ describe('GatewayService', () => {
   });
 
   describe('errors', () => {
-    const cases: Array<[string, 'get' | 'post' | 'delete', (s: GatewayService) => Promise<unknown>]> = [
+    const key = { protocol: 'tcp', address: '2001:db8::10', port: 443 };
+    const cases: Array<[string, 'get' | 'post' | 'put' | 'delete', (s: GatewayService) => Promise<unknown>]> = [
+      ['addVIP', 'post', (s) => s.addVIP({ ...key, backends: [] })],
+      ['listVIPs', 'get', (s) => s.listVIPs()],
+      ['getVIP', 'get', (s) => s.getVIP(key)],
+      ['removeVIP', 'delete', (s) => s.removeVIP(key)],
+      ['setVIPBackends', 'put', (s) => s.setVIPBackends(key, [])],
+      ['getLBStatus', 'get', (s) => s.getLBStatus()],
+      ['getPerfFlows', 'post', (s) => s.getPerfFlows({ count: 1, batch: false })],
+      ['getPerfDatapath', 'get', (s) => s.getPerfDatapath()],
+      ['getPerfConntrack', 'get', (s) => s.getPerfConntrack(3)],
       ['getStatus', 'get', (s) => s.getStatus()],
       ['setMode', 'post', (s) => s.setMode({ modes: 1 })],
       ['listState', 'get', (s) => s.listState()],

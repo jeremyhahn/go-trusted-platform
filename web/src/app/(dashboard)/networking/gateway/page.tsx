@@ -23,6 +23,10 @@ import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert';
 import { isServiceNotConfigured } from 'trusted-platform-sdk';
 import { useGateway, useApi, useToast, useReportedGateways } from '@/hooks';
 import { GatewaySnapshotDetail } from '@/components/features/networking/gateway-snapshot-detail';
+import { GatewayPerfFlowsCard } from '@/components/features/networking/gateway-perf-flows-card';
+import { GatewayVIPsCard } from '@/components/features/networking/gateway-vips-card';
+import { GatewayPerfCountersCard } from '@/components/features/networking/gateway-perf-counters-card';
+import { GatewayLBNAT64StatusCard } from '@/components/features/networking/gateway-lb-nat64-status-card';
 import { Gated } from '@/components/features/capabilities/gated';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
@@ -179,6 +183,8 @@ export default function APIGatewayPage() {
   const announcedPrefixes = prefixesData?.prefixes || [];
   const ipamPools = ipamPoolsData?.pools || [];
 
+  // Bumped by every Refresh so the VIPs card re-reads its list.
+  const [vipsRefresh, setVipsRefresh] = React.useState(0);
   // The BGP peer and IP allocation reads run only when the server offers
   // them; a withheld read shows the server's reason instead (#2051).
   // Allocations are shown only for the pool they were read for.
@@ -336,6 +342,7 @@ export default function APIGatewayPage() {
   };
 
   const fetchData = () => {
+    setVipsRefresh((n) => n + 1);
     void fetchReportedGateways();
     refetchStatus();
     refetchBGPStatus();
@@ -833,6 +840,12 @@ export default function APIGatewayPage() {
         </div>
         </>
       )}
+
+      <GatewayPerfFlowsCard />
+
+      <GatewayVIPsCard refreshKey={vipsRefresh} />
+      <GatewayLBNAT64StatusCard />
+      <GatewayPerfCountersCard />
     </div>
   );
 }
