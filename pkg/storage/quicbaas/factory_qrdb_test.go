@@ -13,9 +13,8 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	quicbaassdk "github.com/jeremyhahn/go-quicbaas/sdk/go"
-
 	"github.com/jeremyhahn/go-trusted-platform/pkg/logging"
+	"github.com/jeremyhahn/go-trusted-platform/pkg/store/datastore"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/store/datastore/entities"
 )
 
@@ -128,7 +127,7 @@ func TestFactory_StartMigratesRecordsWrittenByOldDAO(t *testing.T) {
 		require.NoError(t, f.Stop(stopCtx))
 	}
 
-	const userID, regID, blobID = uint64(7001), uint64(7002), uint64(7003)
+	const userID, regID, blobID, otherID = uint64(7001), uint64(7002), uint64(7003), uint64(7004)
 
 	// Factory A: write through the old raw-KV DAOs.
 	fA := start()
@@ -149,41 +148,83 @@ func TestFactory_StartMigratesRecordsWrittenByOldDAO(t *testing.T) {
 	require.NoError(t, NewUserDAO(fA.storage, fA.logger).Save(ctx, user))
 	require.NoError(t, NewRegistrationDAO(fA.storage, fA.logger).Save(ctx, reg))
 	require.NoError(t, NewWebAuthnDAO(fA.storage, fA.logger).Save(ctx, blob))
+
+	// A second raw user: a facade create must not take its id.
+	other := entities.NewUser("other@example.com")
+	other.SetEntityID(otherID)
+	require.NoError(t, NewUserDAO(fA.storage, fA.logger).Save(ctx, other))
 	stop(fA)
 
-	// Factory B: the real store has no guarded create, so Start leaves every
-	// raw record in place rather than risk overwriting a concurrent facade
-	// create. The getters still serve and report the records as not found;
-	// the raw records keep every field.
+	// Factory B: the real store has no guarded create, so Start moves no raw
+	// record; the getters read every raw record through its facade key.
 	fB := start()
-	defer stop(fB)
 	userDAO, err := fB.UserDAO()
 	require.NoError(t, err)
-	_, err = userDAO.Get(ctx, userID)
-	assert.True(t, quicbaassdk.IsDAONotFound(err), "user Get = %v, want not found: the raw record must not move without a guarded create", err)
-	regDAO, err := fB.RegistrationDAO()
-	require.NoError(t, err)
-	_, err = regDAO.Get(ctx, regID)
-	assert.True(t, quicbaassdk.IsDAONotFound(err), "registration Get = %v, want not found", err)
-	blobDAO, err := fB.WebAuthnDAO()
-	require.NoError(t, err)
-	_, err = blobDAO.Get(ctx, blobID)
-	assert.True(t, quicbaassdk.IsDAONotFound(err), "WebAuthn Get = %v, want not found", err)
-
-	gotUser, err := NewUserDAO(fB.storage, fB.logger).Get(ctx, userID)
-	require.NoError(t, err, "the raw user record was lost")
+	gotUser, err := userDAO.Get(ctx, userID)
+	require.NoError(t, err, "the user written through the old raw-KV path is not visible to the qrdb facade after Start")
 	assert.Equal(t, "old@example.com", gotUser.Email)
 	assert.Equal(t, "Old Path", gotUser.DisplayName)
 	assert.Equal(t, "tenant-a", gotUser.TenantID)
 	assert.True(t, gotUser.IsTenantOwner)
 	assert.Equal(t, []uint64{11, 12}, gotUser.ServiceRefs)
-	gotReg, err := NewRegistrationDAO(fB.storage, fB.logger).Get(ctx, regID)
-	require.NoError(t, err, "the raw registration record was lost")
+
+	regDAO, err := fB.RegistrationDAO()
+	require.NoError(t, err)
+	gotReg, err := regDAO.Get(ctx, regID)
+	require.NoError(t, err, "the registration written through the old raw-KV path is not visible to the qrdb facade after Start")
 	assert.Equal(t, "reg@example.com", gotReg.Email)
+	assert.Equal(t, uint64(9), gotReg.OrgID)
+	assert.Equal(t, "Org Nine", gotReg.OrgName)
 	assert.Equal(t, []byte("session"), gotReg.SessionData)
-	gotBlob, err := NewWebAuthnDAO(fB.storage, fB.logger).Get(ctx, blobID)
-	require.NoError(t, err, "the raw WebAuthn record was lost")
+
+	blobDAO, err := fB.WebAuthnDAO()
+	require.NoError(t, err)
+	gotBlob, err := blobDAO.Get(ctx, blobID)
+	require.NoError(t, err, "the WebAuthn blob written through the old raw-KV path is not visible to the qrdb facade after Start")
 	assert.Equal(t, []byte("webauthn-bytes"), gotBlob.Bytes)
+
+	page, err := userDAO.Page(ctx, datastore.PageQuery{Page: 1, PageSize: 100})
+	require.NoError(t, err)
+	emails := make([]string, 0, len(page.Entities))
+	for _, u := range page.Entities {
+		emails = append(emails, u.Email)
+	}
+	assert.Contains(t, emails, "old@example.com", "Page does not list the raw user")
+	assert.Contains(t, emails, "other@example.com", "Page does not list the second raw user")
+
+	// A facade create of an id that exists under its raw key is refused.
+	taker := entities.NewUser("taker@example.com")
+	taker.SetEntityID(otherID)
+	err = userDAO.Save(ctx, taker)
+	require.Error(t, err, "a facade create took the id of a raw user")
+	assert.ErrorIs(t, err, errFacadeConflict)
+	gotOther, err := userDAO.Get(ctx, otherID)
+	require.NoError(t, err)
+	assert.Equal(t, "other@example.com", gotOther.Email)
+
+	// An update of a record read through its raw key persists.
+	gotUser.Email = "new@example.com"
+	require.NoError(t, userDAO.Save(ctx, gotUser))
+	stop(fB)
+
+	// Factory C: the update persisted and the dump path lists the user.
+	fC := start()
+	defer stop(fC)
+	userDAO, err = fC.UserDAO()
+	require.NoError(t, err)
+	gotUser, err = userDAO.Get(ctx, userID)
+	require.NoError(t, err)
+	assert.Equal(t, "new@example.com", gotUser.Email)
+	assert.Equal(t, "Old Path", gotUser.DisplayName)
+
+	listed, _, err := fC.Client().List(ctx, "User", 100, "", 0)
+	require.NoError(t, err)
+	ids := make([]uint64, 0, len(listed))
+	for _, e := range listed {
+		ids = append(ids, e.ID)
+	}
+	assert.Contains(t, ids, userID)
+	assert.Contains(t, ids, otherID)
 }
 
 var errSealedForTest = errors.New("store sealed (test)")
