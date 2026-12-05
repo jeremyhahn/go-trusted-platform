@@ -29,6 +29,7 @@ import (
 	"google.golang.org/protobuf/types/known/timestamppb"
 
 	iamsdk "github.com/jeremyhahn/go-quicbaas/sdk/go/client/iam"
+	"github.com/jeremyhahn/go-quicbaas/sdk/go/transport/embedded"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/logging"
 	iammw "github.com/jeremyhahn/go-trusted-platform/pkg/webservice/v1/middleware/iam"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/webservice/v1/response"
@@ -310,6 +311,27 @@ func (h *IAMHandlers) consistentTenant(next http.HandlerFunc) http.HandlerFunc {
 }
 
 func (h *IAMHandlers) handleError(w http.ResponseWriter, r *http.Request, err error) {
+	// The embedded transport answers an operation it does not serve with
+	// embedded.UnknownMethodError, which carries no gRPC status: normalise
+	// it to Unimplemented so it is written as 501, never 500.
+	// A backend the embedded transport has not configured (e.g. the PEP
+	// on the default embedded deployment) answers the structured
+	// SERVICE_NOT_CONFIGURED 503, never 500.
+	var notConfigured *embedded.ServiceNotConfiguredError
+	if errors.As(err, &notConfigured) {
+		protorest.WriteError(w, r, h.respWriter, &protorest.ErrServiceUnavailable{Service: notConfigured.Service})
+		return
+	}
+	if isUnknownMethod(err) && status.Code(err) != codes.Unimplemented {
+		err = status.Error(codes.Unimplemented, err.Error())
+	}
+	// The transport refusing the request type its own SDK hands it (the
+	// pinned embedded PEP/Check: *iam.checkRequestInternal) cannot serve the
+	// operation for any caller: 501, never the 400 its "invalid" text read as.
+	var badType *embedded.InvalidRequestTypeError
+	if errors.As(err, &badType) {
+		err = status.Error(codes.Unimplemented, err.Error())
+	}
 	if st, ok := status.FromError(err); ok && st.Code() == codes.Unimplemented {
 		// An operation the IAM service does not implement (e.g. policy
 		// simulation over the embedded transport) is 501, never 500.
@@ -317,12 +339,6 @@ func (h *IAMHandlers) handleError(w http.ResponseWriter, r *http.Request, err er
 		return
 	}
 	errStr := err.Error()
-	if st, ok := status.FromError(err); ok && st.Code() == codes.Unimplemented {
-		// An operation the IAM service does not implement (e.g. policy
-		// simulation over the embedded transport) is 501, never 500.
-		protorest.WriteError(w, r, h.respWriter, err)
-		return
-	}
 	switch {
 	case strings.Contains(errStr, "not found"):
 		h.respWriter.Error404(w, r, err)
@@ -734,6 +750,60 @@ func (h *IAMHandlers) ListGroups(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
+// membersUnavailableReason answers why a group's members could not be
+// listed: the gRPC status message when the error carries one, else the
+// error text.
+func membersUnavailableReason(err error) string {
+	if st, ok := status.FromError(err); ok && st.Message() != "" {
+		return st.Message()
+	}
+	return err.Error()
+}
+
+// GroupMemberLister lists a group's members: the IAM SDK's
+// Group().ListMembers, or GroupMemberListingClient.ListGroupMembers.
+type GroupMemberLister func(ctx context.Context, tenantID, groupID string) (*iamsdk.ListMembersResponse, error)
+
+// GroupMemberListingClient is the optional interface an IAMClient adapter
+// implements when it can list a group's members. IAMClient does not require
+// it, so an adapter written against the earlier interface still satisfies
+// NewIAMRouter and NewWorkspaceRoleResolver; GetGroup then answers the group
+// with MembersNotListedReason in members_unavailable.
+type GroupMemberListingClient interface {
+	ListGroupMembers(ctx context.Context, tenantID, groupID string) (*iamsdk.ListMembersResponse, error)
+}
+
+// MembersNotListedReason is members_unavailable for an IAM adapter that
+// does not implement GroupMemberListingClient.
+const MembersNotListedReason = "the IAM backend does not list group members"
+
+// groupMembers answers GetGroup's membership through the adapter's optional
+// member listing, or MembersNotListedReason when it has none.
+func (h *IAMHandlers) groupMembers(ctx context.Context, tenantID, groupID string) ([]string, string) {
+	lister, ok := h.iamClient.(GroupMemberListingClient)
+	if !ok {
+		return nil, MembersNotListedReason
+	}
+	return GroupMemberIDs(ctx, lister.ListGroupMembers, tenantID, groupID)
+}
+
+// GroupMemberIDs answers the user IDs of a group's members, or, when they
+// cannot be listed, why. REST and gRPC GetGroup both answer membership
+// through it, so the two transports agree on the same group.
+func GroupMemberIDs(ctx context.Context, list GroupMemberLister, tenantID, groupID string) (ids []string, unavailable string) {
+	members, err := list(ctx, tenantID, groupID)
+	if err != nil {
+		return nil, membersUnavailableReason(err)
+	}
+	if members == nil {
+		return nil, ""
+	}
+	for _, m := range members.Members {
+		ids = append(ids, m.UserID)
+	}
+	return ids, ""
+}
+
 // GetGroup handles GET /api/v1/iam/tenants/{tenant}/groups/{id}
 func (h *IAMHandlers) GetGroup(w http.ResponseWriter, r *http.Request) {
 	tenantID := h.getTenantID(r)
@@ -757,7 +827,14 @@ func (h *IAMHandlers) GetGroup(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	h.respWriter.Success200(w, r, groupToResponse(group))
+	// The group record carries no members; the page's Remove rows come
+	// from the member list. A group the backend can read stays readable
+	// when its members cannot be listed (the embedded SDK does not serve
+	// IAM.Group/ListMembers): the answer keeps the metadata and says why
+	// in members_unavailable, so the detail page (and Delete) still render.
+	resp := groupToResponse(group)
+	resp.Members, resp.MembersUnavailable = h.groupMembers(ctx, tenantID, groupID)
+	h.respWriter.Success200(w, r, resp)
 }
 
 // UpdateGroup handles PUT /api/v1/iam/tenants/{tenant}/groups/{id}
@@ -1449,11 +1526,8 @@ func (h *IAMHandlers) TestPolicy(w http.ResponseWriter, r *http.Request) {
 // resource; the subject's tenant is always the request's resolved tenant.
 func (h *IAMHandlers) CheckPermission(w http.ResponseWriter, r *http.Request) {
 	if h.pepClient == nil {
-		err := ErrPEPClientMissing{}
-		h.respWriter.Write(w, r, http.StatusServiceUnavailable, restwire.WebServiceResponse{
-			Code:  http.StatusServiceUnavailable,
-			Error: err.Error(),
-		})
+		h.respWriter.Write(w, r, http.StatusServiceUnavailable,
+			response.NewServiceUnavailableResponse(pepServiceName, ErrPEPClientMissing{}.Error()))
 		return
 	}
 
