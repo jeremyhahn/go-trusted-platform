@@ -332,11 +332,9 @@ export default function KMSCryptoToolsPage() {
             disabled
             title={HMAC_WITHHELD}
           >
-              {hmac.isLoading && <Loader2 className="mr-2 h-4 w-4 animate-spin" />}
-              Compute HMAC
-            </Button>
+            {hmac.isLoading && <Loader2 className="mr-2 h-4 w-4 animate-spin" />}
+            Compute HMAC
           </Button>
-          
           <div className="space-y-2">
             <Label htmlFor="hmac-value">HMAC (base64)</Label>
             <Input id="hmac-value" value={hmacValue} onChange={(e) => setHmacValue(e.target.value)} />
@@ -348,9 +346,8 @@ export default function KMSCryptoToolsPage() {
             disabled
             title={HMAC_WITHHELD}
           >
-              {verify.isLoading && <Loader2 className="mr-2 h-4 w-4 animate-spin" />}
-              Verify HMAC
-            </Button>
+            {verify.isLoading && <Loader2 className="mr-2 h-4 w-4 animate-spin" />}
+            Verify HMAC
           </Button>
           {shownVerdict !== undefined && (
             <p data-testid="hmac-verdict" className={shownVerdict ? "text-sm text-green-600" : "text-sm text-destructive"}>
