@@ -1,7 +1,7 @@
 /**
  * The PXE operator routes the Web Console reaches, as the server's capability
- * op strings ("METHOD /api/v1/pxe/..."). Every <Gated op=...> on the PXE page
- * and the device dialog takes its op from here; the Go test
+ * op strings ("METHOD /api/v1/pxe/..."). Every <Gated op=...> on the PXE page,
+ * the device dialog and the device page takes its op from here; the Go test
  * TestOperatorRoutes_WebConsolePXEOps (pkg/webservice/v1/rest/pxe) checks
  * each one is a route the operator router registers (#2062).
  */
