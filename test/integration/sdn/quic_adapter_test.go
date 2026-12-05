@@ -34,4 +34,7 @@ func TestQUICPortAddRequest(t *testing.T) {
 	assert.Equal(t, []uint32{20, 30}, cfg.GetTrunkVlans())
 	assert.Equal(t, "02:00:00:00:00:01", cfg.GetMacAddress())
 	assert.Equal(t, map[string]string{"k": "v"}, cfg.GetOptions())
+
+	// The gRPC adapter builds the same configuration.
+	assert.Equal(t, portConfigFromOptions(opts).String(), cfg.String())
 }
