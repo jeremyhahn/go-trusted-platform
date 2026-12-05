@@ -54,6 +54,8 @@ var bmcSubOpcodes = map[string]byte{
 	platformv1.BMCService_CreateUser_FullMethodName:            quicwire.BMCSubCreateUser,
 	platformv1.BMCService_DeleteUser_FullMethodName:            quicwire.BMCSubDeleteUser,
 	platformv1.BMCService_SetUserPassword_FullMethodName:       quicwire.BMCSubSetUserPassword,
+	platformv1.BMCService_EnableUser_FullMethodName:            quicwire.BMCSubEnableUser,
+	platformv1.BMCService_DisableUser_FullMethodName:           quicwire.BMCSubDisableUser,
 	platformv1.BMCService_SetUserPrivilege_FullMethodName:      quicwire.BMCSubSetUserPrivilege,
 }
 
