@@ -142,6 +142,30 @@ func TestPrintGroupDetails_Full(t *testing.T) {
 	assert.Contains(t, out, "user-1")
 }
 
+// TestPrintGroupDetails_MembersUnavailable: a group whose members could not
+// be listed prints why, never "(none)".
+func TestPrintGroupDetails_MembersUnavailable(t *testing.T) {
+	output := &bytes.Buffer{}
+	printer := cli.NewPrinterWithWriter(cli.OutputFormatTable, true, output)
+
+	printGroupDetails(printer, &iamsvc.Group{
+		ID:                 "group-1",
+		TenantID:           "tenant-1",
+		MembersUnavailable: "member lookup timed out",
+		CreatedAt:          time.Now(),
+	})
+	out := output.String()
+	assert.Contains(t, out, "unavailable: member lookup timed out")
+	assert.NotContains(t, out, "(none)")
+}
+
+// TestGroupMemberCount: the list table never counts unlisted members as 0.
+func TestGroupMemberCount(t *testing.T) {
+	assert.Equal(t, "2", groupMemberCount(&iamsvc.Group{Members: []string{"a", "b"}}))
+	assert.Equal(t, "0", groupMemberCount(&iamsvc.Group{}))
+	assert.Equal(t, "-", groupMemberCount(&iamsvc.Group{MembersUnavailable: "not listed"}))
+}
+
 func TestPrintGroupDetails_Minimal(t *testing.T) {
 	output := &bytes.Buffer{}
 	printer := cli.NewPrinterWithWriter(cli.OutputFormatTable, true, output)
