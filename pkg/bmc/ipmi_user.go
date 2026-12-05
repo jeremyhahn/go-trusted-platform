@@ -132,6 +132,8 @@ func NewIPMIUserManager(sender ipmiSender, channel uint8, logger *slog.Logger) U
 //
 // Currently only IPMI is supported; Redfish AccountService is added in
 // a future slice and will be selected here based on cfg.Protocol.
+// (Service.SetUserEnabled alone selects the Redfish manager for Redfish
+// profiles, #2489.)
 func NewUserManager(ctx context.Context, cfg *Config, logger *slog.Logger) (ManagedUserManager, error) {
 	if cfg == nil {
 		return nil, ErrNilConfig{}
@@ -385,6 +387,26 @@ func (m *ipmiUserManager) SetUserPassword(_ context.Context, slot uint8, passwor
 		return err
 	}
 	return m.setUserPassword(slot, pwdOpSet, password)
+}
+
+// SetUserEnabled sends Set User Password with op 01b (enable user) or 00b
+// (disable user) and no password bytes, so the slot's password, privilege
+// and channel access are left as they were.
+func (m *ipmiUserManager) SetUserEnabled(ctx context.Context, slot uint8, enabled bool) error {
+	if err := validateSlot(slot); err != nil {
+		return err
+	}
+	op := byte(pwdOpDisable)
+	if enabled {
+		op = pwdOpEnable
+	}
+	// A caller that has already timed out (the connection-account lookup
+	// can spend the deadline) must not have the state changed after it.
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	_, err := m.sender.Send(netFnApp, cmdSetUserPassword, []byte{slot & ipmiMaxUserSlot, op})
+	return err
 }
 
 // refuseNULPassword returns ErrInvalidConfig when password contains a NUL

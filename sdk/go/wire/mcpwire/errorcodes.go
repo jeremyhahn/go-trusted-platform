@@ -28,6 +28,7 @@ var codeForClass = map[codes.Code]int{
 	codes.PermissionDenied:   PermissionDenied,
 	codes.Unavailable:        ServiceUnavailable,
 	codes.NotFound:           NotFound,
+	codes.DeadlineExceeded:   DeadlineExceeded,
 	codes.AlreadyExists:      AlreadyExists,
 	codes.FailedPrecondition: FailedPrecondition,
 	// A server that does not serve a service answers its tools as JSON-RPC
@@ -49,6 +50,7 @@ var classForCode = map[int]codes.Code{
 	PermissionDenied:       codes.PermissionDenied,
 	ServiceUnavailable:     codes.Unavailable,
 	NotFound:               codes.NotFound,
+	DeadlineExceeded:       codes.DeadlineExceeded,
 	AlreadyExists:          codes.AlreadyExists,
 	FailedPrecondition:     codes.FailedPrecondition,
 }
