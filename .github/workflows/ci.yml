@@ -3938,11 +3938,23 @@ jobs:
       # code-review v5.16.0 carrier (Tenant Agent order 2026-12-05 09:46Z,
       # ruling 1084 (2)): the carried code-review suites run against the
       # workflow on every run, so a stale suite or a drifted workflow fails CI.
+      # Tenant 2026-12-05 12:07Z: v5.14.4 and v5.12.10-18 run here too.
       - name: Code review suites (python3 required)
         run: |
           set -eu
-          for v in 5130 5142 5145 5147 5150 5152 5160; do
+          for v in 5130 5142 5144 5145 5147 5150 5152 5160 51210 51211 51213 51218; do
             echo "== code-review-v$v-tests.py"
+            if [ "$v" = 51218 ]; then
+              # v5.12.18 takes no argument: it reads ../code-review.yml
+              # beside its own directory, so stage both in a temp tree.
+              t=$(mktemp -d)
+              mkdir "$t/testdata"
+              cp .github/workflows/code-review.yml "$t/"
+              cp "testdata/code-review-v$v-tests.py" "$t/testdata/"
+              python3 -I "$t/testdata/code-review-v$v-tests.py"
+              rm -rf "$t"
+              continue
+            fi
             python3 -I "testdata/code-review-v$v-tests.py" .github/workflows/code-review.yml
           done
 
