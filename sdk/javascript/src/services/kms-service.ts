@@ -158,10 +158,16 @@ function mapAnswer<W, T>(resp: ApiResponse<W>, map: (wire: W) => T): ApiResponse
 }
 
 /**
- * The HMAC hashes the server applies: its parseHashAlgorithm honours SHA384
- * and SHA512 and replaces every other name with SHA256.
+ * The hashes the server applies to /hash: its parseHashAlgorithm honours
+ * SHA384 and SHA512 and replaces every other name with SHA256.
  */
-const HMAC_HASHES: ReadonlySet<HashAlgorithm> = new Set<HashAlgorithm>(['SHA256', 'SHA384', 'SHA512']);
+const DIGEST_HASHES: ReadonlySet<HashAlgorithm> = new Set<HashAlgorithm>(['SHA256', 'SHA384', 'SHA512']);
+
+/**
+ * The HMAC hashes the pinned go-quicbaas (v0.12.0-alpha) computes with: it
+ * accepts only SHA256 and SHA512, so SHA384 is refused before the wire.
+ */
+const HMAC_HASHES: ReadonlySet<HashAlgorithm> = new Set<HashAlgorithm>(['SHA256', 'SHA512']);
 
 /**
  * The server answers a hash with the upstream HashAlgorithm.String spelling
@@ -196,7 +202,7 @@ function hmacHashRefusal<T>(hash?: HashAlgorithm): ApiResponse<T> | undefined {
   }
   return refusal(
     'UNSUPPORTED_HASH_ALGORITHM',
-    `the server computes HMAC only with SHA256, SHA384 or SHA512, not ${hash}`,
+    `the server computes HMAC only with SHA256 or SHA512, not ${hash}`,
   );
 }
 
@@ -436,7 +442,7 @@ export class KMSService extends BaseService {
    */
   async hash(request: HashRequest): Promise<ApiResponse<HashResponse>> {
     // The server hashes every other name with SHA256, so it is refused here.
-    if (!HMAC_HASHES.has(request.algorithm)) {
+    if (!DIGEST_HASHES.has(request.algorithm)) {
       return refusal(
         'UNSUPPORTED_HASH_ALGORITHM',
         `the server hashes only with SHA256, SHA384 or SHA512, not ${request.algorithm}`,
