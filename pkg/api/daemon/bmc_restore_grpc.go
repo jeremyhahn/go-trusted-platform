@@ -40,7 +40,7 @@ func loadBMCConfigForRestorer(ctx context.Context, profileSvc device.DeviceProfi
 	}
 	profile, err := profileSvc.Get(ctx, profileID)
 	if err != nil {
-		return nil, bmc.ErrProfileNotFound{ProfileID: profileID}
+		return nil, bmcProfileLookupError(profileID, err)
 	}
 	if profile.BMC == nil {
 		return nil, bmc.ErrProfileNotFound{ProfileID: profileID}

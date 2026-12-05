@@ -706,6 +706,8 @@ func buildGRPCMethodPermissions() map[string]string {
 		"/platform.v1.BMCService/CreateUser":            scope(bmc, admin),
 		"/platform.v1.BMCService/DeleteUser":            scope(bmc, admin),
 		"/platform.v1.BMCService/SetUserPassword":       scope(bmc, admin),
+		"/platform.v1.BMCService/EnableUser":            scope(bmc, admin),
+		"/platform.v1.BMCService/DisableUser":           scope(bmc, admin),
 		"/platform.v1.BMCService/SetUserPrivilege":      scope(bmc, admin),
 		"/platform.v1.BMCService/Provision":             scope(bmc, admin),
 

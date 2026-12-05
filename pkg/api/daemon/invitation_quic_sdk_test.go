@@ -30,8 +30,8 @@ import (
 // requires, and connects the SDK's QUIC adapter as a caller holding scopes.
 func connectInvitationQUIC(t *testing.T, server platformv1.InvitationServiceServer, scopes ...string) grpc.ClientConnInterface {
 	t.Helper()
-	// The caller is bound to the tenant the parity requests name (#2009).
-	// Its subject is the verified user the requests name as inviter/revoker.
+	// The caller is bound to the tenant the parity requests name (#2009)
+	// and is the verified user they name as inviter and revoker.
 	validator := &quicScopeValidator{scopes: scopes, tenant: "tenant-1", subject: "99"}
 	handler, err := NewQUICServiceHandler(logging.DefaultLogger(),
 		WithQUICAuthMiddleware(quic.NewAuthMiddleware(quic.WithQUICTokenValidator(validator))))

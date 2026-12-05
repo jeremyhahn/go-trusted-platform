@@ -14,6 +14,7 @@
 package bmc
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"strings"
@@ -1215,6 +1216,70 @@ func TestSetUserPassword(t *testing.T) {
 	}
 	if len(c.data) != 2+ipmiPwdLenShort {
 		t.Errorf("payload len = %d, want %d", len(c.data), 2+ipmiPwdLenShort)
+	}
+}
+
+// TestSetUserEnabled_IPMISendsEnableAndDisableOps checks that SetUserEnabled
+// sends Set User Password with op 01b (enable) or 00b (disable) and no
+// password bytes, so the password, privilege and channel access stay as
+// they were (#2489, owner ruling Q1 (a)).
+func TestSetUserEnabled_IPMISendsEnableAndDisableOps(t *testing.T) {
+	m := newMock()
+	um := newUM(m)
+	ctx := context.Background()
+
+	if err := um.SetUserEnabled(ctx, 3, true); err != nil {
+		t.Fatalf("SetUserEnabled(true): %v", err)
+	}
+	if len(m.calls) != 1 {
+		t.Fatalf("calls = %d, want 1", len(m.calls))
+	}
+	c := m.lastCall(t)
+	if c.cmd != cmdSetUserPassword {
+		t.Errorf("cmd = 0x%02x, want SetUserPassword", c.cmd)
+	}
+	if !bytes.Equal(c.data, []byte{3, pwdOpEnable}) {
+		t.Errorf("enable payload = %x, want %x", c.data, []byte{3, pwdOpEnable})
+	}
+
+	if err := um.SetUserEnabled(ctx, 3, false); err != nil {
+		t.Fatalf("SetUserEnabled(false): %v", err)
+	}
+	if len(m.calls) != 2 {
+		t.Fatalf("calls = %d, want 2", len(m.calls))
+	}
+	c = m.lastCall(t)
+	if c.cmd != cmdSetUserPassword {
+		t.Errorf("cmd = 0x%02x, want SetUserPassword", c.cmd)
+	}
+	if !bytes.Equal(c.data, []byte{3, pwdOpDisable}) {
+		t.Errorf("disable payload = %x, want %x", c.data, []byte{3, pwdOpDisable})
+	}
+
+	for _, slot := range []uint8{0, ipmiMaxUserSlot + 1} {
+		if err := um.SetUserEnabled(ctx, slot, true); err == nil {
+			t.Errorf("SetUserEnabled(slot %d): want error", slot)
+		}
+	}
+	if len(m.calls) != 2 {
+		t.Errorf("calls after bad slots = %d, want 2 (nothing sent)", len(m.calls))
+	}
+}
+
+// A caller whose context is already done gets its error and no command
+// reaches the BMC, so a timed-out disable never lands after the fact.
+func TestSetUserEnabled_IPMICanceledSendsNothing(t *testing.T) {
+	m := newMock()
+	um := newUM(m)
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+
+	err := um.SetUserEnabled(ctx, 3, false)
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("SetUserEnabled on a canceled context: err = %v, want context.Canceled", err)
+	}
+	if len(m.calls) != 0 {
+		t.Errorf("calls = %d after a canceled context, want 0", len(m.calls))
 	}
 }
 

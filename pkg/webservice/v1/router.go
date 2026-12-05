@@ -826,11 +826,6 @@ func (v1Router *Router) invitationRoutes() {
 		v1Router.logger,
 		server,
 		v1Router.responseWriter)
-	// A session whose subject is a login name or email resolves to the
-	// stored user id through the IAM client, so such an admin can revoke.
-	if iamClient, _ := v1Router.restHandlerRegistry.IAMClients(); iamClient != nil {
-		r.WithUserResolver(iamClient)
-	}
 	// Split by principal. The five tenant-admin routes resolve their tenant
 	// and inviter from the verified session and take the admin gate; the two
 	// invitee-facing routes authenticate by the invitation token itself and

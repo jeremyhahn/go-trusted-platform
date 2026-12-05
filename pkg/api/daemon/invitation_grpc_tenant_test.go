@@ -26,47 +26,72 @@ import (
 
 // TestInvitationGRPCService_RevokeDeleteInvitation_CallerTenantEnforced pins
 // the own-tenant rule (#2056): a caller bound to another tenant cannot revoke
-// or delete the invitation, and neither can an unbound caller without Unix
-// peer credentials, while an own-tenant caller or the local operator can.
+// or delete the invitation, while an own-tenant caller or the Unix operator can; an unbound caller
+// without peer credentials is refused.
 func TestInvitationGRPCService_RevokeDeleteInvitation_CallerTenantEnforced(t *testing.T) {
-	refused := map[string]context.Context{
-		"other tenant":                    tokenCallerContext("tenant-a"),
-		"unbound caller without peercred": context.Background(),
-	}
-	for name, ctx := range refused {
-		t.Run(name+" is refused", func(t *testing.T) {
-			fake := &fakeInvitationServicer{getByIDResult: newTestInvitation()}
-			svc := NewInvitationGRPCService(logging.DefaultLogger(), fake)
+	t.Run("other tenant is refused", func(t *testing.T) {
+		fake := &fakeInvitationServicer{getByIDResult: newTestInvitation()}
+		svc := NewInvitationGRPCService(logging.DefaultLogger(), fake)
+		ctx := tokenCallerContext("tenant-a")
 
-			revokeResp, err := svc.RevokeInvitation(ctx, &platformv1.RevokeInvitationRequest{InvitationId: 42, RevokerId: 7})
-			if status.Code(err) != codes.PermissionDenied {
-				t.Fatalf("RevokeInvitation code = %v (err %v), want PermissionDenied", status.Code(err), err)
-			}
-			if revokeResp != nil {
-				t.Fatalf("RevokeInvitation response = %v, want nil", revokeResp)
-			}
+		revokeResp, err := svc.RevokeInvitation(ctx, &platformv1.RevokeInvitationRequest{InvitationId: 42, RevokerId: 7})
+		if status.Code(err) != codes.PermissionDenied {
+			t.Fatalf("RevokeInvitation code = %v (err %v), want PermissionDenied", status.Code(err), err)
+		}
+		if revokeResp != nil {
+			t.Fatalf("RevokeInvitation response = %v, want nil", revokeResp)
+		}
 
-			deleteResp, err := svc.DeleteInvitation(ctx, &platformv1.DeleteInvitationRequest{InvitationId: 42})
-			if status.Code(err) != codes.PermissionDenied {
-				t.Fatalf("DeleteInvitation code = %v (err %v), want PermissionDenied", status.Code(err), err)
-			}
-			if deleteResp != nil {
-				t.Fatalf("DeleteInvitation response = %v, want nil", deleteResp)
-			}
+		deleteResp, err := svc.DeleteInvitation(ctx, &platformv1.DeleteInvitationRequest{InvitationId: 42})
+		if status.Code(err) != codes.PermissionDenied {
+			t.Fatalf("DeleteInvitation code = %v (err %v), want PermissionDenied", status.Code(err), err)
+		}
+		if deleteResp != nil {
+			t.Fatalf("DeleteInvitation response = %v, want nil", deleteResp)
+		}
 
-			calls := fake.calls()
-			if calls.revokeCalls != 0 {
-				t.Fatalf("revokeCalls = %d, want 0", calls.revokeCalls)
-			}
-			if calls.deleteCalls != 0 {
-				t.Fatalf("deleteCalls = %d, want 0", calls.deleteCalls)
-			}
-		})
-	}
+		calls := fake.calls()
+		if calls.revokeCalls != 0 {
+			t.Fatalf("revokeCalls = %d, want 0", calls.revokeCalls)
+		}
+		if calls.deleteCalls != 0 {
+			t.Fatalf("deleteCalls = %d, want 0", calls.deleteCalls)
+		}
+	})
+
+	t.Run("unbound caller without credentials is refused", func(t *testing.T) {
+		fake := &fakeInvitationServicer{getByIDResult: newTestInvitation()}
+		svc := NewInvitationGRPCService(logging.DefaultLogger(), fake)
+		ctx := context.Background()
+
+		revokeResp, err := svc.RevokeInvitation(ctx, &platformv1.RevokeInvitationRequest{InvitationId: 42, RevokerId: 7})
+		if status.Code(err) != codes.PermissionDenied {
+			t.Fatalf("RevokeInvitation code = %v (err %v), want PermissionDenied", status.Code(err), err)
+		}
+		if revokeResp != nil {
+			t.Fatalf("RevokeInvitation response = %v, want nil", revokeResp)
+		}
+
+		deleteResp, err := svc.DeleteInvitation(ctx, &platformv1.DeleteInvitationRequest{InvitationId: 42})
+		if status.Code(err) != codes.PermissionDenied {
+			t.Fatalf("DeleteInvitation code = %v (err %v), want PermissionDenied", status.Code(err), err)
+		}
+		if deleteResp != nil {
+			t.Fatalf("DeleteInvitation response = %v, want nil", deleteResp)
+		}
+
+		calls := fake.calls()
+		if calls.revokeCalls != 0 {
+			t.Fatalf("revokeCalls = %d, want 0", calls.revokeCalls)
+		}
+		if calls.deleteCalls != 0 {
+			t.Fatalf("deleteCalls = %d, want 0", calls.deleteCalls)
+		}
+	})
 
 	allowed := map[string]context.Context{
-		"own tenant":       verifiedUserContext("tenant-1", "7"),
-		"unbound operator": operatorContext(),
+		"own tenant":    verifiedUserContext("tenant-1", "7"),
+		"unix operator": operatorContext(),
 	}
 	for name, ctx := range allowed {
 		t.Run(name+" is allowed", func(t *testing.T) {
