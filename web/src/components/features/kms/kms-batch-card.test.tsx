@@ -136,7 +136,12 @@ describe('KmsBatchCard (#2057)', () => {
     await screen.findByText('bmV3Y3Q=');
     expect(screen.getByTestId('kms-rewrap-version').textContent).toContain('2');
     const call = sent.find((s) => s.method === 'POST' && s.path === '/api/v1/kms/rewrap');
-    expect(call?.body).toEqual({ source_key_id: 'payments', ciphertext: 'Y3Qx', source_nonce: 'bjE=' });
+    expect(call?.body).toEqual({
+      source_key_id: 'payments',
+      destination_key_id: 'payments',
+      ciphertext: 'Y3Qx',
+      source_nonce: 'bjE=',
+    });
   });
 
   it('withholds the operations the server does not offer', async () => {
