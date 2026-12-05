@@ -316,10 +316,15 @@ func TestMigratingKVStore_ReadsThroughWithoutGuardedCreate(t *testing.T) {
 	assert.Equal(t, scansBefore, store.scans, "a store without a guarded create was rescanned")
 	store.mu.Unlock()
 
-	err = m.Put(ctx, entityTypeUser+"/7402", []byte(`{"id":7402,"taken":true}`))
+	// Scan and List read 7402 through, so a create is refused only over a raw
+	// record no read has served under its facade key.
+	store.mu.Lock()
+	store.data[entityTypeUser+":7404"] = []byte(`{"id":7404}`)
+	store.mu.Unlock()
+	err = m.Put(ctx, entityTypeUser+"/7404", []byte(`{"id":7404,"taken":true}`))
 	assert.ErrorIs(t, err, errFacadeConflict)
-	assert.Equal(t, `{"id":7402}`, string(store.data[entityTypeUser+":7402"]))
-	_, ok = store.data[entityTypeUser+"/7402"]
+	assert.Equal(t, `{"id":7404}`, string(store.data[entityTypeUser+":7404"]))
+	_, ok = store.data[entityTypeUser+"/7404"]
 	assert.False(t, ok, "a refused create wrote the facade key")
 
 	require.NoError(t, m.Put(ctx, entityTypeUser+"/7401", []byte(`{"id":7401,"v":2}`)))

@@ -183,16 +183,9 @@ func TestFactory_StartMigratesRecordsWrittenByOldDAO(t *testing.T) {
 	require.NoError(t, err, "the WebAuthn blob written through the old raw-KV path is not visible to the qrdb facade after Start")
 	assert.Equal(t, []byte("webauthn-bytes"), gotBlob.Bytes)
 
-	page, err := userDAO.Page(ctx, datastore.PageQuery{Page: 1, PageSize: 100})
-	require.NoError(t, err)
-	emails := make([]string, 0, len(page.Entities))
-	for _, u := range page.Entities {
-		emails = append(emails, u.Email)
-	}
-	assert.Contains(t, emails, "old@example.com", "Page does not list the raw user")
-	assert.Contains(t, emails, "other@example.com", "Page does not list the second raw user")
-
-	// A facade create of an id that exists under its raw key is refused.
+	// A facade create of an id that exists under its raw key, and that no read
+	// has served yet (Get, Scan and List mark what they serve read through),
+	// is refused.
 	taker := entities.NewUser("taker@example.com")
 	taker.SetEntityID(otherID)
 	err = userDAO.Save(ctx, taker)
@@ -201,6 +194,15 @@ func TestFactory_StartMigratesRecordsWrittenByOldDAO(t *testing.T) {
 	gotOther, err := userDAO.Get(ctx, otherID)
 	require.NoError(t, err)
 	assert.Equal(t, "other@example.com", gotOther.Email)
+
+	page, err := userDAO.Page(ctx, datastore.PageQuery{Page: 1, PageSize: 100})
+	require.NoError(t, err)
+	emails := make([]string, 0, len(page.Entities))
+	for _, u := range page.Entities {
+		emails = append(emails, u.Email)
+	}
+	assert.Contains(t, emails, "old@example.com", "Page does not list the raw user")
+	assert.Contains(t, emails, "other@example.com", "Page does not list the second raw user")
 
 	// An update of a record read through its raw key persists.
 	gotUser.Email = "new@example.com"
