@@ -517,6 +517,65 @@ func TestManager_DeleteTenantEvictsPerTenantBarrierClient(t *testing.T) {
 	}
 }
 
+// TestProbeTenantClientFactory_UnusableFactoryRefused covers F7: the daemon
+// advertises the barrier only when the factory yields a usable client.
+func TestProbeTenantClientFactory_UnusableFactoryRefused(t *testing.T) {
+	for name, f := range map[string]TenantClientFactory{
+		"nil factory": nil,
+		"factory error": func() (quicbaassdk.QRDBTenantClient, error) {
+			return nil, errors.New("qrdb down")
+		},
+		"nil client": func() (quicbaassdk.QRDBTenantClient, error) { return nil, nil },
+	} {
+		if err := ProbeTenantClientFactory(f); !errors.Is(err, ErrBarrierClientUnavailable) {
+			t.Errorf("%s: err = %v, want ErrBarrierClientUnavailable", name, err)
+		}
+	}
+	var closed atomic.Int32
+	err := ProbeTenantClientFactory(func() (quicbaassdk.QRDBTenantClient, error) {
+		return &gatedTenantClient{fakeQRDBTenants: newFakeQRDBTenants(), closed: &closed}, nil
+	})
+	if err != nil {
+		t.Fatalf("usable factory: %v", err)
+	}
+	if closed.Load() != 1 {
+		t.Fatalf("probe client closed %d times, want 1", closed.Load())
+	}
+}
+
+// TestManager_DeleteTenantWhenBarrierClientUnresolvable covers F7: a
+// barrier backend whose tenant client cannot be resolved does not block
+// tenant deletion.
+func TestManager_DeleteTenantWhenBarrierClientUnresolvable(t *testing.T) {
+	bc := NewPerTenantBarrierClient(func() (quicbaassdk.QRDBTenantClient, error) {
+		return nil, errors.New("qrdb unreachable")
+	})
+	iamClient := newMockIAMClient()
+	cfg := &ManagerConfig{
+		IAMTenantClient:     iamClient,
+		IAMRoleClient:       iamClient,
+		TenantBarrierClient: bc,
+		Config:              DefaultConfig(),
+		Logger:              newTestLogger(),
+	}
+	cfg.Config.EnableDEKIsolation = false
+	m, err := NewManager(cfg)
+	if err != nil {
+		t.Fatalf("NewManager: %v", err)
+	}
+	ctx := context.Background()
+	entity, err := m.CreateTenant(ctx, &CreateTenantRequest{Name: "unresolvable-tenant"})
+	if err != nil {
+		t.Fatalf("CreateTenant: %v", err)
+	}
+	if _, err := m.TenantBarrierStatus(ctx, entity.ID); !errors.Is(err, ErrBarrierClientUnavailable) {
+		t.Fatalf("TenantBarrierStatus err = %v, want ErrBarrierClientUnavailable", err)
+	}
+	if err := m.DeleteTenant(ctx, entity.ID); err != nil {
+		t.Fatalf("DeleteTenant: %v", err)
+	}
+}
+
 func TestSDKTenantBarrierClient_InitErrorPropagates(t *testing.T) {
 	fake := newFakeQRDBTenants()
 	fake.initErr = errors.New("barrier backend down")

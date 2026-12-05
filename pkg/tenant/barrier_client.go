@@ -29,6 +29,30 @@ var ErrBarrierTenantMismatch = errors.New("tenant barrier client is bound to ano
 // this error rather than dropped silently.
 var ErrBarrierInitShares = errors.New("tenant barrier share strategy is not supported by this client")
 
+// ErrBarrierClientUnavailable is returned when no QRDB tenant client can be
+// resolved for a tenant (the factory failed or returned none): the barrier
+// backend is unreachable, not the tenant's barrier state unknown.
+var ErrBarrierClientUnavailable = errors.New("tenant barrier client unavailable")
+
+// ProbeTenantClientFactory resolves one QRDB tenant client from factory and
+// closes it, so the daemon advertises the barrier only when the factory
+// yields a usable client. A nil factory, a factory error and a nil client
+// all return an error wrapping ErrBarrierClientUnavailable.
+func ProbeTenantClientFactory(factory TenantClientFactory) error {
+	if factory == nil {
+		return fmt.Errorf("%w: no factory", ErrBarrierClientUnavailable)
+	}
+	tc, err := factory()
+	if err != nil {
+		return fmt.Errorf("%w: %w", ErrBarrierClientUnavailable, err)
+	}
+	if tc == nil {
+		return fmt.Errorf("%w: no client", ErrBarrierClientUnavailable)
+	}
+	closeTenantClient(tc)
+	return nil
+}
+
 // perTenantBarrierClient resolves one QRDB tenant client per tenant ID and
 // binds it to that tenant, so no two tenants share a barrier client
 // (docs/SPEC.md client isolation). A bound client refuses a request whose
@@ -65,10 +89,10 @@ func (p *perTenantBarrierClient) clientFor(ctx context.Context, tenantID string)
 	// lookup for one tenant does not block barrier calls for any other.
 	tc, err := p.factory()
 	if err != nil {
-		return nil, fmt.Errorf("resolve tenant barrier client for %s: %w", tenantID, err)
+		return nil, fmt.Errorf("resolve tenant barrier client for %s: %w: %w", tenantID, ErrBarrierClientUnavailable, err)
 	}
 	if tc == nil {
-		return nil, fmt.Errorf("resolve tenant barrier client for %s: no client", tenantID)
+		return nil, fmt.Errorf("resolve tenant barrier client for %s: %w: no client", tenantID, ErrBarrierClientUnavailable)
 	}
 	// Cache a client only for a tenant the server knows, so arbitrary
 	// tenant IDs cannot grow the map (it is pruned on DeleteTenant).
