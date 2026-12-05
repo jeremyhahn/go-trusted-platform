@@ -206,7 +206,13 @@ type storedUsersIAM struct {
 	// repeatToken, when set, makes every page name this same next token:
 	// a server whose list never ends.
 	repeatToken string
-	pagesRead   int
+	// omitToken, when set, makes a paged List say HasMore but name no next
+	// token: the pinned SDK v0.12.0-alpha, whose transports never return
+	// one.
+	omitToken bool
+	// tokensSent records the PageToken of every List request.
+	tokensSent []string
+	pagesRead  int
 }
 
 // iamStoringAnyUser is an IAM client that holds the testutil client
@@ -278,6 +284,9 @@ func (u storedUsers) List(_ context.Context, tenantID string, req *sdkiam.ListUs
 		}
 		start = n
 	}
+	if req != nil {
+		u.client.tokensSent = append(u.client.tokensSent, req.PageToken)
+	}
 	u.client.pagesRead++
 	if start > len(all) {
 		start = len(all)
@@ -290,7 +299,9 @@ func (u storedUsers) List(_ context.Context, tenantID string, req *sdkiam.ListUs
 	resp.Pagination.TotalCount = len(all)
 	if end < len(all) {
 		resp.Pagination.HasMore = true
-		resp.Pagination.NextPageToken = strconv.Itoa(end)
+		if !u.client.omitToken {
+			resp.Pagination.NextPageToken = strconv.Itoa(end)
+		}
 	}
 	if u.client.repeatToken != "" {
 		resp.Pagination.HasMore = true
@@ -577,6 +588,41 @@ func TestIAMTokenAuthorizer_CheckPeerPermission_PagesThroughTheUserList(t *testi
 		assert.False(t, allowed)
 		assert.Empty(t, asked)
 		assert.LessOrEqual(t, iam.pagesRead, 2, "a repeated page token stops the lookup")
+	})
+}
+
+// TestIAMTokenAuthorizer_CheckPeerPermission_OnePageWithThePinnedSDK pins the
+// limit of the pinned SDK (PR #2082 round 20 F1): its List returns no next
+// page token, so only the first page is read and a caller past it is denied
+// (fail closed); a token, once returned, is sent back for the next page.
+func TestIAMTokenAuthorizer_CheckPeerPermission_OnePageWithThePinnedSDK(t *testing.T) {
+	t.Parallel()
+	first := &sdkiam.User{ID: "7401", TenantID: "acme", Username: "first"}
+	operator := &sdkiam.User{ID: "7402", TenantID: "acme", Email: "ops@acme.example", Roles: []string{"kms-operator"}}
+
+	t.Run("a first page with no token and no match is a denial", func(t *testing.T) {
+		var asked []*sdkiam.CheckRequest
+		iam := &storedUsersIAM{pageSize: 1, omitToken: true, users: []*sdkiam.User{first, operator}}
+		authz := &iamTokenAuthorizer{pep: pepGrantingRole("kms-operator", "kms", "delete", &asked), iam: iam}
+		peer := &platformtoken.AuthorizedContext{Subject: "ops@acme.example", TenantID: "acme"}
+		allowed, err := authz.CheckPeerPermission(context.Background(), peer, "kms", "delete")
+		require.NoError(t, err)
+		assert.False(t, allowed, "a caller past the first page is denied")
+		assert.Empty(t, asked, "the PEP is not asked")
+		assert.Equal(t, 1, iam.pagesRead, "only the first page is read")
+		assert.Equal(t, []string{""}, iam.tokensSent)
+	})
+	t.Run("a returned token is followed", func(t *testing.T) {
+		var asked []*sdkiam.CheckRequest
+		iam := &storedUsersIAM{pageSize: 1, users: []*sdkiam.User{first, operator}}
+		authz := &iamTokenAuthorizer{pep: pepGrantingRole("kms-operator", "kms", "delete", &asked), iam: iam}
+		peer := &platformtoken.AuthorizedContext{Subject: "ops@acme.example", TenantID: "acme"}
+		allowed, err := authz.CheckPeerPermission(context.Background(), peer, "kms", "delete")
+		require.NoError(t, err)
+		assert.True(t, allowed, "the caller on the second page is found")
+		require.Len(t, asked, 1)
+		assert.Equal(t, "7402", asked[0].Subject.ID)
+		assert.Equal(t, []string{"", "1"}, iam.tokensSent, "the returned token is sent back")
 	})
 }
 

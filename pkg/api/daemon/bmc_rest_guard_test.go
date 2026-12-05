@@ -236,7 +236,10 @@ func TestDaemonBMCREST_GuardsEveryRoute(t *testing.T) {
 	}
 
 	t.Run("the operator client certificate in the system tenant reaches every route", func(t *testing.T) {
-		router, _ := bmcRESTRouterForTenant(t, restapi.NewScopeGuard(nil, newTestMTLSPeerAuthenticator(t, certBundle.CAPool), nil), certTenant)
+		// A certificate caller holds no wildcard scope (#2016): the IAM PEP
+		// behind the guard decides it, here one that grants the operator.
+		router, _ := bmcRESTRouterForTenant(t, restapi.NewScopeGuard(nil, newTestMTLSPeerAuthenticator(t, certBundle.CAPool), nil,
+			restapi.WithPeerAuthorizationChecker(allowingPeerChecker{})), certTenant)
 		for _, route := range routes {
 			assert.Equal(t, bmcRESTReachedHandler, serveBMCREST(router, route, withClientCert), route.String())
 		}
