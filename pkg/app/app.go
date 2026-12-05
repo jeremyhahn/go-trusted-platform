@@ -31,6 +31,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 
@@ -3209,11 +3210,27 @@ func (app *App) ImportEndorsementKeyCertificate(ctx context.Context) (*x509.Cert
 // An already loaded CA is kept. platformd serve and the embedded host
 // both bring up the CA through this one path.
 func (app *App) LoadOrInitCA(ctx context.Context, initParams *AppInitParams) error {
-	if app.CA != nil {
+	if app.CurrentCA() != nil {
 		return nil
 	}
+	ca, err := app.buildCA(ctx, initParams)
+	if err != nil {
+		return err
+	}
+	app.publishCA(ca)
+	return nil
+}
+
+// buildCA returns the published CA when there is one, and otherwise loads
+// the stored CA or initializes a new one WITHOUT publishing it in App.CA:
+// ActivateCA publishes the candidate only after the embedded QuicBaaS took
+// it, so no consumer acquires a CA whose activation can still fail.
+func (app *App) buildCA(ctx context.Context, initParams *AppInitParams) (quicbaasca.CACertificateAuthority, error) {
+	if ca := app.CurrentCA(); ca != nil {
+		return ca, nil
+	}
 	if app.CAConfig == nil {
-		return ErrCANotConfigured{}
+		return nil, ErrCANotConfigured{}
 	}
 	if initParams == nil {
 		initParams = &AppInitParams{}
@@ -3221,25 +3238,57 @@ func (app *App) LoadOrInitCA(ctx context.Context, initParams *AppInitParams) err
 
 	soPIN, userPIN, err := app.ParsePINs(initParams.SOPin, initParams.Pin)
 	if err != nil {
-		return ErrCAPINs{Cause: err}
+		return nil, ErrCAPINs{Cause: err}
 	}
-	loadErr := app.LoadCA(ctx, soPIN, userPIN)
+	ca, loadErr := app.loadCAInstance(ctx, soPIN, userPIN)
 	if loadErr == nil {
 		app.Logger.Info("CA loaded successfully")
-		return nil
+		return ca, nil
 	}
 	app.Logger.Warn("CA not found, attempting to initialize", "error", loadErr)
-	if _, initErr := app.InitCA(ctx, soPIN, userPIN, initParams); initErr != nil {
-		return ErrCALoadOrInit{LoadErr: loadErr, InitErr: initErr}
+	ca, initErr := app.initCAInstance(ctx, soPIN, userPIN, initParams)
+	if initErr != nil {
+		return nil, ErrCALoadOrInit{LoadErr: loadErr, InitErr: initErr}
 	}
 	app.Logger.Info("CA initialized successfully")
-	return nil
+	return ca, nil
+}
+
+// appCAMu guards App.CA between the CA initializer, which publishes it while
+// the daemon serves requests, and the request paths that read it. App is
+// copied by value elsewhere, so the lock is package-level, as certInstallerInit
+// is, not a field.
+var appCAMu sync.RWMutex
+
+// CurrentCA returns the published CA, or nil before LoadCA or InitCA set it.
+// Paths that may run while the CA initializer runs read App.CA through it.
+func (app *App) CurrentCA() quicbaasca.CACertificateAuthority {
+	appCAMu.RLock()
+	defer appCAMu.RUnlock()
+	return app.CA
+}
+
+// publishCA sets App.CA under appCAMu; LoadCA and InitCA publish through it.
+func (app *App) publishCA(ca quicbaasca.CACertificateAuthority) {
+	appCAMu.Lock()
+	defer appCAMu.Unlock()
+	app.CA = ca
 }
 
 func (app *App) LoadCA(ctx context.Context, soPIN, userPIN xkmssdk.Password) error {
+	ca, err := app.loadCAInstance(ctx, soPIN, userPIN)
+	if err != nil {
+		return err
+	}
+	app.publishCA(ca)
+	return nil
+}
+
+// loadCAInstance loads the stored CA without publishing it in App.CA.
+func (app *App) loadCAInstance(ctx context.Context, soPIN, userPIN xkmssdk.Password) (quicbaasca.CACertificateAuthority, error) {
 
 	if len(app.CAConfig.Identity) == 0 {
-		return trustedca.CAErrInvalidConfig
+		return nil, trustedca.CAErrInvalidConfig
 	}
 
 	// Ensure SelectedCA (platform-ca) is properly set when an intermediate CA is configured
@@ -3260,14 +3309,14 @@ func (app *App) LoadCA(ctx context.Context, soPIN, userPIN xkmssdk.Password) err
 	// This ensures TPM password sealing is available for keys with PlatformPolicy=true
 	if app.TPM != nil && app.PlatformKS == nil {
 		if err := app.InitPlatformKeyStore(soPIN, userPIN); err != nil {
-			return &WrappedError{Msg: "failed to initialize platform key store", Err: err}
+			return nil, &WrappedError{Msg: "failed to initialize platform key store", Err: err}
 		}
 	}
 
 	// Initialize XKMS service before creating CA
 	_, err := app.initXKMSService(caRoot, soPIN, userPIN)
 	if err != nil {
-		return &WrappedError{Msg: "failed to initialize XKMS service", Err: err}
+		return nil, &WrappedError{Msg: "failed to initialize XKMS service", Err: err}
 	}
 
 	// Native pkg/ca has no LazyInitialization / ParseKeyAlgorithms surface:
@@ -3290,19 +3339,19 @@ func (app *App) LoadCA(ctx context.Context, soPIN, userPIN xkmssdk.Password) err
 	// this function.
 	root, intermediate, err := quicbaasca.NewCA(ctx, app.caParams(storeFactory))
 	if err != nil {
-		return &WrappedError{Msg: "failed to create CA", Err: err}
+		return nil, &WrappedError{Msg: "failed to create CA", Err: err}
 	}
 
 	caInstance := selectIssuingCA(app.CAConfig, root, intermediate)
 	if caInstance == nil {
-		return &MessageError{Msg: "failed to select issuing CA from multi-identity config"}
+		return nil, &MessageError{Msg: "failed to select issuing CA from multi-identity config"}
 	}
 
 	// Load existing CA from storage to honor the "load existing" contract
 	// previously expressed via LazyInitialization=true. Errors here are
 	// surfaced to the caller so misconfigured deployments fail fast.
 	if err := caInstance.Load(ctx); err != nil {
-		return &WrappedError{Msg: "failed to load CA", Err: err}
+		return nil, &WrappedError{Msg: "failed to load CA", Err: err}
 	}
 
 	// Set TPM for enrollment operations
@@ -3310,14 +3359,24 @@ func (app *App) LoadCA(ctx context.Context, soPIN, userPIN xkmssdk.Password) err
 		tcg.SetTPM(app.TPM)
 	}
 
-	app.CA = mustTCGCA(caInstance)
-	return nil
+	return mustTCGCA(caInstance), nil
 }
 
 // Initializes all Certificate Authorities provided in the
 // platform configuration file and returns the selected
 // "Platform CA" as the default CA used for Platform operations.
 func (app *App) InitCA(ctx context.Context, soPIN, userPIN xkmssdk.Password, initParams *AppInitParams) (quicbaasca.CACertificateAuthority, error) {
+	ca, err := app.initCAInstance(ctx, soPIN, userPIN, initParams)
+	if err != nil {
+		return nil, err
+	}
+	app.publishCA(ca)
+	return ca, nil
+}
+
+// initCAInstance initializes (or reuses) the CA without publishing it in
+// App.CA.
+func (app *App) initCAInstance(ctx context.Context, soPIN, userPIN xkmssdk.Password, initParams *AppInitParams) (quicbaasca.CACertificateAuthority, error) {
 
 	if app.TPM == nil {
 		if err := app.OpenTPM(initParams.Initialize); err != nil {
@@ -3386,10 +3445,7 @@ func (app *App) InitCA(ctx context.Context, soPIN, userPIN xkmssdk.Password, ini
 		tcg.SetTPM(app.TPM)
 	}
 
-	tcgCA := mustTCGCA(caInstance)
-	app.CA = tcgCA
-
-	return tcgCA, nil
+	return mustTCGCA(caInstance), nil
 }
 
 // Performs a local TPM 2.0 attestation
