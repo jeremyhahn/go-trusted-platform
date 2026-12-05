@@ -314,8 +314,13 @@ test.describe('Invitations management, real server', () => {
       await openOwner(adminPage);
       const created = await createThroughPage(adminPage, email);
       expect(created.res.ok(), 'an invitation for a registered tenant user must be refused').toBe(false);
-      expect(created.res.status()).toBeGreaterThanOrEqual(400);
-      expect(created.body).not.toBeNull();
+      // ErrEmailAlreadyRegistered is gRPC AlreadyExists (invitationErrorCode),
+      // which protorest.WriteError answers 409 with the status text in `error`.
+      expect(created.res.status()).toBe(409);
+      const refusal = created.body as { code?: unknown; error?: unknown } | null;
+      expect(refusal?.code).toBe(409);
+      expect(String(refusal?.error)).toContain('code = AlreadyExists');
+      expect(String(refusal?.error)).toContain(`email already registered in tenant: email=${email}`);
       await expect(adminPage.getByText(createRefusal(created.body), { exact: true })).toBeVisible();
       const after = (await serverInvitations(sdk)).filter((i) => i.email === email);
       expect(after).toHaveLength(before.length);

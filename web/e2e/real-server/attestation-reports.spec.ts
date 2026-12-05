@@ -190,6 +190,9 @@ test.describe('Fleet table attestation column (#428), real server', () => {
       const res = await list;
       await expect(adminPage.getByRole('columnheader', { name: 'Attestation' })).toBeVisible();
 
+      // Only a 503 (no reporting service) may stand in for a list; any other
+      // failed read would leave every device reading as never collected.
+      expect(res.ok() || res.status() === 503, `the report list answers: ${res.status()}`).toBe(true);
       const reported = new Set<string>();
       if (res.ok()) {
         const body = unwrap<{ reports?: Array<{ device_id?: string }> }>(await res.json());

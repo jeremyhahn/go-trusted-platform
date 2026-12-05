@@ -35,12 +35,20 @@ function recordOf(data: unknown): { id?: string; name?: string; description?: st
 
 /** The description the server answers for this role ('' when it keeps none). */
 async function roleDescription(sdk: PlatformClient, tenantId: string, id: string): Promise<string> {
-  return recordOf((await sdk.iam.getRole(tenantId, id)).data).description ?? '';
+  const read = await sdk.iam.getRole(tenantId, id);
+  expect(read.success, `the server reads role ${id}: ${JSON.stringify(read.error)}`).toBe(true);
+  const role = recordOf(read.data);
+  expect(role.id, `the read answers role ${id}`).toBe(id);
+  return role.description ?? '';
 }
 
 /** The description the server answers for this group ('' when it keeps none). */
 async function groupDescription(sdk: PlatformClient, tenantId: string, id: string): Promise<string> {
-  return recordOf((await sdk.iam.getGroup(tenantId, id)).data).description ?? '';
+  const read = await sdk.iam.getGroup(tenantId, id);
+  expect(read.success, `the server reads group ${id}: ${JSON.stringify(read.error)}`).toBe(true);
+  const group = recordOf(read.data);
+  expect(group.id, `the read answers group ${id}`).toBe(id);
+  return group.description ?? '';
 }
 
 /**
@@ -49,8 +57,16 @@ async function groupDescription(sdk: PlatformClient, tenantId: string, id: strin
  * the page then shows its '-' placeholder.
  */
 async function expectDescription(row: Locator, answered: Promise<string>): Promise<void> {
-  const text = await answered;
-  await expect(row).toContainText(text || '-');
+  const description = await answered;
+  // The Description column's own cell, found by its header, not the whole
+  // row: every seeded name is e2e-acc-..., so a row-wide match on '-' or on
+  // a substring of the name would always pass.
+  const table = row.locator('xpath=ancestor::table[1]');
+  const headers = (await table.locator('thead th').allInnerTexts()).map((h) => h.trim());
+  const column = headers.indexOf('Description');
+  expect(column, `the table has a Description column: ${headers.join(' | ')}`).toBeGreaterThanOrEqual(0);
+  const cell = row.locator('td').nth(column);
+  await expect(cell).toHaveText(description === '' ? '-' : description);
 }
 
 function isCall(method: string, suffix: RegExp): (r: Response) => boolean {
