@@ -25,6 +25,7 @@ import (
 	"github.com/jeremyhahn/go-trusted-platform/pkg/logging"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/serializer"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/store/datastore"
+	"github.com/jeremyhahn/go-trusted-platform/pkg/store/datastore/entities"
 )
 
 // Factory implements datastore.Factory backed by QuicBaaS.
@@ -53,11 +54,14 @@ type Factory struct {
 	logger *logging.Logger
 	config *Config
 
+	// qrdb data store adopted at Start; serves the facade DAOs.
+	kvStore quicbaas.QRDBKVStore
+
 	// Lazy-initialized DAOs
-	userDAO          *UserDAO
-	registrationDAO  *RegistrationDAO
+	userDAO          datastore.UserDAO
+	registrationDAO  datastore.RegistrationDAO
 	invitationDAO    *InvitationDAO
-	webAuthnDAO      *WebAuthnDAO
+	webAuthnDAO      datastore.WebAuthnDAO
 	deviceDAO        *DeviceDAO
 	deviceProfileDAO *DeviceProfileDAO
 	zoneDAO          *ZoneDAO
@@ -201,6 +205,41 @@ func (f *Factory) Start(ctx context.Context) error {
 	}
 
 	f.storage = sdkStorage
+
+	// Adopt the qrdb data store and rewrite raw-KV keys to facade keys
+	// before any getter can read. Fail closed on either error.
+	store, err := f.sdkClient.Client().DataStore()
+	if err == nil {
+		err = f.adoptQRDBStore(ctx, store)
+	}
+	if err != nil {
+		f.storage = nil
+		stopCtx := context.Background()
+		sdkStorage.Stop(stopCtx)
+		if f.sdkClient != nil {
+			f.sdkClient.Close()
+		}
+		f.client.Stop(stopCtx)
+		if f.config.IsEmbedded() && f.embeddedServer != nil {
+			f.embeddedServer.Stop(stopCtx)
+		}
+		return err
+	}
+	return nil
+}
+
+// adoptQRDBStore runs the one-time raw-KV to facade key rewrite for the user,
+// registration and WebAuthn entity types only (owner ruling (a) for #2412: no
+// compatibility path, no dual-key read) and then serves those DAOs from the
+// store. It runs once per Start; a second run finds no raw keys and moves
+// nothing.
+func (f *Factory) adoptQRDBStore(ctx context.Context, store quicbaas.QRDBKVStore) error {
+	moved, err := RewriteRawKVKeys(ctx, store, entityTypeUser, entityTypeRegistration, entityTypeWebAuthn)
+	if err != nil {
+		return err
+	}
+	f.logger.Info("qrdb facade key rewrite done", "moved", moved)
+	f.kvStore = store
 	return nil
 }
 
@@ -257,8 +296,16 @@ func (f *Factory) UserDAO() (datastore.UserDAO, error) {
 		return nil, ErrStorageNotStarted{}
 	}
 
+	if f.kvStore == nil {
+		return nil, ErrStorageNotStarted{}
+	}
+
 	if f.userDAO == nil {
-		f.userDAO = NewUserDAO(f.storage, f.logger)
+		dao, err := NewQRDBGenericDAO(f.kvStore, entityTypeUser, func() *entities.User { return entities.NewUser("") })
+		if err != nil {
+			return nil, err
+		}
+		f.userDAO = dao
 	}
 	return f.userDAO, nil
 }
@@ -276,8 +323,16 @@ func (f *Factory) RegistrationDAO() (datastore.RegistrationDAO, error) {
 		return nil, ErrStorageNotStarted{}
 	}
 
+	if f.kvStore == nil {
+		return nil, ErrStorageNotStarted{}
+	}
+
 	if f.registrationDAO == nil {
-		f.registrationDAO = NewRegistrationDAO(f.storage, f.logger)
+		dao, err := NewQRDBGenericDAO(f.kvStore, entityTypeRegistration, func() *entities.Registration { return &entities.Registration{} })
+		if err != nil {
+			return nil, err
+		}
+		f.registrationDAO = dao
 	}
 	return f.registrationDAO, nil
 }
@@ -314,8 +369,16 @@ func (f *Factory) WebAuthnDAO() (datastore.WebAuthnDAO, error) {
 		return nil, ErrStorageNotStarted{}
 	}
 
+	if f.kvStore == nil {
+		return nil, ErrStorageNotStarted{}
+	}
+
 	if f.webAuthnDAO == nil {
-		f.webAuthnDAO = NewWebAuthnDAO(f.storage, f.logger)
+		dao, err := NewQRDBGenericDAO(f.kvStore, entityTypeWebAuthn, func() *entities.Blob { return &entities.Blob{} })
+		if err != nil {
+			return nil, err
+		}
+		f.webAuthnDAO = dao
 	}
 	return f.webAuthnDAO, nil
 }
