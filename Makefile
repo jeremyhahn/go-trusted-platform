@@ -1080,6 +1080,7 @@ build-deployer-pin:
 # deploy-agent runs on a deploy target in place of an SSH server; the
 # bootstrap deployer reaches it with deployer.transport: quic. Installed by
 # configs/os/deploy-agent.service. See docs/bootstrap/remote-deploy.md.
+# make install-deploy-agent DESTDIR=<root> installs the binary, the unit and the page.
 
 .PHONY: build-deploy-agent
 build-deploy-agent:
@@ -1089,6 +1090,13 @@ build-deploy-agent:
 		--ldflags '-w -s ${LDFLAGS}' \
 		-o $(DEPLOY_AGENT) ./cmd/deploy-agent
 	@echo "Binary size: $$(du -h $(DEPLOY_AGENT) | cut -f1)"
+
+.PHONY: install-deploy-agent
+## install-deploy-agent: Install deploy-agent, its systemd unit and its page under $(DESTDIR) (#2613)
+install-deploy-agent: build-deploy-agent
+	install -D -m 0755 $(DEPLOY_AGENT) $(DESTDIR)/usr/local/bin/deploy-agent
+	install -D -m 0644 configs/os/deploy-agent.service $(DESTDIR)/lib/systemd/system/deploy-agent.service
+	install -D -m 0644 docs/bootstrap/remote-deploy.md $(DESTDIR)/usr/share/doc/trusted-platform/remote-deploy.md
 # ==============================================================================
 
 # Build the public_html directory using devcontainer
