@@ -1,4 +1,11 @@
-# scans-template: v1.1.0 (customized) — the scheduled scans on main.
+# scans-template: v1.1.1 (customized) — the scheduled scans on main.
+# scans-template v1.1.1 (ci-template v1.81, review of handbook #209): the
+# reusable workflow's output `issue` is the scan issue this run opened or
+# updated (empty when it wrote none). nightly.yml v1.14 passes it, as its
+# `scans` job's output, to failure-issue.yml v1, which links that issue
+# instead of opening a second one for a failed `scans` job. go-trusted-platform has
+# the one `scans` job (CUSTOMIZE below), so the output is that job's issue.
+# Nothing else changes from v1.1.0.
 # v1.1.0 (2026-12-03, Tenant Agent order 15:33Z; ci-template v1.80): ci.yml
 # v1.80 drops its gosec job and govulncheck step, so this workflow is the
 # one place gosec and govulncheck run. It is a reusable workflow:
@@ -43,6 +50,11 @@ on:
   # cron that was here ('23 6 * * *') is gone, so the scans do not run twice
   # a night.
   workflow_call:
+    # v1.1.1: the issue this run wrote, for failure-issue.yml.
+    outputs:
+      issue:
+        description: 'the scan issue number this run opened or updated, empty when none'
+        value: ${{ jobs.scans.outputs.issue }}
   workflow_dispatch:
 
 permissions:
@@ -63,6 +75,8 @@ jobs:
     if: ${{ github.server_url == 'https://github.com' && github.ref == 'refs/heads/main' && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') }}
     runs-on: [self-hosted, linux, x64, bigdisk-docker]  # self-hosted: oversize: measured 16.7 GB for govulncheck (#1425), runs at a 20g container limit; a standard hosted runner has 16 GB RAM (ruling 999)
     timeout-minutes: 120
+    outputs:
+      issue: ${{ steps.scan-issue.outputs.number }}   # v1.1.1
     env:
       GH_TOKEN: ${{ github.token }}
       REPO: ${{ github.repository }}
@@ -197,6 +211,7 @@ jobs:
       # no finding. v1.1.0: the issue carries the `security` label, created
       # here when the repository lacks it.
       - name: Open, update or close the scan issue
+        id: scan-issue
         if: ${{ !cancelled() && steps.scans.outcome == 'success' }}
         env:
           FIRED: ${{ steps.scans.outputs.fired }}
@@ -229,6 +244,7 @@ jobs:
             gh api "repos/$REPO/issues/$issue/labels" -f 'labels[]=security' >/dev/null || true
             echo "updated #$issue"
           fi
+          echo "number=$issue" >> "$GITHUB_OUTPUT"   # v1.1.1
 
       # A finding fails the run, after the issue is open, so it is seen and
       # fixed. This is not CI: no PR and no main commit status reads it.
