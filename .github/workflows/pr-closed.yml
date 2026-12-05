@@ -1,0 +1,89 @@
+# pr-closed-template: v1 — cancel a closed pull request's runs. Copy to
+# .github/workflows/pr-closed.yml.
+# v1 (2026-12-04, Tenant Agent order 12:40Z, ci-template v1.81): GitHub does
+# not cancel a pull request's runs when it is closed or merged, so a queued
+# or running CI run of a closed PR held a runner to the end. When a pull
+# request into main closes, this workflow lists the repository's queued,
+# waiting, pending, requested and in-progress runs on the PR's head commit
+# and cancels only the runs of THIS pull request:
+#
+#   - a ci.yml run whose event is `pull_request` and whose run-name (the
+#     API's display_title, "CI: PR #<n> into <base> at <head>") names this
+#     PR's number. The run's `pull_requests` list is not used: it holds
+#     every open PR on the head, so one branch with PRs into two bases would
+#     match both. A fork PR's run carries the same run-name.
+#   - a code-review.yml run whose event is `pull_request_target` and whose
+#     run-name (the API's display_title, "Code Review: PR #<n> into ...")
+#     names this PR's number.
+#
+# Two open pull requests can share a head sha (two branches at one commit,
+# or one branch into two bases); closing one never cancels the other's runs.
+# A push, merge_group, schedule or dispatch run is never cancelled, nor is
+# any other pull_request_target workflow (automerge, signatures), nor this
+# run. The merge queue's runs are on the queue's own commit, never the PR
+# head, so they are not listed.
+#
+# It runs on pull_request_target so its token can cancel a fork PR's runs;
+# it checks out nothing and reads only the event's PR number and head sha.
+# The token is `actions: write` on this job only. A cancel that fails
+# prints a warning; the run stays green. On github.com only.
+# testdata/ci-v181-tests.py part P runs the step against a fake `gh`.
+name: PR closed
+
+on:
+  pull_request_target:
+    branches: [main]
+    types: [closed]
+
+permissions: {}
+
+concurrency:
+  group: pr-closed-${{ github.event.pull_request.number }}
+  cancel-in-progress: false
+
+jobs:
+  cancel:
+    name: Cancel the closed pull request's runs
+    if: ${{ github.server_url == 'https://github.com' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      actions: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      REPO: ${{ github.repository }}
+      HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+      PR_NUMBER: ${{ github.event.pull_request.number }}
+      SELF_RUN: ${{ github.run_id }}
+    steps:
+      - name: Cancel queued and running runs on the head
+        run: |
+          set -euo pipefail
+          case "$HEAD_SHA" in *[!0-9a-f]*|'') echo "::error::head sha '$HEAD_SHA' is not a hex sha"; exit 1;; esac
+          case "$PR_NUMBER" in *[!0-9]*|'') echo "::error::pull request number '$PR_NUMBER' is not a number"; exit 1;; esac
+          # Only this pull request's runs: a ci.yml pull_request run and a
+          # code-review.yml pull_request_target run, each by the PR number in
+          # its run-name (never by the pull_requests list, which holds every
+          # open PR on the head).
+          ids=$(for st in queued waiting pending requested in_progress; do
+                  gh api --paginate "repos/$REPO/actions/runs?head_sha=$HEAD_SHA&status=$st&per_page=100"
+                done | jq -r --argjson pr "$PR_NUMBER" '
+                  .workflow_runs[]
+                  | select(
+                      (.event == "pull_request"
+                        and ((.path // "") | endswith("/ci.yml"))
+                        and ((.display_title // "") | startswith("CI: PR #" + ($pr | tostring) + " into ")))
+                      or (.event == "pull_request_target"
+                        and ((.path // "") | endswith("/code-review.yml"))
+                        and ((.display_title // "") | test("(^|[^0-9])PR #" + ($pr | tostring) + "([^0-9]|$)"))))
+                  | .id' | sort -u)
+          n=0
+          for id in $ids; do
+            [ "$id" = "$SELF_RUN" ] && continue
+            if gh api -X POST "repos/$REPO/actions/runs/$id/cancel" >/dev/null; then
+              echo "cancelled run $id"; n=$((n+1))
+            else
+              echo "::warning title=pr-closed::could not cancel run $id"
+            fi
+          done
+          echo "cancelled $n run(s) on $HEAD_SHA"
