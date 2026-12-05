@@ -199,6 +199,9 @@ describe("VectorDatabasePage", () => {
 
   it("maps the chosen dimensions, metric and index type", async () => {
     render(<VectorDatabasePage />);
+    // #2677: let the list load settle before the dialog flow, as the other
+    // create tests do; on a loaded CI runner the overlap ran past 10 s.
+    await screen.findByText("docs");
     fireEvent.change(await openCreate(), { target: { value: "big" } });
     fireEvent.change(screen.getByDisplayValue("384 (MiniLM)"), { target: { value: "1536" } });
     fireEvent.change(screen.getByDisplayValue("Cosine"), { target: { value: "dot_product" } });
@@ -217,6 +220,9 @@ describe("VectorDatabasePage", () => {
   it("maps euclidean and keeps the dialog open on a refused create", async () => {
     vector.createNamespace.mockResolvedValue(refused("name taken"));
     render(<VectorDatabasePage />);
+    // #2677: let the list load settle before the dialog flow, as the other
+    // create tests do; on a loaded CI runner the overlap ran past 10 s.
+    await screen.findByText("docs");
     fireEvent.change(await openCreate(), { target: { value: "docs" } });
     fireEvent.change(screen.getByDisplayValue("Cosine"), { target: { value: "euclidean" } });
     fireEvent.click(submitButton("Create Collection"));
