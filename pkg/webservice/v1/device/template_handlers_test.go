@@ -20,6 +20,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"testing"
+	"time"
 
 	"github.com/gorilla/mux"
 	"github.com/stretchr/testify/assert"
@@ -259,6 +260,131 @@ func TestTemplateHandler_UpdateTemplate_UnknownRole(t *testing.T) {
 	handler.UpdateTemplate(rec, req)
 	assert.Equal(t, http.StatusBadRequest, rec.Code)
 	assert.Nil(t, templateSvc.saved)
+}
+
+// storedTemplateService serves one stored template to Get and records what
+// Update receives, so update tests can see the merge the handler built.
+type storedTemplateService struct {
+	device.DeviceTemplateService
+	stored      *entities.DeviceTemplate
+	updated     *entities.DeviceTemplate
+	updateCalls int
+}
+
+func (s *storedTemplateService) Get(_ context.Context, _ uint64) (*entities.DeviceTemplate, error) {
+	cp := *s.stored
+	return &cp, nil
+}
+
+func (s *storedTemplateService) Update(_ context.Context, template *entities.DeviceTemplate) error {
+	s.updateCalls++
+	s.updated = template
+	return nil
+}
+
+var storedTemplateUpdatedAt = time.Date(2026, 12, 1, 10, 0, 0, 0, time.UTC)
+
+func newStoredTemplateHandler() (*TemplateHandler, *storedTemplateService) {
+	svc := &storedTemplateService{stored: &entities.DeviceTemplate{
+		ID:          7,
+		TenantID:    "acme",
+		Name:        "n1",
+		Description: "d1",
+		Role:        entities.DeviceRoleGateway,
+		Config:      []byte("domain: example.com\n"),
+		UpdatedAt:   storedTemplateUpdatedAt,
+	}}
+	return &TemplateHandler{
+		logger:          logging.DefaultLogger(),
+		responseWriter:  &mockResponseWriter{},
+		templateService: svc,
+	}, svc
+}
+
+func updateTemplateRequest(handler *TemplateHandler, body string) *httptest.ResponseRecorder {
+	req := httptest.NewRequest(http.MethodPut, "/devices/templates/7", bytes.NewReader([]byte(body)))
+	req = mux.SetURLVars(req, map[string]string{"id": "7"})
+	rec := httptest.NewRecorder()
+	handler.UpdateTemplate(rec, req)
+	return rec
+}
+
+// TestTemplateHandler_UpdateTemplate_PartialMerge covers F15: a PUT changes
+// only the keys it sends, accepts the {template:{...}} envelope, and a
+// present empty description clears the stored one.
+func TestTemplateHandler_UpdateTemplate_PartialMerge(t *testing.T) {
+	t.Run("name only keeps role and description", func(t *testing.T) {
+		handler, svc := newStoredTemplateHandler()
+		rec := updateTemplateRequest(handler, `{"name":"n2"}`)
+		require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+		require.NotNil(t, svc.updated)
+		assert.Equal(t, "n2", svc.updated.Name)
+		assert.Equal(t, "d1", svc.updated.Description)
+		assert.Equal(t, entities.DeviceRoleGateway, svc.updated.Role)
+		assert.Equal(t, "acme", svc.updated.TenantID)
+		assert.Equal(t, []byte("domain: example.com\n"), svc.updated.Config)
+	})
+
+	t.Run("envelope updates description", func(t *testing.T) {
+		handler, svc := newStoredTemplateHandler()
+		rec := updateTemplateRequest(handler, `{"template":{"description":"d2"}}`)
+		require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+		require.NotNil(t, svc.updated)
+		assert.Equal(t, "d2", svc.updated.Description)
+		assert.Equal(t, "n1", svc.updated.Name)
+		assert.Equal(t, entities.DeviceRoleGateway, svc.updated.Role)
+	})
+
+	t.Run("present empty description clears it", func(t *testing.T) {
+		handler, svc := newStoredTemplateHandler()
+		rec := updateTemplateRequest(handler, `{"description":""}`)
+		require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+		require.NotNil(t, svc.updated)
+		assert.Empty(t, svc.updated.Description)
+		assert.Equal(t, "n1", svc.updated.Name)
+	})
+
+	t.Run("present empty role is refused", func(t *testing.T) {
+		handler, svc := newStoredTemplateHandler()
+		rec := updateTemplateRequest(handler, `{"role":""}`)
+		assert.Equal(t, http.StatusBadRequest, rec.Code, rec.Body.String())
+		assert.Zero(t, svc.updateCalls)
+	})
+
+	t.Run("malformed envelope is refused", func(t *testing.T) {
+		handler, svc := newStoredTemplateHandler()
+		rec := updateTemplateRequest(handler, `{"template":"not-an-object"}`)
+		assert.Equal(t, http.StatusBadRequest, rec.Code, rec.Body.String())
+		assert.Zero(t, svc.updateCalls)
+	})
+}
+
+// TestTemplateHandler_UpdateTemplate_StaleUpdatedAt covers F16: a PUT that
+// names an updated_at other than the stored one lost a race and gets 409
+// without touching the store; the current updated_at still updates.
+func TestTemplateHandler_UpdateTemplate_StaleUpdatedAt(t *testing.T) {
+	t.Run("stale is a conflict", func(t *testing.T) {
+		handler, svc := newStoredTemplateHandler()
+		stale := storedTemplateUpdatedAt.Add(-time.Minute).Format(time.RFC3339)
+		rec := updateTemplateRequest(handler, `{"name":"n2","updated_at":"`+stale+`"}`)
+		assert.Equal(t, http.StatusConflict, rec.Code, rec.Body.String())
+		assert.Zero(t, svc.updateCalls)
+	})
+
+	t.Run("current updates", func(t *testing.T) {
+		handler, svc := newStoredTemplateHandler()
+		current := storedTemplateUpdatedAt.Format(time.RFC3339Nano)
+		rec := updateTemplateRequest(handler, `{"template":{"name":"n2","updated_at":"`+current+`"}}`)
+		require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+		assert.Equal(t, 1, svc.updateCalls)
+	})
+
+	t.Run("malformed updated_at is refused", func(t *testing.T) {
+		handler, svc := newStoredTemplateHandler()
+		rec := updateTemplateRequest(handler, `{"name":"n2","updated_at":"yesterday"}`)
+		assert.Equal(t, http.StatusBadRequest, rec.Code, rec.Body.String())
+		assert.Zero(t, svc.updateCalls)
+	})
 }
 
 // TestTemplateHandler_CreateProfileFromTemplate_UnknownRole verifies an
