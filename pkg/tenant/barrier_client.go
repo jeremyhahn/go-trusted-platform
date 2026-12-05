@@ -245,11 +245,14 @@ type sdkTenantBarrierClient struct {
 
 var _ TenantBarrierClient = (*sdkTenantBarrierClient)(nil)
 
-// NewTenantBarrierClient wraps a QRDB tenant client as the manager's
-// per-tenant barrier backend. A nil client returns a nil interface, so
+// newSDKTenantBarrierClient wraps a QRDB tenant client as an unbound
+// barrier client. It stays unexported: one unbound client would serve every
+// tenant, so callers outside the package get only NewPerTenantBarrierClient,
+// whose clients are each bound to one tenant (docs/SPEC.md client
+// isolation). A nil client returns a nil interface, so
 // ManagerConfig.TenantBarrierClient stays nil and BarrierConfigured
 // reports false.
-func NewTenantBarrierClient(c quicbaassdk.QRDBTenantClient) TenantBarrierClient {
+func newSDKTenantBarrierClient(c quicbaassdk.QRDBTenantClient) TenantBarrierClient {
 	if c == nil {
 		return nil
 	}
