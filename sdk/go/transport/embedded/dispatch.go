@@ -1516,6 +1516,12 @@ func registerBMCHandlers(m map[string]handlerFunc, reg *ServiceRegistry) {
 	m[platformv1.BMCService_SetUserPassword_FullMethodName] = func(ctx context.Context, req interface{}) (interface{}, error) {
 		return svc.SetUserPassword(ctx, req.(*platformv1.BMCSetUserPasswordRequest))
 	}
+	m[platformv1.BMCService_EnableUser_FullMethodName] = func(ctx context.Context, req interface{}) (interface{}, error) {
+		return svc.EnableUser(ctx, req.(*platformv1.BMCEnableUserRequest))
+	}
+	m[platformv1.BMCService_DisableUser_FullMethodName] = func(ctx context.Context, req interface{}) (interface{}, error) {
+		return svc.DisableUser(ctx, req.(*platformv1.BMCDisableUserRequest))
+	}
 	m[platformv1.BMCService_SetUserPrivilege_FullMethodName] = func(ctx context.Context, req interface{}) (interface{}, error) {
 		return svc.SetUserPrivilege(ctx, req.(*platformv1.BMCSetUserPrivilegeRequest))
 	}

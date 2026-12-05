@@ -46,6 +46,18 @@ type runnerJob struct {
 	name   string
 	runsOn *yaml.Node
 	cond   string // the job-level if:, "" when there is none
+	uses   string // the reusable workflow a caller job runs, "" when none
+	steps  bool   // the job has a steps key
+}
+
+// isFailureIssueRunner reports whether j is ci-template v1.81's
+// failure-issue caller: exactly that job, calling exactly
+// failureIssueWorkflow, with no runs-on and no steps of its own. GitHub
+// allows a `uses:` caller no runs-on; failure-issue.yml's own job runs on
+// hostedRunner. Any other job without runs-on is still refused, and the
+// caller is held to its own rules by failureIssueFindings.
+func isFailureIssueRunner(j runnerJob) bool {
+	return isFailureIssueCaller(j.name, j.uses) && j.runsOn == nil && !j.steps
 }
 
 // runnerJobs parses ci.yml and returns its jobs in order, or a problem.
@@ -64,6 +76,10 @@ func runnerJobs(body []byte) ([]runnerJob, string) {
 		if c := mapValue(jobs.Content[i+1], "if"); c != nil {
 			j.cond = c.Value
 		}
+		if u := mapValue(jobs.Content[i+1], "uses"); u != nil {
+			j.uses = u.Value
+		}
+		j.steps = mapValue(jobs.Content[i+1], "steps") != nil
 		out = append(out, j)
 	}
 	return out, ""
@@ -103,6 +119,9 @@ func runnerProblems(body []byte) []string {
 	for _, j := range jobs {
 		where := "job " + j.name
 		switch {
+		case isFailureIssueRunner(j):
+			// ci-template v1.81: the failure-issue caller runs no runner of
+			// its own; failure-issue.yml's job is hosted.
 		case j.runsOn == nil:
 			problems = append(problems, where+" has no runs-on")
 		case j.runsOn.Kind != yaml.ScalarNode:
@@ -378,6 +397,11 @@ func selectionProblems(body []byte) []string {
 	for i := 0; i+1 < len(jobs.Content); i += 2 {
 		name, job := jobs.Content[i].Value, jobs.Content[i+1]
 		seen[name] = true
+		// ci-template v1.81: the failure-issue caller reads no selection; it
+		// has no runs-on, and failure-issue.yml's job is hosted.
+		if uses := mapValue(job, "uses"); uses != nil && isFailureIssueRunner(runnerJob{name: name, uses: uses.Value, runsOn: mapValue(job, "runs-on"), steps: mapValue(job, "steps") != nil}) {
+			continue
+		}
 		want, known := selectionRunsOn[name]
 		if !known {
 			problems = append(problems, "job "+name+" has no v1.48 runner in this test")
@@ -683,6 +707,20 @@ func TestSelectionProblems_Mutations(t *testing.T) {
 		{"the other events no longer hosted", func(b string) string {
 			return inSelectionStep(t, b, "*)\n              hosted_only ", "*)\n              : hosted_only ")
 		}, "lacks"},
+		// ci-template v1.81: only the failure-issue job calling exactly
+		// failure-issue.yml, with no runner, skips the selection.
+		{"failure-issue calling another workflow", func(b string) string {
+			return strings.Replace(b, "    uses: "+failureIssueWorkflow+"\n", "    uses: ./.github/workflows/scans.yml\n", 1)
+		}, "job failure-issue has no v1.48 runner"},
+		{"failure-issue on a runner", func(b string) string {
+			return strings.Replace(b, "    uses: "+failureIssueWorkflow+"\n", "    uses: "+failureIssueWorkflow+"\n    runs-on: bigdisk\n", 1)
+		}, "job failure-issue has no v1.48 runner"},
+		{"failure-issue with steps", func(b string) string {
+			return strings.Replace(b, "    uses: "+failureIssueWorkflow+"\n", "    uses: "+failureIssueWorkflow+"\n    steps:\n      - run: echo\n", 1)
+		}, "job failure-issue has no v1.48 runner"},
+		{"another job calling failure-issue.yml", func(b string) string {
+			return strings.Replace(b, "\n  failure-issue:\n", "\n  failure-issue-x:\n", 1)
+		}, "job failure-issue-x has no v1.48 runner"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			mutated := c.mutate(body)
@@ -756,6 +794,23 @@ func TestRunnerProblems_Mutations(t *testing.T) {
 		{"a self-hosted job with only the fork guard is allowed", func(b string) string {
 			return replaceJobIf(t, lint("bigdisk-docker  "+selfHostedWaiver+"oversize: measured 24.2 GB")(b), "lint", "${{ "+sameRepoExpr+" }}")
 		}, ""},
+		// ci-template v1.81: the failure-issue exemption is exactly that job,
+		// calling exactly failure-issue.yml, with no runs-on and no steps.
+		{"failure-issue calling another workflow", func(b string) string {
+			return strings.Replace(b, "    uses: "+failureIssueWorkflow+"\n", "    uses: ./.github/workflows/scans.yml\n", 1)
+		}, "job failure-issue has no runs-on"},
+		{"failure-issue renamed", func(b string) string {
+			return strings.Replace(b, "\n  failure-issue:\n", "\n  failure-issue-x:\n", 1)
+		}, "job failure-issue-x has no runs-on"},
+		{"failure-issue with steps of its own", func(b string) string {
+			return strings.Replace(b, "    uses: "+failureIssueWorkflow+"\n", "    uses: "+failureIssueWorkflow+"\n    steps:\n      - run: echo\n", 1)
+		}, "job failure-issue has no runs-on"},
+		{"failure-issue on a self-hosted runner", func(b string) string {
+			return strings.Replace(b, "    uses: "+failureIssueWorkflow+"\n", "    uses: "+failureIssueWorkflow+"\n    runs-on: bigdisk\n", 1)
+		}, "job failure-issue runs on \"bigdisk\" and carries no"},
+		{"failure-issue on an expression", func(b string) string {
+			return strings.Replace(b, "    uses: "+failureIssueWorkflow+"\n", "    uses: "+failureIssueWorkflow+"\n    runs-on: ${{ vars.X || 'bigdisk' }}\n", 1)
+		}, "job failure-issue runs on an expression"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			mutated := c.mutate(body)

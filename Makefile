@@ -2624,9 +2624,12 @@ integration-test-lb: build-devcontainer
 ## Without INTEGRATION_TEST_SERVER_ISO/CLIENT_ISO the suite validates its
 ## infrastructure (OVS bridges, policy engine) and stops before provisioning.
 ## Set both to paths under the repository (the container sees it at
-## /workspace) for the full provisioning run.
+## /workspace) for the full provisioning run, with the serial-log lines the
+## ISOs print when done: INTEGRATION_TEST_SERVER_BOOT_MARKER (server services
+## up) and INTEGRATION_TEST_CLIENT_ENROLL_MARKER (client enrolled); Phases 2
+## and 3 fail unless they see them (#374).
 integration-test-e2e: build-devcontainer
-	$(call run-integration-suite,e2e,-e INTEGRATION_TEST_SERVER_ISO -e INTEGRATION_TEST_CLIENT_ISO)
+	$(call run-integration-suite,e2e,-e INTEGRATION_TEST_SERVER_ISO -e INTEGRATION_TEST_CLIENT_ISO -e INTEGRATION_TEST_SERVER_BOOT_MARKER -e INTEGRATION_TEST_CLIENT_ENROLL_MARKER)
 
 .PHONY: integration-test-device-profile
 ## integration-test-device-profile: Test device profile network state transitions
@@ -3518,23 +3521,7 @@ GOVULN_MODULES := . sdk/go
 #       release, bump gobgp, DELETE this entry and the ID from GOVULN_ALLOW
 #       below, and mark the tracking issue done. Watch
 #       https://pkg.go.dev/vuln/GO-2026-4736.
-#   GO-2026-6911 (allowlisted 2026-11-06; mcp-go v1.5.0 — #1422)
-#       github.com/mark3labs/mcp-go: the client HTTP transport, every version,
-#       no fixed version published. No non-test package in this repo imports
-#       mcp-go; it arrives through the go-quicbaas SDK MCP transport. The
-#       client package is imported directly only by a test, internal/quicbaas/mcpgo_compat_test.go
-#       (TestMCPGoCompat_ModuleServerAlias -> client.NewStreamableHttpClient),
-#       against an in-process httptest server. Any runtime client use sits
-#       inside the go-quicbaas SDK MCP transport, which tracks the finding as
-#       quicbaas #2211.
-#
-#       Exposure: no platform runtime path builds an mcp-go client; the test
-#       client talks only to a loopback server it started itself.
-#
-#       CLOSING CONDITION (quicbaas #2211): the day upstream publishes a fixed
-#       mcp-go release, bump it, DELETE this entry and the ID from GOVULN_ALLOW
-#       below. Watch https://pkg.go.dev/vuln/GO-2026-6911.
-GOVULN_ALLOW := GO-2026-4736 GO-2026-6911
+GOVULN_ALLOW := GO-2026-4736
 
 # Each module is scanned in two steps (#940). The symbol scan builds SSA and a
 # call graph for the whole import closure; on module . it outgrew the CI job's

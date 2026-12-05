@@ -874,6 +874,8 @@ var categoryPermissions = map[byte]map[byte]OpcodePermission{
 		quicwire.BMCSubCreateUser:            bmcAdmin,
 		quicwire.BMCSubDeleteUser:            bmcAdmin,
 		quicwire.BMCSubSetUserPassword:       bmcAdmin,
+		quicwire.BMCSubEnableUser:            bmcAdmin,
+		quicwire.BMCSubDisableUser:           bmcAdmin,
 		quicwire.BMCSubSetUserPrivilege:      bmcAdmin,
 	},
 

@@ -27,7 +27,10 @@ import (
 
 	"github.com/jeremyhahn/go-trusted-platform/pkg/app"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/bmc"
+	"github.com/jeremyhahn/go-trusted-platform/pkg/device"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/device/entities"
+	"github.com/jeremyhahn/go-trusted-platform/pkg/storage/quicbaas"
+	"github.com/jeremyhahn/go-trusted-platform/pkg/store/datastore"
 	platformv1 "github.com/jeremyhahn/go-trusted-platform/sdk/go/gen"
 )
 
@@ -265,6 +268,50 @@ func TestDeviceProfileStore_GetProfileNoBMCConfig(t *testing.T) {
 	var notFound bmc.ErrProfileNotFound
 	if !errors.As(err, &notFound) {
 		t.Errorf("expected ErrProfileNotFound, got %T: %v", err, err)
+	}
+}
+
+// A storage fault is not a missing profile: the store, the REST profile
+// lookup and the classifier keep the cause and never answer NotFound.
+func TestDeviceProfileStore_GetStorageFaultIsNotNotFound(t *testing.T) {
+	fault := errors.New("datastore offline")
+	svc := newMockProfileService()
+	svc.getErr = &device.WrappedError{Msg: "failed to get profile", Err: fault}
+
+	_, storeErr := newDeviceProfileStore(svc, nil).Get(context.Background(), 7)
+	_, lookupErr := (&profileLookupAdapter{profileSvc: svc}).BMCConfig(context.Background(), 7, nil)
+	for name, err := range map[string]error{"store": storeErr, "lookup": lookupErr} {
+		var notFound bmc.ErrProfileNotFound
+		if errors.As(err, &notFound) {
+			t.Errorf("%s: storage fault reported as ErrProfileNotFound: %v", name, err)
+		}
+		var lookup bmc.ErrProfileLookup
+		if !errors.As(err, &lookup) || lookup.ProfileID != 7 {
+			t.Errorf("%s: err = %v (%T), want ErrProfileLookup for profile 7", name, err, err)
+		}
+		if !errors.Is(err, fault) {
+			t.Errorf("%s: err = %v, want the storage cause kept", name, err)
+		}
+	}
+}
+
+func TestBMCProfileLookupError_Classifies(t *testing.T) {
+	cases := map[string]struct {
+		err      error
+		notFound bool
+	}{
+		"quicbaas miss":    {&device.WrappedError{Msg: "x", Err: quicbaas.ErrNotFound{EntityType: "profile", ID: 3}}, true},
+		"index miss":       {quicbaas.ErrNotFoundByIndex{}, true},
+		"record not found": {datastore.ErrRecordNotFound, true},
+		"invalid id":       {device.ErrInvalidProfileID{}, true},
+		"storage fault":    {&device.WrappedError{Msg: "x", Err: errors.New("io")}, false},
+	}
+	for name, tc := range cases {
+		err := bmcProfileLookupError(3, tc.err)
+		var notFound bmc.ErrProfileNotFound
+		if got := errors.As(err, &notFound); got != tc.notFound {
+			t.Errorf("%s: ErrProfileNotFound = %v, want %v (err %v)", name, got, tc.notFound, err)
+		}
 	}
 }
 
