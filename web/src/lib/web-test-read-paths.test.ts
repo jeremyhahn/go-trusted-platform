@@ -83,8 +83,7 @@ describe('scripts/web-test-read-paths.sh', () => {
     expect(r.paths).toEqual([])
   })
 
-  // Issue #2683: the e2e spec read of the #2052 gateway VIP test is one
-  // literal with / parts and no parent part, a read inside web/.
+  // A read inside web/ given as one literal with / parts and no parent part.
   it('accepts a multi-part e2e literal inside web/ without listing it', () => {
     const r = scan(
       `const t = fs.readFileSync(path.resolve(${C}, 'e2e/real-server/gateway-vips.spec.ts'), 'utf8');\n` +
@@ -94,6 +93,41 @@ describe('scripts/web-test-read-paths.sh', () => {
     expect(r.stderr).toBe('')
     expect(r.paths).toEqual([])
   })
+
+  // Issue #2683: Preflight refused #2163 (row/2052-ui-gateway-vip before
+  // af443f497) on coverage-matrix-gateway-vip.test.ts lines 50, 63, 123 and
+  // 134: a variable path (`path.resolve(cwd, file)` in a loop), a `...p`
+  // spread and a parent-literal Makefile read through that spread wrapper.
+  // Those stay refused
+  // (the variable and spread cases below): no static scan can name the file.
+  // The form the tests can write instead, the inside-web path as several
+  // literal arguments, was refused too; it is a read inside web/.
+  it('accepts several literal arguments inside web/ without listing them', () => {
+    const r = scan(
+      `const t = fs.readFileSync(path.resolve(${C}, 'e2e', 'real-server', 'gateway-vips.spec.ts'), 'utf8');\n` +
+        `const u = path.resolve(${C}, "e2e", 'real-server', 'x.spec.ts')\n`,
+    )
+    expect(r.status).toBe(0)
+    expect(r.stderr).toBe('')
+    expect(r.paths).toEqual([])
+  })
+
+  const badInsideParts: [string, string][] = [
+    ['an empty part', `''`],
+    ['a dot part', `'.'`],
+    ['a leading slash', `'/real-server'`],
+    ['a doubled slash', `'real-server//x'`],
+    ['a trailing slash', `'real-server/'`],
+    ['a backslash', `'real-server\\\\x'`],
+  ]
+  for (const [what, seg] of badInsideParts) {
+    it(`fails closed on several inside-web literals with ${what}`, () => {
+      const r = scan(`const p = path.resolve(${C}, 'e2e', ${seg}, 'x.spec.ts')\n`, 'refused.test.ts')
+      expect(r.status).not.toBe(0)
+      expect(r.stderr).toContain('refused.test.ts:1')
+      expect(r.paths).toEqual([])
+    })
+  }
 
   const D = '.'.repeat(2)
   const refused: [string, string][] = [
