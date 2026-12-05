@@ -65,7 +65,7 @@ type Factory struct {
 	webAuthnDAO      datastore.WebAuthnDAO
 	deviceDAO        *DeviceDAO
 	deviceProfileDAO *DeviceProfileDAO
-	zoneDAO          *ZoneDAO
+	zoneDAO          dnsdao.ZoneDAO
 
 	mu     sync.RWMutex
 	closed bool
@@ -242,7 +242,7 @@ func (f *Factory) adoptQRDBStore(_ context.Context, store quicbaas.QRDBKVStore) 
 	if store == nil {
 		return fmt.Errorf("adopt qrdb store: store cannot be nil")
 	}
-	f.kvStore = newMigratingKVStore(store, f.logger, entityTypeUser, entityTypeRegistration, entityTypeWebAuthn)
+	f.kvStore = newMigratingKVStore(store, f.logger, entityTypeUser, entityTypeRegistration, entityTypeWebAuthn, entityTypeZone)
 	return nil
 }
 
@@ -465,8 +465,20 @@ func (f *Factory) ZoneDAO() (dnsdao.ZoneDAO, error) {
 		return nil, ErrStorageNotStarted{}
 	}
 
+	if f.kvStore == nil {
+		return nil, ErrStorageNotStarted{}
+	}
+
 	if f.zoneDAO == nil {
-		f.zoneDAO = NewZoneDAO(f.storage, f.logger)
+		if !f.qrdbFacadeReady() {
+			f.zoneDAO = NewZoneDAO(f.storage, f.logger)
+			return f.zoneDAO, nil
+		}
+		dao, err := NewQRDBZoneDAO(f.kvStore)
+		if err != nil {
+			return nil, err
+		}
+		f.zoneDAO = dao
 	}
 	return f.zoneDAO, nil
 }
