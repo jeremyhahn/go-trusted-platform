@@ -286,7 +286,7 @@ def section_r(src):
           f"R5 the latest verdict on the head dismissed at the limit: not reviewed again, no stop ({rc}, {o})")
 
     # owner_hold: needs-owner stays a hold and hands nothing on.
-    hold = once(r"\n(          owner_hold\(\) \{\n.*?\n          \}\n)", src, "owner_hold")
+    hold = once(r"\n(          owner_hold\(\) \{\n.*?\n          \}\n)", job(src, "review"), "the codex job's owner_hold")
     hold = "\n".join(l[10:] for l in hold.split("\n")) + "\n"
     for names, want_rc in ((["code-review", "needs-owner"], 1), (["code-review", "needs-coordinator"], 0),
                            (["do-not-finish"], 0)):
