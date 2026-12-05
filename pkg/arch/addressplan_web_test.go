@@ -32,7 +32,7 @@ var webAddressFiles = []string{
 	"web/e2e/fixtures/device-api-mock.ts",
 	"web/e2e/networking.spec.ts",
 	"web/e2e/overlay.spec.ts",
-	"web/e2e/attestation-reports.spec.ts",
+	"web/e2e/real-server/attestation-reports.spec.ts",
 }
 
 func TestWebCarriesNoPrivateAddresses(t *testing.T) {
