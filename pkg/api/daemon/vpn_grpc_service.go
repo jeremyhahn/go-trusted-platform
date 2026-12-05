@@ -37,6 +37,8 @@ type VPNBackend interface {
 	SetPosturePolicy(ctx context.Context, policy vpn.PosturePolicy) (*vpn.PosturePolicy, error)
 	DeletePosturePolicy(ctx context.Context, tenantID, name string) error
 	ListPosturePolicies(ctx context.Context, tenantID string) ([]*vpn.PosturePolicy, error)
+	ListAllPeers(ctx context.Context) ([]*vpn.Peer, error)
+	ListAllPosturePolicies(ctx context.Context) ([]*vpn.PosturePolicy, error)
 }
 
 // Ensure the control-plane VPN service satisfies the backend contract.
@@ -103,6 +105,9 @@ func (s *VPNGRPCService) EnrolPeer(ctx context.Context, req *platformv1.EnrolVPN
 	if req.GetPeer() == nil {
 		return nil, vpnErrToGRPC(&vpn.ErrInvalidArgument{Field: "peer", Reason: "is required"})
 	}
+	if err := authorizeVPNTenant(ctx, req.GetPeer().GetTenantId()); err != nil {
+		return nil, err
+	}
 	peer, err := s.backend.EnrolPeer(ctx, vpn.Peer{
 		TenantID: req.GetPeer().GetTenantId(),
 		DeviceID: req.GetPeer().GetDeviceId(),
@@ -115,14 +120,26 @@ func (s *VPNGRPCService) EnrolPeer(ctx context.Context, req *platformv1.EnrolVPN
 	return &platformv1.EnrolVPNPeerResponse{Peer: vpnPeerToPb(peer)}, nil
 }
 
-// ListPeers lists the enrolled peers of one tenant, or of all.
+// ListPeers lists the enrolled peers of one tenant; an empty tenant lists
+// every tenant's, for the unbound local operator only.
 //
 // Permission: vpn:read.
 func (s *VPNGRPCService) ListPeers(ctx context.Context, req *platformv1.ListVPNPeersRequest) (*platformv1.ListVPNPeersResponse, error) {
 	if err := s.requireBackend(); err != nil {
 		return nil, err
 	}
-	peers, err := s.backend.ListPeers(ctx, req.GetTenantId())
+	if err := authorizeVPNTenant(ctx, req.GetTenantId()); err != nil {
+		return nil, err
+	}
+	// authorizeVPNTenant has refused every tenant-bound caller of an empty
+	// tenant, so only the unbound local operator reaches the system scope.
+	var peers []*vpn.Peer
+	var err error
+	if req.GetTenantId() == "" {
+		peers, err = s.backend.ListAllPeers(ctx)
+	} else {
+		peers, err = s.backend.ListPeers(ctx, req.GetTenantId())
+	}
 	if err != nil {
 		s.logger.Error(err, "vpn peer list failed")
 		return nil, vpnErrToGRPC(err)
@@ -139,6 +156,9 @@ func (s *VPNGRPCService) ListPeers(ctx context.Context, req *platformv1.ListVPNP
 // Permission: vpn:write.
 func (s *VPNGRPCService) RevokePeer(ctx context.Context, req *platformv1.RevokeVPNPeerRequest) (*platformv1.RevokeVPNPeerResponse, error) {
 	if err := s.requireBackend(); err != nil {
+		return nil, err
+	}
+	if err := authorizeVPNTenant(ctx, req.GetTenantId()); err != nil {
 		return nil, err
 	}
 	if err := s.backend.RevokePeer(ctx, req.GetTenantId(), req.GetDeviceId()); err != nil {
@@ -174,6 +194,9 @@ func (s *VPNGRPCService) GetPosturePolicy(ctx context.Context, req *platformv1.G
 	if err := s.requireBackend(); err != nil {
 		return nil, err
 	}
+	if err := authorizeVPNTenant(ctx, req.GetTenantId()); err != nil {
+		return nil, err
+	}
 	policy, err := s.backend.GetPosturePolicy(ctx, req.GetTenantId(), req.GetName())
 	if err != nil {
 		return nil, vpnErrToGRPC(err)
@@ -191,6 +214,9 @@ func (s *VPNGRPCService) SetPosturePolicy(ctx context.Context, req *platformv1.S
 	}
 	if req.GetPolicy() == nil {
 		return nil, vpnErrToGRPC(&vpn.ErrInvalidArgument{Field: "policy", Reason: "is required"})
+	}
+	if err := authorizeVPNTenant(ctx, req.GetPolicy().GetTenantId()); err != nil {
+		return nil, err
 	}
 	policy, err := s.backend.SetPosturePolicy(ctx, vpn.PosturePolicy{
 		TenantID: req.GetPolicy().GetTenantId(),
@@ -211,6 +237,9 @@ func (s *VPNGRPCService) DeletePosturePolicy(ctx context.Context, req *platformv
 	if err := s.requireBackend(); err != nil {
 		return nil, err
 	}
+	if err := authorizeVPNTenant(ctx, req.GetTenantId()); err != nil {
+		return nil, err
+	}
 	if err := s.backend.DeletePosturePolicy(ctx, req.GetTenantId(), req.GetName()); err != nil {
 		s.logger.Error(err, "vpn posture policy delete failed")
 		return nil, vpnErrToGRPC(err)
@@ -218,14 +247,26 @@ func (s *VPNGRPCService) DeletePosturePolicy(ctx context.Context, req *platformv
 	return &platformv1.DeleteVPNPosturePolicyResponse{}, nil
 }
 
-// ListPosturePolicies lists the posture policies of one tenant, or of all.
+// ListPosturePolicies lists the posture policies of one tenant; an empty
+// tenant lists every tenant's, for the unbound local operator only.
 //
 // Permission: vpn:admin.
 func (s *VPNGRPCService) ListPosturePolicies(ctx context.Context, req *platformv1.ListVPNPosturePoliciesRequest) (*platformv1.ListVPNPosturePoliciesResponse, error) {
 	if err := s.requireBackend(); err != nil {
 		return nil, err
 	}
-	policies, err := s.backend.ListPosturePolicies(ctx, req.GetTenantId())
+	if err := authorizeVPNTenant(ctx, req.GetTenantId()); err != nil {
+		return nil, err
+	}
+	// authorizeVPNTenant has refused every tenant-bound caller of an empty
+	// tenant, so only the unbound local operator reaches the system scope.
+	var policies []*vpn.PosturePolicy
+	var err error
+	if req.GetTenantId() == "" {
+		policies, err = s.backend.ListAllPosturePolicies(ctx)
+	} else {
+		policies, err = s.backend.ListPosturePolicies(ctx, req.GetTenantId())
+	}
 	if err != nil {
 		s.logger.Error(err, "vpn posture policy list failed")
 		return nil, vpnErrToGRPC(err)
@@ -270,6 +311,17 @@ func vpnErrToGRPC(err error) error {
 	default:
 		return status.Error(codes.Internal, err.Error())
 	}
+}
+
+// authorizeVPNTenant checks the request tenant against the caller's tenant.
+// A bound caller with no tenant is refused outright: the VPN backend reads an
+// empty tenant as every tenant, so letting "" match "" would list them all.
+// Every other case defers to authorizeIAMTenant.
+func authorizeVPNTenant(ctx context.Context, requested string) error {
+	if caller, bound := callerTenant(ctx); bound && caller == "" {
+		return status.Error(codes.PermissionDenied, "vpn: caller is not bound to a tenant")
+	}
+	return authorizeIAMTenant(ctx, requested)
 }
 
 func vpnPeerToPb(peer *vpn.Peer) *platformv1.VPNPeer {

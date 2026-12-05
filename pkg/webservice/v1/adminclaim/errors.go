@@ -146,6 +146,21 @@ func (e ErrAnchorUnreadable) Error() string {
 
 func (e ErrAnchorUnreadable) Unwrap() error { return e.Cause }
 
+// ErrAnchorChainRejected is returned by WriteTrustAnchor when the offered
+// CA chain could not be proven to have issued the first-boot admin
+// certificate. Nothing is written: the claim routes stay unregistered.
+// The message names the anchor path only; the cause is kept for logs.
+type ErrAnchorChainRejected struct {
+	Path  string
+	Cause error
+}
+
+func (e ErrAnchorChainRejected) Error() string {
+	return fmt.Sprintf("adminclaim: CA chain rejected for admin trust anchor %q", e.Path)
+}
+
+func (e ErrAnchorChainRejected) Unwrap() error { return e.Cause }
+
 // ErrTooManyOutstanding is returned when the pre-auth secret store is at
 // capacity. It fails the new request rather than evicting a live one.
 type ErrTooManyOutstanding struct {

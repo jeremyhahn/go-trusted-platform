@@ -56,6 +56,11 @@ type QUICServiceHandler struct {
 	// delegate to so the QUIC transport has identical semantics to gRPC.
 	// It is (re)built by the device service setters (rebuildDeviceGRPC).
 	deviceGRPC *DeviceGRPCService
+	// attestChallengesOf is the daemon's DeviceGRPCService whose challenge
+	// store and challenge requirement the QUIC delegate shares, so a
+	// challenge issued over another transport is honoured and consumed once
+	// (#2136); nil keeps a private store.
+	attestChallengesOf *DeviceGRPCService
 	// akTrust and deviceVerdicts are the device quote verifier's
 	// dependencies, threaded into deviceGRPC on every rebuild.
 	akTrust        AKTrustAnchor
@@ -386,6 +391,15 @@ func (h *QUICServiceHandler) SetDeviceBootCA(ca BootCABundle) {
 	h.rebuildDeviceGRPC()
 }
 
+// SetDeviceAttestChallenges makes the QUIC attest delegate check challenges
+// against src's challenge store and follow src's challenge requirement, so
+// a challenge issued over MCP, gRPC, REST or the Unix socket is single use
+// across every transport, QUIC included (#2136, ruling 1234).
+func (h *QUICServiceHandler) SetDeviceAttestChallenges(src *DeviceGRPCService) {
+	h.attestChallengesOf = src
+	h.rebuildDeviceGRPC()
+}
+
 // RequireClientCert makes the handler refuse every request that does not
 // arrive over a connection with a verified client certificate, except the
 // diskless boot-certificate request (the node has no certificate yet). The
@@ -639,9 +653,14 @@ func (h *QUICServiceHandler) HandleRequest(ctx context.Context, req *quicwire.Re
 	// get/list/logs/attest, whose direct opcodes are shadowed by the PXE
 	// ranges) in payload[0]; handleVMServiceOperation routes each to its
 	// handler. 0x60 and 0x61 are the object storage and DNS categories
-	// above; the rest of 0x62-0x6A is unassigned.
+	// above. 0x66/0x67 are attestation manifest list/delete (below);
+	// 0x62-0x65, 0x68 and 0x6A are unassigned.
 	case req.Opcode == quicwire.OpVMExtendedCategory:
 		return h.handleVMServiceOperation(ctx, req)
+
+	// Attestation manifest list/delete (0x66, 0x67; #1686, ruling 931).
+	case req.Opcode == quicwire.OpAttestListManifests || req.Opcode == quicwire.OpAttestDeleteManifest:
+		return h.handleAttestationOperation(ctx, req)
 
 	// IAK Extended Operations (0x6B-0x6E)
 	case req.Opcode >= quicwire.OpIAKInstallCert && req.Opcode <= quicwire.OpActivateCredential:

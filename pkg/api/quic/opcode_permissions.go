@@ -234,8 +234,9 @@ var (
 	containerWrite  = OpcodePermission{Resource: "container", Action: actionWrite}
 	containerDelete = OpcodePermission{Resource: "container", Action: actionDelete}
 
-	attestationRead  = OpcodePermission{Resource: "attestation", Action: actionRead}
-	attestationWrite = OpcodePermission{Resource: "attestation", Action: actionWrite}
+	attestationRead   = OpcodePermission{Resource: "attestation", Action: actionRead}
+	attestationWrite  = OpcodePermission{Resource: "attestation", Action: actionWrite}
+	attestationDelete = OpcodePermission{Resource: "attestation", Action: actionDelete}
 
 	caRead = OpcodePermission{Resource: "ca", Action: actionRead}
 
@@ -439,6 +440,8 @@ var opcodePermissions = map[byte]OpcodePermission{
 	quicwire.OpAttestVerifyManifest: attestationRead,
 	quicwire.OpAttestHost:           attestationWrite,
 	quicwire.OpAttestVMWorkload:     attestationWrite,
+	quicwire.OpAttestListManifests:  attestationRead,
+	quicwire.OpAttestDeleteManifest: attestationDelete,
 
 	// Certificates and the CA (gRPC CAService). Certificates are the go-qrdb
 	// certs family; the CA's own metadata, bundle and CRL are ca:read.
@@ -839,10 +842,11 @@ var categoryPermissions = map[byte]map[byte]OpcodePermission{
 	// Per-tenant barrier (gRPC TenantService): the tenant scopes the
 	// tenant opcodes carry.
 	quicwire.OpTenantBarrierCategory: {
-		quicwire.TenantBarrierSubInit:   tenantWrite,
-		quicwire.TenantBarrierSubUnseal: tenantWrite,
-		quicwire.TenantBarrierSubSeal:   tenantWrite,
-		quicwire.TenantBarrierSubStatus: tenantRead,
+		quicwire.TenantBarrierSubInit:                   tenantWrite,
+		quicwire.TenantBarrierSubUnseal:                 tenantWrite,
+		quicwire.TenantBarrierSubSeal:                   tenantWrite,
+		quicwire.TenantBarrierSubStatus:                 tenantRead,
+		quicwire.TenantBarrierSubInitialAdminInvitation: tenantWrite,
 	},
 
 	// BMC (gRPC BMCService): each sub-opcode takes its method's scope.

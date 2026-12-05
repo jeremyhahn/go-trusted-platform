@@ -7,6 +7,9 @@
  * - ActivateCredential: recover the secret (behind a confirm dialog, it
  *   uses the TPM's EK and AK)
  * - GetRandom: draw random bytes from the TPM
+ *
+ * #2069: a refusal shows the server's message, and MakeCredential shows the
+ * wrapped secret, so an operator can compare it with the recovered one.
  */
 import * as React from "react";
 import {
@@ -28,23 +31,37 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog";
 import { Loader2 } from "lucide-react";
+import { Gated } from "@/components/features/capabilities/gated";
 import { base64ToHex, textToBase64, useTPMOps, useToast } from "@/hooks";
+
+/**
+ * failureMessage reads the server's reason from a refused mutation:
+ * useMutation rejects with a MutationError object, not an Error (#2069).
+ */
+function failureMessage(err: unknown): string {
+  if (err instanceof Error) return err.message;
+  if (err !== null && typeof err === "object" && typeof (err as { message?: unknown }).message === "string") {
+    return (err as { message: string }).message;
+  }
+  return String(err);
+}
 
 export default function TPMCredentialPage() {
   const { toast } = useToast();
-  const { makeCredential, activateCredential, getRandom } = useTPMOps();
+  const { makeCredential, activateCredential, getRandom, getAK } = useTPMOps();
 
   const [akName, setAkName] = React.useState("");
   const [secret, setSecret] = React.useState("");
   const [credentialBlob, setCredentialBlob] = React.useState("");
   const [encryptedSecret, setEncryptedSecret] = React.useState("");
+  const [wrappedSecret, setWrappedSecret] = React.useState("");
   const [confirmOpen, setConfirmOpen] = React.useState(false);
   const [numBytes, setNumBytes] = React.useState("32");
 
   const fail = (title: string) => (err: unknown) => {
     toast({
       title,
-      description: err instanceof Error ? err.message : String(err),
+      description: failureMessage(err),
       variant: "destructive",
     });
   };
@@ -57,9 +74,24 @@ export default function TPMCredentialPage() {
       });
       setCredentialBlob(resp.credentialBlob ?? "");
       setEncryptedSecret(resp.encryptedSecret ?? "");
+      setWrappedSecret(resp.secret ?? "");
       toast({ title: "Credential made", variant: "success" });
     } catch (err) {
       fail("MakeCredential failed")(err);
+    }
+  };
+
+  // onUsePlatformAK fills the AK name from the platform AK (GetAK).
+  const onUsePlatformAK = async () => {
+    try {
+      const resp = await getAK.mutateAsync(undefined);
+      if (!resp.name) {
+        fail("GetAK failed")(new Error("the server returned no AK name"));
+        return;
+      }
+      setAkName(resp.name);
+    } catch (err) {
+      fail("GetAK failed")(err);
     }
   };
 
@@ -103,16 +135,38 @@ export default function TPMCredentialPage() {
         <CardContent className="space-y-4">
           <div className="space-y-2">
             <Label htmlFor="ak-name">AK name (base64)</Label>
-            <Input id="ak-name" value={akName} onChange={(e) => setAkName(e.target.value)} />
+            <div className="flex gap-2">
+              <Input id="ak-name" value={akName} onChange={(e) => setAkName(e.target.value)} />
+              <Gated op="GET /api/v1/tpm/ak">
+                <Button
+                  variant="outline"
+                  size="sm"
+                  onClick={onUsePlatformAK}
+                  disabled={getAK.isLoading}
+                >
+                  Use platform AK
+                </Button>
+              </Gated>
+            </div>
           </div>
           <div className="space-y-2">
             <Label htmlFor="secret">Secret (optional)</Label>
             <Input id="secret" value={secret} onChange={(e) => setSecret(e.target.value)} />
           </div>
-          <Button onClick={onMake} disabled={!akName.trim() || makeCredential.isLoading}>
-            {makeCredential.isLoading && <Loader2 className="mr-2 h-4 w-4 animate-spin" />}
-            Make Credential
-          </Button>
+          <Gated op="POST /api/v1/tpm/make-credential">
+            <Button onClick={onMake} disabled={!akName.trim() || makeCredential.isLoading}>
+              {makeCredential.isLoading && <Loader2 className="mr-2 h-4 w-4 animate-spin" />}
+              Make Credential
+            </Button>
+          </Gated>
+          {wrappedSecret && (
+            <div className="space-y-1">
+              <p className="text-sm font-medium">Wrapped secret</p>
+              <code data-testid="wrapped-secret" className="text-xs break-all">
+                {base64ToHex(wrappedSecret)}
+              </code>
+            </div>
+          )}
         </CardContent>
       </Card>
 
@@ -140,13 +194,15 @@ export default function TPMCredentialPage() {
               onChange={(e) => setEncryptedSecret(e.target.value)}
             />
           </div>
-          <Button
-            variant="destructive"
-            onClick={() => setConfirmOpen(true)}
-            disabled={!credentialBlob || !encryptedSecret || activateCredential.isLoading}
-          >
-            Activate Credential
-          </Button>
+          <Gated op="POST /api/v1/tpm/activate-credential">
+            <Button
+              variant="destructive"
+              onClick={() => setConfirmOpen(true)}
+              disabled={!credentialBlob || !encryptedSecret || activateCredential.isLoading}
+            >
+              Activate Credential
+            </Button>
+          </Gated>
           {activatedSecret !== undefined && (
             <div className="space-y-1">
               <p className="text-sm font-medium">Recovered secret</p>
@@ -175,10 +231,12 @@ export default function TPMCredentialPage() {
               onChange={(e) => setNumBytes(e.target.value)}
             />
           </div>
-          <Button onClick={onRandom} disabled={getRandom.isLoading}>
-            {getRandom.isLoading && <Loader2 className="mr-2 h-4 w-4 animate-spin" />}
-            Get Random
-          </Button>
+          <Gated op="POST /api/v1/tpm/random">
+            <Button onClick={onRandom} disabled={getRandom.isLoading}>
+              {getRandom.isLoading && <Loader2 className="mr-2 h-4 w-4 animate-spin" />}
+              Get Random
+            </Button>
+          </Gated>
           {randomBytes !== undefined && (
             <code data-testid="random-bytes" className="block text-xs break-all">
               {base64ToHex(randomBytes)}

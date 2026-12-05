@@ -1,15 +1,20 @@
 # go-trusted-platform devcontainer: one Dockerfile, the shipped stages built
-# FROM base (handbook devcontainer.md §1).
+# FROM base-os (handbook devcontainer.md §1).
 #
 #   tools        build-only: govulncheck and trivy, built or downloaded into /out;
 #                swag (integration only) into /out-integration
 #   modules      build-only: the module caches of the root module, sdk/go and
 #                the build/tools-src tool modules, fetched with the forge
 #                credentials
-#   base         the Go toolchain, the C toolchain cgo and -race need, the
+#   base-os      the Go toolchain, the C toolchain cgo and -race need, the
 #                OpenSSL headers the TPM simulator compiles against, a non-root
-#                user and the verified module cache; GOPROXY=off
-#   toolchain    base + every tool the Makefile calls. `make build`, `make test`,
+#                user, an empty /gocache and an empty /gomodcache mount point
+#   base         base-os + the verified module cache; GOPROXY=off (integration
+#                only)
+#   toolchain    base-os + every tool the Makefile calls, and no module cache:
+#                it is mounted read-only at /gomodcache at run time
+#                (scripts/in-toolchain-image.sh), so `trivy image` never scans
+#                third-party fixtures in it. `make build`, `make test`,
 #                `make security` and `make deps-check` run here, in CI too.
 #   integration  base + the integration suite's system packages (swtpm,
 #                tpm2-tss, Open vSwitch, qemu, cryptsetup, the ISO and
@@ -112,7 +117,7 @@ RUN set -eu; \
     (cd sdk/go && go mod verify)
 
 # ---------------------------------------------------------------------------
-FROM ${GO_IMAGE} AS base
+FROM ${GO_IMAGE} AS base-os
 ARG DEBIAN_FRONTEND=noninteractive
 # GOTOOLCHAIN=local: a go.mod asking for a newer Go fails instead of
 # downloading one. CGO for -race and the TPM simulator.
@@ -132,7 +137,7 @@ ENV GOTOOLCHAIN=local \
 # InRelease with a new Date:, and `apt-get upgrade` takes Debian's fixes before `trivy image`
 # scans for them (libexpat CVE-2025-59375 / CVE-2026-77214, PR #991). The dated
 # default applies only to a build that passes nothing. A new key rebuilds this
-# layer and, through FROM base, every apt layer of toolchain and integration.
+# layer and, through FROM base-os, every apt layer of toolchain and integration.
 ARG APT_REFRESH=2026-10-22
 RUN set -eu; \
     echo "apt refresh: ${APT_REFRESH}"; \
@@ -145,18 +150,33 @@ RUN set -eu; \
     groupadd -g 10001 dev; \
     useradd -m -u 10001 -g dev -d /home/dev dev; \
     install -d -m 0755 -o 10001 -g 10001 /src
+# Open the (empty) build cache for writing to any uid. /gomodcache is only an
+# empty mount point here: base copies the verified module cache into it, and a
+# toolchain container gets it as a read-only volume (scripts/in-toolchain-image.sh
+# v6). The race-instrumented standard library is not pre-built here: it cost
+# 11 minutes of every uncached image build (CA m639), and the race job builds
+# it on first use.
+RUN install -d -m 0777 /gocache && install -d -m 0755 /gomodcache
+
+# ---------------------------------------------------------------------------
+# base-os + the verified module cache, for integration only. The modules stage
+# opened the cache for reading by any uid.
+FROM base-os AS base
 COPY --from=modules /gomodcache /gomodcache
-# Open the (empty) build cache for writing to any uid; the module cache was
-# opened for reading in the modules stage. The race-instrumented standard
-# library is not pre-built here: it cost 11 minutes of every uncached image
-# build (CA m639), and the race job builds it on first use.
-RUN install -d -m 0777 /gocache
 # Nothing fetches a module at run time (devcontainer.md §4).
 ENV GOPROXY=off
 
 # ---------------------------------------------------------------------------
-FROM base AS toolchain
+# No module cache in this image (DS-11241): `trivy image` scans the toolchain
+# image before it is published, with secret scanning on, and the test fixtures
+# and sample keys of third-party modules in a baked cache read as secrets and
+# refused the publish. scripts/in-toolchain-image.sh mounts the cache read-only
+# at /gomodcache at run time, from a volume keyed by the go.sum files.
+FROM base-os AS toolchain
 ARG DEBIAN_FRONTEND=noninteractive
+# Nothing fetches a module at run time (devcontainer.md §4); a bridge stage of
+# scripts/in-toolchain-image.sh reopens GOPROXY for itself.
+ENV GOPROXY=off
 # GOTMPDIR: the go command's work directory ($WORK: every compiled package and
 # linked test binary of a run) goes beside the build cache, on disk, wherever
 # that cache is mounted. Under the default it lands in the size-capped /tmp

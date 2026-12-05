@@ -54,7 +54,7 @@ type ClusterService struct {
 // NewClusterService creates a new cluster service that wraps the cluster.Coordinator.
 // Returns an error if the app doesn't have QuicBaaS configured or cluster coordination
 // is not available.
-// Kept with no caller: the cluster registration lane wires it to clear the ClusterService stubs (docs/cluster/engineering.md).
+// It has no caller: serve does not wire this build-tagged chain; it sets its servicer from pkg/app/backends/cluster.go through appbackends.WireSDKBackends (docs/cluster/engineering.md).
 func NewClusterService(application *app.App, logger *slog.Logger) (*ClusterService, error) {
 	if application == nil {
 		return nil, ErrInvalidConfig{Reason: "application is required for cluster service"}
@@ -80,9 +80,9 @@ func NewClusterService(application *app.App, logger *slog.Logger) (*ClusterServi
 		return nil, ErrInvalidConfig{Reason: "QuicBaaS service not available"}
 	}
 
-	// Check if the service supports cluster coordination (built with cluster tag)
+	// Check if the service supports cluster coordination (the database layer must expose a coordinator)
 	if _, ok := dbSvc.(clusterComponentsGetter); !ok {
-		return nil, ErrInvalidConfig{Reason: "QuicBaaS service does not support cluster coordination (build with -tags cluster)"}
+		return nil, ErrInvalidConfig{Reason: "QuicBaaS service does not support cluster coordination"}
 	}
 
 	return &ClusterService{

@@ -44,12 +44,12 @@ func setupMockDAO(t *testing.T) (*GenericDAO[*TestRole], *MockStorage) {
 	mock := NewMockStorage()
 	require.NoError(t, mock.Start(context.Background()))
 
-	return newMockRoleDAO(t, mock), mock
+	return newMockTestRoleStore(t, mock), mock
 }
 
-// newMockRoleDAO builds a TestRole DAO on an existing store, so a test can
+// newMockTestRoleStore builds a TestRole DAO on an existing store, so a test can
 // open a second DAO instance over the data the first one wrote.
-func newMockRoleDAO(t *testing.T, mock *MockStorage) *GenericDAO[*TestRole] {
+func newMockTestRoleStore(t *testing.T, mock *MockStorage) *GenericDAO[*TestRole] {
 	return NewGenericDAO[*TestRole](
 		mock,
 		"TestRole",
@@ -503,7 +503,7 @@ func TestGenericDAO_SecondInstanceReadsSavedEntities_Mock(t *testing.T) {
 	}
 
 	// A DAO opened later over the same store sees everything the first wrote.
-	dao2 := newMockRoleDAO(t, mock)
+	dao2 := newMockTestRoleStore(t, mock)
 	for _, role := range roles {
 		retrieved, err := dao2.Get(ctx, role.ID)
 		require.NoError(t, err)
@@ -550,6 +550,45 @@ func TestGenericDAO_ConcurrentSaveAndGet_Mock(t *testing.T) {
 	count, err := dao.Count(ctx)
 	require.NoError(t, err)
 	assert.GreaterOrEqual(t, count, seeded+workers)
+}
+
+// TestGenericDAO_ConcurrentAutoIDsUnique_Mock saves many ID-0 entities from
+// parallel goroutines: every auto-assigned ID must be distinct, so no save
+// overwrites another and Count equals the number saved.
+func TestGenericDAO_ConcurrentAutoIDsUnique_Mock(t *testing.T) {
+	dao, mock := setupMockDAO(t)
+	defer mock.Stop(context.Background())
+
+	ctx := context.Background()
+	const n = 200
+	roles := make([]*TestRole, n)
+	errs := make(chan error, n)
+	var wg sync.WaitGroup
+	for i := range roles {
+		roles[i] = &TestRole{Name: fmt.Sprintf("auto-%d", i)}
+		wg.Add(1)
+		go func(r *TestRole) {
+			defer wg.Done()
+			errs <- dao.Save(ctx, r)
+		}(roles[i])
+	}
+	wg.Wait()
+	close(errs)
+	for err := range errs {
+		require.NoError(t, err)
+	}
+
+	seen := make(map[uint64]string, n)
+	for _, r := range roles {
+		require.NotZero(t, r.EntityID())
+		if prev, dup := seen[r.EntityID()]; dup {
+			t.Fatalf("ID %d assigned to both %q and %q", r.EntityID(), prev, r.Name)
+		}
+		seen[r.EntityID()] = r.Name
+	}
+	count, err := dao.Count(ctx)
+	require.NoError(t, err)
+	assert.EqualValues(t, n, count)
 }
 
 // errSeedMismatch reports a concurrent read that returned another entity.

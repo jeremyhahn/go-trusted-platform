@@ -428,7 +428,7 @@ func TestCov964_DefaultStopVMProcess(t *testing.T) {
 
 func TestCov964_DefaultVTPMDeviceWithoutSWTPM(t *testing.T) {
 	orch := newSWTPMTestOrchestrator(t, &fakeHost{})
-	socket := filepath.Join(t.TempDir(), "missing.sock")
+	socket := filepath.Join(shortSocketDir(t), "missing.sock")
 
 	device, err := orch.defaultVTPMDevice(socket)
 
@@ -442,7 +442,7 @@ func TestCov964_DefaultVTPMDeviceWithoutSWTPM(t *testing.T) {
 func TestCov964_RealMigrateSessionNeedsAConnectedMonitor(t *testing.T) {
 	ctx := context.Background()
 	logger := logging.DefaultLogger()
-	mon := qemu.NewMonitor(filepath.Join(t.TempDir(), "qmp.sock"), time.Second, logger)
+	mon := qemu.NewMonitor(filepath.Join(shortSocketDir(t), "qmp.sock"), time.Second, logger)
 	session := &realMigrateSession{mon: mon, mgr: qemu.NewMigrationManager(mon, logger)}
 
 	tests := []struct {
@@ -475,7 +475,7 @@ func TestCov964_RealMigrateSessionNeedsAConnectedMonitor(t *testing.T) {
 func TestCov964_QEMUIncomingReceiver(t *testing.T) {
 	ctx := context.Background()
 	_, qi := cov964Created(t)
-	mon := qemu.NewMonitor(filepath.Join(t.TempDir(), "qmp.sock"), time.Second, logging.DefaultLogger())
+	mon := qemu.NewMonitor(filepath.Join(shortSocketDir(t), "qmp.sock"), time.Second, logging.DefaultLogger())
 	receiver := &qemuIncomingReceiver{vm: qi.vm, monitor: mon, port: 49152}
 
 	assert.Equal(t, 49152, receiver.Port())
@@ -519,8 +519,8 @@ func TestCov964_DefaultNewIncomingReceiverHostFailures(t *testing.T) {
 		assert.ErrorIs(t, err, qemu.ErrOVMFNotFound)
 		dirs, globErr := filepath.Glob(filepath.Join(orch.config.WorkDir, "incoming-*"))
 		require.NoError(t, globErr)
-		require.Len(t, dirs, 1)
-		assert.NoFileExists(t, filepath.Join(dirs[0], "disk.qcow2"))
+		// A receiver that fails to launch leaves no work directory (#2021 C6).
+		assert.Empty(t, dirs, "a failed launch must remove its incoming-* work directory")
 	})
 }
 
@@ -807,7 +807,7 @@ func TestCov964_MigrateVMUnknownInstance(t *testing.T) {
 	assert.ErrorIs(t, err, ErrInstanceNotFound)
 	assert.False(t, dest.prepared, "the destination is never contacted")
 
-	orch.retireMigratedInstance("ghost")
+	orch.retireMigratedInstance("ghost", MigrateModeCold)
 	_, getErr := orch.Get(context.Background(), "vm1")
 	assert.NoError(t, getErr, "retiring an unknown VM leaves the others alone")
 }

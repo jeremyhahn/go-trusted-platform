@@ -45,6 +45,8 @@ type inProcProfileServer struct {
 	lastConfig *platformv1.FindConfigForDeviceRequest
 	lastAttest *platformv1.AttestDeviceRequest
 	fail       error
+
+	lastChallenge *platformv1.IssueAttestationChallengeRequest
 }
 
 // AttestDevice answers a negative verdict for device 42, the one registered
@@ -148,7 +150,7 @@ func (s *inProcProfileServer) FindConfigForDevice(_ context.Context, r *platform
 // and returns it with CLI flags for each output format pointing at it.
 func startProfileServer(t *testing.T) (*inProcProfileServer, func(cli.OutputFormat) *cli.CommonFlags) {
 	t.Helper()
-	sock := filepath.Join(t.TempDir(), "platformd.sock")
+	sock := filepath.Join(shortSocketDir(t), "platformd.sock")
 	lis, err := net.Listen("unix", sock)
 	require.NoError(t, err)
 	srv := &inProcProfileServer{profiles: map[uint64]*platformv1.DeviceProfile{

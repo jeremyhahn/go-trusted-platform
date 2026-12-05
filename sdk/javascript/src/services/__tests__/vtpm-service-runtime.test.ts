@@ -277,6 +277,43 @@ describe('VTPMService bundle runtime', () => {
     expect(mockClient.post).not.toHaveBeenCalled();
   });
 
+  it('getBundleState GETs /bundles/{id}/state', async () => {
+    await service.getBundleState('vm 1');
+    expect(mockClient.get).toHaveBeenCalledWith('/v1/vtpm/bundles/vm%201/state');
+    expect(mockClient.post).not.toHaveBeenCalled();
+  });
+
+  it('getBundleState returns the running flag and socket path', async () => {
+    const state = { bundle_id: 'vm-1', running: true, socket_path: '/run/vtpm/vm-1.sock' };
+    vi.mocked(mockClient.get).mockResolvedValue({ success: true, data: state });
+    const r = await service.getBundleState('vm-1');
+    expect(r.success).toBe(true);
+    expect(r.data).toEqual(state);
+  });
+
+  it('getBundleState gives a daemon /state reply its bundle_id from id', async () => {
+    vi.mocked(mockClient.get).mockResolvedValue({
+      success: true,
+      data: {
+        id: 'vm-1',
+        running: true,
+        socket_path: '/run/vtpm/vm-1.sock',
+        timestamp: '2026-11-12T00:00:00Z',
+      },
+    });
+    const r = await service.getBundleState('vm-1');
+    expect(r.data?.bundle_id).toBe('vm-1');
+    expect(r.data?.running).toBe(true);
+    expect(r.data?.socket_path).toBe('/run/vtpm/vm-1.sock');
+  });
+
+  it('getBundleState passes a failed read unchanged', async () => {
+    const failed = { success: false, error: { code: 'NOT_FOUND', message: 'bundle not found' } };
+    vi.mocked(mockClient.get).mockResolvedValue(failed);
+    const r = await service.getBundleState('vm-1');
+    expect(r).toEqual(failed);
+  });
+
   it('propagates a transport error unchanged', async () => {
     const failure = new Error('409 Conflict: vtpm: bundle not running');
     vi.mocked(mockClient.post).mockRejectedValue(failure);
@@ -342,4 +379,34 @@ describe('extendBundlePCR transport', () => {
       expect(thrown !== undefined || result?.success === false).toBe(true);
     });
   }
+
+  it('sends cloneTemplate once when the response is lost', async () => {
+    const fetchImpl = vi
+      .fn()
+      .mockRejectedValueOnce(new TypeError('Failed to fetch'))
+      .mockResolvedValue(
+        new Response(JSON.stringify({ bundle: { id: 'vm1.example' } }), {
+          status: 201,
+          headers: { 'Content-Type': 'application/json' },
+        })
+      );
+    const client = new ApiClient({
+      baseUrl: 'https://platform.test/api/v1',
+      fetch: fetchImpl as unknown as typeof fetch,
+      retry: { maxRetries: 3, initialDelayMs: 1, maxDelayMs: 1 },
+    });
+
+    let result: { success: boolean } | undefined;
+    let thrown: unknown;
+    try {
+      result = await new VTPMService(client).cloneTemplate({
+        options: { templateId: 'tpl-1', hostname: 'vm1.example' },
+      });
+    } catch (err) {
+      thrown = err;
+    }
+
+    expect(fetchImpl).toHaveBeenCalledTimes(1);
+    expect(thrown !== undefined || result?.success === false).toBe(true);
+  });
 });

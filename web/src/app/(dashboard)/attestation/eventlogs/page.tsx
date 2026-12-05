@@ -24,7 +24,7 @@ import {
   FileCode,
   Loader2,
 } from "lucide-react";
-import { useApi, useAttestation, useToast } from "@/hooks";
+import { useApi, useAttestation, useCapabilities, useToast } from "@/hooks";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 
 /**
@@ -170,6 +170,8 @@ const columns: ColumnDef<EventLog>[] = [
 export default function EventLogsPage() {
   const { toast } = useToast();
   const attestation = useAttestation();
+  const { loading: capsLoading, capability } = useCapabilities();
+  const listCap = capability("GET /api/v1/attestation/manifests");
 
   // Fetch manifests to extract event log data
   const {
@@ -181,6 +183,7 @@ export default function EventLogsPage() {
     () => attestation.listManifests({}),
     [],
     {
+      enabled: !capsLoading && listCap.enabled,
       onError: (err) => {
         toast({
           title: 'Error loading event logs',
@@ -273,6 +276,21 @@ export default function EventLogsPage() {
     URL.revokeObjectURL(url);
   };
 
+  if (!capsLoading && !listCap.enabled) {
+    return (
+      <div className="container mx-auto py-6">
+        <Card data-testid="attestation-eventlogs-not-enabled">
+          <CardHeader>
+            <CardTitle>Event logs are not enabled on this server</CardTitle>
+          </CardHeader>
+          <CardContent>
+            <p className="text-sm text-muted-foreground">{listCap.reason}</p>
+          </CardContent>
+        </Card>
+      </div>
+    );
+  }
+
   if (error) {
     return (
       <div className="container mx-auto py-6">
@@ -295,7 +313,7 @@ export default function EventLogsPage() {
     );
   }
 
-  if (isLoading) {
+  if (isLoading || capsLoading) {
     return (
       <div className="container mx-auto py-6">
         <Card>

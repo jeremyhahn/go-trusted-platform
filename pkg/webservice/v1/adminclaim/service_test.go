@@ -787,7 +787,7 @@ func TestFinishPasskey_FirstClaimKeepsTheRoutineRecord(t *testing.T) {
 
 	records := h.logs.records(t, claimedMsg)
 	require.Len(t, records, 1)
-	assert.Equal(t, "cred-1", records[0]["credential_id"])
+	assert.NotContains(t, records[0], "credential_id", "the credential id is not logged")
 	assert.Equal(t, testTenantID, records[0]["tenant_id"])
 	assert.Empty(t, h.logs.records(t, securityMsg),
 		"a first claim is routine, not a security event")

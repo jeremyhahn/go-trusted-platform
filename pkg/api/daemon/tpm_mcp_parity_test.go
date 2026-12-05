@@ -20,8 +20,10 @@ import (
 	"crypto/elliptic"
 	"crypto/rand"
 	"encoding/base64"
+	"errors"
 	"testing"
 
+	"github.com/google/go-tpm/tpm2"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"google.golang.org/grpc/codes"
@@ -44,12 +46,22 @@ func (t *iakTPM) IAKAttributes() (*xkmssdk.KeyAttributes, error) { return t.attr
 func (t *iakTPM) IAK() (crypto.PublicKey, error)                 { return t.pub, nil }
 func (t *iakTPM) RandomBytes(n int) ([]byte, error)              { return make([]byte, n), nil }
 
+// KeyAttributes answers the live residency read for the cached IAK; any
+// other handle is a key the TPM does not hold.
+func (t *iakTPM) KeyAttributes(handle xkmssdk.TPMHandle) (*xkmssdk.KeyAttributes, error) {
+	if t.attrs != nil && t.attrs.TPMAttributes != nil && t.attrs.TPMAttributes.Handle == handle {
+		return t.attrs, nil
+	}
+	return nil, tpm2.TPMRCHandle
+}
+
 func newIAKTPM(t *testing.T, withIAK bool) *iakTPM {
 	t.Helper()
 	tpm := &iakTPM{attrs: &xkmssdk.KeyAttributes{
 		TPMAttributes: &xkmssdk.TPMAttributes{
 			Handle:         xkmssdk.TPMHandle(0x81010002),
 			PublicKeyBytes: []byte("iak-public"),
+			Name:           tpm2.TPM2BName{Buffer: []byte("iak-name")},
 		},
 	}}
 	if withIAK {
@@ -108,6 +120,12 @@ func TestTPMParity_IAK(t *testing.T) {
 		answer := got.(map[string]interface{})
 		assert.Equal(t, resp.GetHandle(), answer["handle"])
 		assert.Equal(t, base64.StdEncoding.EncodeToString(resp.GetPublicKey()), answer["public_key"])
+		// #2069: GetAK answers the AK's TPM name so the UI can show it.
+		if got := string(resp.GetName()); got != "iak-name" {
+			t.Fatalf("GetAK name = %q, want %q (#2069)", got, "iak-name")
+		}
+		assert.Equal(t, base64.StdEncoding.EncodeToString(resp.GetName()), answer["name"], "MCP TPMGetIAK answers the AK name (#2069)")
+		assert.Equal(t, base64.StdEncoding.EncodeToString([]byte("iak-name")), answer["name"])
 	})
 
 	t.Run("absent", func(t *testing.T) {
@@ -117,6 +135,56 @@ func TestTPMParity_IAK(t *testing.T) {
 		assert.Equal(t, codes.NotFound, status.Code(grpcErr))
 		assert.Equal(t, codes.NotFound, status.Code(mcpErr))
 	})
+}
+
+// residencyErrTPM fails the live residency read with err.
+type residencyErrTPM struct {
+	xkmssdk.TrustedPlatformModule
+	err error
+}
+
+func (t *residencyErrTPM) KeyAttributes(xkmssdk.TPMHandle) (*xkmssdk.KeyAttributes, error) {
+	return nil, t.err
+}
+
+// TestTPMResidency_DeviceErrorIsNotNotFound: only TPM_RC_HANDLE (an absent
+// persistent handle) means a missing EK or IAK; a device failure on the
+// residency read keeps its own class and message (#2524).
+func TestTPMResidency_DeviceErrorIsNotNotFound(t *testing.T) {
+	ctx := context.Background()
+	transport := errors.New("tpm transport closed")
+
+	reads := map[string]func(base xkmssdk.TrustedPlatformModule, err error) error{
+		"GetAK": func(base xkmssdk.TrustedPlatformModule, err error) error {
+			_, rpcErr := newTPMGRPCServiceWith(&residencyErrTPM{TrustedPlatformModule: base, err: err}).GetAK(ctx, &platformv1.GetAKRequest{})
+			return rpcErr
+		},
+		"GetEK": func(base xkmssdk.TrustedPlatformModule, err error) error {
+			_, rpcErr := newTPMGRPCServiceWith(&residencyErrTPM{TrustedPlatformModule: base, err: err}).GetEK(ctx, &platformv1.GetEKRequest{})
+			return rpcErr
+		},
+		"MCP TPMGetEK": func(base xkmssdk.TrustedPlatformModule, err error) error {
+			_, mcpErr := newMCPProviderWithTPM(&residencyErrTPM{TrustedPlatformModule: base, err: err}).TPMGetEK(ctx)
+			return mcpErr
+		},
+	}
+	bases := map[string]func() xkmssdk.TrustedPlatformModule{
+		"GetAK":        func() xkmssdk.TrustedPlatformModule { return newIAKTPM(t, true) },
+		"GetEK":        func() xkmssdk.TrustedPlatformModule { return &attrsTPM{} },
+		"MCP TPMGetEK": func() xkmssdk.TrustedPlatformModule { return &attrsTPM{} },
+	}
+	for name, read := range reads {
+		t.Run(name+"/device error", func(t *testing.T) {
+			err := read(bases[name](), transport)
+			require.Error(t, err)
+			assert.NotEqual(t, codes.NotFound, status.Code(err))
+			assert.Contains(t, err.Error(), "transport closed")
+		})
+		t.Run(name+"/absent handle", func(t *testing.T) {
+			err := read(bases[name](), tpm2.TPMRCHandle)
+			assert.Equal(t, codes.NotFound, status.Code(err))
+		})
+	}
 }
 
 // TestTPMParity_Random: the same byte count on both transports, and

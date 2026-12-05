@@ -28,6 +28,7 @@ import (
 	"github.com/jeremyhahn/go-trusted-platform/pkg/api/quic"
 	restapi "github.com/jeremyhahn/go-trusted-platform/pkg/api/rest"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/auth"
+	"github.com/jeremyhahn/go-trusted-platform/pkg/common"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/logging"
 	platformv1 "github.com/jeremyhahn/go-trusted-platform/sdk/go/gen"
 )
@@ -183,7 +184,7 @@ func selectGRPCTCPAuth(config *Config, shared *platformTokenValidator, pep quicb
 // operations are still refused. A configuration with no backend is refused
 // with ErrTransportAuthRequired instead of yielding an unauthenticated server
 // (#550).
-func selectQUICAuth(config *Config, shared *platformTokenValidator, clientCAPool *x509.CertPool, logger *logging.Logger) (*quic.AuthMiddleware, *grpcTokenValidator, error) {
+func selectQUICAuth(config *Config, shared *platformTokenValidator, pep quicbaassdk.IAMPEPClient, clientCAPool *x509.CertPool, logger *logging.Logger) (*quic.AuthMiddleware, *grpcTokenValidator, error) {
 	if config.EnableMTLS {
 		if clientCAPool == nil {
 			return nil, nil, ErrTransportAuthRequired{
@@ -223,8 +224,24 @@ func selectQUICAuth(config *Config, shared *platformTokenValidator, clientCAPool
 			Reason:    "neither the platform-token validator, the QuicBaaS service nor a platform JWT verifier is available",
 		}
 	}
+	// Local tokens carry no scope claims: the IAM policy enforcement point
+	// decides each operation, as on gRPC (#1988).
+	authorizer, err := newIAMTokenAuthorizer(local, pep)
+	if err != nil {
+		return nil, nil, ErrTransportAuthRequired{
+			Transport: transportQUIC,
+			Reason:    "tokens without scope claims need the IAM policy enforcement point to be authorized: " + err.Error(),
+		}
+	}
+	// The embedded quicbaas SDK PEP (the default deployment) cannot decide a
+	// Check, so every classified request would fail with an internal error:
+	// refuse the listener at startup, as gRPC does (PR #2000 review).
+	if config.quicbaasEmbedded() {
+		return nil, nil, ErrEmbeddedPEPUnavailable{Transport: transportQUIC}
+	}
 	return quic.NewAuthMiddleware(
 		quic.WithQUICTokenValidator(local),
+		quic.WithQUICAuthorizationChecker(authorizer),
 		quic.WithQUICRequireAuth(true),
 	), local, nil
 }
@@ -233,7 +250,11 @@ func selectQUICAuth(config *Config, shared *platformTokenValidator, clientCAPool
 // client certificate. The daemon's client CA pool admits only operator
 // certificates (the admin bundle /init issues), and gRPC and REST authorize
 // such a caller for every operation without a scope check, so QUIC grants the
-// same authority rather than refusing the operator its own platform.
+// same authority rather than refusing the operator its own platform. The
+// operator certificate also holds the admin role (common.ROLE_ADMIN), so
+// admin-gated routes (the registry image routes SetRegistryHandlers mounts)
+// admit it as they admit the /init admin on the web listener; bearer tokens
+// still need the role themselves.
 const mtlsOperatorScope = "*:*"
 
 // mtlsPeerAuthenticator turns the verified client certificate of a QUIC
@@ -257,6 +278,7 @@ func (a mtlsPeerAuthenticator) AuthenticatePeer(ctx context.Context, chain []*x5
 		Username: identity.Name,
 		TenantID: identity.TenantID,
 		Scopes:   []string{mtlsOperatorScope},
+		Roles:    []string{common.ROLE_ADMIN},
 	}, nil
 }
 

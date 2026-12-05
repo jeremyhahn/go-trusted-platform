@@ -14,7 +14,10 @@
 package store
 
 import (
+	"context"
 	"errors"
+	"os"
+	"path/filepath"
 	"testing"
 	"time"
 
@@ -119,6 +122,32 @@ func TestFileStore_EventPutList(t *testing.T) {
 	}
 }
 
+// TestFileStore_PutEventContext_CancelledWritesNothing pins Codex round 3 P1:
+// a write whose context is done (a boot delivery deadline passed) persists
+// nothing.
+func TestFileStore_PutEventContext_CancelledWritesNothing(t *testing.T) {
+	s := newTestStore(t)
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	err := s.PutEventContext(ctx, &Event{Kind: EventKindEnrollSuccess, HostID: "h", CN: "cn-1"})
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("PutEventContext on a cancelled context: got %v, want context.Canceled", err)
+	}
+	all, err := s.ListEvents(EventFilter{})
+	if err != nil {
+		t.Fatalf("ListEvents: %v", err)
+	}
+	if len(all) != 0 {
+		t.Fatalf("a cancelled write must persist nothing, got %d events", len(all))
+	}
+	if err := s.PutEventContext(context.Background(), &Event{Kind: EventKindEnrollSuccess, HostID: "h", CN: "cn-1"}); err != nil {
+		t.Fatalf("PutEventContext on a live context: %v", err)
+	}
+	if all, _ = s.ListEvents(EventFilter{}); len(all) != 1 {
+		t.Fatalf("a live write must persist one event, got %d", len(all))
+	}
+}
+
 func TestFileStore_Delete(t *testing.T) {
 	s := newTestStore(t)
 	_ = s.PutManifest(testManifest("d", "h", time.Now()))
@@ -127,5 +156,29 @@ func TestFileStore_Delete(t *testing.T) {
 	}
 	if _, err := s.GetManifest("d"); err == nil {
 		t.Error("expected ErrManifestNotFound after Delete")
+	}
+}
+
+func TestFileStore_RejectsManifestIDTraversal(t *testing.T) {
+	s := newTestStore(t)
+	sibling := filepath.Join(s.root, "events", "x.json")
+	if err := os.WriteFile(sibling, []byte(`{"id":"x"}`), 0o600); err != nil {
+		t.Fatalf("write sibling: %v", err)
+	}
+	for _, id := range []string{"../events/x", "a/b", "..", ".", `a\b`, "a\x00b"} {
+		t.Run(id, func(t *testing.T) {
+			if err := s.DeleteManifest(id); err == nil {
+				t.Errorf("DeleteManifest(%q) = nil, want an error", id)
+			}
+			if _, err := s.GetManifest(id); err == nil {
+				t.Errorf("GetManifest(%q) = nil error, want an error", id)
+			}
+			if err := s.PutManifest(testManifest(id, "h", time.Now())); err == nil {
+				t.Errorf("PutManifest(%q) = nil, want an error", id)
+			}
+			if _, err := os.Stat(sibling); err != nil {
+				t.Fatalf("sibling file after %q: %v", id, err)
+			}
+		})
 	}
 }

@@ -2,7 +2,7 @@ package arch
 
 // Guards that every container CI starts has a memory limit (#1178).
 //
-// Unbounded, two toolchain containers on ci-node-2 held 36.5 GB and 32.4 GB
+// Unbounded, two toolchain containers on one runner held 36.5 GB and 32.4 GB
 // and the shared runner host swapped. CI starts containers in three places,
 // and each must carry a limit with swap set to the same size (so no swap):
 //
@@ -453,6 +453,24 @@ func TestToolchainScriptTakesTheStepsGOMEMLIMIT(t *testing.T) {
 	create := dockerCreateCall(t, calls)
 	require.Contains(t, create, "--memory 20g --memory-swap 20g")
 	require.Contains(t, create, "--env GOMEMLIMIT=18GiB")
+}
+
+// TestToolchainScriptMountsTheModuleCacheVolume pins v6 of the script: the
+// toolchain image carries no module cache (trivy's secret scan refused one), so
+// a network=none stage mounts it read-only from a volume keyed by go.sum, and a
+// bridge stage keeps its writable cache under /gocache instead.
+func TestToolchainScriptMountsTheModuleCacheVolume(t *testing.T) {
+	out, calls, err := runToolchainScript(t)
+	require.NoError(t, err, out)
+	create := dockerCreateCall(t, calls)
+	require.Regexp(t, `-v go-trusted-platform-ci-mod-[0-9a-f]{16}:/gomodcache:ro `, create)
+	require.Contains(t, create, "--network none")
+
+	out, calls, err = runToolchainScript(t, "IN_IMAGE_NETWORK=bridge")
+	require.NoError(t, err, out)
+	create = dockerCreateCall(t, calls)
+	require.NotContains(t, create, ":/gomodcache")
+	require.Contains(t, create, "GOMODCACHE=/gocache/mod")
 }
 
 func TestToolchainScriptRejectsABadLimit(t *testing.T) {
