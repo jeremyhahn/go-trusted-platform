@@ -133,8 +133,10 @@ The 13 gRPC RPCs are `GetCAInfo`, `InitCA`, `InstallCACertificates`,
 `ListCertificates`, `RevokeCertificate`, `RenewCertificate`,
 `VerifyCertificate`, `GetCRL`, `GetCABundle`.
 
-**REST carries ten of them.** `InitCA`, `InstallCACertificates` and
-`UninstallCACertificates` have no REST route; `RenewCertificate` is
+**REST carries all 13.** `InitCA` is `POST /api/v1/ca/init` (scope
+`ca:create`), `InstallCACertificates` is `POST /api/v1/ca/trust/install` and
+`UninstallCACertificates` is `POST /api/v1/ca/trust/uninstall` (both scope
+`trust:write`); `RenewCertificate` is
 `POST /api/v1/ca/certificates/{serial}/renew` and `VerifyCertificate` is
 `POST /api/v1/ca/certificates/verify` — see [api.md](api.md). Revocation over REST is
 `DELETE /api/v1/ca/certificates/{serial}`, not a `POST .../revoke`.
