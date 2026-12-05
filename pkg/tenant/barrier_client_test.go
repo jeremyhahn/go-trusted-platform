@@ -9,7 +9,9 @@ import (
 	"errors"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	quicbaassdk "github.com/jeremyhahn/go-quicbaas/sdk/go"
 )
@@ -110,6 +112,150 @@ func TestPerTenantBarrierClient_UnknownTenantAddsNoEntry(t *testing.T) {
 	if n != 1 {
 		t.Fatalf("client cache holds %d entries after a known-tenant call, want 1", n)
 	}
+}
+
+// A share-strategy init is refused before any server call: the server would
+// otherwise initialize the barrier and the shares would be lost.
+func TestSDKTenantBarrierClient_InitShareStrategyMakesNoInitCall(t *testing.T) {
+	for name, req := range map[string]*quicbaassdk.QRDBTenantBarrierInitRequest{
+		"shamir strategy": {TenantID: "tenant-s", Passphrase: []byte("p"), Strategy: "shamir"},
+		"share counts":    {TenantID: "tenant-s", Passphrase: []byte("p"), Threshold: 2, Shares: 3},
+	} {
+		t.Run(name, func(t *testing.T) {
+			fake := newFakeQRDBTenants()
+			bc := NewTenantBarrierClient(fake)
+			err := bc.TenantBarrierInit(context.Background(), req)
+			if !errors.Is(err, ErrBarrierInitShares) {
+				t.Fatalf("share-strategy init: err = %v, want ErrBarrierInitShares", err)
+			}
+			fake.mu.Lock()
+			n := len(fake.inits)
+			fake.mu.Unlock()
+			if n != 0 {
+				t.Fatalf("share-strategy init made %d init calls, want 0", n)
+			}
+		})
+	}
+}
+
+// gatedTenantClient blocks GetTenant for one tenant until release is closed,
+// and counts Close calls, so tests can hold a lookup in flight.
+type gatedTenantClient struct {
+	*fakeQRDBTenants
+	gate    string
+	entered chan<- string
+	release <-chan struct{}
+	closed  *atomic.Int32
+}
+
+func (g *gatedTenantClient) GetTenant(ctx context.Context, tenantID string) (*quicbaassdk.QRDBGetTenantResponse, error) {
+	if tenantID == g.gate {
+		g.entered <- tenantID
+		<-g.release
+	}
+	return g.fakeQRDBTenants.GetTenant(ctx, tenantID)
+}
+
+func (g *gatedTenantClient) Close() error {
+	g.closed.Add(1)
+	return nil
+}
+
+// waitDone fails the test when done does not close in time: a call that is
+// blocked behind another tenant's lookup never finishes.
+func waitDone(t *testing.T, done <-chan struct{}, what string) {
+	t.Helper()
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatalf("%s did not finish: blocked behind an in-flight lookup", what)
+	}
+}
+
+func TestPerTenantBarrierClient_SlowLookupDoesNotBlockCachedTenant(t *testing.T) {
+	entered := make(chan string, 1)
+	release := make(chan struct{})
+	var closed atomic.Int32
+	bc := NewPerTenantBarrierClient(func() (quicbaassdk.QRDBTenantClient, error) {
+		return &gatedTenantClient{fakeQRDBTenants: newFakeQRDBTenants(), gate: "slow", entered: entered, release: release, closed: &closed}, nil
+	})
+	ctx := context.Background()
+	if _, err := bc.TenantBarrierStatus(ctx, &quicbaassdk.QRDBTenantBarrierStatusRequest{TenantID: "cached"}); err != nil {
+		t.Fatalf("status for the cached tenant: %v", err)
+	}
+	slowDone := make(chan struct{})
+	go func() {
+		defer close(slowDone)
+		_, _ = bc.TenantBarrierStatus(ctx, &quicbaassdk.QRDBTenantBarrierStatusRequest{TenantID: "slow"})
+	}()
+	<-entered
+	cachedDone := make(chan struct{})
+	go func() {
+		defer close(cachedDone)
+		_, _ = bc.TenantBarrierStatus(ctx, &quicbaassdk.QRDBTenantBarrierStatusRequest{TenantID: "cached"})
+	}()
+	waitDone(t, cachedDone, "cached-tenant status")
+	close(release)
+	waitDone(t, slowDone, "slow-tenant status")
+}
+
+func TestPerTenantBarrierClient_DiscardedClientClosed(t *testing.T) {
+	t.Run("unknown tenant", func(t *testing.T) {
+		var closed atomic.Int32
+		bc := NewPerTenantBarrierClient(func() (quicbaassdk.QRDBTenantClient, error) {
+			f := newFakeQRDBTenants()
+			f.missing["ghost"] = true
+			return &gatedTenantClient{fakeQRDBTenants: f, closed: &closed}, nil
+		})
+		if _, err := bc.TenantBarrierStatus(context.Background(), &quicbaassdk.QRDBTenantBarrierStatusRequest{TenantID: "ghost"}); err == nil {
+			t.Fatal("status for an unknown tenant succeeded")
+		}
+		if n := closed.Load(); n != 1 {
+			t.Fatalf("closed %d clients for an unknown tenant, want 1", n)
+		}
+	})
+	t.Run("losing concurrent lookup", func(t *testing.T) {
+		entered := make(chan string, 2)
+		release := make(chan struct{})
+		var closed atomic.Int32
+		bc := NewPerTenantBarrierClient(func() (quicbaassdk.QRDBTenantClient, error) {
+			return &gatedTenantClient{fakeQRDBTenants: newFakeQRDBTenants(), gate: "t", entered: entered, release: release, closed: &closed}, nil
+		})
+		ctx := context.Background()
+		var wg sync.WaitGroup
+		errs := make([]error, 2)
+		for i := range errs {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				_, errs[i] = bc.TenantBarrierStatus(ctx, &quicbaassdk.QRDBTenantBarrierStatusRequest{TenantID: "t"})
+			}()
+		}
+		bothIn := make(chan struct{})
+		go func() {
+			<-entered
+			<-entered
+			close(bothIn)
+		}()
+		waitDone(t, bothIn, "second concurrent lookup")
+		close(release)
+		wg.Wait()
+		for i, err := range errs {
+			if err != nil {
+				t.Fatalf("caller %d: %v", i, err)
+			}
+		}
+		if n := closed.Load(); n != 1 {
+			t.Fatalf("closed %d clients after two concurrent lookups, want 1 (the loser)", n)
+		}
+		p := bc.(*perTenantBarrierClient)
+		p.mu.Lock()
+		n := len(p.clients)
+		p.mu.Unlock()
+		if n != 1 {
+			t.Fatalf("client cache holds %d entries, want 1", n)
+		}
+	})
 }
 
 func (f *fakeQRDBTenants) TenantBarrierInit(ctx context.Context, req *quicbaassdk.QRDBTenantBarrierInitRequest) (*quicbaassdk.QRDBTenantBarrierInitResponse, error) {
