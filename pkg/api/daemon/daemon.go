@@ -53,7 +53,6 @@ import (
 	ipambackends "github.com/jeremyhahn/go-trusted-platform/pkg/sdn/ipam/backends"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/sdn/ovs"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/storage/quicbaas"
-	"github.com/jeremyhahn/go-trusted-platform/pkg/util/peercred"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/vpn"
 	bmcwebsvc "github.com/jeremyhahn/go-trusted-platform/pkg/webservice/v1/bmc"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/webservice/v1/device"
@@ -161,8 +160,11 @@ type Daemon struct {
 	// gRPC server that had already served: grpc.Server.Stop is permanent,
 	// so a Start retry on this instance cannot restore that transport and
 	// must be refused (construct a new Daemon instead).
-	retryUnsafe        bool
-	grpcListener       net.Listener
+	retryUnsafe  bool
+	grpcListener net.Listener
+	// grpcBootStats stamps each gRPC TCP accept for the boot delivery window
+	// (owner ruling 369 d); it is the stats handler of grpcServer.
+	grpcBootStats      *bootConnStats
 	grpcUDSServer      GRPCServerInterface // gRPC server for Unix socket
 	grpcUDSListener    net.Listener        // Unix socket listener for gRPC
 	quicServer         QUICServerInterface
@@ -392,6 +394,9 @@ func New(config *Config, opts ...DaemonOption) (*Daemon, error) {
 
 	// Create gRPC TCP server if enabled
 	var grpcServer *grpc.Server
+	// grpcBootStats is the gRPC TCP boot-delivery stats handler; Start wraps
+	// the listener with the same instance so the window starts at accept.
+	var grpcBootStats *bootConnStats
 	grpcTLSCredsAttached := false
 	if config.EnableGRPCTCP {
 		// Recover handler panics before anything else in the chain so a single
@@ -403,7 +408,8 @@ func New(config *Config, opts ...DaemonOption) (*Daemon, error) {
 			grpc.ChainStreamInterceptor(RecoveryStreamInterceptor(logger)),
 		)
 
-		tlsOpts, tlsErr := grpcTCPServerTLS(config, logger)
+		grpcBootStats = newBootConnStats()
+		tlsOpts, tlsErr := grpcTCPServerTLS(config, logger, grpcBootStats)
 		if tlsErr != nil {
 			return nil, tlsErr
 		}
@@ -430,13 +436,7 @@ func New(config *Config, opts ...DaemonOption) (*Daemon, error) {
 	// Create gRPC UDS server if enabled
 	var grpcUDSServer *grpc.Server
 	if config.EnableGRPCUDS {
-		grpcOpts := []grpc.ServerOption{
-			grpc.Creds(peercred.NewUnixTransportCredentials()),
-			grpc.ChainUnaryInterceptor(RecoveryUnaryInterceptor(logger)),
-			grpc.ChainStreamInterceptor(RecoveryStreamInterceptor(logger)),
-			grpc.ChainUnaryInterceptor(peercred.UnixCredentialsUnaryInterceptor()),
-			grpc.ChainStreamInterceptor(peercred.UnixCredentialsStreamInterceptor()),
-		}
+		grpcOpts := unixGRPCServerOptions(logger)
 		grpcUDSServer = grpc.NewServer(grpcOpts...)
 
 		// Register platform daemon service with UDS gRPC server
@@ -465,7 +465,9 @@ func New(config *Config, opts ...DaemonOption) (*Daemon, error) {
 	// gRPC/Unix zone RPCs remain available.
 	if config.OVSSocketPath != "" {
 		var sdnErr error
-		sdnService, sdnErr = NewSDNService(config.OVSSocketPath)
+		var sdnOpts []SDNServiceOption
+		sdnOpts = append(sdnOpts, WithSDNSystemTenant(config.PlatformTenantID))
+		sdnService, sdnErr = NewSDNService(config.OVSSocketPath, sdnOpts...)
 		if sdnErr != nil {
 			logger.Warn("SDN service creation failed; falling back to zone-only stub", "error", sdnErr)
 			sdnService = &SDNService{}
@@ -601,36 +603,41 @@ func New(config *Config, opts ...DaemonOption) (*Daemon, error) {
 	}
 	logger.Info("Proxy service initialized and registered successfully")
 
-	// Create CA gRPC service if CAService is configured
+	// Create the CA gRPC service on every start. With no loaded CA (CA
+	// bring-up failed or none is configured yet) the service is still
+	// registered, so InitCA can initialise one through its initializer.
 	var caService *CAGRPCService
+	// caHolder is the CA the gRPC CA service and the REST CA handlers
+	// share, so a CA InitCA swaps in is served by both.
+	caHolder := NewCAHolder(config.CAService)
+	// Get the logging.Logger from the App if available
+	var caLogger *logging.Logger
+	if config.App != nil && config.App.Logger != nil {
+		caLogger = config.App.Logger
+	} else {
+		caLogger = logging.DefaultLogger()
+	}
+
+	var caObjStorage objectstorage.Client
+	if config.App != nil {
+		caObjStorage = config.App.Storage
+	}
+	caService = NewCAGRPCService(caLogger, config.CAService, caObjStorage).WithKMS(config.csrKMS()).WithCAInitializer(AppCAInitializer(config.App)).WithCAHolder(caHolder)
+
+	// Register with TCP gRPC server if available
+	if grpcServer != nil {
+		platformv1.RegisterCAServiceServer(grpcServer, caService)
+	}
+
+	// Register with UDS gRPC server if available
+	if grpcUDSServer != nil {
+		platformv1.RegisterCAServiceServer(grpcUDSServer, caService)
+	}
+
 	if config.CAService != nil {
-		// Get the logging.Logger from the App if available
-		var caLogger *logging.Logger
-		if config.App != nil && config.App.Logger != nil {
-			caLogger = config.App.Logger
-		} else {
-			caLogger = logging.DefaultLogger()
-		}
-
-		var caObjStorage objectstorage.Client
-		if config.App != nil {
-			caObjStorage = config.App.Storage
-		}
-		caService = NewCAGRPCService(caLogger, config.CAService, caObjStorage).WithKMS(config.csrKMS())
-
-		// Register with TCP gRPC server if available
-		if grpcServer != nil {
-			platformv1.RegisterCAServiceServer(grpcServer, caService)
-		}
-
-		// Register with UDS gRPC server if available
-		if grpcUDSServer != nil {
-			platformv1.RegisterCAServiceServer(grpcUDSServer, caService)
-		}
-
 		logger.Info("CA service initialized and registered successfully")
 	} else {
-		logger.Info("CA service not available (CAService not configured)")
+		logger.Info("CA service registered without a loaded CA; InitCA can initialise it")
 	}
 
 	// Create KMS service if QuicBaaS backend is available
@@ -754,12 +761,12 @@ func New(config *Config, opts ...DaemonOption) (*Daemon, error) {
 			config.DeviceService,
 			config.DeviceProfileService,
 			logger.Slog(),
-			WithDeviceAKTrust(deviceAKTrust(config)),
+			WithDeviceAKTrust(caHolder),
 			WithDeviceVerdictSink(deviceVerdictSink(config)),
 			WithDeviceAttestCertRecorder(newDeviceAttestCertRecorder(config, logger.Slog())),
 			WithDeviceLifecycle(config.DeviceLifecycle),
 			WithDeviceTemplateService(config.DeviceTemplateService),
-			WithDeviceBootCA(config.CAService),
+			WithDeviceBootCA(caHolder),
 		)
 
 		// Register with TCP gRPC server if enabled
@@ -862,12 +869,8 @@ func New(config *Config, opts ...DaemonOption) (*Daemon, error) {
 		logger.Warn("IDevID gRPC service created but app.TPM is nil; IDevID/IAK ops will return FailedPrecondition")
 	}
 
-	if config.CAService != nil {
-		idevidService.SetCAService(config.CAService)
-		logger.Info("IDevID gRPC service wired to CA for LDevID issuance")
-	} else {
-		logger.Warn("IDevID gRPC service created without CA; CreateLDevID will return FailedPrecondition")
-	}
+	idevidService.SetCASource(caHolder.Get)
+	logger.Info("IDevID gRPC service follows the shared CA holder for LDevID issuance; CreateLDevID answers FailedPrecondition until a CA is initialised")
 
 	// Register with TCP gRPC server if enabled
 	if grpcServer != nil {
@@ -1186,15 +1189,15 @@ func New(config *Config, opts ...DaemonOption) (*Daemon, error) {
 		quicHandler.SetAppServices(appServices)
 		quicHandler.SetIDevIDService(idevidService)
 
-		// Set CA handler if available
-		if config.CAService != nil {
-			var quicObjStorage objectstorage.Client
-			if config.App != nil {
-				quicObjStorage = config.App.Storage
-			}
-			quicHandler.SetCAHandler(quic.NewCAHandler(quicLogger, config.CAService, quicObjStorage).WithKMS(config.csrKMS()))
-			quicHandler.SetDeviceAKTrust(config.CAService)
+		// The QUIC CA handler reads the shared CA holder per request, so a
+		// daemon that starts with no CA serves the CA InitCA brings up over
+		// QUIC. Device attestation still uses the start-up CA.
+		var quicObjStorage objectstorage.Client
+		if config.App != nil {
+			quicObjStorage = config.App.Storage
 		}
+		quicHandler.SetCAHandler(quic.NewCAHandler(quicLogger, config.CAService, quicObjStorage).WithKMS(config.csrKMS()).WithCASource(caHolder.Get))
+		quicHandler.SetDeviceAKTrust(caHolder)
 
 		// Set vTPM service if available
 		if config.VTPMService != nil {
@@ -1219,9 +1222,7 @@ func New(config *Config, opts ...DaemonOption) (*Daemon, error) {
 		if config.DeviceService != nil {
 			quicHandler.SetDeviceAttestCertRecorder(newDeviceAttestCertRecorder(config, quicLogger.Slog()))
 			quicHandler.SetDeviceLifecycle(config.DeviceLifecycle)
-			if config.CAService != nil {
-				quicHandler.SetDeviceBootCA(config.CAService)
-			}
+			quicHandler.SetDeviceBootCA(caHolder)
 			if deviceService != nil {
 				quicHandler.SetDeviceAttestChallenges(deviceService)
 			}
@@ -1407,6 +1408,7 @@ func New(config *Config, opts ...DaemonOption) (*Daemon, error) {
 		platformTokenValidatorShared: platformTokenValidatorShared,
 		iamTokenService:              iamTokenService,
 		grpcServer:                   grpcServerIntf,
+		grpcBootStats:                grpcBootStats,
 		grpcTLSCredsAttached:         grpcTLSCredsAttached,
 		grpcUDSServer:                grpcUDSServerIntf,
 		clusterGRPCService:           clusterGRPCService,
@@ -1482,18 +1484,31 @@ func New(config *Config, opts ...DaemonOption) (*Daemon, error) {
 			if daemon.invitationGRPCService != nil {
 				daemon.invitationGRPCService.SetService(svc)
 			}
+			// A session or certificate subject is a login email that
+			// IAM resolves to the inviter's user id: the platform-local
+			// user store has no record of the unclaimed /init admin or
+			// of an IAM-only system administrator (#2362).
+			// The invitation service resolves in the caller's own tenant
+			// (a workspace administrator may exist only there); the
+			// tenant server's initial-admin path stays on the system tenant.
+			var inviters, callerInviters inviterResolver
+			if iamService != nil {
+				iamClient := restiam.NewQuicBaaSIAMAdapter(iamService.Client())
+				inviters = newIAMInviterResolver(iamClient, config.PlatformTenantID)
+				callerInviters = newCallerTenantInviterResolver(iamClient, config.PlatformTenantID)
+			}
+			// The REST invitation routes record an email-subject login
+			// session's IAM user id as inviter and revoker the same way.
+			if callerInviters != nil && daemon.invitationGRPCService != nil {
+				daemon.invitationGRPCService.SetInviterResolver(callerInviters)
+			}
 			// The owner-invitation path reaches the tenant server through
 			// its own narrow capability; InvitationServicer stays unwidened.
 			if inv, ok := svc.(initialAdminInviter); ok && daemon.TenantGRPCServer() != nil {
 				tenantServer := daemon.TenantGRPCServer()
 				tenantServer.SetInitialAdminInviter(inv)
-				// A session or certificate subject is a login email that
-				// IAM resolves to the inviter's user id: the platform-local
-				// user store has no record of the unclaimed /init admin or
-				// of an IAM-only system administrator (#2362).
-				if iamService != nil {
-					tenantServer.SetInviterResolver(
-						newIAMInviterResolver(restiam.NewQuicBaaSIAMAdapter(iamService.Client()), config.PlatformTenantID))
+				if inviters != nil {
+					tenantServer.SetInviterResolver(inviters)
 				}
 			}
 		}
@@ -1610,8 +1625,9 @@ func New(config *Config, opts ...DaemonOption) (*Daemon, error) {
 	// `platformctl --protocol rest ca list` would 404. The handlers share
 	// the same CA instance as the gRPC, QUIC, MCP and Unix-socket adapters
 	// so all transports return identical results.
-	if daemon.concreteRestServer != nil && config.CAService != nil {
-		daemon.concreteRestServer.SetCAHandlers(config.CAService, restGuard)
+	if daemon.concreteRestServer != nil {
+		daemon.concreteRestServer.SetCAHolder(caHolder, restGuard)
+		daemon.concreteRestServer.SetCALifecycle(caService, restGuard)
 	}
 
 	// Wire the physical TPM REST handlers. Quote and verify run on the same
@@ -1905,6 +1921,7 @@ func New(config *Config, opts ...DaemonOption) (*Daemon, error) {
 		// ProvisionStatus answer Unavailable (gRPC) and 503 (REST) until an
 		// authenticated install-completion event calls CompleteInstall.
 		bmcGRPCService := NewBMCGRPCService(bmcSvc, nil, logger.Slog())
+		bmcGRPCService.SetSystemTenant(config.PlatformTenantID)
 
 		// Wire the BMCEnroller into the gRPC service so EnrollBMC RPCs
 		// execute the real ceremony rather than returning Unimplemented.
@@ -1954,7 +1971,7 @@ func New(config *Config, opts ...DaemonOption) (*Daemon, error) {
 				}
 				daemon.bmcRestHandler = bmcHandler
 				if daemon.concreteRestServer != nil {
-					daemon.concreteRestServer.SetBMCHandler(bmcHandler)
+					daemon.concreteRestServer.SetBMCHandler(bmcHandler, daemon.restGuard, config.PlatformTenantID)
 					logger.Info("BMC management handler wired into REST server")
 				}
 			} else {
@@ -2865,6 +2882,9 @@ func (d *Daemon) Start(ctx context.Context) error {
 			d.rollbackPartialStart(ctx)
 			return err
 		}
+		// The boot delivery window starts at TCP accept, not when grpc-go
+		// tags the connection after the HTTP/2 preface (Codex round 4 P1).
+		listener = d.grpcBootStats.wrap(listener)
 		d.grpcListener = listener
 		d.logger.Info("gRPC TCP server starting...", "addr", d.config.GRPCListenAddr)
 
@@ -2887,16 +2907,13 @@ func (d *Daemon) Start(ctx context.Context) error {
 			d.logger.Warn("Failed to remove existing gRPC socket", "error", err)
 		}
 
-		listener, err := net.Listen("unix", d.config.GRPCSocketPath)
+		// The socket is created under a restrictive umask and set to
+		// SocketMode; a mode it cannot be given fails Start.
+		listener, err := listenUnixSocket(d.config.GRPCSocketPath, d.config.SocketMode)
 		if err != nil {
 			d.logger.Error(err, "component", "grpc_uds_listener")
 			d.rollbackPartialStart(ctx)
 			return err
-		}
-
-		// Set socket permissions
-		if err := os.Chmod(d.config.GRPCSocketPath, d.config.SocketMode); err != nil {
-			d.logger.Warn("Failed to set gRPC socket permissions", "error", err)
 		}
 
 		d.grpcUDSListener = listener
@@ -3788,8 +3805,11 @@ func (d *Daemon) registerHealthCheckers() {
 		return
 	}
 
-	// Register CA service health checker if available
-	if d.caService != nil {
+	// Register the CA service health checker when a CA is expected: one is
+	// loaded, or a CA configuration lets InitCA bring one up. The checker reads
+	// the shared CA holder, so a CA InitCA brings up at runtime is monitored
+	// too. A daemon with no CA and no CA configuration has no CA readiness.
+	if d.caService != nil && (d.caService.authority() != nil || d.caService.initCA != nil) {
 		checker := NewCAServiceHealthChecker(d.caService)
 		if checker != nil {
 			if err := d.healthRegistry.Register(checker); err != nil {
@@ -4014,16 +4034,6 @@ func (d *Daemon) SetFIDO2Backend(b FIDO2Backend) {
 	}
 	svc.service.SetBackend(b)
 	d.logger.Info("FIDO2 backend wired")
-}
-
-// deviceAKTrust returns the platform CA as the trust anchor for device
-// attestation certificates, or nil when no CA is configured so that device
-// quotes fail closed rather than chain against nothing.
-func deviceAKTrust(config *Config) AKTrustAnchor {
-	if config == nil || config.CAService == nil {
-		return nil
-	}
-	return config.CAService
 }
 
 // deviceVerdictSink returns the attestation service as the sink for device

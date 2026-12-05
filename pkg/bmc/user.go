@@ -112,12 +112,19 @@ type UserManager interface {
 	// most BMCs reject empty-password users.
 	CreateUser(ctx context.Context, u User, password *memguard.MemoryEnclave) error
 
-	// SetUserPassword changes the password of an existing user slot.
+	// SetUserPassword changes the password of an existing user slot; it
+	// does not change whether the account is enabled.
 	SetUserPassword(ctx context.Context, slot uint8, password *memguard.MemoryEnclave) error
 
 	// SetUserPrivilege updates the channel privilege and enabled state of
 	// an existing user slot.
 	SetUserPrivilege(ctx context.Context, slot, channel uint8, priv Privilege) error
+
+	// SetUserEnabled enables or disables an existing user slot. It changes
+	// only the enabled state: the password, privilege and channel access
+	// stay as they were. On IPMI this is Set User Password op 01b/00b with
+	// no password bytes; on Redfish it PATCHes the account's Enabled field.
+	SetUserEnabled(ctx context.Context, slot uint8, enabled bool) error
 
 	// DeleteUser removes a user slot. On IPMI this clears the username
 	// and disables the slot; on Redfish this DELETEs the account resource.

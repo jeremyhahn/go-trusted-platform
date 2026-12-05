@@ -83,6 +83,11 @@ func (m *recordingFlowController) DeleteFlow(bridgeName string, match string) er
 	return nil
 }
 
+func (m *recordingFlowController) DeleteFlowsByPortKeepHold(bridgeName, portID string) error {
+	return m.DeleteFlowsByPort(bridgeName, portID)
+}
+func (m *recordingFlowController) DeleteHoldFlow(string, string) error { return nil }
+
 func (m *recordingFlowController) DeleteFlowsByPort(bridgeName string, portID string) error {
 	m.deletedFlows = append(m.deletedFlows, portID)
 	return nil
@@ -740,4 +745,48 @@ func TestStateTransitionValidation(t *testing.T) {
 		require.NoError(t, err)
 		assert.Equal(t, policy.PortStateAuthorized, state)
 	})
+}
+
+// TestE2EPhaseSequence_ProvisioningHoldsUntilEnrolled walks the port states of
+// the E2E provisioning test (test/integration/e2e): phase 3 holds the port in
+// provisioning until the enrollment marker, moves it to enrolled, and phase 4
+// authorizes it with the production policy. Applying a policy in phase 3
+// authorizes the port, after which enrolled is refused.
+func TestE2EPhaseSequence_ProvisioningHoldsUntilEnrolled(t *testing.T) {
+	newEngine := func() *policy.Engine {
+		engine, err := policy.NewEngine(policy.Config{
+			BridgeName:     "br0",
+			FlowController: newRecordingFlowController(),
+		})
+		require.NoError(t, err)
+		return engine
+	}
+	prodPolicy := &policy.PortPolicy{
+		TenantID:  "test-tenant",
+		VLAN:      200,
+		IssuedAt:  time.Now(),
+		ExpiresAt: time.Now().Add(time.Hour),
+	}
+
+	engine := newEngine()
+	require.NoError(t, engine.SetPortState("tap-client", policy.PortStateProvisioning))
+	state, err := engine.GetPortState("tap-client")
+	require.NoError(t, err)
+	require.Equal(t, policy.PortStateProvisioning, state, "phase 3 holds the port in provisioning")
+	require.NoError(t, engine.SetPortState("tap-client", policy.PortStateEnrolled),
+		"the enrollment marker moves the port to enrolled")
+	require.NoError(t, engine.ApplyPolicy("tap-client", prodPolicy))
+	state, err = engine.GetPortState("tap-client")
+	require.NoError(t, err)
+	require.Equal(t, policy.PortStateAuthorized, state)
+
+	// The old phase 3 applied a policy first: the port is then authorized and
+	// enrolled is no longer reachable.
+	engine = newEngine()
+	require.NoError(t, engine.SetPortState("tap-client", policy.PortStateProvisioning))
+	require.NoError(t, engine.ApplyPolicy("tap-client", &policy.PortPolicy{
+		TenantID: "test-tenant", VLAN: 100,
+		IssuedAt: time.Now(), ExpiresAt: time.Now().Add(time.Hour),
+	}))
+	require.Error(t, engine.SetPortState("tap-client", policy.PortStateEnrolled))
 }

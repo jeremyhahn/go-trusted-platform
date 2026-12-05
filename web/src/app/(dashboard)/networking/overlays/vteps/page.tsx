@@ -231,14 +231,16 @@ export default function OverlayVtepsPage() {
                       <Badge variant="outline">{v.healthy ? 'healthy' : 'unhealthy'}</Badge>
                     </TableCell>
                     <TableCell className="text-right">
-                      <Button
-                        variant="ghost"
-                        size="sm"
-                        aria-label={`Details ${v.nodeId}`}
-                        onClick={() => void showVtep(v.nodeId)}
-                      >
-                        Details
-                      </Button>
+                      <Gated op="GET /api/v1/overlay/vteps/{nodeId}">
+                        <Button
+                          variant="ghost"
+                          size="sm"
+                          aria-label={`Details ${v.nodeId}`}
+                          onClick={() => void showVtep(v.nodeId)}
+                        >
+                          Details
+                        </Button>
+                      </Gated>
                     </TableCell>
                   </TableRow>
                 ))
@@ -336,14 +338,16 @@ export default function OverlayVtepsPage() {
                       <Badge variant="outline">{t.state}</Badge>
                     </TableCell>
                     <TableCell className="text-right">
-                      <Button
-                        variant="ghost"
-                        size="sm"
-                        aria-label={`Stats ${t.remoteVtep} ${t.vni}`}
-                        onClick={() => void showStats(t)}
-                      >
-                        Stats
-                      </Button>
+                      <Gated op="GET /api/v1/overlay/tunnels/stats">
+                        <Button
+                          variant="ghost"
+                          size="sm"
+                          aria-label={`Stats ${t.remoteVtep} ${t.vni}`}
+                          onClick={() => void showStats(t)}
+                        >
+                          Stats
+                        </Button>
+                      </Gated>
                     </TableCell>
                   </TableRow>
                 ))

@@ -2,6 +2,7 @@ package daemon
 
 import (
 	"context"
+	"os"
 	"slices"
 	"strconv"
 
@@ -19,7 +20,8 @@ import (
 // callerTenant reports the tenant the authenticated caller is bound to. The
 // second result is false when the caller carries no tenant-bound identity:
 // the Unix-socket operator, authenticated by peer credentials, and a caller of
-// a daemon run with SkipIAMValidation. Only the first is admitted, see
+// a daemon run with SkipIAMValidation. Only the first is admitted, and only
+// when its peer UID is the daemon's service account or root, see
 // admitUnboundCaller.
 //
 // The sources mirror the REST session: a validated platform token (gRPC,
@@ -50,13 +52,72 @@ func callerTenant(ctx context.Context) (string, bool) {
 	return "", false
 }
 
+// tokenCallerTenant returns the tenant of a platform-token caller (gRPC,
+// QUIC, MCP or web session). Unlike callerTenant it ignores an mTLS
+// identity: callers authenticated by the transport alone (an operator
+// client certificate, the Unix-socket operator, the embedded host) carry
+// no token and report false.
+// tokenCaller classifies a caller for a rule that binds platform-token
+// callers only (the BMC account toggles' system-tenant rule). isToken is
+// true for a caller that presented a platform bearer token on any
+// transport; tenantKnown reports whether that token's tenant was verified
+// and carried on ctx. A token caller on a legacy (bool-only) validation
+// path has no verified tenant: it reports isToken true and tenantKnown
+// false, and the rule refuses it. A caller authenticated by its transport
+// alone (an operator client certificate on QUIC, MCP or gRPC, the
+// Unix-socket operator, the embedded host) carries no token and reports
+// isToken false, even when a peer grant with the certificate's tenant is on
+// ctx.
+func tokenCaller(ctx context.Context) (tenantID string, isToken, tenantKnown bool) {
+	if token, _ := grpcapi.TokenFromContext(ctx); token != "" {
+		if authCtx, ok := grpcapi.AuthorizedContextFromContext(ctx); ok && authCtx != nil {
+			return authCtx.TenantID, true, true
+		}
+		return "", true, false
+	}
+	if token, _ := quic.TokenFromContext(ctx); token != "" {
+		if authCtx, ok := quic.AuthorizedContextFromContext(ctx); ok && authCtx != nil {
+			return authCtx.TenantID, true, true
+		}
+		return "", true, false
+	}
+	if mcp.TokenFromContext(ctx) != "" {
+		if authCtx, ok := mcp.AuthorizedContextFromContext(ctx); ok && authCtx != nil {
+			return authCtx.TenantID, true, true
+		}
+		if tenantID, ok := mcp.PEPTenantFromContext(ctx); ok {
+			return tenantID, true, true
+		}
+		return "", true, false
+	}
+	// A gRPC grant with no token on ctx: the interceptor binds a grant only
+	// for a token, so it is treated as one.
+	if authCtx, ok := grpcapi.AuthorizedContextFromContext(ctx); ok && authCtx != nil {
+		return authCtx.TenantID, true, true
+	}
+	if authCtx, ok := webiam.AuthorizedContextFromContext(ctx); ok && authCtx != nil {
+		return authCtx.TenantID, true, true
+	}
+	if session, ok := webiam.GetSessionFromContext(ctx); ok && session != nil {
+		return session.TenantID(), true, true
+	}
+	return "", false, false
+}
+
 // admitUnboundCaller decides a caller with no tenant-bound identity. It is
-// admitted only with kernel-verified Unix peer credentials (the Unix-socket
-// operator and the embedded host); any other unbound caller, such as one of a
-// daemon run with SkipIAMValidation, is refused with codes.PermissionDenied.
+// admitted only with kernel-verified Unix peer credentials whose UID is the
+// daemon's service account (its own effective UID, as the embedded host
+// presents) or root; a peer with any other UID is refused with
+// codes.PermissionDenied and ErrUnboundCallerUID, so the socket file mode is
+// not the only gate. Any other unbound caller, such as one of a daemon run
+// with SkipIAMValidation, is refused with codes.PermissionDenied.
 func admitUnboundCaller(ctx context.Context) error {
-	if _, ok := peercred.UnixCredentialsFromContext(ctx); ok {
-		return nil
+	if creds, ok := peercred.UnixCredentialsFromContext(ctx); ok {
+		// Effective UIDs are 32-bit kernel values, so the conversion is exact.
+		if creds.UID == 0 || creds.UID == uint32(os.Geteuid()) {
+			return nil
+		}
+		return status.Error(codes.PermissionDenied, ErrUnboundCallerUID{UID: creds.UID}.Error())
 	}
 	return status.Error(codes.PermissionDenied, ErrUnboundCaller{}.Error())
 }

@@ -18,6 +18,8 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 
 	"github.com/jeremyhahn/go-trusted-platform/pkg/cli"
 	platformv1 "github.com/jeremyhahn/go-trusted-platform/sdk/go/gen"
@@ -86,6 +88,33 @@ func TestRunBridge_InProcess(t *testing.T) {
 	})
 }
 
+// TestRunBridgeDelete_DeletePortsForcesAndNeverFlushesFirst covers
+// `platformctl sdn bridge delete --delete-ports --delete-flows`: the port
+// flag reaches the server as force, and a refused delete removes no flows
+// (no FlushFlows ahead of the DeleteBridge the server may refuse).
+func TestRunBridgeDelete_DeletePortsForcesAndNeverFlushesFirst(t *testing.T) {
+	t.Run("delete-ports sends force", func(t *testing.T) {
+		rec, flags := startSDNServer(t, cli.OutputFormatJSON)
+		_, err := captureStdout(t, func() error { return runBridgeDelete(flags, "br0", false, true, true) })
+		require.NoError(t, err)
+		assert.True(t, rec.request(t, "DeleteBridge").(*platformv1.DeleteBridgeRequest).GetForce())
+	})
+
+	t.Run("a refused delete flushes nothing", func(t *testing.T) {
+		rec, flags := startSDNServer(t, cli.OutputFormatJSON)
+		rec.failOn("DeleteBridge", status.Error(codes.FailedPrecondition, "bridge br0 still has port vm1 attached"))
+		_, err := captureStdout(t, func() error { return runBridgeDelete(flags, "br0", false, false, true) })
+		require.Error(t, err)
+		assert.Contains(t, err.Error(), "still has port vm1")
+		assert.NotContains(t, err.Error(), "flush")
+		assert.False(t, rec.request(t, "DeleteBridge").(*platformv1.DeleteBridgeRequest).GetForce())
+		rec.mu.Lock()
+		_, flushed := rec.requests["FlushFlows"]
+		rec.mu.Unlock()
+		assert.False(t, flushed, "FlushFlows ran before the refused DeleteBridge")
+	})
+}
+
 func TestRunFlow_InProcess(t *testing.T) {
 	rec, flags := startSDNServer(t, cli.OutputFormatJSON)
 	rec.respond("AddFlow", &platformv1.AddFlowResponse{Flow: &platformv1.Flow{Id: "flow-9"}})
@@ -94,7 +123,7 @@ func TestRunFlow_InProcess(t *testing.T) {
 	t.Run("add builds match and actions", func(t *testing.T) {
 		out, err := captureStdout(t, func() error {
 			return runFlowAdd(flags, "br0", "flow-9", 1, 200, 3, "aa:aa:aa:aa:aa:aa", "bb:bb:bb:bb:bb:bb",
-				0x0800, "10.0.0.1", "10.0.0.2", []string{"output"}, 4)
+				0x0800, "198.51.100.1", "198.51.100.2", []string{"output"}, 4)
 		})
 		require.NoError(t, err)
 		assert.Contains(t, out, "flow-9")
@@ -108,8 +137,8 @@ func TestRunFlow_InProcess(t *testing.T) {
 		assert.Equal(t, "aa:aa:aa:aa:aa:aa", m.GetEthSrc())
 		assert.Equal(t, "bb:bb:bb:bb:bb:bb", m.GetEthDst())
 		assert.Equal(t, uint32(0x0800), m.GetEthType())
-		assert.Equal(t, "10.0.0.1", m.GetIpSrc())
-		assert.Equal(t, "10.0.0.2", m.GetIpDst())
+		assert.Equal(t, "198.51.100.1", m.GetIpSrc())
+		assert.Equal(t, "198.51.100.2", m.GetIpDst())
 		require.Len(t, cfg.GetActions(), 1)
 		assert.Equal(t, platformv1.FlowActionType_FLOW_ACTION_OUTPUT, cfg.GetActions()[0].GetType())
 		assert.Equal(t, "4", cfg.GetActions()[0].GetPort())
