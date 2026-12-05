@@ -242,7 +242,9 @@ func (f *Factory) adoptQRDBStore(_ context.Context, store quicbaas.QRDBKVStore) 
 	if store == nil {
 		return fmt.Errorf("adopt qrdb store: store cannot be nil")
 	}
-	f.kvStore = newMigratingKVStore(store, f.logger, entityTypeUser, entityTypeRegistration, entityTypeWebAuthn)
+	f.kvStore = newMigratingKVStore(store, f.logger, entityTypeUser, entityTypeRegistration, entityTypeWebAuthn,
+		// pkg/eab's entityTypeEABCredential (#2416).
+		"EABCredential")
 	return nil
 }
 
@@ -481,6 +483,19 @@ func (f *Factory) SerializerType() serializer.SerializerType {
 // This is useful for advanced operations or testing.
 func (f *Factory) Client() *Client {
 	return f.client
+}
+
+// QRDBStore returns the qrdb data store the facade DAOs are built on (nil
+// before Start) and whether the facade is ready, that is, whether the
+// one-time migration of the raw-key records has completed. Callers outside
+// this package (pkg/eab) build their qrdb DAOs on it only when ready.
+func (f *Factory) QRDBStore() (quicbaas.QRDBKVStore, bool) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.kvStore == nil {
+		return nil, false
+	}
+	return f.kvStore, f.qrdbFacadeReady()
 }
 
 // QuicBaaSClient returns the QuicBaaS client as an interface.

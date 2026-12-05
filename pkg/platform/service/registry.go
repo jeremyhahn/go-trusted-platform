@@ -121,7 +121,16 @@ func NewRegistryWithConfig(config *RegistryConfig) (*Registry, error) {
 	// validation is skipped (the optional QR provisioning flow still works).
 	var eabService eab.Service
 	if qf, ok := config.DAOFactory.(*quicbaas.Factory); ok {
-		if client := qf.Client(); client != nil {
+		// The qrdb DAO (#2416) serves EAB credentials only once the facade is
+		// ready (one-time migration completed); until then the raw-key DAO.
+		if store, ready := qf.QRDBStore(); ready && store != nil {
+			if dao, err := eab.NewQRDBDAO(store, config.Logger); err == nil {
+				eabService = eab.NewService(dao, config.Logger)
+			} else if config.Logger != nil {
+				config.Logger.Warn("EAB qrdb DAO unavailable; using the raw-key DAO", "error", err)
+			}
+		}
+		if client := qf.Client(); eabService == nil && client != nil {
 			eabService = eab.NewService(eab.NewQuicBaaSDAO(client, config.Logger), config.Logger)
 		}
 	}
