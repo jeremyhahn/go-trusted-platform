@@ -944,6 +944,16 @@ export type {
   RevokePortAuthResponse,
   GetPortStatsResponse,
   GetFlowStatsResponse,
+  NetworkZonePath,
+  NetworkZonePrivilegedAccess,
+  NetworkZoneSpec,
+  NetworkZoneNumbering,
+  NetworkZone,
+  CreateNetworkZoneRequest,
+  UpdateNetworkZoneRequest,
+  ListNetworkZonesRequest,
+  ListNetworkZonesResponse,
+  DeleteNetworkZoneResponse,
 } from './types/sdn.js';
 
 // PXE types
