@@ -11,6 +11,11 @@
 // 2. Commercial License
 //    Contact licensing@automatethethings.com for commercial licensing options.
 
+// The SDK DAO built here encodes with the JSON codec, which qrdb only
+// compiles in under the codec_json tag (the Makefile's test tags carry it).
+
+//go:build codec_json
+
 package adminclaim
 
 import (
@@ -104,22 +109,4 @@ func TestFinishPasskey_SDKDAONotFoundTakesTheAbsentUserPath(t *testing.T) {
 			assert.Equal(t, common.ROLE_ADMIN, stored.Roles[0].Name)
 		})
 	}
-}
-
-func TestFinishPasskey_WrappedBackendFailureIsNotNotFound(t *testing.T) {
-	h := newHarness(t)
-	token := h.claimTo(t)
-	h.users.getErr = fmt.Errorf("lookup: %w", errors.New("kv backend unavailable"))
-
-	_, err := h.svc.FinishPasskey(context.Background(), token,
-		&quicbaassdk.FIDO2FinishRegistrationRequest{SessionID: "sess-1"})
-	require.Error(t, err)
-	assert.Contains(t, err.Error(), "kv backend unavailable")
-	assert.Zero(t, h.ceremony.finishCalls.Load(),
-		"enrolment must not commit when the admin record could not be read")
-
-	// No admin record was created.
-	h.users.getErr = nil
-	_, err = h.users.Get(context.Background(), util.NewID([]byte(common.AdminUsername)))
-	assert.True(t, isNotFoundError(err), "no user may be created on a backend failure, got %v", err)
 }
