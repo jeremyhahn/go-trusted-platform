@@ -116,61 +116,24 @@ describe('KMSCryptoToolsPage', () => {
     expect((await screen.findByTestId('kms-random-bytes')).textContent).toBe('000102');
   });
 
-  it('computes and verifies an HMAC through /kms/hmac/{name}', async () => {
+  // The pinned go-quicbaas (v0.12.0-alpha) keys each MAC with a fresh random
+  // data key (go-quicbaas#1782), so a verify of a just-computed MAC answers
+  // Invalid. HMAC compute and verify stay withheld until the pin bump (#906, #937).
+  it('withholds HMAC compute and verify with the pin bump reason and sends nothing', async () => {
     const sent = stubControlPlane(routes());
     renderPage();
     change('HMAC key name', 'mac-key');
     change('Message', 'hello');
-    await click('Compute HMAC');
-    expect(sent).toContainEqual({ method: 'POST', path: '/api/v1/kms/hmac/mac-key', body: { data: 'aGVsbG8=' } });
-    await waitFor(() => expect((screen.getByLabelText('HMAC (base64)') as HTMLInputElement).value).toBe('bWFj'));
-    await click('Verify HMAC');
-    expect(sent).toContainEqual({
-      method: 'POST',
-      path: '/api/v1/kms/hmac/mac-key/verify',
-      body: { data: 'aGVsbG8=', hmac: 'bWFj' },
-    });
-    expect((await screen.findByTestId('hmac-verdict')).textContent).toBe('Valid');
-  });
-
-  it('hides the HMAC verdict once an input changes', async () => {
-    stubControlPlane(routes());
-    renderPage();
-    change('HMAC key name', 'mac-key');
-    change('Message', 'hello');
     change('HMAC (base64)', 'bWFj');
-    await click('Verify HMAC');
-    expect((await screen.findByTestId('hmac-verdict')).textContent).toBe('Valid');
-    change('Message', 'hello again');
+    for (const name of ['Compute HMAC', 'Verify HMAC']) {
+      const button = screen.getByRole('button', { name }) as HTMLButtonElement;
+      expect(button.disabled).toBe(true);
+      expect(button.getAttribute('title')).toBe('HMAC waits on the go-quicbaas pin bump (#906)');
+      fireEvent.click(button);
+    }
+    expect(screen.getByTestId('hmac-withheld').textContent).toBe('HMAC waits on the go-quicbaas pin bump (#906)');
     expect(screen.queryByTestId('hmac-verdict')).toBeNull();
-  });
-
-  it('never marks new inputs with a late verdict for old ones', async () => {
-    stubControlPlane(routes());
-    const answerFetch = globalThis.fetch;
-    let release: () => void = () => undefined;
-    const held = new Promise<void>((resolve) => {
-      release = resolve;
-    });
-    vi.stubGlobal('fetch', async (input: RequestInfo | URL, init?: RequestInit) => {
-      const url = input instanceof Request ? input.url : String(input);
-      if (url.endsWith('/verify')) await held;
-      return answerFetch(input, init);
-    });
-    renderPage();
-    change('HMAC key name', 'mac-key');
-    change('Message', 'hello');
-    change('HMAC (base64)', 'bWFj');
-    await click('Verify HMAC');
-    change('HMAC (base64)', 'b3RoZXI=');
-    await act(async () => {
-      release();
-      await held;
-    });
-    await waitFor(() =>
-      expect((screen.getByRole('button', { name: 'Verify HMAC' }) as HTMLButtonElement).disabled).toBe(false),
-    );
-    expect(screen.queryByTestId('hmac-verdict')).toBeNull();
+    expect(sent.filter((r) => r.path.startsWith('/api/v1/kms/hmac'))).toEqual([]);
   });
 
   it('generates a data key through POST /kms/data-keys and shows both keys', async () => {
@@ -370,19 +333,16 @@ describe('KMSCryptoToolsPage', () => {
     const sent = stubControlPlane({ ...routes(), [CAPS_PATH]: caps(KMS_OPS) });
     renderPage();
     change('Data to hash', 'hello');
-    change('HMAC key name', 'mac-key');
-    change('Message', 'hello');
-    change('HMAC (base64)', 'bWFj');
     change('Key encryption key name', 'kek');
     change('Wrapping key name', 'wk');
     change('Key name', 'k1');
 
+    // Compute HMAC and Verify HMAC are withheld whatever the server offers
+    // (the pin bump test above).
     for (const name of [
       'Refresh',
       'Hash',
       'Generate Random',
-      'Compute HMAC',
-      'Verify HMAC',
       'Generate Data Key',
       'Generate Wrapped Key',
       'List Versions',
