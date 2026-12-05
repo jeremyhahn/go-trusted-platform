@@ -81,6 +81,10 @@ func (f *fakeUserManager) SetUserPrivilege(_ context.Context, slot, channel uint
 	return nil
 }
 
+func (f *fakeUserManager) SetUserEnabled(context.Context, uint8, bool) error {
+	return nil
+}
+
 func (f *fakeUserManager) DeleteUser(_ context.Context, slot uint8) error {
 	if f.deleteErr != nil {
 		return f.deleteErr
