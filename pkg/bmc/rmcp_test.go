@@ -23,8 +23,10 @@ import (
 	"errors"
 	"hash"
 	"log/slog"
+	"net"
 	"strings"
 	"testing"
+	"time"
 )
 
 // --- IPMI Checksum Tests ---
@@ -575,6 +577,47 @@ func TestRMCPSession_ClosedState(t *testing.T) {
 			t.Errorf("double Close() should not error, got: %v", err)
 		}
 	})
+}
+
+// TestRMCPSession_CloseSendsCloseSession: Close puts a Close Session command
+// on the wire for the BMC's session ID, so the controller frees the slot at
+// once instead of when the session times out.
+func TestRMCPSession_CloseSendsCloseSession(t *testing.T) {
+	bmcConn, err := net.ListenPacket("udp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("listen: %v", err)
+	}
+	defer bmcConn.Close()
+	conn, err := net.Dial("udp", bmcConn.LocalAddr().String())
+	if err != nil {
+		t.Fatalf("dial: %v", err)
+	}
+	s := &rmcpSession{
+		conn:          conn,
+		timeout:       100 * time.Millisecond,
+		integrityAlgo: integrityAlgoNone,
+		cryptoAlgo:    cryptoAlgoNone,
+		bmcSessionID:  0x11223344,
+		logger:        slog.Default(),
+	}
+	if err := s.Close(); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+	_ = bmcConn.SetReadDeadline(time.Now().Add(2 * time.Second))
+	buf := make([]byte, 512)
+	n, _, err := bmcConn.ReadFrom(buf)
+	if err != nil {
+		t.Fatalf("BMC received nothing on Close: %v", err)
+	}
+	// RMCP+ header (16 bytes) then the IPMI message: netFn at +1, cmd at
+	// +5, the session ID to close at +6.
+	msg := buf[16:n]
+	if len(msg) < 11 || msg[1]>>2 != netFnApp || msg[5] != cmdCloseSession {
+		t.Fatalf("BMC received % x, want Close Session", buf[:n])
+	}
+	if got := binary.LittleEndian.Uint32(msg[6:10]); got != 0x11223344 {
+		t.Fatalf("Close Session names session %08x, want 11223344", got)
+	}
 }
 
 func TestNewRMCPSession_Defaults(t *testing.T) {

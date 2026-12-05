@@ -114,7 +114,8 @@ func (h *handler) parseSlot(r *http.Request) (uint8, error) {
 		return 0, ErrInvalidUserSlot{}
 	}
 	slot, err := strconv.ParseUint(slotStr, 10, 8)
-	if err != nil {
+	if err != nil || slot == 0 {
+		// No Redfish or IPMI account has ID 0.
 		return 0, ErrInvalidUserSlot{Slot: slotStr}
 	}
 	return uint8(slot), nil
@@ -717,6 +718,59 @@ func (h *handler) SetUserPassword(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
+// EnableUser turns on the BMC user in the given slot.
+// POST /api/v1/bmc/{profileID}/users/{slot}/enable
+func (h *handler) EnableUser(w http.ResponseWriter, r *http.Request) {
+	h.setUserEnabled(w, r, true)
+}
+
+// DisableUser turns off the BMC user in the given slot. The profile's own
+// connection account is refused.
+// POST /api/v1/bmc/{profileID}/users/{slot}/disable
+func (h *handler) DisableUser(w http.ResponseWriter, r *http.Request) {
+	h.setUserEnabled(w, r, false)
+}
+
+func (h *handler) setUserEnabled(w http.ResponseWriter, r *http.Request, enabled bool) {
+	op := "disable user"
+	if enabled {
+		op = "enable user"
+	}
+	h.logger.Debug("bmc: " + op + " request received")
+
+	profileID, err := h.parseProfileID(r)
+	if err != nil {
+		h.responseWriter.Error400(w, r, err)
+		return
+	}
+	// Profile IDs start at 1: zero is the caller's error, as gRPC answers
+	// InvalidArgument before the service runs.
+	if profileID == 0 {
+		h.responseWriter.Error400(w, r, errors.New("invalid profile ID: 0"))
+		return
+	}
+
+	slot, err := h.parseSlot(r)
+	if err != nil {
+		h.responseWriter.Error400(w, r, err)
+		return
+	}
+
+	if err := h.bmcService.SetUserEnabled(r.Context(), profileID, slot, enabled); err != nil {
+		h.writeBMCError(w, r, profileID, op, err)
+		return
+	}
+
+	h.logger.Info("bmc: user enabled state updated",
+		slog.Uint64("profile_id", profileID),
+		slog.Uint64("slot", uint64(slot)),
+		slog.Bool("enabled", enabled))
+
+	h.responseWriter.Success200(w, r, map[string]string{
+		"status": "ok",
+	})
+}
+
 // SetUserPrivilege updates the channel privilege level for an existing
 // BMC user slot.
 // PUT /api/v1/bmc/{profileID}/users/{slot}/privilege
@@ -782,6 +836,14 @@ func (h *handler) writeBMCError(w http.ResponseWriter, r *http.Request, profileI
 	var connAccount bmcpkg.ErrConnectionAccount
 	if errors.As(err, &connAccount) {
 		h.responseWriter.Write(w, r, http.StatusConflict, restwire.WebServiceResponse{Code: http.StatusConflict, Error: connAccount.Error(), Success: false})
+		return
+	}
+	// A Redfish toggle accepted as a task that had not ended by the
+	// request's deadline: the outcome is unknown, as gRPC's
+	// DeadlineExceeded says.
+	var pending bmcpkg.ErrRedfishPending
+	if errors.As(err, &pending) {
+		h.responseWriter.Write(w, r, http.StatusGatewayTimeout, restwire.WebServiceResponse{Code: http.StatusGatewayTimeout, Error: pending.Error(), Success: false})
 		return
 	}
 	// A config refusal (oversized password, bad slot, an Enabled user with
