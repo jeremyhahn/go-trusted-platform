@@ -117,10 +117,21 @@ function expectNotAuthRefused(res: Response): void {
   expect(res.status(), 'the session is server-issued').not.toBe(401);
 }
 
-/** capabilitiesOf reads the capability answer the page itself received. */
-async function capabilitiesOf(res: Response): Promise<Map<string, Capability>> {
+/**
+ * capabilitiesOf reads the capability answer the page itself received. The
+ * browser can drop that body before the test reads it (Network.getResponseBody
+ * finds no resource); the same answer is then read again through the page's
+ * request context, which carries the admin session.
+ */
+async function capabilitiesOf(page: Page, res: Response): Promise<Map<string, Capability>> {
   expect(res.status()).toBe(200);
-  const payload = unwrapPayload<{ capabilities?: Capability[] }>(await res.json());
+  let body: unknown;
+  try {
+    body = await res.json();
+  } catch {
+    body = await (await page.request.get(CAPABILITIES_PATH)).json();
+  }
+  const payload = unwrapPayload<{ capabilities?: Capability[] }>(body);
   return new Map((payload.capabilities ?? []).map((c) => [c.op, c]));
 }
 
@@ -200,7 +211,7 @@ test.describe('Gateway VIPs, LB/NAT64 status and perf counters (real server)', (
       answerOf(adminPage, CAPABILITIES_PATH),
       adminPage.goto('/networking/gateway'),
     ]);
-    const caps = await capabilitiesOf(capsRes);
+    const caps = await capabilitiesOf(adminPage, capsRes);
 
     await expect(adminPage.getByTestId('perf-counters-card')).toBeVisible();
     await expect(adminPage.getByTestId('perf-counters-admin-only')).toHaveCount(0);
@@ -276,7 +287,7 @@ test.describe('Gateway VIPs, LB/NAT64 status and perf counters (real server)', (
       answerOf(adminPage, CAPABILITIES_PATH),
       adminPage.goto('/networking/gateway'),
     ]);
-    const caps = await capabilitiesOf(capsRes);
+    const caps = await capabilitiesOf(adminPage, capsRes);
     await expect(adminPage.getByTestId('vips-card')).toBeVisible();
     await expectGated(adminPage, 'vip-add', ADD_OP, caps);
     // The harness datapath backs the load balancer, so the add is offered.
