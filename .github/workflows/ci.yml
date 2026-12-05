@@ -1569,8 +1569,8 @@ jobs:
     # #426), after a cold toolchain build.
     timeout-minutes: 120
     env:
-      # The image job's builder (see there).
-      BUILDX_BUILDER: go-trusted-platform-ci-slice
+      # Its own builder, as the image job's (see there).
+      BUILDX_BUILDER: go-trusted-platform-ci-${{ github.run_id }}-${{ github.run_attempt }}-${{ github.job }}-${{ strategy.job-index }}
       BUILDKIT_KEEP_STORAGE: 40gb
     permissions:            # v1.77: packages: read pulls the toolchain image from ghcr.io
       contents: read
@@ -1619,7 +1619,7 @@ jobs:
       - name: Prepare the project's BuildKit builder
         run: |
           docker buildx inspect "$BUILDX_BUILDER" >/dev/null 2>&1 ||
-            docker buildx create --name "$BUILDX_BUILDER" --driver docker-container --driver-opt cgroup-parent=ci.slice --driver-opt default-load=true --driver-opt network=host >/dev/null ||
+            docker buildx create --name "$BUILDX_BUILDER" --driver docker-container --driver-opt image=moby/buildkit:v0.35.1@sha256:baf6138eb8c37644800c7c913fba051e840ebb9ba13eaf92d92ef9a1712d0b4c --driver-opt cgroup-parent=ci.slice --driver-opt default-load=true --driver-opt network=host >/dev/null ||
             docker buildx inspect "$BUILDX_BUILDER" >/dev/null
           docker buildx inspect --bootstrap "$BUILDX_BUILDER" >/dev/null ||
             docker buildx inspect --bootstrap "$BUILDX_BUILDER" >/dev/null
@@ -1725,6 +1725,7 @@ jobs:
         run: |
           rm -f "$RUNNER_TEMP/gomodauth.env"
           docker buildx prune --builder "$BUILDX_BUILDER" --force --keep-storage "$BUILDKIT_KEEP_STORAGE" || true
+          docker buildx rm "$BUILDX_BUILDER" >/dev/null 2>&1 || true
 
   # CI audit item 5: make vet and make gosec left the lint job, each to a job
   # of its own with the lint job's runner, needs, if, env and setup steps, so
@@ -1738,8 +1739,8 @@ jobs:
     if: ${{ !github.event.pull_request.draft && (needs.preflight.outputs.verdict == 'run') && !contains(needs.preflight.outputs.mq_skip, ',vet,') }}
     timeout-minutes: 120
     env:
-      # The image job's builder (see there).
-      BUILDX_BUILDER: go-trusted-platform-ci-slice
+      # Its own builder, as the image job's (see there).
+      BUILDX_BUILDER: go-trusted-platform-ci-${{ github.run_id }}-${{ github.run_attempt }}-${{ github.job }}-${{ strategy.job-index }}
       BUILDKIT_KEEP_STORAGE: 40gb
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
@@ -1772,7 +1773,7 @@ jobs:
       - name: Prepare the project's BuildKit builder
         run: |
           docker buildx inspect "$BUILDX_BUILDER" >/dev/null 2>&1 ||
-            docker buildx create --name "$BUILDX_BUILDER" --driver docker-container --driver-opt cgroup-parent=ci.slice --driver-opt default-load=true --driver-opt network=host >/dev/null ||
+            docker buildx create --name "$BUILDX_BUILDER" --driver docker-container --driver-opt image=moby/buildkit:v0.35.1@sha256:baf6138eb8c37644800c7c913fba051e840ebb9ba13eaf92d92ef9a1712d0b4c --driver-opt cgroup-parent=ci.slice --driver-opt default-load=true --driver-opt network=host >/dev/null ||
             docker buildx inspect "$BUILDX_BUILDER" >/dev/null
           docker buildx inspect --bootstrap "$BUILDX_BUILDER" >/dev/null ||
             docker buildx inspect --bootstrap "$BUILDX_BUILDER" >/dev/null
@@ -1808,6 +1809,7 @@ jobs:
         run: |
           rm -f "$RUNNER_TEMP/gomodauth.env"
           docker buildx prune --builder "$BUILDX_BUILDER" --force --keep-storage "$BUILDKIT_KEEP_STORAGE" || true
+          docker buildx rm "$BUILDX_BUILDER" >/dev/null 2>&1 || true
 
   # v1.80 (Tenant Agent order 2026-12-03 15:33Z): the gosec job (CI audit
   # item 5; `make gosec` on the PR tier since v1.30 and v1.42) and its v1.74
@@ -1848,12 +1850,14 @@ jobs:
     timeout-minutes: 120
     env:
       # CUSTOMIZE (ruling 108 (b)): the project's own BuildKit builder
-      # (Makefile BUILDX_BUILDER). Its cache is this project's alone:
-      # `docker buildx prune --builder` trims what the build left behind,
-      # never another project's cache. Shared by
-      # every job and run, so the tools, modules and apt layers stay warm up
-      # to BUILDKIT_KEEP_STORAGE.
-      BUILDX_BUILDER: go-trusted-platform-ci-slice
+      # (Makefile BUILDX_BUILDER). DS-11377: one builder per job (run,
+      # attempt, job and matrix leg in its name), its BuildKit image pinned
+      # by digest at create; the job's always() teardown runs
+      # `docker buildx rm`, which removes the builder and its cache, so no
+      # job reads or trims another's. Only the toolchain and integration
+      # image tags stay shared on the daemon. pkg/arch/cibuildkit_test.go
+      # checks all three in ci.yml and scans.yml.
+      BUILDX_BUILDER: go-trusted-platform-ci-${{ github.run_id }}-${{ github.run_attempt }}-${{ github.job }}-${{ strategy.job-index }}
       BUILDKIT_KEEP_STORAGE: 40gb
     permissions:            # v1.77: packages: read pulls the toolchain image from ghcr.io
       contents: read
@@ -1918,7 +1922,7 @@ jobs:
       - name: Prepare the project's BuildKit builder
         run: |
           docker buildx inspect "$BUILDX_BUILDER" >/dev/null 2>&1 ||
-            docker buildx create --name "$BUILDX_BUILDER" --driver docker-container --driver-opt cgroup-parent=ci.slice --driver-opt default-load=true --driver-opt network=host >/dev/null ||
+            docker buildx create --name "$BUILDX_BUILDER" --driver docker-container --driver-opt image=moby/buildkit:v0.35.1@sha256:baf6138eb8c37644800c7c913fba051e840ebb9ba13eaf92d92ef9a1712d0b4c --driver-opt cgroup-parent=ci.slice --driver-opt default-load=true --driver-opt network=host >/dev/null ||
             docker buildx inspect "$BUILDX_BUILDER" >/dev/null
           docker buildx inspect --bootstrap "$BUILDX_BUILDER" >/dev/null ||
             docker buildx inspect --bootstrap "$BUILDX_BUILDER" >/dev/null
@@ -2063,6 +2067,7 @@ jobs:
           rm -f "$RUNNER_TEMP/gomodauth.env" "$RUNNER_TEMP/it-image.tar"
           [ -z "${IT_LEASE:-}" ] || docker rm "$IT_LEASE" >/dev/null 2>&1 || true
           docker buildx prune --builder "$BUILDX_BUILDER" --force --keep-storage "$BUILDKIT_KEEP_STORAGE" || true
+          docker buildx rm "$BUILDX_BUILDER" >/dev/null 2>&1 || true
 
   # CI audit item 2: the image job's Go builds and the sdk/go unit tests,
   # split out so they run beside the binaries' build instead of after it.
@@ -2080,7 +2085,7 @@ jobs:
     timeout-minutes: 90
     env:
       # The image job's project BuildKit builder (ruling 108 (b)).
-      BUILDX_BUILDER: go-trusted-platform-ci-slice
+      BUILDX_BUILDER: go-trusted-platform-ci-${{ github.run_id }}-${{ github.run_attempt }}-${{ github.job }}-${{ strategy.job-index }}
       BUILDKIT_KEEP_STORAGE: 40gb
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
@@ -2125,7 +2130,7 @@ jobs:
       - name: Prepare the project's BuildKit builder
         run: |
           docker buildx inspect "$BUILDX_BUILDER" >/dev/null 2>&1 ||
-            docker buildx create --name "$BUILDX_BUILDER" --driver docker-container --driver-opt cgroup-parent=ci.slice --driver-opt default-load=true --driver-opt network=host >/dev/null ||
+            docker buildx create --name "$BUILDX_BUILDER" --driver docker-container --driver-opt image=moby/buildkit:v0.35.1@sha256:baf6138eb8c37644800c7c913fba051e840ebb9ba13eaf92d92ef9a1712d0b4c --driver-opt cgroup-parent=ci.slice --driver-opt default-load=true --driver-opt network=host >/dev/null ||
             docker buildx inspect "$BUILDX_BUILDER" >/dev/null
           docker buildx inspect --bootstrap "$BUILDX_BUILDER" >/dev/null ||
             docker buildx inspect --bootstrap "$BUILDX_BUILDER" >/dev/null
@@ -2187,6 +2192,7 @@ jobs:
         run: |
           rm -f "$RUNNER_TEMP/gomodauth.env"
           docker buildx prune --builder "$BUILDX_BUILDER" --force --keep-storage "$BUILDKIT_KEEP_STORAGE" || true
+          docker buildx rm "$BUILDX_BUILDER" >/dev/null 2>&1 || true
 
   # v1.42 (ruling 742 (1)): the `vuln` job (CUSTOMIZE #1425, `make vuln`,
   # govulncheck at 20g) is gone from this workflow: govulncheck reads the
@@ -2822,8 +2828,8 @@ jobs:
       apk_index_sum: ${{ steps.index.outputs.apk_index_sum }}
       apt_refresh: ${{ steps.index.outputs.apt_refresh }}
     env:
-      # The image job's builder (see there).
-      BUILDX_BUILDER: go-trusted-platform-ci-slice
+      # Its own builder, as the image job's (see there).
+      BUILDX_BUILDER: go-trusted-platform-ci-${{ github.run_id }}-${{ github.run_attempt }}-${{ github.job }}-${{ strategy.job-index }}
       BUILDKIT_KEEP_STORAGE: 40gb
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
@@ -2879,7 +2885,7 @@ jobs:
       - name: Prepare the project's BuildKit builder
         run: |
           docker buildx inspect "$BUILDX_BUILDER" >/dev/null 2>&1 ||
-            docker buildx create --name "$BUILDX_BUILDER" --driver docker-container --driver-opt cgroup-parent=ci.slice --driver-opt default-load=true --driver-opt network=host >/dev/null ||
+            docker buildx create --name "$BUILDX_BUILDER" --driver docker-container --driver-opt image=moby/buildkit:v0.35.1@sha256:baf6138eb8c37644800c7c913fba051e840ebb9ba13eaf92d92ef9a1712d0b4c --driver-opt cgroup-parent=ci.slice --driver-opt default-load=true --driver-opt network=host >/dev/null ||
             docker buildx inspect "$BUILDX_BUILDER" >/dev/null
           docker buildx inspect --bootstrap "$BUILDX_BUILDER" >/dev/null ||
             docker buildx inspect --bootstrap "$BUILDX_BUILDER" >/dev/null
@@ -3064,6 +3070,7 @@ jobs:
         run: |
           rm -f "$RUNNER_TEMP/gomodauth.env" "$RUNNER_TEMP/it-image.tar"
           [ -z "${IT_LEASE:-}" ] || docker rm "$IT_LEASE" >/dev/null 2>&1 || true
+          docker buildx rm "$BUILDX_BUILDER" >/dev/null 2>&1 || true
 
   # The suite runs in the devcontainer `integration` image built at this
   # commit, under the compose service in build/docker/devcontainer/
@@ -3116,8 +3123,8 @@ jobs:
       # The integration container's memory limit, swap included (Makefile
       # IT_MEMORY; compose.yaml mem_limit). The legs peaked at 12.9 GB (#1178).
       IT_MEMORY: 16g
-      # The image job's builder (see there).
-      BUILDX_BUILDER: go-trusted-platform-ci-slice
+      # Its own builder, as the image job's (see there).
+      BUILDX_BUILDER: go-trusted-platform-ci-${{ github.run_id }}-${{ github.run_attempt }}-${{ github.job }}-${{ strategy.job-index }}
       BUILDKIT_KEEP_STORAGE: 40gb
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
@@ -3157,7 +3164,7 @@ jobs:
       - name: Prepare the project's BuildKit builder
         run: |
           docker buildx inspect "$BUILDX_BUILDER" >/dev/null 2>&1 ||
-            docker buildx create --name "$BUILDX_BUILDER" --driver docker-container --driver-opt cgroup-parent=ci.slice --driver-opt default-load=true --driver-opt network=host >/dev/null ||
+            docker buildx create --name "$BUILDX_BUILDER" --driver docker-container --driver-opt image=moby/buildkit:v0.35.1@sha256:baf6138eb8c37644800c7c913fba051e840ebb9ba13eaf92d92ef9a1712d0b4c --driver-opt cgroup-parent=ci.slice --driver-opt default-load=true --driver-opt network=host >/dev/null ||
             docker buildx inspect "$BUILDX_BUILDER" >/dev/null
           docker buildx inspect --bootstrap "$BUILDX_BUILDER" >/dev/null ||
             docker buildx inspect --bootstrap "$BUILDX_BUILDER" >/dev/null
@@ -3454,6 +3461,7 @@ jobs:
             echo "::warning::teardown of $IT_PROJECT failed; the next job's reaper removes what is left"
           [ -z "${IT_LEASE:-}" ] || docker rm "$IT_LEASE" >/dev/null 2>&1 || true
           docker buildx prune --builder "$BUILDX_BUILDER" --force --keep-storage "$BUILDKIT_KEEP_STORAGE" || true
+          docker buildx rm "$BUILDX_BUILDER" >/dev/null 2>&1 || true
 
   # ==========================================================================
   # The nightly tier
@@ -3483,8 +3491,8 @@ jobs:
       # The integration container's memory limit, swap included (Makefile
       # IT_MEMORY; compose.yaml mem_limit). The legs peaked at 12.9 GB (#1178).
       IT_MEMORY: 16g
-      # The image job's builder (see there).
-      BUILDX_BUILDER: go-trusted-platform-ci-slice
+      # Its own builder, as the image job's (see there).
+      BUILDX_BUILDER: go-trusted-platform-ci-${{ github.run_id }}-${{ github.run_attempt }}-${{ github.job }}-${{ strategy.job-index }}
       BUILDKIT_KEEP_STORAGE: 40gb
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
@@ -3539,7 +3547,7 @@ jobs:
       - name: Prepare the project's BuildKit builder
         run: |
           docker buildx inspect "$BUILDX_BUILDER" >/dev/null 2>&1 ||
-            docker buildx create --name "$BUILDX_BUILDER" --driver docker-container --driver-opt cgroup-parent=ci.slice --driver-opt default-load=true --driver-opt network=host >/dev/null ||
+            docker buildx create --name "$BUILDX_BUILDER" --driver docker-container --driver-opt image=moby/buildkit:v0.35.1@sha256:baf6138eb8c37644800c7c913fba051e840ebb9ba13eaf92d92ef9a1712d0b4c --driver-opt cgroup-parent=ci.slice --driver-opt default-load=true --driver-opt network=host >/dev/null ||
             docker buildx inspect "$BUILDX_BUILDER" >/dev/null
           docker buildx inspect --bootstrap "$BUILDX_BUILDER" >/dev/null ||
             docker buildx inspect --bootstrap "$BUILDX_BUILDER" >/dev/null
@@ -3650,6 +3658,7 @@ jobs:
           rm -f "$RUNNER_TEMP/soak-project"
           [ -z "${IT_LEASE:-}" ] || docker rm "$IT_LEASE" >/dev/null 2>&1 || true
           docker buildx prune --builder "$BUILDX_BUILDER" --force --keep-storage "$BUILDKIT_KEEP_STORAGE" || true
+          docker buildx rm "$BUILDX_BUILDER" >/dev/null 2>&1 || true
 
   # CUSTOMIZE (FIPS 140-3, #853): the one `main`-tier job. It runs on push to
   # main, the schedule and workflow_dispatch, and never on a pull request,
