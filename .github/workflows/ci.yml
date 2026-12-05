@@ -180,8 +180,8 @@
 # v1.78 (2026-12-03, DS-11247; DS-11255): the new job template-harness runs
 # the template's harness scripts through the repository's Go wrappers on a
 # hosted ubuntu-latest runner with python3 and CI_REQUIRE_PYTHON3=1. This
-# repository has no wrapper, so TEMPLATE_HARNESS_TEST is `none` and the job
-# passes at once. The toolchain image gets no python3. CI Gate checks it in
+# repository's wrapper is pkg/arch TestTemplateScripts (the v1.81.1 and
+# v5.15.2 release scripts); it was `none` until then. The toolchain image gets no python3. CI Gate checks it in
 # the docs tier (the template's `code`: skipped only on a docs-only PR).
 # v1.74 (2026-12-02, ruling 1744 item 409; DS-11255): a pull_request run
 # whose diff changes a go.mod or go.sum (preflight output `gomod`, also true
@@ -701,9 +701,10 @@ env:
   # releasability test yet, so the step skips.
   RELEASABILITY_TEST: ""
   # v1.78 (DS-11247): the `go test` arguments of the repository's template
-  # harness wrappers (package and -run pattern). CUSTOMIZE: `none`, this
-  # repository has no wrapper; empty fails the template-harness job.
-  TEMPLATE_HARNESS_TEST: none
+  # harness wrappers (package and -run pattern). CUSTOMIZE: pkg/arch's
+  # TestTemplateScripts, the v1.81.1 and v5.15.2 release scripts; empty
+  # fails the template-harness job.
+  TEMPLATE_HARNESS_TEST: "./pkg/arch -run '^TestTemplateScripts$'"
 
 jobs:
   # v1.34 (Company Agent m2211 item 2(b)): one preflight job instead of three.
@@ -3865,7 +3866,7 @@ jobs:
 
   # v1.78 (DS-11247, DS-11255): the template's harness scripts, through the
   # repository's Go wrappers, on a hosted ubuntu-latest runner, which has
-  # python3. TEMPLATE_HARNESS_TEST is `none` here, so it passes at once.
+  # python3. TEMPLATE_HARNESS_TEST runs pkg/arch TestTemplateScripts here.
   template-harness:
     name: Template Harness [hosted, python3]
     needs: [preflight]
@@ -3942,7 +3943,7 @@ jobs:
       - name: Code review suites (python3 required)
         run: |
           set -eu
-          for v in 5130 5142 5144 5145 5147 5150 5152 5160 51210 51211 51213 51218; do
+          for v in 5130 5142 5144 5145 5147 5150 5152 5160 5161 51210 51211 51213 51218; do
             echo "== code-review-v$v-tests.py"
             if [ "$v" = 51218 ]; then
               # v5.12.18 takes no argument: it reads ../code-review.yml
