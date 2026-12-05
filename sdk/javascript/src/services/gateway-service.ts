@@ -1,7 +1,8 @@
 /**
  * Gateway Service
  *
- * Provides operations for multi-mode gateway management including BGP and IPAM.
+ * Provides operations for multi-mode gateway management including BGP, IPAM
+ * and load balancing.
  */
 
 import type { ApiClient } from '../client/api-client.js';
@@ -44,6 +45,12 @@ import type {
 
 /** Root of the daemon-transport gateway routes (see getNAT64Status). */
 const SDN_GATEWAY = '/v1/sdn/gateway';
+
+/**
+ * Request options for datapath writes: never retried, since a lost response
+ * would replay a switch reprogram (#2163, #2179 Codex).
+ */
+const NO_RETRY = { retry: { enabled: false } };
 
 // Wire shapes the server writes (pkg/api/rest gateway_lb_handlers.go,
 // gateway_perf_handlers.go, gateway_handlers.go). Snake_case on the wire;
@@ -294,7 +301,8 @@ export class GatewayService extends BaseService {
     if (request.algorithm !== undefined) {
       body.algorithm = request.algorithm;
     }
-    const response = await this.client.post<WireLBVIP>(`${SDN_GATEWAY}/lb/vips`, body);
+    // Never retried: a lost response would replay a switch reprogram (#2179 Codex).
+    const response = await this.client.post<WireLBVIP>(`${SDN_GATEWAY}/lb/vips`, body, NO_RETRY);
     return mapData(response, vipFromWire);
   }
 
@@ -330,7 +338,7 @@ export class GatewayService extends BaseService {
    * @returns The action result
    */
   async removeVIP(key: LBVIPKey): Promise<ApiResponse<GatewayActionResult>> {
-    const response = await this.client.delete<WireGatewayAction>(vipPath(key));
+    const response = await this.client.delete<WireGatewayAction>(vipPath(key), NO_RETRY);
     return mapData(response, (w) => {
       const out: GatewayActionResult = {
         resourceId: w.resource_id,
@@ -353,9 +361,11 @@ export class GatewayService extends BaseService {
    * @returns The updated VIP
    */
   async setVIPBackends(key: LBVIPKey, backends: LBBackend[]): Promise<ApiResponse<LBVIP>> {
-    const response = await this.client.put<WireLBVIP>(`${vipPath(key)}/backends`, {
-      backends: backends.map(backendToWire),
-    });
+    const response = await this.client.put<WireLBVIP>(
+      `${vipPath(key)}/backends`,
+      { backends: backends.map(backendToWire) },
+      NO_RETRY
+    );
     return mapData(response, vipFromWire);
   }
 
@@ -397,7 +407,8 @@ export class GatewayService extends BaseService {
     if (request.bridge !== undefined) {
       body.bridge = request.bridge;
     }
-    const response = await this.client.post<WirePerfFlows>(`${SDN_GATEWAY}/perf/flows`, body);
+    // Never retried: a lost response would install and time the flows twice.
+    const response = await this.client.post<WirePerfFlows>(`${SDN_GATEWAY}/perf/flows`, body, NO_RETRY);
     return mapData(response, (w) => ({
       installed: w.installed,
       durationNs: w.duration_ns,

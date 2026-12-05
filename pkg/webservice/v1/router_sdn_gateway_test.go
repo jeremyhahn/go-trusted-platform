@@ -61,6 +61,10 @@ func (f *fakeSDNGatewayRegistry) GatewayControlPlane() (restgateway.GatewayState
 
 func (f *fakeSDNGatewayRegistry) GatewayVPNLeases() restgateway.VPNLeaseSink { return nil }
 
+// TenantID is the system tenant the gateway load balancer routes admit; it
+// matches the tenant of the session JSONWebTokenHandler returns.
+func (f *fakeSDNGatewayRegistry) TenantID() string { return "system" }
+
 // JSONWebTokenHandler and PlatformTokenMiddleware are declared because
 // gating /sdn and /sdn/gateway gave those routes a real dependency on the
 // inbound authentication seam: v1Router.gated() resolves it at

@@ -1584,6 +1584,10 @@ func TestGatewayOperatorRoutes_AreRegisteredAndGated(t *testing.T) {
 		"POST /api/v1/gateway/bgp/prefixes",
 		"DELETE /api/v1/gateway/bgp/prefixes",
 		"POST /api/v1/gateway/ipam/allocations",
+		"POST /api/v1/gateway/perf/flows",
+		"POST /api/v1/gateway/lb/vips",
+		"DELETE /api/v1/gateway/lb/vips/{protocol}/{address}/{port}",
+		"PUT /api/v1/gateway/lb/vips/{protocol}/{address}/{port}/backends",
 		"GET /api/v1/gateway/state",
 		"DELETE /api/v1/gateway/state/{id}",
 	} {
@@ -1596,6 +1600,10 @@ func TestGatewayOperatorRoutes_AreRegisteredAndGated(t *testing.T) {
 		{"bgp withdraw", http.MethodDelete, "/api/v1/gateway/bgp/prefixes"},
 		{"ipam allocate", http.MethodPost, "/api/v1/gateway/ipam/allocations"},
 		{"set gateway mode", http.MethodPost, "/api/v1/gateway/mode"},
+		{"perf flows benchmark", http.MethodPost, "/api/v1/gateway/perf/flows"},
+		{"add vip", http.MethodPost, "/api/v1/gateway/lb/vips"},
+		{"remove vip", http.MethodDelete, "/api/v1/gateway/lb/vips/tcp/192.0.2.10/443"},
+		{"set vip backends", http.MethodPut, "/api/v1/gateway/lb/vips/tcp/192.0.2.10/443/backends"},
 		{"fleet state list", http.MethodGet, "/api/v1/gateway/state"},
 		{"clear gateway record", http.MethodDelete, "/api/v1/gateway/state/g1"},
 	} {
@@ -1789,6 +1797,53 @@ func TestTenantRoutes_DenyAnAdminOfAnotherTenant(t *testing.T) {
 				"an admin of tenant-a reached tenant-b")
 		})
 	}
+}
+
+// gatewayLBProbes are the load balancer, NAT64 and perf routes #2052 adds.
+// The VIP keys carry no tenant, so one tenant's admin must not reach them.
+var gatewayLBProbes = []struct{ name, method, path string }{
+	{"add vip", http.MethodPost, "/api/v1/gateway/lb/vips"},
+	{"list vips", http.MethodGet, "/api/v1/gateway/lb/vips"},
+	{"get vip", http.MethodGet, "/api/v1/gateway/lb/vips/tcp/192.0.2.10/443"},
+	{"remove vip", http.MethodDelete, "/api/v1/gateway/lb/vips/tcp/192.0.2.10/443"},
+	{"set vip backends", http.MethodPut, "/api/v1/gateway/lb/vips/tcp/192.0.2.10/443/backends"},
+	{"lb status", http.MethodGet, "/api/v1/gateway/lb/status"},
+	{"nat64 status", http.MethodGet, "/api/v1/gateway/nat64/status"},
+	{"perf flows", http.MethodPost, "/api/v1/gateway/perf/flows"},
+	{"perf datapath", http.MethodGet, "/api/v1/gateway/perf/datapath"},
+	{"perf conntrack", http.MethodGet, "/api/v1/gateway/perf/conntrack"},
+}
+
+func TestGatewayLBRoutes_DenyAnAdminOfAnotherTenant(t *testing.T) {
+	t.Run("tenant admin", func(t *testing.T) {
+		router := newGatedTestRouter(t, &testHandlerRegistry{
+			tokenHandler: &sessionAuth{roles: []string{common.ROLE_ADMIN}, tenantID: "tenant-a"},
+		})
+		for _, tc := range gatewayLBProbes {
+			t.Run(tc.name, func(t *testing.T) {
+				assert.Equal(t, http.StatusForbidden, probe(router, tc.method, tc.path),
+					"an admin of tenant-a reached the shared gateway load balancer")
+			})
+		}
+	})
+
+	t.Run("system tenant admin", func(t *testing.T) {
+		registry := &testHandlerRegistry{
+			tokenHandler: &sessionAuth{roles: []string{common.ROLE_ADMIN}, tenantID: "system"},
+		}
+		router := newGatedTestRouter(t, registry)
+		require.Equal(t, "system", registry.TenantID(), "the session must carry the registry's system tenant")
+		for _, tc := range gatewayLBProbes {
+			if tc.method != http.MethodPost && tc.method != http.MethodDelete {
+				continue
+			}
+			t.Run(tc.name, func(t *testing.T) {
+				code := probe(router, tc.method, tc.path)
+				assert.NotEqual(t, http.StatusUnauthorized, code)
+				assert.NotEqual(t, http.StatusForbidden, code)
+			})
+		}
+	})
 }
 
 // TestTenantRoutes_AdmitTheSystemTenant is the control that keeps the guard
