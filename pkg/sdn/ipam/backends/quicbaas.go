@@ -11,6 +11,7 @@ package backends
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"hash/fnv"
 	"log/slog"
 	"net/netip"
@@ -165,21 +166,21 @@ func (d *QuicBaaSBackend) CreatePool(ctx context.Context, pool *ipam.Pool) error
 		return &ipam.ErrSerialization{EntityType: "pool", Operation: "marshal", Cause: err}
 	}
 
-	// Store pool
-	if err := d.client.Put(ctx, entityTypePool, poolID, data); err != nil {
-		return &ipam.ErrStorageOperation{Operation: "put", Key: pool.ID, Cause: err}
-	}
-
-	// Store name index
-	nameIndexID := stringToID("name:" + pool.Name)
+	// The pool record is the commit point: write both index rows first, then
+	// the pool, and undo the index rows written when a later write fails, so
+	// no pool is left without its index and no index without its pool.
+	nameIndexID := nameIndexKey(pool.Name)
+	cidrIndexID := cidrIndexKey(pool.CIDR)
 	if err := d.client.Put(ctx, entityTypeIndex, nameIndexID, []byte(pool.ID)); err != nil {
-		d.logger.Warn("failed to store name index", slog.String("pool", pool.ID), slog.Any("error", err))
+		return &ipam.ErrStorageOperation{Operation: "put", Key: "name:" + pool.Name, Cause: err}
 	}
-
-	// Store CIDR index
-	cidrIndexID := stringToID("cidr:" + pool.CIDR.String())
 	if err := d.client.Put(ctx, entityTypeIndex, cidrIndexID, []byte(pool.ID)); err != nil {
-		d.logger.Warn("failed to store CIDR index", slog.String("pool", pool.ID), slog.Any("error", err))
+		d.undoIndexRows(ctx, pool.ID, nameIndexID)
+		return &ipam.ErrStorageOperation{Operation: "put", Key: "cidr:" + pool.CIDR.String(), Cause: err}
+	}
+	if err := d.client.Put(ctx, entityTypePool, poolID, data); err != nil {
+		d.undoIndexRows(ctx, pool.ID, nameIndexID, cidrIndexID)
+		return &ipam.ErrStorageOperation{Operation: "put", Key: pool.ID, Cause: err}
 	}
 
 	d.logger.Info("pool created",
@@ -214,6 +215,11 @@ func (d *QuicBaaSBackend) GetPool(ctx context.Context, poolID string) (*ipam.Poo
 	if err := json.Unmarshal(data, &pool); err != nil {
 		return nil, &ipam.ErrSerialization{EntityType: "pool", Operation: "unmarshal", Cause: err}
 	}
+	// The row ID is a hash of the pool ID: a record for another pool under
+	// the same hash is not the pool asked for.
+	if pool.ID != poolID {
+		return nil, ipam.ErrPoolNotFound
+	}
 
 	return &pool, nil
 }
@@ -229,8 +235,7 @@ func (d *QuicBaaSBackend) GetPoolByName(ctx context.Context, name string) (*ipam
 	}
 
 	// Look up pool ID from name index
-	nameIndexID := stringToID("name:" + name)
-	data, found, err := d.client.Get(ctx, entityTypeIndex, nameIndexID)
+	data, found, err := d.client.Get(ctx, entityTypeIndex, nameIndexKey(name))
 	if err != nil {
 		return nil, &ipam.ErrStorageOperation{Operation: "get", Key: "name:" + name, Cause: err}
 	}
@@ -238,8 +243,15 @@ func (d *QuicBaaSBackend) GetPoolByName(ctx context.Context, name string) (*ipam
 		return nil, ipam.ErrPoolNotFound
 	}
 
-	poolID := string(data)
-	return d.GetPool(ctx, poolID)
+	// A stale index row (pool gone or renamed) never resolves.
+	pool, err := d.GetPool(ctx, string(data))
+	if err != nil {
+		return nil, err
+	}
+	if pool.Name != name {
+		return nil, ipam.ErrPoolNotFound
+	}
+	return pool, nil
 }
 
 // GetPoolByCIDR retrieves a pool by CIDR.
@@ -253,8 +265,7 @@ func (d *QuicBaaSBackend) GetPoolByCIDR(ctx context.Context, cidr netip.Prefix) 
 	}
 
 	// Look up pool ID from CIDR index
-	cidrIndexID := stringToID("cidr:" + cidr.String())
-	data, found, err := d.client.Get(ctx, entityTypeIndex, cidrIndexID)
+	data, found, err := d.client.Get(ctx, entityTypeIndex, cidrIndexKey(cidr))
 	if err != nil {
 		return nil, &ipam.ErrStorageOperation{Operation: "get", Key: "cidr:" + cidr.String(), Cause: err}
 	}
@@ -262,8 +273,15 @@ func (d *QuicBaaSBackend) GetPoolByCIDR(ctx context.Context, cidr netip.Prefix) 
 		return nil, ipam.ErrPoolNotFound
 	}
 
-	poolID := string(data)
-	return d.GetPool(ctx, poolID)
+	// A stale index row (pool gone or CIDR changed) never resolves.
+	pool, err := d.GetPool(ctx, string(data))
+	if err != nil {
+		return nil, err
+	}
+	if pool.CIDR != cidr {
+		return nil, ipam.ErrPoolNotFound
+	}
+	return pool, nil
 }
 
 // ListPools returns all pools.
@@ -356,16 +374,6 @@ func (d *QuicBaaSBackend) UpdatePool(ctx context.Context, pool *ipam.Pool) error
 		if err := d.checkPoolNameConflict(ctx, pool.Name, pool.ID); err != nil {
 			return err
 		}
-
-		// Update name index
-		newNameIndexID := stringToID("name:" + pool.Name)
-		if err := d.client.Put(ctx, entityTypeIndex, newNameIndexID, []byte(pool.ID)); err != nil {
-			return &ipam.ErrPoolOperationFailed{PoolID: pool.ID, Operation: "update", Cause: err}
-		}
-		oldNameIndexID := stringToID("name:" + existing.Name)
-		if err := d.client.Delete(ctx, entityTypeIndex, oldNameIndexID); err != nil {
-			return &ipam.ErrPoolOperationFailed{PoolID: pool.ID, Operation: "update", Cause: err}
-		}
 	}
 
 	pool.UpdatedAt = time.Now()
@@ -375,9 +383,29 @@ func (d *QuicBaaSBackend) UpdatePool(ctx context.Context, pool *ipam.Pool) error
 		return &ipam.ErrSerialization{EntityType: "pool", Operation: "marshal", Cause: err}
 	}
 
+	// On a rename the new name index goes first and the pool record is the
+	// commit point; the old name index is dropped only after it.
+	renamed := pool.Name != existing.Name
+	newNameIndexID := nameIndexKey(pool.Name)
+	if renamed {
+		if err := d.client.Put(ctx, entityTypeIndex, newNameIndexID, []byte(pool.ID)); err != nil {
+			return &ipam.ErrPoolOperationFailed{PoolID: pool.ID, Operation: "update", Cause: err}
+		}
+	}
+
 	poolID := stringToID(pool.ID)
 	if err := d.client.Put(ctx, entityTypePool, poolID, data); err != nil {
+		if renamed {
+			d.undoIndexRows(ctx, pool.ID, newNameIndexID)
+		}
 		return &ipam.ErrStorageOperation{Operation: "put", Key: pool.ID, Cause: err}
+	}
+
+	if renamed {
+		// A row left behind here is stale and ignored by every reader.
+		if err := d.client.Delete(ctx, entityTypeIndex, nameIndexKey(existing.Name)); err != nil {
+			d.logger.Warn("failed to delete old name index", slog.String("pool", pool.ID), slog.Any("error", err))
+		}
 	}
 
 	return nil
@@ -422,17 +450,17 @@ func (d *QuicBaaSBackend) DeletePool(ctx context.Context, poolID string) error {
 		d.client.Delete(ctx, entityTypeAllocation, allocID)
 	}
 
-	// Delete indexes
-	nameIndexID := stringToID("name:" + pool.Name)
-	d.client.Delete(ctx, entityTypeIndex, nameIndexID)
-
-	cidrIndexID := stringToID("cidr:" + pool.CIDR.String())
-	d.client.Delete(ctx, entityTypeIndex, cidrIndexID)
-
-	// Delete pool
+	// Delete the pool record first: it is the commit point. Index rows left
+	// behind are stale and ignored by every reader.
 	id := stringToID(poolID)
 	if err := d.client.Delete(ctx, entityTypePool, id); err != nil {
 		return &ipam.ErrStorageOperation{Operation: "delete", Key: poolID, Cause: err}
+	}
+	if err := d.client.Delete(ctx, entityTypeIndex, nameIndexKey(pool.Name)); err != nil {
+		d.logger.Warn("failed to delete name index", slog.String("pool", poolID), slog.Any("error", err))
+	}
+	if err := d.client.Delete(ctx, entityTypeIndex, cidrIndexKey(pool.CIDR)); err != nil {
+		d.logger.Warn("failed to delete CIDR index", slog.String("pool", poolID), slog.Any("error", err))
 	}
 
 	d.logger.Info("pool deleted", slog.String("id", poolID))
@@ -993,15 +1021,36 @@ func (d *QuicBaaSBackend) Close() error {
 
 // checkPoolNameConflict checks if a pool name already exists.
 func (d *QuicBaaSBackend) checkPoolNameConflict(ctx context.Context, name, excludePoolID string) error {
-	nameIndexID := stringToID("name:" + name)
-	data, found, err := d.client.Get(ctx, entityTypeIndex, nameIndexID)
+	data, found, err := d.client.Get(ctx, entityTypeIndex, nameIndexKey(name))
 	if err != nil {
 		return &ipam.ErrStorageOperation{Operation: "get", Key: "name:" + name, Cause: err}
 	}
-	if found && string(data) != excludePoolID {
+	if !found || string(data) == excludePoolID {
+		return nil
+	}
+	// Only a live pool that still carries the name is a conflict; a stale
+	// row (pool gone or renamed) is overwritten by the caller.
+	other, err := d.GetPool(ctx, string(data))
+	if err != nil {
+		if errors.Is(err, ipam.ErrPoolNotFound) {
+			return nil
+		}
+		return err
+	}
+	if other.Name == name {
 		return ipam.ErrPoolNameExists
 	}
 	return nil
+}
+
+// undoIndexRows deletes ipam_index rows written by a pool write that did not
+// commit, best effort: a row it cannot delete is stale and readers ignore it.
+func (d *QuicBaaSBackend) undoIndexRows(ctx context.Context, poolID string, ids ...uint64) {
+	for _, id := range ids {
+		if err := d.client.Delete(ctx, entityTypeIndex, id); err != nil {
+			d.logger.Warn("failed to undo index row", slog.String("pool", poolID), slog.Any("error", err))
+		}
+	}
 }
 
 // checkCIDROverlap checks if a CIDR overlaps with existing pools.
@@ -1028,6 +1077,18 @@ func stringToID(s string) uint64 {
 	h := fnv.New64a()
 	h.Write([]byte(s))
 	return h.Sum64()
+}
+
+// TODO(#2735): replace the ipam_index rows with unique qrdb entity indexes in one UnitOfWork once go-quicbaas is bumped (#2418).
+
+// nameIndexKey is the ipam_index row ID of a pool name.
+func nameIndexKey(name string) uint64 {
+	return stringToID("name:" + name)
+}
+
+// cidrIndexKey is the ipam_index row ID of a pool CIDR.
+func cidrIndexKey(cidr netip.Prefix) uint64 {
+	return stringToID("cidr:" + cidr.String())
 }
 
 // Compile-time interface verification
