@@ -100,9 +100,10 @@ type iamTokenAuthorizer struct {
 // PEP, whose RBAC chain decides from the roles it is given and resolves no
 // permission from none. A missing subject or tenant, a missing IAM client,
 // an unknown or ambiguous subject, a user of another tenant or a lookup
-// error is a denial; an error is never allow. A tenant whose users exceed
-// one List page denies callers beyond it (fail closed) until the SDK
-// lookups are fixed upstream.
+// error is a denial; an error is never allow. With the pinned SDK only the
+// first List page is read (its transports return no next-page token), so a
+// caller past the first page of its tenant's users is denied (fail closed);
+// certificateUser follows a page token as soon as the SDK returns one.
 func (a *iamTokenAuthorizer) CheckPeerPermission(ctx context.Context, authCtx *platformtoken.AuthorizedContext, resource, action string) (bool, error) {
 	if authCtx == nil || authCtx.Subject == "" || authCtx.TenantID == "" {
 		return false, nil
@@ -137,9 +138,11 @@ const certificateUserMaxPages = 1000
 // FindByUsername on its gRPC or REST/HTTP3 transports (gRPC answers
 // Unimplemented; REST maps both to the users list and leaves the user
 // empty), so the subject is matched in the tenant's List page, the one user
-// lookup the SDK carries end to end. The SDK sends no offset, so only the
-// first page is seen: a caller beyond it is denied (fail closed) until the
-// SDK lookups are fixed upstream. ok is false when there is no IAM client,
+// lookup the SDK carries end to end. List is paged by NextPageToken, but
+// the pinned SDK (v0.12.0-alpha) returns no next-page token on any
+// transport, so only the first page is read: a caller beyond it is denied
+// (fail closed). When the SDK returns a token the loop follows it, bounded
+// by certificateUserMaxPages and a repeated-token check. ok is false when there is no IAM client,
 // the lookup fails, no user or more than one user matches, the matched user
 // has no ID or belongs to another tenant: the caller denies, and the cause
 // is not passed on.
@@ -158,9 +161,11 @@ func (a *iamTokenAuthorizer) certificateUser(ctx context.Context, tenantID, subj
 	if byEmail {
 		normalized = normalizeCertificateEmail(subject)
 	}
-	// Every page is read to its end: a principal past the first page is
-	// still found, and a second user with the same name on a later page
-	// still makes the subject ambiguous (denied).
+	// Pages are read while the server returns a next-page token: with a
+	// token, a principal on a later page is found and a second user with
+	// the same name on a later page makes the subject ambiguous (denied).
+	// The pinned SDK returns no token, so in practice one page is read and
+	// a principal not on it is denied.
 	var match *sdkiam.User
 	seenTokens := map[string]bool{}
 	pageToken := ""
