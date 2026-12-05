@@ -103,16 +103,30 @@ func (s *EABGRPCService) authorizeCredential(ctx context.Context, cred *eab.Cred
 // fetched and the mutation reports the store's own error, as before the
 // tenant check. An unbound caller without peer credentials is refused.
 func (s *EABGRPCService) ownedCredential(ctx context.Context, id uint64) error {
+	return eabCredentialOwned(ctx, s.service, s.systemTenantID, id, eabErrorToStatus)
+}
+
+// eabCredentialOwned is the per-credential tenant rule the gRPC and MCP EAB
+// surfaces share: an unbound caller is admitted only with peer credentials,
+// the system tenant is admitted without a store read, and any other caller
+// must own the credential (scopeEABTenant) or gets codes.PermissionDenied.
+// A store failure is returned through storeErr so each surface keeps its own
+// error shape.
+func eabCredentialOwned(ctx context.Context, svc EABServicer, systemTenantID string, id uint64, storeErr func(error) error) error {
 	caller, bound := eabCallerTenant(ctx)
 	if !bound {
 		return admitUnboundCaller(ctx)
 	}
-	if caller != "" && tenant.IsSystemTenant(s.systemTenantID, caller) {
+	if caller != "" && tenant.IsSystemTenant(systemTenantID, caller) {
 		return nil
 	}
-	cred, err := s.service.Get(ctx, id)
+	cred, err := svc.Get(ctx, id)
 	if err != nil {
-		return eabErrorToStatus(err)
+		return storeErr(err)
 	}
-	return s.authorizeCredential(ctx, cred)
+	if cred == nil {
+		return nil
+	}
+	_, err = scopeEABTenant(ctx, systemTenantID, cred.TenantID)
+	return err
 }
