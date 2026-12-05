@@ -31,20 +31,18 @@ function caps(off: string[] = []): Answer {
   return ok({ capabilities, total: capabilities.length, enabled: capabilities.filter((c) => c.enabled).length });
 }
 
-const LB = ok({ status: { active: true, vipCount: 2, healthyBackends: 3, totalBackends: 4, lastReconcile: null } });
+// The wire shapes the SDK reads: snake_case, numbers (gateway_lb_handlers.go).
+const LB = ok({ active: true, vip_count: 2, healthy_backends: 3, total_backends: 4 });
 const NAT64 = ok({
-  status: {
-    active: true,
-    instancePresent: true,
-    prefix: '64:ff9b::/96',
-    instance: 'tp-nat64',
-    sessions: '12',
-    pool4Used: '3',
-    moduleVersion: '4.1.10',
-    flowCount: 2,
-    lastReconcile: '2026-11-20T10:00:00Z',
-    lastError: '',
-  },
+  active: true,
+  instance_present: true,
+  prefix: '64:ff9b::/96',
+  instance: 'tp-nat64',
+  sessions: 12,
+  pool4_used: 3,
+  module_version: '4.1.10',
+  flow_count: 2,
+  last_reconcile: '2026-11-20T10:00:00Z',
 });
 
 function routes(extra: Record<string, Answer> = {}): Record<string, Answer> {

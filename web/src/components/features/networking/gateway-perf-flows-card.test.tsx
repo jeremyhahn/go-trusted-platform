@@ -100,7 +100,7 @@ describe("GatewayPerfFlowsCard", () => {
       jsonResponse(200, {
         code: 200,
         success: true,
-        payload: { installed: 1000, durationNs: "2500000", flowsPerSecond: 400000, batched: true, bridge: "br-int" },
+        payload: { installed: 1000, duration_ns: 2500000, flows_per_second: 400000, batched: true, bridge: "br-int" },
       })
     );
     render(<GatewayPerfFlowsCard />);

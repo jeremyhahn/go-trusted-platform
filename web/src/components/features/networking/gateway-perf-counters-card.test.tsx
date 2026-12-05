@@ -84,11 +84,12 @@ describe("GatewayPerfCountersCard", () => {
         code: 200,
         success: true,
         payload: {
-          hits: "10",
-          misses: "2",
-          offloadedFlowCount: "4",
-          hwOffloadEnabled: true,
-          datapathType: "system",
+          hits: 10,
+          misses: 2,
+          lost: 0,
+          offloaded_flow_count: 4,
+          hw_offload_enabled: true,
+          datapath_type: "system",
           bridge: "br-int",
         },
       })
@@ -115,7 +116,7 @@ describe("GatewayPerfCountersCard", () => {
       jsonResponse(200, {
         code: 200,
         success: true,
-        payload: { totalEntries: "42", perZone: { "7": "12", "0": "30" } },
+        payload: { total_entries: 42, per_zone: { "7": 12, "0": 30 } },
       })
     );
     render(<GatewayPerfCountersCard />);
@@ -135,7 +136,7 @@ describe("GatewayPerfCountersCard", () => {
 
   it("keeps Read conntrack disabled for a bad zone", async () => {
     fetchMock.mockResolvedValue(
-      jsonResponse(200, { code: 200, success: true, payload: { totalEntries: "1", perZone: { "7": "1" } } })
+      jsonResponse(200, { code: 200, success: true, payload: { total_entries: 1, per_zone: { "7": 1 } } })
     );
     render(<GatewayPerfCountersCard />);
     const zone = screen.getByTestId("perf-conntrack-zone");
