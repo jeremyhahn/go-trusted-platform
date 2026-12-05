@@ -26,7 +26,10 @@ import { unwrapPayload } from './fixtures/wire';
  * SDK in `finally` if a step failed before RemoveVIP.
  */
 
-const GATEWAY = '/api/v1/gateway';
+// The gateway routes mount under /sdn/gateway (pkg/webservice/v1/rest/gateway
+// lb.go, nat64.go, perf.go; v1/testdata/routes.golden), and the cards gate on
+// those same ops.
+const GATEWAY = '/api/v1/sdn/gateway';
 const VIPS_PATH = `${GATEWAY}/lb/vips`;
 const LB_STATUS_PATH = `${GATEWAY}/lb/status`;
 const NAT64_STATUS_PATH = `${GATEWAY}/nat64/status`;
@@ -57,8 +60,11 @@ interface Capability {
   reason?: string;
 }
 
+/** One ListVIPs entry: the flat restapi.LBVIPResponse (pkg/api/rest/gateway_lb_handlers.go). */
 interface VIPEntry {
-  vip?: { protocol?: string; address?: string; port?: number };
+  protocol?: string;
+  address?: string;
+  port?: number;
 }
 
 /** isGet matches one GET of exactly `path` (query string allowed). */
@@ -156,7 +162,7 @@ test.describe('Gateway VIPs, LB/NAT64 status and perf counters (real server)', (
         await expect(adminPage.getByTestId('vips-empty')).toBeVisible();
       }
       for (const v of vips) {
-        const key = `${v.vip?.protocol ?? ''}-${v.vip?.address ?? ''}-${v.vip?.port ?? 0}`;
+        const key = `${v.protocol ?? ''}-${v.address ?? ''}-${v.port ?? 0}`;
         await expect(card.getByTestId(`vip-${key}`)).toHaveCount(1);
       }
       await expect(error).toHaveCount(0);
@@ -304,9 +310,10 @@ test.describe('Gateway VIPs, LB/NAT64 status and perf counters (real server)', (
     expectNotAuthRefused(addRes);
     const posts = requests.filter((r) => r.method() === 'POST' && new URL(r.url()).pathname === VIPS_PATH);
     expect(posts).toHaveLength(1);
-    const sent = posts[0].postDataJSON() as { vip?: { address?: string; port?: number } };
-    expect(sent.vip?.address).toBe(address);
-    expect(sent.vip?.port).toBe(port);
+    // AddVIP's body is the flat restapi.LBVIPRequest the router decodes.
+    const sent = posts[0].postDataJSON() as { address?: string; port?: number };
+    expect(sent.address).toBe(address);
+    expect(sent.port).toBe(port);
 
     if (addRes.status() === 403) {
       // The system-tenant guard refused the add: the card shows the server's
