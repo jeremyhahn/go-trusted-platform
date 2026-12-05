@@ -250,7 +250,9 @@ func TestBuildScriptSourceFallback(t *testing.T) {
 	t.Run("cached fallback reused", func(t *testing.T) {
 		r := run(t, "", "", releaseSum, fallbackSum, true)
 		wantReadme(t, r, "fallback\n")
-		wantURLs(t, r, releaseURL)
+		// A cached fallback archive is used as is: the release mirror is
+		// not waited on again (it has timed out on CI).
+		wantURLs(t, r)
 	})
 	t.Run("fallback checksum mismatch", func(t *testing.T) {
 		r := run(t, "", fallbackArchive, releaseSum, strings.Repeat("0", 64), false)
