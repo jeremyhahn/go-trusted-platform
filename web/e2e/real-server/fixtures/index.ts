@@ -16,6 +16,8 @@ import { claimSystemSession, type SystemSession } from './system-admin';
  *  - sdk: the SDK PlatformClient on adminPage's session (the context's
  *    cookie jar, so the jwt cookie the server set).
  *  - tenant: the tenant the admin's session belongs to (its jwt tenant_id).
+ *  - memberPage: a page signed in as a new member of tenant, registered
+ *    through an invitation (ruling 1849); needs freshOwner.
  *
  * The config seeds no tenant (platformd.test.yaml): the admin and its tenant
  * are created over the API here.
@@ -38,7 +40,26 @@ interface WorkerFixtures {
 }
 
 interface TestFixtures {
+  /**
+   * freshOwner: adminPage registers a new account for each test instead of
+   * logging the worker's account back in. Registration mints the session
+   * from the stored user record, so its JWT carries is_tenant_owner for the
+   * tenant the registration created; the login ceremony's session does not.
+   * A suite whose server routes check tenant ownership sets
+   * test.use({ freshOwner: true }).
+   */
+  freshOwner: boolean;
   adminPage: Page;
+  /**
+   * memberPage: a page signed in as a new tenant member of `tenant` (ruling
+   * 1849). The fixture makes sure the tenant has a `member` role, invites a
+   * unique email to it with the admin's sdk, and registers that email
+   * through /auth/webauthn?invitation=<token> with its own software
+   * authenticator, in its own browser context. Creating an invitation needs
+   * tenant ownership, so a suite using memberPage also sets
+   * test.use({ freshOwner: true }).
+   */
+  memberPage: Page;
   sdk: PlatformClient;
   tenant: Tenant;
   systemPage: Page;
@@ -108,6 +129,33 @@ async function loginAdmin(page: Page): Promise<void> {
   await expect(page).toHaveURL(/\/dashboard/, { timeout: 30_000 });
 }
 
+/**
+ * Makes sure tenantId has a `member` role (the invitations page default);
+ * a tenant registration creates none, so the first caller creates it.
+ */
+export async function ensureMemberRole(sdk: PlatformClient, tenantId: string): Promise<void> {
+  const listed = await sdk.iam.listRoles({ tenantId });
+  expect(listed.success, `listRoles: ${JSON.stringify(listed.error)}`).toBe(true);
+  const roles = ((listed.data ?? {}) as { roles?: { name?: string }[] }).roles ?? [];
+  if (roles.some((r) => r.name === 'member')) return;
+  const created = await sdk.iam.createRole({
+    tenantId,
+    name: 'member',
+    description: 'e2e invitation role (the invitations page default)',
+    permissions: ['devices:*'],
+  });
+  expect(created.success, `createRole(member): ${JSON.stringify(created.error)}`).toBe(true);
+}
+
+/** Registers through an invitation link; resolves on /dashboard. */
+async function registerMember(page: Page, token: string, email: string): Promise<void> {
+  await page.goto(`/auth/webauthn?invitation=${encodeURIComponent(token)}`);
+  const field = page.getByPlaceholder('Enter your email');
+  if (!(await field.inputValue())) await field.fill(email);
+  await page.getByRole('button', { name: /register/i }).click();
+  await expect(page).toHaveURL(/\/dashboard/, { timeout: 30_000 });
+}
+
 export const test = base.extend<TestFixtures, WorkerFixtures>({
   adminAccount: [
     async ({}, use, workerInfo) => {
@@ -119,15 +167,23 @@ export const test = base.extend<TestFixtures, WorkerFixtures>({
     { scope: 'worker' },
   ],
 
-  adminPage: async ({ browser, adminAccount, baseURL }, use) => {
+  freshOwner: [false, { option: true }],
+
+  adminPage: async ({ browser, adminAccount, baseURL, freshOwner }, use, testInfo) => {
+    const account: AdminAccount = freshOwner
+      ? {
+          email: `e2e-owner-w${testInfo.workerIndex}-${Date.now().toString(36)}-${testInfo.testId.slice(0, 8)}@example.com`,
+          authenticator: new SoftAuthenticator(runAttestation()),
+        }
+      : adminAccount;
     const context = await authenticatedContext(
       await browser.newContext({ baseURL, ignoreHTTPSErrors: true }),
-      adminAccount.authenticator,
+      account.authenticator,
     );
     try {
       const page = await context.newPage();
-      if (adminAccount.authenticator.count === 0) {
-        await registerAdmin(page, adminAccount.email);
+      if (account.authenticator.count === 0) {
+        await registerAdmin(page, account.email);
       } else {
         await loginAdmin(page);
       }
@@ -153,6 +209,26 @@ export const test = base.extend<TestFixtures, WorkerFixtures>({
     const res = await sdk.tenant.getTenant(id);
     if (!res.success || !res.data) throw new Error(`[real-server] getTenant(${id}): ${JSON.stringify(res.error)}`);
     await use({ id, name: res.data.tenant.name });
+  },
+
+  memberPage: async ({ browser, baseURL, sdk, tenant }, use, testInfo) => {
+    await ensureMemberRole(sdk, tenant.id);
+    const email = `e2e-member-w${testInfo.workerIndex}-${Date.now().toString(36)}-${testInfo.testId.slice(0, 8)}@example.com`;
+    const res = await sdk.invitation.create({ email, role: 'member' });
+    expect(res.success, `invitation.create(member): ${JSON.stringify(res.error)}`).toBe(true);
+    const token = ((res.data ?? {}) as { invitation?: { token?: string } }).invitation?.token ?? '';
+    expect(token, 'invitation.create answered no token').not.toBe('');
+    const context = await authenticatedContext(
+      await browser.newContext({ baseURL, ignoreHTTPSErrors: true }),
+      new SoftAuthenticator(runAttestation()),
+    );
+    try {
+      const page = await context.newPage();
+      await registerMember(page, token, email);
+      await use(page);
+    } finally {
+      await context.close();
+    }
   },
 
   // The system-tenant session, claimed once through the bootstrap admin

@@ -1,6 +1,6 @@
 // #2033: the users list page reads the capability gate. The list is not
-// fetched when its GET op is off, Add User follows POST, Edit and Disable
-// follow PUT, Delete and Delete selected follow DELETE.
+// fetched when its GET op is off, Add User follows POST, Edit follows PUT,
+// Disable is always withheld (the server keeps no user status), Delete and Delete selected follow DELETE.
 import { cleanup, fireEvent, render, screen } from '@testing-library/react';
 import type { ReactNode } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -175,18 +175,23 @@ describe('UsersPage capability gate', () => {
     expect(add.getAttribute('data-capability-op')).toBe(createOp);
   });
 
-  it('withholds Edit and Disable while the update op is off', () => {
+  it('withholds Edit while the update op is off', () => {
     offOnly(updateOp);
     render(<UsersPage />);
 
-    for (const name of ['Edit', 'Disable']) {
-      const b = button(name);
-      expect(b.disabled).toBe(true);
-      expect(b.getAttribute('title')).toBe(reason);
-    }
+    const edit = button('Edit');
+    expect(edit.disabled).toBe(true);
+    expect(edit.getAttribute('title')).toBe(reason);
     expect(button('View').disabled).toBe(false);
+  });
 
-    fireEvent.click(button('Disable'));
+  it('always withholds Disable: the server keeps no user status', () => {
+    render(<UsersPage />);
+
+    const disable = button('Disable');
+    expect(disable.disabled).toBe(true);
+    expect(disable.getAttribute('title')).toMatch(/no user status/);
+    fireEvent.click(disable);
     expect(h.iam.updateUser).not.toHaveBeenCalled();
   });
 
@@ -210,7 +215,7 @@ describe('UsersPage capability gate', () => {
     render(<UsersPage />);
 
     expect(h.iam.listUsers).toHaveBeenCalledTimes(1);
-    for (const name of ['Add User', 'Edit', 'Disable', 'Delete', 'Delete selected']) {
+    for (const name of ['Add User', 'Edit', 'Delete', 'Delete selected']) {
       const b = button(name);
       expect(b.disabled).toBe(false);
       expect(b.hasAttribute('title')).toBe(false);

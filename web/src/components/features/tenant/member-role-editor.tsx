@@ -93,6 +93,7 @@ export function MemberRoleEditor({
                 return (
                   <CommandItem
                     key={role}
+                    selected={selectedRole === role}
                     onSelect={() => handleRoleSelect(role)}
                   >
                     <div className="flex items-start gap-3 flex-1">

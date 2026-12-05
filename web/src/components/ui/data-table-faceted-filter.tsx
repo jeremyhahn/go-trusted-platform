@@ -109,6 +109,7 @@ export function DataTableFacetedFilter<TData, TValue>({
                 const isSelected = selectedValues.has(option.value)
                 return (
                   <CommandItem
+                    selected={isSelected}
                     key={option.value}
                     onSelect={() => {
                       if (isSelected) {

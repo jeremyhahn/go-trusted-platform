@@ -16,6 +16,23 @@ interface Invitation {
   token: string;
 }
 
+// The server's protorest marshaller writes JSON names (expiresAt, createdAt);
+// accept the proto names too so either shape renders a real date.
+function toInvitation(raw: Record<string, unknown>): Invitation {
+  const str = (...values: unknown[]) => {
+    for (const v of values) if (typeof v === "string") return v;
+    return "";
+  };
+  return {
+    id: str(raw.id),
+    email: str(raw.email),
+    role: str(raw.role),
+    token: str(raw.token),
+    expires_at: str(raw.expires_at, raw.expiresAt),
+    created_at: str(raw.created_at, raw.createdAt),
+  };
+}
+
 type NotificationType = "success" | "error";
 
 interface Notification {
@@ -75,7 +92,9 @@ export default function InvitationsPage() {
       }
 
       const data = await response.json();
-      setInvitations(data.invitations || []);
+      const listed: Record<string, unknown>[] =
+        data?.payload?.invitations ?? data?.invitations ?? [];
+      setInvitations(listed.map(toInvitation));
     } catch (error) {
       showNotification(
         error instanceof Error ? error.message : "Failed to fetch invitations",
@@ -115,7 +134,8 @@ export default function InvitationsPage() {
       }
 
       const data = await response.json();
-      setInvitations([data.invitation, ...invitations]);
+      const created = data?.payload?.invitation ?? data?.invitation;
+      if (created) setInvitations([toInvitation(created), ...invitations]);
       setEmail("");
       setRole("member");
       showNotification("Invitation created successfully!", "success");
