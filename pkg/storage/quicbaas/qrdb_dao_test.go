@@ -369,3 +369,120 @@ func TestNewQRDBGenericDAO_RefusesNilStore(t *testing.T) {
 		t.Fatal("nil store accepted, want error")
 	}
 }
+
+// reverseScanKVStore scans its keys in reverse order: an unsorted scan, as
+// the real SDK KV adapter's map scan can be.
+type reverseScanKVStore struct {
+	*countingKVStore
+}
+
+func (s reverseScanKVStore) Scan(_ context.Context, prefix string, fn func(key string, value []byte) error) error {
+	s.mu.Lock()
+	s.scans++
+	keys := s.sortedKeys(prefix)
+	values := make([][]byte, len(keys))
+	for i, k := range keys {
+		values[i] = s.data[k]
+	}
+	s.mu.Unlock()
+	for i := len(keys) - 1; i >= 0; i-- {
+		if err := fn(keys[i], values[i]); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func TestQRDBGenericDAO_PageStableOverUnsortedScan(t *testing.T) {
+	ctx := context.Background()
+	store := reverseScanKVStore{newCountingKVStore()}
+	dao, err := NewQRDBGenericDAO(store, "widgets", newQRDBTestEntity)
+	if err != nil {
+		t.Fatalf("NewQRDBGenericDAO: %v", err)
+	}
+	// IDs 1-25 have one and two digits, so key order is not ID order.
+	for i := uint64(1); i <= 25; i++ {
+		if err := dao.Save(ctx, &qrdbTestEntity{ID: i, Name: "w"}); err != nil {
+			t.Fatalf("Save %d: %v", i, err)
+		}
+	}
+
+	wantMore := []bool{true, true, false}
+	next := uint64(1)
+	for page := 1; page <= 3; page++ {
+		res, err := dao.Page(ctx, datastore.PageQuery{Page: page, PageSize: 10, SortOrder: datastore.SortAscending})
+		if err != nil {
+			t.Fatalf("Page %d: %v", page, err)
+		}
+		if res.Total != 25 || res.HasMore != wantMore[page-1] {
+			t.Fatalf("Page %d total %d HasMore %v; want 25, %v", page, res.Total, res.HasMore, wantMore[page-1])
+		}
+		for _, e := range res.Entities {
+			if e.ID != next {
+				t.Fatalf("Page %d entity ID %d, want %d", page, e.ID, next)
+			}
+			next++
+		}
+	}
+	if next != 26 {
+		t.Fatalf("pages returned IDs up to %d, want 25", next-1)
+	}
+
+	res, err := dao.Page(ctx, datastore.PageQuery{Page: 1, PageSize: 10, SortOrder: datastore.SortDescending})
+	if err != nil {
+		t.Fatalf("Page desc: %v", err)
+	}
+	if len(res.Entities) != 10 || res.Total != 25 || !res.HasMore {
+		t.Fatalf("Page desc = %d entities total %d HasMore %v; want 10, 25, true", len(res.Entities), res.Total, res.HasMore)
+	}
+	for i, e := range res.Entities {
+		if want := uint64(25 - i); e.ID != want {
+			t.Fatalf("Page desc entity %d ID %d, want %d", i, e.ID, want)
+		}
+	}
+}
+
+type qrdbAnyEntity struct {
+	ID     uint64 `json:"id"`
+	Config any    `json:"config"`
+}
+
+func (e *qrdbAnyEntity) EntityID() uint64      { return e.ID }
+func (e *qrdbAnyEntity) SetEntityID(id uint64) { e.ID = id }
+
+func TestQRDBGenericDAO_DecodesExactNumbers(t *testing.T) {
+	ctx := context.Background()
+	store := newCountingKVStore()
+	dao, err := NewQRDBGenericDAO(store, "widgets", func() *qrdbAnyEntity { return &qrdbAnyEntity{} })
+	if err != nil {
+		t.Fatalf("NewQRDBGenericDAO: %v", err)
+	}
+	if err := store.Put(ctx, "widgets/7", []byte(`{"id":7,"config":9007199254740993}`)); err != nil {
+		t.Fatalf("Put: %v", err)
+	}
+	want := json.Number("9007199254740993")
+
+	got, err := dao.Get(ctx, 7)
+	if err != nil {
+		t.Fatalf("Get: %v", err)
+	}
+	if got.Config != want {
+		t.Fatalf("Get Config = %#v, want %#v", got.Config, want)
+	}
+
+	res, err := dao.Page(ctx, datastore.PageQuery{Page: 1, PageSize: 10})
+	if err != nil {
+		t.Fatalf("Page: %v", err)
+	}
+	if len(res.Entities) != 1 || res.Entities[0].Config != want {
+		t.Fatalf("Page = %+v, want one entity with Config %v", res.Entities, want)
+	}
+
+	if err := store.Put(ctx, "widgets/8", []byte(`{"id":8} {}`)); err != nil {
+		t.Fatalf("Put: %v", err)
+	}
+	var trailing datastore.ErrTrailingData
+	if _, err := dao.Get(ctx, 8); !errors.As(err, &trailing) {
+		t.Fatalf("Get trailing data err = %v, want ErrTrailingData", err)
+	}
+}
