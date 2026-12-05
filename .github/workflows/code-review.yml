@@ -1,4 +1,4 @@
-# code-review-template: v5.15.2 -- the code review in Gitea or GitHub CI for a pull request
+# code-review-template: v5.16.0 -- the code review in Gitea or GitHub CI for a pull request
 # that carries `code-review` and `task:ready`, routed by its labels through
 # route-labels (labels.md §2). Codex on the `codex` runner reviews every such
 # PR; the local model (the opencode job on the `qwen` runner) adds an
@@ -36,6 +36,36 @@
 #                             who may opt a PR in and approve it
 #   REVIEWED_PATHS            v5.14.7: paths never read as no-code
 #
+# v5.16.0 (2026-12-05, Tenant Agent order 06:58Z; owner ruling 590,
+# software/conventions/sdlc.md): ONE ALLOWLISTED APPROVAL OF THE HEAD IS
+# ENOUGH. Codex is out of usage until 12-10, and the gates accepted only
+# $REVIEWER (vars.CODEX_REVIEWER), so a head the owner or the Tenant Agent
+# approved stayed red. Ruling 590: one allowlisted APPROVED on the head,
+# with no allowlisted REQUEST_CHANGES, plus a green CI Gate. Both gates
+# (the hosted gate job and the codex job's gate step) and the queue job
+# now read the verdict through approval_of, verbatim in all three, with
+# the factory's semantics (claude-agents scripts/factory/lib.sh
+# head_review): the allowlist is REVIEW_APPROVERS (the job env:
+# vars.REVIEW_APPROVERS, else the owner, the Codex review App, the Tenant
+# Agent's App and the Software department's App; nothing on Gitea, where
+# only $REVIEWER counts as before) plus $REVIEWER. Each allowlisted
+# login's latest decisive review across all heads (APPROVED,
+# REQUEST_CHANGES or DISMISSED, in GitHub's shape or with a dismissed flag)
+# stands; any standing REQUEST_CHANGES fails, on whichever head it was
+# given (handbook round 11), and a dismissal never revives an earlier
+# approval; else an APPROVED of the head by a login other than the PR's
+# author passes. Only approvals are held to the head. A lane App (a login outside the
+# list), an approval of an older head and an author's own approval never
+# count. When the deciding approval is $REVIEWER's, every Codex check
+# stays (the queue job's non-empty body, a review of the head live or
+# failed since, the carried-approval lineage). An approval by another
+# allowlisted login still fails on a review of the head queued or running
+# (live, and the gate's twin check), but a Codex review that failed or was
+# cancelled does not void it: that is the Codex-unavailable case the
+# ruling covers. attempts now reads every run and reports live before
+# failed, so a failed run never hides a live one. The config-only class,
+# the no-review paths and the needs-owner hold are unchanged. Tests:
+# testdata/code-review-v5160-tests.py.
 # v5.15.2 (2026-12-04, Tenant Agent order 19:25Z): EVERY LABEL REMOVAL
 # KEEPS THE REQUIRED CHECK (go-xkms PR #2518, Codex round 4 P1; review
 # round 2 found the template missing it on go-luks2 #548). v5.14.7 took
@@ -1312,6 +1342,10 @@ env:
   FORGE: ${{ github.server_url == 'https://github.com' && 'github' || 'gitea' }}
   # v5.9.1: no default on GitHub; the guard refuses an empty REVIEWER.
   REVIEWER: ${{ github.server_url != 'https://github.com' && 'codex' || vars.CODEX_REVIEWER }}
+  # v5.16.0 (owner ruling 590): the logins, besides REVIEWER, whose approval of the head passes the gates
+  # (comma-separated; approval_of): vars.REVIEW_APPROVERS, else the owner, the Codex review App, the Tenant
+  # Agent's App and the Software department's App. Empty on Gitea, where REVIEWER alone approves.
+  REVIEW_APPROVERS: ${{ github.server_url == 'https://github.com' && (vars.REVIEW_APPROVERS || 'jeremyhahn,automatethethings-codex-review[bot],automatethethings-agent[bot],dept-software-agent[bot]') || '' }}
   TOKEN_FILE: /run/reviewer/token
   # Documentation and configuration (an extended regex over a whole path); a PR changing only these is not code reviewed.
   NON_CODE_PATHS: '^(docs/.+|\.changelog/.+|(.+/)?changelog\.d/.+|(.+/)?[^/]+\.(md|yml|yaml|toml|json)|(.+/)?[^/]*\.env\.example|(.+/)?(CHANGELOG|LICENSE|ROADMAP)[^/]*|\.github/(CODEOWNERS|ISSUE_TEMPLATE/.+|PULL_REQUEST_TEMPLATE[^/]*)|(.+/)?\.(gitignore|gitattributes|editorconfig|dockerignore|trivyignore|gitleaksignore|markdownlintignore|prettierignore|mailmap))$'
@@ -5396,9 +5430,12 @@ jobs:
           # <run>" while a review of the head is queued or running there,
           # "failed <run>" for a review that failed or was cancelled at or after
           # $4 (the standing verdict's time; none: any), else "none". A run
-          # re-run since reads as its latest attempt.
+          # re-run since reads as its latest attempt. v5.16.0: every run is
+          # read and live wins over failed, so a failed run listed first never
+          # hides a live one (an approval other than $REVIEWER's fails on
+          # live only).
           attempts() { # pr base head since -> live <run> | failed <run> | none
-            local t body ids id st
+            local t body ids id st failed=
             [[ $wf =~ ^[0-9]+$ ]] || fail "this run's workflow is unread"
             [[ ${GITHUB_RUN_ID:-} =~ ^[0-9]+$ ]] || fail "this run's id is unread"
             t="Code Review: PR #$1 into $2 at $3"
@@ -5415,12 +5452,13 @@ jobs:
                   cr_attempts(if $since == "" then null else $since end)' <<<"$body") ||
                 fail "cannot read the jobs of run $id"
               case "$st" in
-                live|failed) echo "$st $id"; return 0 ;;
+                live) echo "live $id"; return 0 ;;
+                failed) failed=${failed:-$id} ;;
                 none) ;;
                 *) fail "the jobs of run $id read as '$st'" ;;
               esac
             done
-            echo none
+            if [ -n "$failed" ]; then echo "failed $failed"; else echo none; fi
           }
           # $REVIEWER's latest standing verdict (APPROVED or REQUEST_CHANGES, not
           # dismissed) on head $2 among the reviews $1, as JSON; {} for none.
@@ -5458,6 +5496,45 @@ jobs:
               cur=$o
             done
           }
+          # v5.16.0 (owner ruling 590, sdlc.md): THE APPROVAL READER, verbatim
+          # in both gates and the queue job. approval_of prints, as JSON,
+          # what decides head $2 among the reviews $1 of a PR authored by $3:
+          # the allowlist is REVIEW_APPROVERS (comma-separated; the job env)
+          # plus $REVIEWER, letter case ignored. Each allowlisted login's
+          # latest decisive review ACROSS ALL HEADS stands (APPROVED,
+          # REQUEST_CHANGES or DISMISSED, by submitted_at then id; GitHub's
+          # state DISMISSED, or a dismissed flag, is no verdict, so a
+          # dismissal never revives that login's earlier approval). Any of
+          # those a REQUEST_CHANGES, on any head (sdlc.md: an approval does
+          # not retire a finding from an earlier head):
+          # {"state":"REQUEST_CHANGES","who":<the latest to ask>,"on":<its
+          # commit>}; else an APPROVED of $2 by a login other than $3 (one
+          # other than $REVIEWER first): {"state":"APPROVED","who":<login>,
+          # "at":<its time>}; else {"state":"NONE","who":""}. A login outside
+          # the list (a lane App) never counts, and an approval of another
+          # head never passes; an author unread fails.
+          approval_of() { # reviews head author -> decision JSON
+            [ -n "$3" ] || fail "cannot read the author of the pull request on $2"
+            jq -c --arg u "$REVIEWER" --arg l "${REVIEW_APPROVERS:-}" --arg s "$2" --arg a "$3" '
+                if type != "array" then error("not a list") else . end
+                | [ ($l | split(",")[]), $u | gsub("^\\s+|\\s+$"; "") | ascii_downcase | select(length > 0) ] as $ok
+                | ($u | ascii_downcase) as $cx | ($a | ascii_downcase) as $au
+                | [ .[] | if type != "object" then error("a review is not an object") else . end
+                        | (if .state == "CHANGES_REQUESTED" then .state = "REQUEST_CHANGES" else . end)
+                        | (if .dismissed == true then .state = "DISMISSED" else . end)
+                        | select((.user.login? | type) == "string"
+                                 and (.state == "APPROVED" or .state == "REQUEST_CHANGES" or .state == "DISMISSED"))
+                        | (.user.login | ascii_downcase) as $w | select(any($ok[]; . == $w)) ]
+                | group_by(.user.login | ascii_downcase) | map(sort_by(.submitted_at // "", .id) | last)
+                | ([ .[] | select(.state == "REQUEST_CHANGES") ] | sort_by(.submitted_at // "", .id) | last) as $rc
+                | ([ .[] | select(.state == "APPROVED" and .commit_id == $s and (.user.login | ascii_downcase) != $au) ]
+                   | sort_by((.user.login | ascii_downcase) == $cx, .submitted_at // "", .id) | first) as $ap
+                | if $rc != null then {state: "REQUEST_CHANGES", who: $rc.user.login,
+                                       on: (if ($rc.commit_id | type) == "string" then $rc.commit_id else "an unread commit" end)}
+                  elif $ap != null then {state: "APPROVED", who: $ap.user.login, at: ($ap.submitted_at // "")}
+                  else {state: "NONE", who: ""} end' <<<"$1" ||
+              fail "cannot read the reviews of $2"
+          }
 
           # v5.14.5 (owner decision 12-02): THE TRUE CAUSE OF NO APPROVAL.
           # A gate that finds no verdict names why, as the action that clears
@@ -5483,6 +5560,11 @@ jobs:
           # patch-id and the hunk lines of the change, merge base $BASE_SHA to
           # $EVENT_SHA, as the guard computes them), when it is a rejection.
           # No diff (over GitHub's size limit), no key, or Gitea: nothing.
+          # v5.16.0: a $REVIEWER change request that is still its latest
+          # decisive verdict fails the gate before this is read (approval_of,
+          # ruling 590). This is reached only when a later $REVIEWER approval
+          # of another patch released it and the head is back on the rejected
+          # patch: the guard still skips that patch (code-review-v5145 G4b).
           same_patch() { # reviews -> sha, or nothing
             local code p x
             [ "$FORGE" = github ] && [[ $BASE_SHA =~ ^[0-9a-f]{40}$ ]] || return 0
@@ -5560,12 +5642,13 @@ jobs:
           # list fails closed, never reads as no hold.
           holds
 
-          verdict=$(get_all "/pulls/$PR_NUM/reviews?" | jq -r --arg u "$REVIEWER" --arg s "$EVENT_SHA" '
-              [ .[] | (if .state == "CHANGES_REQUESTED" then .state = "REQUEST_CHANGES" else . end)
-                    | select(.user.login == $u and .commit_id == $s and (.dismissed | not)
-                             and (.state == "APPROVED" or .state == "REQUEST_CHANGES")) ]
-              | sort_by(.submitted_at // "", .id) | last | .state // "NONE"') ||
-            fail "cannot read the reviews of PR $PR_NUM"
+          # v5.16.0 (owner ruling 590): the allowlisted verdict on this head
+          # (approval_of), the author read from the live PR holds just read.
+          author=$(jq -r '.user.login // empty' <<<"$pr") || fail "cannot read the author of PR $PR_NUM"
+          reviews=$(get_all "/pulls/$PR_NUM/reviews?") || fail "cannot read the reviews of PR $PR_NUM"
+          decided=$(approval_of "$reviews" "$EVENT_SHA" "$author") || exit 3
+          verdict=$(jq -r '.state' <<<"$decided") || fail "cannot read the verdict on $EVENT_SHA"
+          who=$(jq -r '.who' <<<"$decided") || fail "cannot read the verdict on $EVENT_SHA"
           # v5.12.6: not approved while a twin reviews the head: that run's
           # gate posts the head's check (and re-runs this one when this run
           # is newer, v5.12.7); this one fails closed now.
@@ -5584,25 +5667,40 @@ jobs:
               # cancelled in another run since it was posted (both job names,
               # CODEX_ATTEMPT_JQ), and, when the guard carried it from another
               # head, only while its source's approval stands the same way.
+              # v5.16.0: those checks are the Codex approval's. An approval
+              # by another allowlisted login (approval_of) still fails on a
+              # review of this head queued or running (live), as the twin
+              # check above does, but a review that failed or was cancelled
+              # does not void it: Codex unavailable is the case ruling 590
+              # covers, and that approval is a person's or an App's own
+              # decision, never a Codex verdict reused. It is never carried
+              # from another head, so it has no lineage.
               if [ "$FORGE" = github ]; then
-                reviews=$(get_all "/pulls/$PR_NUM/reviews?") || fail "cannot read the reviews of PR $PR_NUM"
-                latest=$(verdict_of "$reviews" "$EVENT_SHA") || exit 3
-                a=$(attempts "$PR_NUM" "$BASE_REF" "$EVENT_SHA" "$(jq -r '.submitted_at // empty' <<<"$latest")") || exit 3
-                case "$a" in
-                  none) ;;
-                  live\ *) fail "the Codex review of $EVENT_SHA runs in run ${a#live }; that run's gate posts this head's check (v5.14.2)" ;;
-                  failed\ *) fail "a review of $EVENT_SHA in run ${a#failed } failed or was cancelled after the $REVIEWER approval, so that approval is not reused (v5.14.2): re-run run ${a#failed }, or request a new review" ;;
-                  *) fail "cannot read the review attempts on $EVENT_SHA" ;;
-                esac
-                lineage "$PR_NUM" "$BASE_REF" "$reviews" "$EVENT_SHA" "$latest"
+                if [ "${who,,}" = "${REVIEWER,,}" ]; then
+                  latest=$(verdict_of "$reviews" "$EVENT_SHA") || exit 3
+                  a=$(attempts "$PR_NUM" "$BASE_REF" "$EVENT_SHA" "$(jq -r '.submitted_at // empty' <<<"$latest")") || exit 3
+                  case "$a" in
+                    none) ;;
+                    live\ *) fail "the Codex review of $EVENT_SHA runs in run ${a#live }; that run's gate posts this head's check (v5.14.2)" ;;
+                    failed\ *) fail "a review of $EVENT_SHA in run ${a#failed } failed or was cancelled after the $REVIEWER approval, so that approval is not reused (v5.14.2): re-run run ${a#failed }, or request a new review" ;;
+                    *) fail "cannot read the review attempts on $EVENT_SHA" ;;
+                  esac
+                  lineage "$PR_NUM" "$BASE_REF" "$reviews" "$EVENT_SHA" "$latest"
+                else
+                  a=$(attempts "$PR_NUM" "$BASE_REF" "$EVENT_SHA" "$(jq -r '.at // empty' <<<"$decided")") || exit 3
+                  case "$a" in
+                    none|failed\ *) ;;
+                    live\ *) fail "the Codex review of $EVENT_SHA runs in run ${a#live }; that run's gate posts this head's check, and $who's approval waits for it (v5.16.0)" ;;
+                    *) fail "cannot read the review attempts on $EVENT_SHA" ;;
+                  esac
+                fi
               fi
-              echo "$REVIEWER approved $EVENT_SHA." ;;
-            REQUEST_CHANGES) fail "$REVIEWER requested changes on $EVENT_SHA" ;;
+              echo "$who approved $EVENT_SHA." ;;
+            REQUEST_CHANGES) fail "$who requested changes on $(jq -r '.on' <<<"$decided"), standing on $EVENT_SHA: no approval releases it (ruling 590)" ;;
             *)
               # v5.14.5: the true cause, never a label the PR already carries.
-              reviews=$(get_all "/pulls/$PR_NUM/reviews?") || fail "cannot read the reviews of PR $PR_NUM"
               why=$(unreviewed "$reviews") || exit 3
-              fail "no $REVIEWER approval of $EVENT_SHA: $why" ;;
+              fail "no $REVIEWER approval of $EVENT_SHA, and none by another allowlisted reviewer other than the author (REVIEW_APPROVERS, ruling 590): $why" ;;
           esac
 
       - name: Re-run a newer twin's failed gate on this head
@@ -6579,7 +6677,12 @@ jobs:
   # runs (no `if:` can skip it; v5.12.9: but the shared condition, and then
   # it carries another name), and passes only when
   #   (a) no file the PR changes, base commit to head, is code (NON_CODE_PATHS), or
-  #   (b) $REVIEWER's latest standing verdict ON THIS HEAD is APPROVED.
+  #   (b) an allowlisted login other than the PR's author (REVIEW_APPROVERS,
+  #       $REVIEWER first) approved THIS HEAD, and no allowlisted login's
+  #       latest decisive review, read across every head, is REQUEST_CHANGES
+  #       (v5.16.0, ruling 590; approval_of). A change request stands on
+  #       every later head until the same login approves a later head or the
+  #       review is dismissed; a dismissed approval never counts.
   # Anything else fails, the label missing included: no approval, a
   # REQUEST_CHANGES, an approval of another head, a fork head, an unreadable
   # API, a change list the forge truncates. v5.12.6: a run whose head is
@@ -6641,6 +6744,7 @@ jobs:
       # Restated here so the gate does not depend on the workflow's env.
       FORGE: ${{ github.server_url == 'https://github.com' && 'github' || 'gitea' }}
       REVIEWER: ${{ github.server_url != 'https://github.com' && 'codex' || vars.CODEX_REVIEWER }}
+      REVIEW_APPROVERS: ${{ github.server_url == 'https://github.com' && (vars.REVIEW_APPROVERS || 'jeremyhahn,automatethethings-codex-review[bot],automatethethings-agent[bot],dept-software-agent[bot]') || '' }}
       REPO_API: ${{ github.server_url == 'https://github.com' && format('https://api.github.com/repos/{0}', github.repository) || format('{0}/api/v1/repos/{1}', github.server_url, github.repository) }}
       PR_NUM: ${{ github.event.pull_request.number }}
       EVENT_SHA: ${{ github.event.pull_request.head.sha }}
@@ -6918,9 +7022,12 @@ jobs:
           # <run>" while a review of the head is queued or running there,
           # "failed <run>" for a review that failed or was cancelled at or after
           # $4 (the standing verdict's time; none: any), else "none". A run
-          # re-run since reads as its latest attempt.
+          # re-run since reads as its latest attempt. v5.16.0: every run is
+          # read and live wins over failed, so a failed run listed first never
+          # hides a live one (an approval other than $REVIEWER's fails on
+          # live only).
           attempts() { # pr base head since -> live <run> | failed <run> | none
-            local t body ids id st
+            local t body ids id st failed=
             [[ $wf =~ ^[0-9]+$ ]] || fail "this run's workflow is unread"
             [[ ${GITHUB_RUN_ID:-} =~ ^[0-9]+$ ]] || fail "this run's id is unread"
             t="Code Review: PR #$1 into $2 at $3"
@@ -6937,12 +7044,13 @@ jobs:
                   cr_attempts(if $since == "" then null else $since end)' <<<"$body") ||
                 fail "cannot read the jobs of run $id"
               case "$st" in
-                live|failed) echo "$st $id"; return 0 ;;
+                live) echo "live $id"; return 0 ;;
+                failed) failed=${failed:-$id} ;;
                 none) ;;
                 *) fail "the jobs of run $id read as '$st'" ;;
               esac
             done
-            echo none
+            if [ -n "$failed" ]; then echo "failed $failed"; else echo none; fi
           }
           # $REVIEWER's latest standing verdict (APPROVED or REQUEST_CHANGES, not
           # dismissed) on head $2 among the reviews $1, as JSON; {} for none.
@@ -6980,6 +7088,45 @@ jobs:
               cur=$o
             done
           }
+          # v5.16.0 (owner ruling 590, sdlc.md): THE APPROVAL READER, verbatim
+          # in both gates and the queue job. approval_of prints, as JSON,
+          # what decides head $2 among the reviews $1 of a PR authored by $3:
+          # the allowlist is REVIEW_APPROVERS (comma-separated; the job env)
+          # plus $REVIEWER, letter case ignored. Each allowlisted login's
+          # latest decisive review ACROSS ALL HEADS stands (APPROVED,
+          # REQUEST_CHANGES or DISMISSED, by submitted_at then id; GitHub's
+          # state DISMISSED, or a dismissed flag, is no verdict, so a
+          # dismissal never revives that login's earlier approval). Any of
+          # those a REQUEST_CHANGES, on any head (sdlc.md: an approval does
+          # not retire a finding from an earlier head):
+          # {"state":"REQUEST_CHANGES","who":<the latest to ask>,"on":<its
+          # commit>}; else an APPROVED of $2 by a login other than $3 (one
+          # other than $REVIEWER first): {"state":"APPROVED","who":<login>,
+          # "at":<its time>}; else {"state":"NONE","who":""}. A login outside
+          # the list (a lane App) never counts, and an approval of another
+          # head never passes; an author unread fails.
+          approval_of() { # reviews head author -> decision JSON
+            [ -n "$3" ] || fail "cannot read the author of the pull request on $2"
+            jq -c --arg u "$REVIEWER" --arg l "${REVIEW_APPROVERS:-}" --arg s "$2" --arg a "$3" '
+                if type != "array" then error("not a list") else . end
+                | [ ($l | split(",")[]), $u | gsub("^\\s+|\\s+$"; "") | ascii_downcase | select(length > 0) ] as $ok
+                | ($u | ascii_downcase) as $cx | ($a | ascii_downcase) as $au
+                | [ .[] | if type != "object" then error("a review is not an object") else . end
+                        | (if .state == "CHANGES_REQUESTED" then .state = "REQUEST_CHANGES" else . end)
+                        | (if .dismissed == true then .state = "DISMISSED" else . end)
+                        | select((.user.login? | type) == "string"
+                                 and (.state == "APPROVED" or .state == "REQUEST_CHANGES" or .state == "DISMISSED"))
+                        | (.user.login | ascii_downcase) as $w | select(any($ok[]; . == $w)) ]
+                | group_by(.user.login | ascii_downcase) | map(sort_by(.submitted_at // "", .id) | last)
+                | ([ .[] | select(.state == "REQUEST_CHANGES") ] | sort_by(.submitted_at // "", .id) | last) as $rc
+                | ([ .[] | select(.state == "APPROVED" and .commit_id == $s and (.user.login | ascii_downcase) != $au) ]
+                   | sort_by((.user.login | ascii_downcase) == $cx, .submitted_at // "", .id) | first) as $ap
+                | if $rc != null then {state: "REQUEST_CHANGES", who: $rc.user.login,
+                                       on: (if ($rc.commit_id | type) == "string" then $rc.commit_id else "an unread commit" end)}
+                  elif $ap != null then {state: "APPROVED", who: $ap.user.login, at: ($ap.submitted_at // "")}
+                  else {state: "NONE", who: ""} end' <<<"$1" ||
+              fail "cannot read the reviews of $2"
+          }
 
           # v5.14.5 (owner decision 12-02): THE TRUE CAUSE OF NO APPROVAL.
           # A gate that finds no verdict names why, as the action that clears
@@ -7005,6 +7152,11 @@ jobs:
           # patch-id and the hunk lines of the change, merge base $BASE_SHA to
           # $EVENT_SHA, as the guard computes them), when it is a rejection.
           # No diff (over GitHub's size limit), no key, or Gitea: nothing.
+          # v5.16.0: a $REVIEWER change request that is still its latest
+          # decisive verdict fails the gate before this is read (approval_of,
+          # ruling 590). This is reached only when a later $REVIEWER approval
+          # of another patch released it and the head is back on the rejected
+          # patch: the guard still skips that patch (code-review-v5145 G4b).
           same_patch() { # reviews -> sha, or nothing
             local code p x
             [ "$FORGE" = github ] && [[ $BASE_SHA =~ ^[0-9a-f]{40}$ ]] || return 0
@@ -7082,12 +7234,13 @@ jobs:
           # list fails closed, never reads as no hold.
           holds
 
-          verdict=$(get_all "/pulls/$PR_NUM/reviews?" | jq -r --arg u "$REVIEWER" --arg s "$EVENT_SHA" '
-              [ .[] | (if .state == "CHANGES_REQUESTED" then .state = "REQUEST_CHANGES" else . end)
-                    | select(.user.login == $u and .commit_id == $s and (.dismissed | not)
-                             and (.state == "APPROVED" or .state == "REQUEST_CHANGES")) ]
-              | sort_by(.submitted_at // "", .id) | last | .state // "NONE"') ||
-            fail "cannot read the reviews of PR $PR_NUM"
+          # v5.16.0 (owner ruling 590): the allowlisted verdict on this head
+          # (approval_of), the author read from the live PR holds just read.
+          author=$(jq -r '.user.login // empty' <<<"$pr") || fail "cannot read the author of PR $PR_NUM"
+          reviews=$(get_all "/pulls/$PR_NUM/reviews?") || fail "cannot read the reviews of PR $PR_NUM"
+          decided=$(approval_of "$reviews" "$EVENT_SHA" "$author") || exit 3
+          verdict=$(jq -r '.state' <<<"$decided") || fail "cannot read the verdict on $EVENT_SHA"
+          who=$(jq -r '.who' <<<"$decided") || fail "cannot read the verdict on $EVENT_SHA"
           # v5.12.6: not approved while a twin reviews the head: that run's
           # gate posts the head's check (and re-runs this one when this run
           # is newer, v5.12.7); this one fails closed now.
@@ -7106,25 +7259,40 @@ jobs:
               # cancelled in another run since it was posted (both job names,
               # CODEX_ATTEMPT_JQ), and, when the guard carried it from another
               # head, only while its source's approval stands the same way.
+              # v5.16.0: those checks are the Codex approval's. An approval
+              # by another allowlisted login (approval_of) still fails on a
+              # review of this head queued or running (live), as the twin
+              # check above does, but a review that failed or was cancelled
+              # does not void it: Codex unavailable is the case ruling 590
+              # covers, and that approval is a person's or an App's own
+              # decision, never a Codex verdict reused. It is never carried
+              # from another head, so it has no lineage.
               if [ "$FORGE" = github ]; then
-                reviews=$(get_all "/pulls/$PR_NUM/reviews?") || fail "cannot read the reviews of PR $PR_NUM"
-                latest=$(verdict_of "$reviews" "$EVENT_SHA") || exit 3
-                a=$(attempts "$PR_NUM" "$BASE_REF" "$EVENT_SHA" "$(jq -r '.submitted_at // empty' <<<"$latest")") || exit 3
-                case "$a" in
-                  none) ;;
-                  live\ *) fail "the Codex review of $EVENT_SHA runs in run ${a#live }; that run's gate posts this head's check (v5.14.2)" ;;
-                  failed\ *) fail "a review of $EVENT_SHA in run ${a#failed } failed or was cancelled after the $REVIEWER approval, so that approval is not reused (v5.14.2): re-run run ${a#failed }, or request a new review" ;;
-                  *) fail "cannot read the review attempts on $EVENT_SHA" ;;
-                esac
-                lineage "$PR_NUM" "$BASE_REF" "$reviews" "$EVENT_SHA" "$latest"
+                if [ "${who,,}" = "${REVIEWER,,}" ]; then
+                  latest=$(verdict_of "$reviews" "$EVENT_SHA") || exit 3
+                  a=$(attempts "$PR_NUM" "$BASE_REF" "$EVENT_SHA" "$(jq -r '.submitted_at // empty' <<<"$latest")") || exit 3
+                  case "$a" in
+                    none) ;;
+                    live\ *) fail "the Codex review of $EVENT_SHA runs in run ${a#live }; that run's gate posts this head's check (v5.14.2)" ;;
+                    failed\ *) fail "a review of $EVENT_SHA in run ${a#failed } failed or was cancelled after the $REVIEWER approval, so that approval is not reused (v5.14.2): re-run run ${a#failed }, or request a new review" ;;
+                    *) fail "cannot read the review attempts on $EVENT_SHA" ;;
+                  esac
+                  lineage "$PR_NUM" "$BASE_REF" "$reviews" "$EVENT_SHA" "$latest"
+                else
+                  a=$(attempts "$PR_NUM" "$BASE_REF" "$EVENT_SHA" "$(jq -r '.at // empty' <<<"$decided")") || exit 3
+                  case "$a" in
+                    none|failed\ *) ;;
+                    live\ *) fail "the Codex review of $EVENT_SHA runs in run ${a#live }; that run's gate posts this head's check, and $who's approval waits for it (v5.16.0)" ;;
+                    *) fail "cannot read the review attempts on $EVENT_SHA" ;;
+                  esac
+                fi
               fi
-              echo "$REVIEWER approved $EVENT_SHA." ;;
-            REQUEST_CHANGES) fail "$REVIEWER requested changes on $EVENT_SHA" ;;
+              echo "$who approved $EVENT_SHA." ;;
+            REQUEST_CHANGES) fail "$who requested changes on $(jq -r '.on' <<<"$decided"), standing on $EVENT_SHA: no approval releases it (ruling 590)" ;;
             *)
               # v5.14.5: the true cause, never a label the PR already carries.
-              reviews=$(get_all "/pulls/$PR_NUM/reviews?") || fail "cannot read the reviews of PR $PR_NUM"
               why=$(unreviewed "$reviews") || exit 3
-              fail "no $REVIEWER approval of $EVENT_SHA: $why" ;;
+              fail "no $REVIEWER approval of $EVENT_SHA, and none by another allowlisted reviewer other than the author (REVIEW_APPROVERS, ruling 590): $why" ;;
           esac
 
       # v5.12.7 (Codex's P1 on go-xkms #2327): THE TWIN HANDOFF REACHES THE
@@ -7252,7 +7420,8 @@ jobs:
 
   # v5.14.0 (header): THE MERGE QUEUE'S `Code Review (codex)`. merge_group
   # only; no review runs here. The queued PR's live state and its standing
-  # $REVIEWER verdict on its head decide; anything unread fails closed.
+  # $REVIEWER verdict on its head decide (v5.16.0: the allowlisted verdict,
+  # approval_of); anything unread fails closed.
   queue:
     # The required name on merge_group alone: skipped on a pull request
     # event, it is `Code Review (merge queue only)`, never a skipped
@@ -7271,12 +7440,13 @@ jobs:
     env:
       GH_API_TOKEN: ${{ github.token }}
       REVIEWER: ${{ vars.CODEX_REVIEWER }}
+      REVIEW_APPROVERS: ${{ vars.REVIEW_APPROVERS || 'jeremyhahn,automatethethings-codex-review[bot],automatethethings-agent[bot],dept-software-agent[bot]' }}
       REPO_API: ${{ format('https://api.github.com/repos/{0}', github.repository) }}
       QUEUE_REF: ${{ github.event.merge_group.head_ref }}
       QUEUE_BASE: ${{ github.event.merge_group.base_ref }}
       QUEUE_SHA: ${{ github.event.merge_group.head_sha }}
     steps:
-      - name: Require a Codex approval of the queued PR's head
+      - name: Require an allowlisted approval of the queued PR's head
         run: |
           set -euo pipefail
           shopt -s inherit_errexit
@@ -7388,9 +7558,12 @@ jobs:
           # <run>" while a review of the head is queued or running there,
           # "failed <run>" for a review that failed or was cancelled at or after
           # $4 (the standing verdict's time; none: any), else "none". A run
-          # re-run since reads as its latest attempt.
+          # re-run since reads as its latest attempt. v5.16.0: every run is
+          # read and live wins over failed, so a failed run listed first never
+          # hides a live one (an approval other than $REVIEWER's fails on
+          # live only).
           attempts() { # pr base head since -> live <run> | failed <run> | none
-            local t body ids id st
+            local t body ids id st failed=
             [[ $wf =~ ^[0-9]+$ ]] || fail "this run's workflow is unread"
             [[ ${GITHUB_RUN_ID:-} =~ ^[0-9]+$ ]] || fail "this run's id is unread"
             t="Code Review: PR #$1 into $2 at $3"
@@ -7407,12 +7580,13 @@ jobs:
                   cr_attempts(if $since == "" then null else $since end)' <<<"$body") ||
                 fail "cannot read the jobs of run $id"
               case "$st" in
-                live|failed) echo "$st $id"; return 0 ;;
+                live) echo "live $id"; return 0 ;;
+                failed) failed=${failed:-$id} ;;
                 none) ;;
                 *) fail "the jobs of run $id read as '$st'" ;;
               esac
             done
-            echo none
+            if [ -n "$failed" ]; then echo "failed $failed"; else echo none; fi
           }
           # $REVIEWER's latest standing verdict (APPROVED or REQUEST_CHANGES, not
           # dismissed) on head $2 among the reviews $1, as JSON; {} for none.
@@ -7450,20 +7624,80 @@ jobs:
               cur=$o
             done
           }
-          latest=$(verdict_of "$all" "$head") || exit 3
-          case "$(jq -r '.state // "NONE"' <<<"$latest")" in
+          # v5.16.0 (owner ruling 590, sdlc.md): THE APPROVAL READER, verbatim
+          # in both gates and the queue job. approval_of prints, as JSON,
+          # what decides head $2 among the reviews $1 of a PR authored by $3:
+          # the allowlist is REVIEW_APPROVERS (comma-separated; the job env)
+          # plus $REVIEWER, letter case ignored. Each allowlisted login's
+          # latest decisive review ACROSS ALL HEADS stands (APPROVED,
+          # REQUEST_CHANGES or DISMISSED, by submitted_at then id; GitHub's
+          # state DISMISSED, or a dismissed flag, is no verdict, so a
+          # dismissal never revives that login's earlier approval). Any of
+          # those a REQUEST_CHANGES, on any head (sdlc.md: an approval does
+          # not retire a finding from an earlier head):
+          # {"state":"REQUEST_CHANGES","who":<the latest to ask>,"on":<its
+          # commit>}; else an APPROVED of $2 by a login other than $3 (one
+          # other than $REVIEWER first): {"state":"APPROVED","who":<login>,
+          # "at":<its time>}; else {"state":"NONE","who":""}. A login outside
+          # the list (a lane App) never counts, and an approval of another
+          # head never passes; an author unread fails.
+          approval_of() { # reviews head author -> decision JSON
+            [ -n "$3" ] || fail "cannot read the author of the pull request on $2"
+            jq -c --arg u "$REVIEWER" --arg l "${REVIEW_APPROVERS:-}" --arg s "$2" --arg a "$3" '
+                if type != "array" then error("not a list") else . end
+                | [ ($l | split(",")[]), $u | gsub("^\\s+|\\s+$"; "") | ascii_downcase | select(length > 0) ] as $ok
+                | ($u | ascii_downcase) as $cx | ($a | ascii_downcase) as $au
+                | [ .[] | if type != "object" then error("a review is not an object") else . end
+                        | (if .state == "CHANGES_REQUESTED" then .state = "REQUEST_CHANGES" else . end)
+                        | (if .dismissed == true then .state = "DISMISSED" else . end)
+                        | select((.user.login? | type) == "string"
+                                 and (.state == "APPROVED" or .state == "REQUEST_CHANGES" or .state == "DISMISSED"))
+                        | (.user.login | ascii_downcase) as $w | select(any($ok[]; . == $w)) ]
+                | group_by(.user.login | ascii_downcase) | map(sort_by(.submitted_at // "", .id) | last)
+                | ([ .[] | select(.state == "REQUEST_CHANGES") ] | sort_by(.submitted_at // "", .id) | last) as $rc
+                | ([ .[] | select(.state == "APPROVED" and .commit_id == $s and (.user.login | ascii_downcase) != $au) ]
+                   | sort_by((.user.login | ascii_downcase) == $cx, .submitted_at // "", .id) | first) as $ap
+                | if $rc != null then {state: "REQUEST_CHANGES", who: $rc.user.login,
+                                       on: (if ($rc.commit_id | type) == "string" then $rc.commit_id else "an unread commit" end)}
+                  elif $ap != null then {state: "APPROVED", who: $ap.user.login, at: ($ap.submitted_at // "")}
+                  else {state: "NONE", who: ""} end' <<<"$1" ||
+              fail "cannot read the reviews of $2"
+          }
+          # v5.16.0 (owner ruling 590): the allowlisted verdict on the head
+          # (approval_of), the author read from the live PR above.
+          author=$(jq -r '.user.login // empty' <<<"$pr") || fail "cannot read the author of PR $pr_num"
+          decided=$(approval_of "$all" "$head" "$author") || exit 3
+          who=$(jq -r '.who' <<<"$decided") || fail "cannot read the verdict on $head"
+          case "$(jq -r '.state' <<<"$decided")" in
             APPROVED) ;;
-            REQUEST_CHANGES) fail "$REVIEWER requested changes on $head (PR $pr_num)" ;;
-            *) fail "no $REVIEWER approval of $head (PR $pr_num)" ;;
+            REQUEST_CHANGES) fail "$who requested changes on $(jq -r '.on' <<<"$decided"), standing on $head (PR $pr_num): no approval releases it (ruling 590)" ;;
+            *) fail "no $REVIEWER approval of $head (PR $pr_num), and none by another allowlisted reviewer other than the author (REVIEW_APPROVERS, ruling 590)" ;;
           esac
-          [ -n "$(jq -r '.body // "" | gsub("\\s"; "")' <<<"$latest")" ] ||
-            fail "the $REVIEWER approval of $head has an empty body"
-          a=$(attempts "$pr_num" "$base" "$head" "$(jq -r '.submitted_at // empty' <<<"$latest")") || exit 3
-          case "$a" in
-            none) ;;
-            live\ *) fail "a review of $head runs in run ${a#live } (a requested re-review): the approval before it is not reused (v5.14.2)" ;;
-            failed\ *) fail "a review of $head in run ${a#failed } failed or was cancelled after the $REVIEWER approval, so that approval is not reused (v5.14.2): re-run run ${a#failed }, or request a new review" ;;
-            *) fail "cannot read the review attempts on $head" ;;
-          esac
-          lineage "$pr_num" "$base" "$all" "$head" "$latest"
-          echo "$REVIEWER approved $head, the head of PR $pr_num; queue commit $QUEUE_SHA passes Code Review (codex)."
+          # v5.16.0: the Codex checks (a non-empty body, no review of the head
+          # live or failed since, the lineage) hold when the deciding approval
+          # is $REVIEWER's. Another allowlisted login's approval fails on a
+          # live review only: a failed or cancelled review does not void it
+          # (Codex unavailable, ruling 590), and it is never carried.
+          if [ "${who,,}" = "${REVIEWER,,}" ]; then
+            latest=$(verdict_of "$all" "$head") || exit 3
+            [ "$(jq -r '.state // "NONE"' <<<"$latest")" = APPROVED ] ||
+              fail "no $REVIEWER approval of $head (PR $pr_num)"
+            [ -n "$(jq -r '.body // "" | gsub("\\s"; "")' <<<"$latest")" ] ||
+              fail "the $REVIEWER approval of $head has an empty body"
+            a=$(attempts "$pr_num" "$base" "$head" "$(jq -r '.submitted_at // empty' <<<"$latest")") || exit 3
+            case "$a" in
+              none) ;;
+              live\ *) fail "a review of $head runs in run ${a#live } (a requested re-review): the approval before it is not reused (v5.14.2)" ;;
+              failed\ *) fail "a review of $head in run ${a#failed } failed or was cancelled after the $REVIEWER approval, so that approval is not reused (v5.14.2): re-run run ${a#failed }, or request a new review" ;;
+              *) fail "cannot read the review attempts on $head" ;;
+            esac
+            lineage "$pr_num" "$base" "$all" "$head" "$latest"
+          else
+            a=$(attempts "$pr_num" "$base" "$head" "$(jq -r '.at // empty' <<<"$decided")") || exit 3
+            case "$a" in
+              none|failed\ *) ;;
+              live\ *) fail "a review of $head runs in run ${a#live } (a requested re-review): $who's approval waits for it (v5.16.0)" ;;
+              *) fail "cannot read the review attempts on $head" ;;
+            esac
+          fi
+          echo "$who approved $head, the head of PR $pr_num; queue commit $QUEUE_SHA passes Code Review (codex)."

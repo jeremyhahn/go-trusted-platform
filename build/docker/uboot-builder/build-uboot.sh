@@ -52,7 +52,12 @@ mkdir -p "$SRC" "$OUT"
 # fetch URL DEST: bounded so a hanging mirror cannot eat the job.
 fetch() {
     rm -f "$2.part"
-    if wget -q --timeout=60 --tries=3 -O "$2.part" "$1"; then
+    # Short connect timeout so an unreachable host (the release mirror has
+    # timed out on CI) costs seconds, not minutes; redirects are followed
+    # (the GitHub archive answers through codeload); a refused or timed-out
+    # connection is retried a bounded number of times.
+    if wget -q --connect-timeout=20 --read-timeout=60 --tries=3 --waitretry=5 \
+        --retry-connrefused --max-redirect=10 -O "$2.part" "$1"; then
         mv "$2.part" "$2"
     else
         rm -f "$2.part"
@@ -67,16 +72,27 @@ tarball="u-boot-${UBOOT_VERSION}.tar.bz2"
 fallback="u-boot-${UBOOT_VERSION}-github.tar.gz"
 src_sha="$UBOOT_SHA256"
 tar_flags=-xjf
-if [ ! -f "$SRC/$tarball" ]; then
+use_fallback() {
+    tarball="$fallback"
+    src_sha="$UBOOT_FALLBACK_SHA256"
+    tar_flags=-xzf
+}
+release_url="https://ftp.denx.de/pub/u-boot/$tarball"
+fallback_url="https://github.com/u-boot/u-boot/archive/refs/tags/v${UBOOT_VERSION}.tar.gz"
+if [ -f "$SRC/$tarball" ]; then
+    : # cached release tarball
+elif [ -f "$SRC/$fallback" ]; then
+    # A cached fallback archive: do not wait on the release mirror again.
+    use_fallback
+else
     echo "downloading $tarball"
-    if ! fetch "https://ftp.denx.de/pub/u-boot/$tarball" "$SRC/$tarball"; then
+    if ! fetch "$release_url" "$SRC/$tarball"; then
         echo "release tarball unavailable; falling back to the GitHub tag archive v${UBOOT_VERSION}"
-        if [ ! -f "$SRC/$fallback" ]; then
-            fetch "https://github.com/u-boot/u-boot/archive/refs/tags/v${UBOOT_VERSION}.tar.gz" "$SRC/$fallback"
+        if ! fetch "$fallback_url" "$SRC/$fallback"; then
+            echo "error: neither $release_url nor $fallback_url could be downloaded" >&2
+            exit 1
         fi
-        tarball="$fallback"
-        src_sha="$UBOOT_FALLBACK_SHA256"
-        tar_flags=-xzf
+        use_fallback
     fi
 fi
 echo "$src_sha  $SRC/$tarball" | sha256sum -c - >/dev/null
