@@ -219,27 +219,26 @@ func (s *migratingKVStore) markReadThrough(key string) {
 	s.readThrough[key] = struct{}{}
 }
 
-// Delete removes the facade key and the raw key behind it, so a deleted
-// record does not reappear through read-through.
+// Delete removes the raw key behind the facade key first, then the facade
+// key, so a read-through running between the two deletes finds nothing to
+// write back and a deleted record does not reappear.
 func (s *migratingKVStore) Delete(ctx context.Context, key string) error {
 	if err := s.ensure(ctx); err != nil {
 		return err
 	}
+	if rawKey, ok := s.rawKeyFor(key); ok {
+		exists, err := s.inner.Exists(ctx, rawKey)
+		if err != nil {
+			return fmt.Errorf("qrdb facade delete %q: check raw key %q: %w", key, rawKey, err)
+		}
+		if exists {
+			if err := s.inner.Delete(ctx, rawKey); err != nil {
+				return fmt.Errorf("qrdb facade delete %q: delete raw key %q: %w", key, rawKey, err)
+			}
+		}
+	}
 	if err := s.inner.Delete(ctx, key); err != nil {
 		return err
-	}
-	rawKey, ok := s.rawKeyFor(key)
-	if !ok {
-		return nil
-	}
-	exists, err := s.inner.Exists(ctx, rawKey)
-	if err != nil {
-		return fmt.Errorf("qrdb facade delete %q: check raw key %q: %w", key, rawKey, err)
-	}
-	if exists {
-		if err := s.inner.Delete(ctx, rawKey); err != nil {
-			return fmt.Errorf("qrdb facade delete %q: delete raw key %q: %w", key, rawKey, err)
-		}
 	}
 	s.readMu.Lock()
 	delete(s.readThrough, key)
