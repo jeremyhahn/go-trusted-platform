@@ -15,6 +15,7 @@ package daemon
 
 import (
 	"context"
+	"strings"
 
 	"github.com/jeremyhahn/go-trusted-platform/pkg/compute/pxe"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/logging"
@@ -213,6 +214,13 @@ func (s *PXEGRPCService) UpdateState(ctx context.Context, req *platformv1.Update
 		return nil, status.Error(codes.InvalidArgument, "device ID is required")
 	}
 
+	switch req.GetState() {
+	case platformv1.ProvisioningState_PROVISIONING_STATE_UNSPECIFIED:
+		return nil, status.Error(codes.InvalidArgument, "state is required (send the PROVISIONING_STATE_* name)")
+	case platformv1.ProvisioningState_PROVISIONING_STATE_UNKNOWN:
+		return nil, status.Error(codes.InvalidArgument, "state UNKNOWN cannot be set")
+	}
+
 	state := s.stateFromProto(req.GetState())
 	reason := req.GetReason()
 
@@ -248,7 +256,7 @@ func (s *PXEGRPCService) SetDeviceEnrolled(ctx context.Context, req *platformv1.
 		return nil, status.Error(codes.InvalidArgument, "device ID is required")
 	}
 
-	certSerial := req.GetCertificateSerial()
+	certSerial := strings.TrimSpace(req.GetCertificateSerial())
 	if certSerial == "" {
 		return nil, status.Error(codes.InvalidArgument, "certificate serial is required")
 	}
@@ -285,10 +293,14 @@ func (s *PXEGRPCService) Authorize(ctx context.Context, req *platformv1.Authoriz
 		return nil, status.Error(codes.InvalidArgument, "device ID is required")
 	}
 
-	targetVLAN := uint16(req.GetTargetVlan())
-	if targetVLAN == 0 {
+	vlan := req.GetTargetVlan()
+	if vlan == 0 {
 		return nil, status.Error(codes.InvalidArgument, "target VLAN is required")
 	}
+	if vlan > 4094 {
+		return nil, status.Errorf(codes.InvalidArgument, "target VLAN %d is outside 1-4094", vlan)
+	}
+	targetVLAN := uint16(vlan)
 
 	if err := s.pxeService.AuthorizeDevice(ctx, deviceID, targetVLAN); err != nil {
 		s.logger.Error(err, "Failed to authorize device", "device_id", deviceID, "target_vlan", targetVLAN)

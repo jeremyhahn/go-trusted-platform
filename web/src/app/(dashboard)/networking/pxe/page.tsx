@@ -1,7 +1,23 @@
 'use client';
 
 import { useMemo, useState } from 'react';
-import { Plus, RefreshCw, HardDrive, Settings, AlertCircle, Loader2 } from 'lucide-react';
+import Link from 'next/link';
+import {
+  Plus,
+  RefreshCw,
+  HardDrive,
+  Settings,
+  AlertCircle,
+  Loader2,
+  Info,
+  Play,
+  RotateCcw,
+  Search,
+  ShieldAlert,
+  ShieldCheck,
+  Square,
+  Trash2,
+} from 'lucide-react';
 import { formatDistanceToNow } from 'date-fns';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
@@ -28,7 +44,15 @@ import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert';
 import { ServiceUnavailableState } from '@/components/features/platform';
 import { isServiceNotConfigured } from 'trusted-platform-sdk';
 import { usePXE, useApi, useToast, useReportedGateways } from '@/hooks';
-import type { PXEDeviceInfo } from 'trusted-platform-sdk';
+import type { ApiResponse, PXEDeviceInfo } from 'trusted-platform-sdk';
+import { Gated } from '@/components/features/capabilities/gated';
+import { PXE_OPS, PXEDeviceDialog, pxeErrorMessage } from '@/components/features/pxe';
+
+/** A device write that waits for the operator's confirmation. */
+type PendingDeviceAction = { kind: 'authorize' | 'quarantine' | 'remove'; device: PXEDeviceInfo };
+
+/** The device the details dialog shows, by id (a row) or by MAC (Find by MAC). */
+type DeviceLookup = { deviceId: string } | { mac: string };
 
 export default function PXEBootPage() {
   const { toast } = useToast();
@@ -36,6 +60,12 @@ export default function PXEBootPage() {
   const [createOpen, setCreateOpen] = useState(false);
   const [createMac, setCreateMac] = useState('');
   const [createSubmitting, setCreateSubmitting] = useState(false);
+  const [pendingAction, setPendingAction] = useState<PendingDeviceAction | null>(null);
+  const [actionValue, setActionValue] = useState('');
+  const [stopConfirm, setStopConfirm] = useState(false);
+  const [lookup, setLookup] = useState<DeviceLookup | null>(null);
+  const [findMac, setFindMac] = useState('');
+  const [busy, setBusy] = useState(false);
 
   // Fetch PXE devices
   const {
@@ -104,6 +134,73 @@ export default function PXEBootPage() {
   const fetchData = () => {
     refetchDevices();
     refetchStatus();
+  };
+
+  /**
+   * Runs one PXE write through the SDK client. On success: a toast, the
+   * confirmations closed, and the given re-read. On a refusal: a destructive
+   * toast with the server's message, and the list left as it is.
+   */
+  const write = async (
+    title: string,
+    description: string,
+    call: () => Promise<ApiResponse<unknown>>,
+    after: () => void,
+  ): Promise<void> => {
+    setBusy(true);
+    try {
+      const res = await call();
+      if (res.success === false) {
+        toast({ title: `${title} failed`, description: pxeErrorMessage(res), variant: 'destructive' });
+        return;
+      }
+      toast({ title, description, variant: 'success' });
+      setPendingAction(null);
+      setStopConfirm(false);
+      after();
+    } catch (err) {
+      toast({ title: `${title} failed`, description: pxeErrorMessage(err), variant: 'destructive' });
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  // Authorize needs a target VLAN (the server refuses 0 and anything above
+  // 4094) and Quarantine a reason (the server refuses an empty one), so both
+  // are typed into the confirmation dialog before it can be confirmed.
+  const actionVlan = Number(actionValue);
+  const actionReady =
+    pendingAction?.kind === 'authorize'
+      ? actionValue.trim() !== '' && Number.isInteger(actionVlan) && actionVlan >= 1 && actionVlan <= 4094
+      : pendingAction?.kind === 'quarantine'
+        ? actionValue.trim() !== ''
+        : pendingAction !== null;
+
+  const openDeviceAction = (kind: PendingDeviceAction['kind'], device: PXEDeviceInfo) => {
+    setActionValue(kind === 'authorize' && device.targetVlan ? String(device.targetVlan) : '');
+    setPendingAction({ kind, device });
+  };
+
+  const onConfirmDeviceAction = () => {
+    if (!pendingAction) return;
+    const { kind, device } = pendingAction;
+    if (kind === 'authorize') {
+      void write(
+        'Device authorized',
+        device.macAddress,
+        () => pxe.authorizeDevice({ deviceId: device.id, targetVlan: actionVlan }),
+        refetchDevices,
+      );
+    } else if (kind === 'quarantine') {
+      void write(
+        'Device quarantined',
+        device.macAddress,
+        () => pxe.quarantineDevice({ deviceId: device.id, reason: actionValue.trim() }),
+        refetchDevices,
+      );
+    } else {
+      void write('Device removed', device.macAddress, () => pxe.removeDevice(device.id), refetchDevices);
+    }
   };
 
   // Calculate stats from devices
@@ -267,12 +364,133 @@ export default function PXEBootPage() {
           <Button variant="outline" size="icon" onClick={fetchData} disabled={isLoading}>
             <RefreshCw className={`h-4 w-4 ${isLoading ? 'animate-spin' : ''}`} />
           </Button>
-          <Button onClick={() => setCreateOpen(true)}>
-            <Plus className="mr-2 h-4 w-4" />
-            Register Device
-          </Button>
+          <Input
+            aria-label="MAC address to find"
+            className="w-48"
+            value={findMac}
+            onChange={(e) => setFindMac(e.target.value)}
+            placeholder="aa:bb:cc:11:22:33"
+          />
+          <Gated op={PXE_OPS.getByMAC}>
+            <Button
+              variant="outline"
+              disabled={findMac.trim() === ''}
+              onClick={() => setLookup({ mac: findMac.trim() })}
+            >
+              <Search className="mr-2 h-4 w-4" />
+              Find by MAC
+            </Button>
+          </Gated>
+          <Gated op={PXE_OPS.register}>
+            <Button onClick={() => setCreateOpen(true)}>
+              <Plus className="mr-2 h-4 w-4" />
+              Register Device
+            </Button>
+          </Gated>
         </div>
       </div>
+
+      <PXEDeviceDialog
+        {...(lookup ?? {})}
+        open={lookup !== null}
+        onOpenChange={(open) => {
+          if (!open) setLookup(null);
+        }}
+        onChanged={refetchDevices}
+      />
+
+      <Dialog
+        open={pendingAction !== null}
+        onOpenChange={(open) => {
+          if (!open && !busy) setPendingAction(null);
+        }}
+      >
+        <DialogContent>
+          <DialogHeader>
+            <DialogTitle>
+              {pendingAction?.kind === 'remove'
+                ? 'Remove device'
+                : pendingAction?.kind === 'authorize'
+                  ? 'Authorize device'
+                  : 'Quarantine device'}
+            </DialogTitle>
+            <DialogDescription>
+              {pendingAction?.kind === 'remove'
+                ? `Remove device ${pendingAction.device.macAddress}? Its PXE registration and provisioning history are deleted.`
+                : pendingAction?.kind === 'authorize'
+                  ? `Authorize device ${pendingAction.device.macAddress}? It is moved to the target VLAN.`
+                  : `Quarantine device ${pendingAction?.device.macAddress ?? ''}? It is moved to the quarantine VLAN.`}
+            </DialogDescription>
+          </DialogHeader>
+          {pendingAction?.kind === 'authorize' && (
+            <div className="space-y-2">
+              <Label htmlFor="pxe-action-vlan">Target VLAN *</Label>
+              <Input
+                id="pxe-action-vlan"
+                type="number"
+                min={1}
+                max={4094}
+                value={actionValue}
+                onChange={(e) => setActionValue(e.target.value)}
+              />
+            </div>
+          )}
+          {pendingAction?.kind === 'quarantine' && (
+            <div className="space-y-2">
+              <Label htmlFor="pxe-action-reason">Reason *</Label>
+              <Input
+                id="pxe-action-reason"
+                value={actionValue}
+                onChange={(e) => setActionValue(e.target.value)}
+              />
+            </div>
+          )}
+          <DialogFooter>
+            <Button variant="outline" disabled={busy} onClick={() => setPendingAction(null)}>
+              Cancel
+            </Button>
+            <Button
+              variant={pendingAction?.kind === 'authorize' ? 'default' : 'destructive'}
+              disabled={busy || !actionReady}
+              onClick={onConfirmDeviceAction}
+            >
+              {pendingAction?.kind === 'remove'
+                ? 'Remove'
+                : pendingAction?.kind === 'authorize'
+                  ? 'Authorize'
+                  : 'Quarantine'}
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
+      <Dialog
+        open={stopConfirm}
+        onOpenChange={(open) => {
+          if (!open && !busy) setStopConfirm(false);
+        }}
+      >
+        <DialogContent>
+          <DialogHeader>
+            <DialogTitle>Stop PXE service</DialogTitle>
+            <DialogDescription>
+              Stop the PXE service? Machines cannot network boot from this node until it is started again.
+            </DialogDescription>
+          </DialogHeader>
+          <DialogFooter>
+            <Button variant="outline" disabled={busy} onClick={() => setStopConfirm(false)}>
+              Cancel
+            </Button>
+            <Button
+              variant="destructive"
+              disabled={busy}
+              onClick={() => void write('PXE service stopped', '', () => pxe.stopService(), refetchStatus)}
+            >
+              Stop
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
 
       <Dialog open={createOpen} onOpenChange={setCreateOpen}>
         <DialogContent>
@@ -362,6 +580,32 @@ export default function PXEBootPage() {
                 <Settings className="h-5 w-5" />
                 PXE Service Status
               </CardTitle>
+              <div className="flex gap-2">
+                <Gated op={PXE_OPS.start}>
+                  <Button
+                    variant="outline"
+                    size="sm"
+                    aria-label="Start service"
+                    disabled={busy}
+                    onClick={() => void write('PXE service started', '', () => pxe.startService(), refetchStatus)}
+                  >
+                    <Play className="mr-2 h-4 w-4" />
+                    Start
+                  </Button>
+                </Gated>
+                <Gated op={PXE_OPS.stop}>
+                  <Button
+                    variant="outline"
+                    size="sm"
+                    aria-label="Stop service"
+                    disabled={busy}
+                    onClick={() => setStopConfirm(true)}
+                  >
+                    <Square className="mr-2 h-4 w-4" />
+                    Stop
+                  </Button>
+                </Gated>
+              </div>
             </div>
           </CardHeader>
           <CardContent>
@@ -442,7 +686,12 @@ export default function PXEBootPage() {
                   {devices.slice(0, 5).map((device: PXEDeviceInfo) => (
                     <TableRow key={device.id}>
                       <TableCell className="font-mono text-sm">
-                        {device.macAddress}
+                        <Link
+                          href={`/networking/pxe/devices/${device.macAddress}`}
+                          className="hover:underline"
+                        >
+                          {device.macAddress}
+                        </Link>
                       </TableCell>
                       <TableCell>
                         <Badge
@@ -486,13 +735,14 @@ export default function PXEBootPage() {
                   <TableHead>Certificate</TableHead>
                   <TableHead>Created</TableHead>
                   <TableHead>Updated</TableHead>
+                  <TableHead className="w-48">Actions</TableHead>
                 </TableRow>
               </TableHeader>
               <TableBody>
                 {devices.length === 0 ? (
                   <TableRow>
                     <TableCell
-                      colSpan={7}
+                      colSpan={8}
                       className="text-center text-muted-foreground"
                     >
                       No devices found
@@ -502,7 +752,12 @@ export default function PXEBootPage() {
                   devices.map((device: PXEDeviceInfo) => (
                     <TableRow key={device.id}>
                       <TableCell className="font-mono text-sm">
-                        {device.macAddress}
+                        <Link
+                          href={`/networking/pxe/devices/${device.macAddress}`}
+                          className="hover:underline"
+                        >
+                          {device.macAddress}
+                        </Link>
                       </TableCell>
                       <TableCell>
                         <Badge
@@ -538,6 +793,69 @@ export default function PXEBootPage() {
                         {device.updatedAt ? formatDistanceToNow(new Date(device.updatedAt), {
                           addSuffix: true,
                         }) : '-'}
+                      </TableCell>
+                      <TableCell className="whitespace-nowrap">
+                        <Gated op={PXE_OPS.getDevice}>
+                          <Button
+                            variant="ghost"
+                            size="icon"
+                            aria-label={`Details ${device.macAddress}`}
+                            onClick={() => setLookup({ deviceId: device.id })}
+                          >
+                            <Info className="h-4 w-4" />
+                          </Button>
+                        </Gated>
+                        <Gated op={PXE_OPS.authorize}>
+                          <Button
+                            variant="ghost"
+                            size="icon"
+                            aria-label={`Authorize ${device.macAddress}`}
+                            disabled={busy}
+                            onClick={() => openDeviceAction('authorize', device)}
+                          >
+                            <ShieldCheck className="h-4 w-4" />
+                          </Button>
+                        </Gated>
+                        <Gated op={PXE_OPS.quarantine}>
+                          <Button
+                            variant="ghost"
+                            size="icon"
+                            aria-label={`Quarantine ${device.macAddress}`}
+                            disabled={busy}
+                            onClick={() => openDeviceAction('quarantine', device)}
+                          >
+                            <ShieldAlert className="h-4 w-4" />
+                          </Button>
+                        </Gated>
+                        <Gated op={PXE_OPS.retry}>
+                          <Button
+                            variant="ghost"
+                            size="icon"
+                            aria-label={`Retry ${device.macAddress}`}
+                            disabled={busy}
+                            onClick={() =>
+                              void write(
+                                'Provisioning retried',
+                                device.macAddress,
+                                () => pxe.retryDevice(device.id),
+                                refetchDevices,
+                              )
+                            }
+                          >
+                            <RotateCcw className="h-4 w-4" />
+                          </Button>
+                        </Gated>
+                        <Gated op={PXE_OPS.remove}>
+                          <Button
+                            variant="ghost"
+                            size="icon"
+                            aria-label={`Remove ${device.macAddress}`}
+                            disabled={busy}
+                            onClick={() => openDeviceAction('remove', device)}
+                          >
+                            <Trash2 className="h-4 w-4" />
+                          </Button>
+                        </Gated>
                       </TableCell>
                     </TableRow>
                   ))
