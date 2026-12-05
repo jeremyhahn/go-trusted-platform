@@ -30,13 +30,17 @@ import {
 } from '@/components/ui/select';
 import { useToast } from '@/hooks/use-toast';
 import { useSDN } from '@/hooks';
-import { type ApiResponse } from 'trusted-platform-sdk';
+import { Gated } from '@/components/features/capabilities/gated';
+import { useCapabilities } from '@/hooks/use-capabilities';
+import type { ApiResponse, CreateNetworkZoneRequest, NetworkZoneSpec } from 'trusted-platform-sdk';
+import { zoneChangeToast } from './zone-change';
 
-// The SDK index does not export the sdn-zones types, so the request
-// shapes come from the SDN client's own method signatures.
-type SDNClient = ReturnType<typeof useSDN>;
-type NetworkZoneSpec = Parameters<SDNClient['updateNetworkZone']>[1];
-type CreateNetworkZoneRequest = Parameters<SDNClient['createNetworkZone']>[0];
+/** The SDK reports a failed call in the response; the handlers need it thrown. */
+function throwOnError<T>(response: ApiResponse<T>): void {
+  if (response.error !== undefined) {
+    throw new Error(response.error.message);
+  }
+}
 
 // The nine built-in underlay zones of the reference network, at fixed
 // offsets x00-x08 of every environment block. Their policy can be tuned;
@@ -53,6 +57,22 @@ const BUILTIN_ZONES = new Set([
   'storage',
   'backup',
 ]);
+
+// The built-ins the server never omits: pkg/sdn/zone/defaults.go
+// requiredBuiltins. They may be tuned, never deleted (ErrOmitRequired).
+const REQUIRED_BUILTIN_ZONES = new Set(['fabric', 'quarantine', 'provisioning', 'control-plane']);
+
+// An owner-defined zone's identity as the server checks it
+// (pkg/sdn/zone/validate.go validateIdentity): an integer offset 9-99
+// (ErrOwnerZoneOffset) and at least one port class (ErrOwnerZonePortClass).
+function ownerIdentityValid(form: ZoneFormState): boolean {
+  return (
+    Number.isInteger(form.offset) &&
+    form.offset >= 9 &&
+    form.offset <= 99 &&
+    form.port_classes.length > 0
+  );
+}
 
 // Port classes an owner-defined zone may join.
 const OWNER_PORT_CLASSES = ['gateway', 'hypervisor'];
@@ -239,15 +259,14 @@ function AllowToRow({
   );
 }
 
-function throwOnError<T>(response: ApiResponse<T>): void {
-  if (response.error !== undefined) {
-    throw new Error(response.error.message);
-  }
-}
-
 export default function ZonesPage() {
   const { toast } = useToast();
   const sdn = useSDN();
+  const { loading: capsLoading, capability } = useCapabilities();
+  const listCap = capability('GET /api/v1/sdn/zones');
+  const createCap = capability('POST /api/v1/sdn/zones');
+  const updateCap = capability('PUT /api/v1/sdn/zones/{name}');
+  const deleteCap = capability('DELETE /api/v1/sdn/zones/{name}');
 
   const [zones, setZones] = React.useState<ZoneResponse[]>([]);
   const [loading, setLoading] = React.useState(true);
@@ -287,8 +306,10 @@ export default function ZonesPage() {
   }, [loadZones]);
 
   React.useEffect(() => {
-    void loadZones();
-  }, [loadZones]);
+    if (!capsLoading && listCap.enabled) {
+      void loadZones();
+    }
+  }, [loadZones, capsLoading, listCap.enabled]);
 
   const zoneNames = React.useMemo(() => zones.map((z) => z.name), [zones]);
 
@@ -329,16 +350,23 @@ export default function ZonesPage() {
     setFormOpen(true);
   }, []);
 
+  // Built-in overrides keep their fixed identity; only owner zones are checked.
+  const ownerChecks = !(editTarget && BUILTIN_ZONES.has(editTarget.name));
+  const identityOk = !ownerChecks || ownerIdentityValid(form);
+
   const handleSubmit = React.useCallback(async () => {
     if (!editTarget && !form.name.trim()) return;
+    if (!identityOk) return;
     setSubmitting(true);
     try {
       if (editTarget) {
-        throwOnError(await sdn.updateNetworkZone(editTarget.name, zoneBody(form, false) as NetworkZoneSpec));
-        toast({ title: 'Zone updated', variant: 'success' });
+        const res = await sdn.updateNetworkZone(editTarget.name, zoneBody(form, false) as NetworkZoneSpec);
+        throwOnError(res);
+        toast(zoneChangeToast('updated', res.data?.restart_required));
       } else {
-        throwOnError(await sdn.createNetworkZone(zoneBody(form, true) as unknown as CreateNetworkZoneRequest));
-        toast({ title: 'Zone created', variant: 'success' });
+        const res = await sdn.createNetworkZone(zoneBody(form, true) as unknown as CreateNetworkZoneRequest);
+        throwOnError(res);
+        toast(zoneChangeToast('created', res.data?.restart_required));
       }
       setFormOpen(false);
       void fetchZones();
@@ -351,7 +379,7 @@ export default function ZonesPage() {
     } finally {
       setSubmitting(false);
     }
-  }, [sdn, form, editTarget, fetchZones, toast]);
+  }, [form, editTarget, identityOk, fetchZones, sdn, toast]);
 
   const openDeleteConfirm = React.useCallback((zone: ZoneResponse) => {
     setDeleteTarget(zone);
@@ -364,8 +392,9 @@ export default function ZonesPage() {
     setDeleting(true);
     setDeleteError(null);
     try {
-      throwOnError(await sdn.deleteNetworkZone(deleteTarget.name));
-      toast({ title: 'Zone deleted', variant: 'success' });
+      const res = await sdn.deleteNetworkZone(deleteTarget.name);
+      throwOnError(res);
+      toast(zoneChangeToast('deleted', res.data?.restart_required));
       setDeleteConfirmOpen(false);
       setDeleteTarget(null);
       void fetchZones();
@@ -374,7 +403,7 @@ export default function ZonesPage() {
     } finally {
       setDeleting(false);
     }
-  }, [sdn, deleteTarget, fetchZones, toast]);
+  }, [deleteTarget, fetchZones, sdn, toast]);
 
   // isolate_from helpers
   const addIsolateFrom = React.useCallback(() => {
@@ -441,7 +470,7 @@ export default function ZonesPage() {
           const isBuiltin = BUILTIN_ZONES.has(name);
           return (
             <div className="flex items-center gap-2">
-              <span className="font-medium font-mono">{name}</span>
+              <span className="font-medium font-mono" data-testid={`zone-name-${name}`}>{name}</span>
               {isBuiltin && (
                 <Badge variant="secondary" className="text-xs">
                   built-in
@@ -549,20 +578,36 @@ export default function ZonesPage() {
                 {
                   label: isBuiltin ? 'Override (Edit)' : 'Edit',
                   onClick: openEdit,
+                  disabled: !updateCap.enabled,
+                  title: updateCap.enabled ? undefined : updateCap.reason,
                 },
-                {
-                  label: 'Delete',
-                  onClick: openDeleteConfirm,
-                  variant: 'destructive',
-                  separator: true,
-                },
+                // The server never omits a required built-in (ErrOmitRequired).
+                ...(REQUIRED_BUILTIN_ZONES.has(zone.name)
+                  ? []
+                  : [
+                      {
+                        label: 'Delete',
+                        onClick: openDeleteConfirm,
+                        variant: 'destructive' as const,
+                        separator: true,
+                        disabled: !deleteCap.enabled,
+                        title: deleteCap.enabled ? undefined : deleteCap.reason,
+                      },
+                    ]),
               ]}
             />
           );
         },
       },
     ],
-    [openEdit, openDeleteConfirm]
+    [
+      openEdit,
+      openDeleteConfirm,
+      updateCap.enabled,
+      updateCap.reason,
+      deleteCap.enabled,
+      deleteCap.reason,
+    ]
   );
 
   const stats = React.useMemo(
@@ -576,6 +621,32 @@ export default function ZonesPage() {
     [zones]
   );
 
+  if (!capsLoading && !listCap.enabled) {
+    return (
+      <div className="space-y-6">
+        <div className="flex items-center justify-between">
+          <h1 className="text-3xl font-bold">Network Zones</h1>
+          <Gated op="GET /api/v1/sdn/zones">
+            <Button
+              type="button"
+              variant="outline"
+              size="icon"
+              aria-label="Refresh zones"
+              onClick={fetchZones}
+            >
+              <RefreshCw className="h-4 w-4" />
+            </Button>
+          </Gated>
+        </div>
+        <Alert data-testid="zones-unavailable">
+          <AlertCircle className="h-4 w-4" />
+          <AlertTitle>Zones unavailable</AlertTitle>
+          <AlertDescription>{listCap.reason}</AlertDescription>
+        </Alert>
+      </div>
+    );
+  }
+
   if (loadError && zones.length === 0) {
     return (
       <div className="container mx-auto py-6">
@@ -584,15 +655,17 @@ export default function ZonesPage() {
           <AlertTitle>Error Loading Zones</AlertTitle>
           <AlertDescription>
             {loadError}
-            <Button
-              type="button"
-              variant="outline"
-              size="sm"
-              className="ml-4"
-              onClick={fetchZones}
-            >
-              Retry
-            </Button>
+            <Gated op="GET /api/v1/sdn/zones">
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                className="ml-4"
+                onClick={fetchZones}
+              >
+                Retry
+              </Button>
+            </Gated>
           </AlertDescription>
         </Alert>
       </div>
@@ -622,19 +695,24 @@ export default function ZonesPage() {
           </p>
         </div>
         <div className="flex gap-2">
-          <Button
-            type="button"
-            variant="outline"
-            size="icon"
-            onClick={fetchZones}
-            disabled={loading}
-          >
-            <RefreshCw className={`h-4 w-4 ${loading ? 'animate-spin' : ''}`} />
-          </Button>
-          <Button type="button" onClick={openCreate}>
-            <Plus className="mr-2 h-4 w-4" />
-            Create Zone
-          </Button>
+          <Gated op="GET /api/v1/sdn/zones">
+            <Button
+              type="button"
+              variant="outline"
+              size="icon"
+              aria-label="Refresh zones"
+              onClick={fetchZones}
+              disabled={loading}
+            >
+              <RefreshCw className={`h-4 w-4 ${loading ? 'animate-spin' : ''}`} />
+            </Button>
+          </Gated>
+          <Gated op="POST /api/v1/sdn/zones">
+            <Button type="button" onClick={openCreate}>
+              <Plus className="mr-2 h-4 w-4" />
+              Create Zone
+            </Button>
+          </Gated>
         </div>
       </div>
 
@@ -754,6 +832,11 @@ export default function ZonesPage() {
                     </Label>
                   </div>
                 ))}
+                {!identityOk && (
+                  <p className="text-xs text-destructive">
+                    An owner-defined zone needs an offset 9-99 and at least one port class.
+                  </p>
+                )}
               </div>
             )}
 
@@ -939,14 +1022,16 @@ export default function ZonesPage() {
             <Button type="button" variant="outline" onClick={() => setFormOpen(false)}>
               Cancel
             </Button>
-            <Button
-              type="button"
-              disabled={(!editTarget && !form.name.trim()) || submitting}
-              onClick={handleSubmit}
-            >
-              {submitting && <Loader2 className="mr-2 h-4 w-4 animate-spin" />}
-              {editTarget ? 'Save Changes' : 'Create Zone'}
-            </Button>
+            <Gated op={editTarget ? 'PUT /api/v1/sdn/zones/{name}' : 'POST /api/v1/sdn/zones'}>
+              <Button
+                type="button"
+                disabled={(!editTarget && !form.name.trim()) || submitting || !identityOk}
+                onClick={handleSubmit}
+              >
+                {submitting && <Loader2 className="mr-2 h-4 w-4 animate-spin" />}
+                {editTarget ? 'Save Changes' : 'Create Zone'}
+              </Button>
+            </Gated>
           </DialogFooter>
         </DialogContent>
       </Dialog>
@@ -990,15 +1075,17 @@ export default function ZonesPage() {
             >
               Cancel
             </Button>
-            <Button
-              type="button"
-              variant="destructive"
-              onClick={handleDelete}
-              disabled={deleting}
-            >
-              {deleting && <Loader2 className="mr-2 h-4 w-4 animate-spin" />}
-              Delete
-            </Button>
+            <Gated op="DELETE /api/v1/sdn/zones/{name}">
+              <Button
+                type="button"
+                variant="destructive"
+                onClick={handleDelete}
+                disabled={deleting}
+              >
+                {deleting && <Loader2 className="mr-2 h-4 w-4 animate-spin" />}
+                Delete
+              </Button>
+            </Gated>
           </DialogFooter>
         </DialogContent>
       </Dialog>
