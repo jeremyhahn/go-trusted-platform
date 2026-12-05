@@ -14,10 +14,14 @@
 package device
 
 import (
+	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"strconv"
+	"sync"
+	"time"
 
 	"github.com/gorilla/mux"
 
@@ -25,6 +29,7 @@ import (
 	"github.com/jeremyhahn/go-trusted-platform/pkg/device/entities"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/logging"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/webservice/v1/response"
+	"github.com/jeremyhahn/go-trusted-platform/sdk/go/wire/restwire"
 )
 
 // TemplateCRUDHandler provides REST handlers for device template and config delivery operations.
@@ -55,6 +60,8 @@ type TemplateHandler struct {
 	// deviceService resolves a registered device for assign-by-device_id;
 	// nil disables that path with a 500, never a silent fall-through.
 	deviceService device.DeviceService
+	// updateMu serializes UpdateTemplate's Get-merge-Update (F16).
+	updateMu sync.Mutex
 }
 
 // NewTemplateHandler creates a new TemplateHandler. deviceService may be nil
@@ -143,18 +150,60 @@ func (h *TemplateHandler) UpdateTemplate(w http.ResponseWriter, r *http.Request)
 		return
 	}
 
-	var req TemplateRequest
-	if err := decodeJSONBody(r, &req); err != nil {
+	// Decode the body once into its keys so the merge below overwrites a
+	// stored field only when the request names it (F15); the JS SDK's
+	// {template:{...}} envelope is promoted over the flat keys as on POST.
+	var fields map[string]json.RawMessage
+	if err := decodeJSONBody(r, &fields); err != nil {
 		h.responseWriter.Error400(w, r, ErrInvalidRequestBody{Reason: err.Error()})
 		return
 	}
-
-	req.ID = ID(id)
-	templateEntity, err := h.requestToTemplate(&req)
+	if inner, ok := fields["template"]; ok {
+		var nested map[string]json.RawMessage
+		if err := json.Unmarshal(inner, &nested); err != nil {
+			h.responseWriter.Error400(w, r, ErrInvalidRequestBody{Reason: "template must be an object"})
+			return
+		}
+		delete(fields, "template")
+		for k, v := range nested {
+			fields[k] = v
+		}
+	}
+	merged, err := json.Marshal(fields)
 	if err != nil {
-		h.responseWriter.Error400(w, r, err)
+		h.responseWriter.Error400(w, r, ErrInvalidRequestBody{Reason: err.Error()})
 		return
 	}
+	var req TemplateRequest
+	if err := json.Unmarshal(merged, &req); err != nil {
+		h.responseWriter.Error400(w, r, ErrInvalidRequestBody{Reason: err.Error()})
+		return
+	}
+	present := func(key string) bool { _, ok := fields[key]; return ok }
+
+	var role entities.DeviceRole
+	if present("role") {
+		if req.Role == "" {
+			h.responseWriter.Error400(w, r, ErrInvalidRequestBody{Reason: "role cannot be empty"})
+			return
+		}
+		if role, err = entities.ParseDeviceRole(req.Role); err != nil {
+			h.responseWriter.Error400(w, r, err)
+			return
+		}
+	}
+	var wantUpdatedAt time.Time
+	if present("updated_at") {
+		if wantUpdatedAt, err = time.Parse(time.RFC3339, req.UpdatedAt); err != nil {
+			h.responseWriter.Error400(w, r, ErrInvalidRequestBody{Reason: "updated_at must be RFC3339"})
+			return
+		}
+	}
+
+	// Serialize the read-merge-write so two concurrent PUTs cannot lose
+	// one another's update (F16).
+	h.updateMu.Lock()
+	defer h.updateMu.Unlock()
 
 	stored, err := h.templateService.Get(r.Context(), uint64(id))
 	if err != nil {
@@ -162,28 +211,48 @@ func (h *TemplateHandler) UpdateTemplate(w http.ResponseWriter, r *http.Request)
 		handleServiceErr(h.responseWriter, w, r, err)
 		return
 	}
-	if templateEntity.TenantID == "" {
-		templateEntity.TenantID = stored.TenantID
-	}
-	if len(templateEntity.Config) == 0 {
-		templateEntity.Config = stored.Config
-	}
-	if templateEntity.MatchRules == nil {
-		templateEntity.MatchRules = stored.MatchRules
-	}
-	// TemplateRequest carries no BMC field, so the stored config always stays.
-	if templateEntity.BMC == nil {
-		templateEntity.BMC = stored.BMC
+	if present("updated_at") && !wantUpdatedAt.Equal(stored.UpdatedAt) {
+		h.responseWriter.Write(w, r, http.StatusConflict, restwire.WebServiceResponse{
+			Code:    http.StatusConflict,
+			Error:   fmt.Sprintf("template %d was updated at %s, not %s: reload and retry", id, stored.UpdatedAt.Format(time.RFC3339Nano), req.UpdatedAt),
+			Success: false,
+		})
+		return
 	}
 
-	if err := h.templateService.Update(r.Context(), templateEntity); err != nil {
+	templateEntity := *stored
+	templateEntity.ID = uint64(id)
+	if present("name") {
+		templateEntity.Name = req.Name
+	}
+	if present("description") {
+		templateEntity.Description = req.Description
+	}
+	if present("role") {
+		templateEntity.Role = role
+	}
+	if present("tenant_id") {
+		templateEntity.TenantID = req.TenantID
+	}
+	if present("config") {
+		templateEntity.Config = req.Config
+	}
+	if present("match_rules") {
+		templateEntity.MatchRules = nil
+		if req.MatchRules != nil {
+			templateEntity.MatchRules = matchRulesRequestToEntity(req.MatchRules)
+		}
+	}
+	// TemplateRequest carries no BMC field, so the stored config always stays.
+
+	if err := h.templateService.Update(r.Context(), &templateEntity); err != nil {
 		h.logger.Errorf("failed to update template: id=%d error=%v", id, err)
 		handleServiceErr(h.responseWriter, w, r, err)
 		return
 	}
 
 	h.logger.Infof("template updated: id=%d", id)
-	h.responseWriter.Success200(w, r, h.templateToResponse(templateEntity))
+	h.responseWriter.Success200(w, r, h.templateToResponse(&templateEntity))
 }
 
 // DeleteTemplate handles DELETE /api/v1/device/templates/{id}
