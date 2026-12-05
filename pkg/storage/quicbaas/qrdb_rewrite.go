@@ -66,8 +66,9 @@ type rawKVRecord struct {
 // Keys of other entity types, index keys and facade keys are left as they
 // are, so a second run moves nothing. It returns the number of records moved.
 //
-// There is no dual-key read: migratingKVStore runs the rewrite on first use
-// of the store and retries a failed one later.
+// migratingKVStore runs the rewrite on first use of the store and retries a
+// failed one later; until a record moves, its Get falls back to the raw key
+// (read-through).
 func RewriteRawKVKeys(ctx context.Context, store quicbaassdk.QRDBKVStore, entityTypes ...string) (int, error) {
 	return rewriteRawKVKeys(ctx, store, nil, entityTypes...)
 }
