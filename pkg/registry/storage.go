@@ -19,6 +19,8 @@ import (
 	"strings"
 	"sync/atomic"
 	"time"
+
+	"github.com/jeremyhahn/go-trusted-platform/pkg/storage/quicbaas"
 )
 
 const (
@@ -108,6 +110,12 @@ type QuicBaaSStorage struct {
 	client    QuicBaaSStorageClient
 	namespace string
 	closed    atomic.Bool
+
+	// Entity path for manifest and tag metadata (WithMetadataDAO); nil
+	// keeps the KV path.
+	entityStorage quicbaas.Storage
+	manifests     *quicbaas.GenericDAO[*RegistryManifest]
+	tags          *quicbaas.GenericDAO[*RegistryTag]
 }
 
 // QuicBaaSStorageClient defines the QuicBaaS client interface for storage operations.
@@ -252,6 +260,9 @@ func (s *QuicBaaSStorage) StoreManifest(ctx context.Context, ref string, manifes
 	if s.closed.Load() {
 		return ErrRegistryClosed{}
 	}
+	if s.manifests != nil {
+		return s.storeManifestEntity(ctx, ref, manifest)
+	}
 
 	// Set metadata
 	now := time.Now().UTC()
@@ -294,6 +305,9 @@ func (s *QuicBaaSStorage) GetManifest(ctx context.Context, ref string) (*ImageMa
 	if s.closed.Load() {
 		return nil, ErrRegistryClosed{}
 	}
+	if s.manifests != nil {
+		return s.getManifestEntity(ctx, ref)
+	}
 
 	key := s.manifestKey(ref)
 	data, found, err := s.client.Get(ctx, entityTypeManifest, key)
@@ -323,6 +337,9 @@ func (s *QuicBaaSStorage) DeleteManifest(ctx context.Context, ref string) error 
 	if s.closed.Load() {
 		return ErrRegistryClosed{}
 	}
+	if s.manifests != nil {
+		return s.deleteManifestEntity(ctx, ref)
+	}
 
 	key := s.manifestKey(ref)
 	if err := s.client.Delete(ctx, entityTypeManifest, key); err != nil {
@@ -348,6 +365,9 @@ func (s *QuicBaaSStorage) ManifestExists(ctx context.Context, ref string) (bool,
 	if s.closed.Load() {
 		return false, ErrRegistryClosed{}
 	}
+	if s.manifests != nil {
+		return s.manifestEntityExists(ctx, ref)
+	}
 
 	key := s.manifestKey(ref)
 	_, found, err := s.client.Get(ctx, entityTypeManifest, key)
@@ -365,6 +385,9 @@ func (s *QuicBaaSStorage) ListManifests(ctx context.Context, opts ListOptions) (
 	}
 	if s.closed.Load() {
 		return nil, ErrRegistryClosed{}
+	}
+	if s.manifests != nil {
+		return s.listManifestEntities(ctx, opts)
 	}
 
 	// Build prefix for listing
