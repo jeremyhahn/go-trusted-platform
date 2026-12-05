@@ -235,6 +235,19 @@ func (e ErrVersionConflict) Error() string {
 		e.EntityType, e.EntityID, e.ExpectedVersion, e.ActualVersion)
 }
 
+// ErrNaturalKeyCollision is returned when the record stored under the hash
+// of a natural ID belongs to another natural ID (an FNV-1a hash collision).
+type ErrNaturalKeyCollision struct {
+	EntityType  string
+	RequestedID string
+	StoredID    string
+}
+
+func (e ErrNaturalKeyCollision) Error() string {
+	return fmt.Sprintf("natural key collision: type=%s requested=%s stored=%s",
+		e.EntityType, e.RequestedID, e.StoredID)
+}
+
 // ErrStorageUnavailable is returned when the storage backend is unavailable.
 type ErrStorageUnavailable struct {
 	Cause error

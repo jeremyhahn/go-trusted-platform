@@ -95,11 +95,18 @@ func (d *FlowDAO) Create(ctx context.Context, flow *FlowState) error {
 	entityID := flow.EntityID()
 
 	// Check if flow already exists
-	_, found, err := d.storage.Get(ctx, entityTypeFlow, entityID, d.shardID)
+	existing, found, err := d.storage.Get(ctx, entityTypeFlow, entityID, d.shardID)
 	if err != nil {
 		return ErrOperationFailed{Operation: "create_flow_check", Cause: err}
 	}
 	if found {
+		var stored FlowState
+		if err := json.Unmarshal(existing, &stored); err != nil {
+			return ErrDeserializationFailed{EntityType: entityTypeFlow, Cause: err}
+		}
+		if err := checkNaturalKey(entityTypeFlow, flow.ID, stored.ID); err != nil {
+			return err
+		}
 		return ErrFlowAlreadyExists{BridgeID: flow.BridgeID, FlowID: flow.ID}
 	}
 
@@ -149,6 +156,9 @@ func (d *FlowDAO) Get(ctx context.Context, bridgeID, flowID string) (*FlowState,
 	if err := json.Unmarshal(data, &flow); err != nil {
 		return nil, ErrDeserializationFailed{EntityType: entityTypeFlow, Cause: err}
 	}
+	if err := checkNaturalKey(entityTypeFlow, flowID, flow.ID); err != nil {
+		return nil, err
+	}
 
 	// Verify the flow belongs to the expected bridge
 	if flow.BridgeID != bridgeID {
@@ -194,6 +204,9 @@ func (d *FlowDAO) Update(
 	var current FlowState
 	if err := json.Unmarshal(data, &current); err != nil {
 		return ErrDeserializationFailed{EntityType: entityTypeFlow, Cause: err}
+	}
+	if err := checkNaturalKey(entityTypeFlow, flowID, current.ID); err != nil {
+		return err
 	}
 
 	// Verify the flow belongs to the expected bridge
@@ -259,6 +272,9 @@ func (d *FlowDAO) Delete(ctx context.Context, bridgeID, flowID string, expectedV
 	var current FlowState
 	if err := json.Unmarshal(data, &current); err != nil {
 		return ErrDeserializationFailed{EntityType: entityTypeFlow, Cause: err}
+	}
+	if err := checkNaturalKey(entityTypeFlow, flowID, current.ID); err != nil {
+		return err
 	}
 
 	// Verify the flow belongs to the expected bridge
@@ -480,6 +496,9 @@ func (d *FlowDAO) Exists(ctx context.Context, bridgeID, flowID string) (bool, er
 	var flow FlowState
 	if err := json.Unmarshal(data, &flow); err != nil {
 		return false, ErrDeserializationFailed{EntityType: entityTypeFlow, Cause: err}
+	}
+	if err := checkNaturalKey(entityTypeFlow, flowID, flow.ID); err != nil {
+		return false, err
 	}
 
 	return flow.BridgeID == bridgeID, nil
