@@ -1064,9 +1064,42 @@ func (v1Router *Router) pxeRoutes() {
 	if scoped, ok := v1Router.authMiddleware().(middleware.ScopeAuthorizer); ok {
 		r.SetScopeAuthorizer(scoped)
 	}
+	// The daemon always builds the PXE gRPC service; on a node without a PXE
+	// backend it answers every RPC 503 SERVICE_NOT_CONFIGURED. The routes
+	// stay mounted (their handlers already answer that envelope), and each
+	// is recorded unavailable so the capabilities listing reports it
+	// disabled with "not-configured: pxe" rather than offering it.
+	configured := true
+	if c, ok := server.(interface{ Configured() bool }); ok {
+		configured = c.Configured()
+	}
+	before := walkRoutes(v1Router.router)
 	r.RegisterMachineFacingRoutes(v1Router.router)
 	r.RegisterRoutes(v1Router.gated(common.ROLE_ADMIN))
 	r.RegisterGatewayRoutes(v1Router.gated(common.ROLE_ADMIN))
+	if configured {
+		v1Router.serviceRegistry.markConfigured("pxe", "/pxe")
+		return
+	}
+	v1Router.serviceRegistry.markUnconfigured("pxe", "/pxe",
+		"pxe service not configured by daemon — REST surface is dark")
+	var added []*mux.Route
+	for _, route := range walkRoutes(v1Router.router) {
+		if _, ok := before[route]; !ok {
+			added = append(added, route)
+		}
+	}
+	v1Router.serviceRegistry.recordUnavailable("pxe", added...)
+}
+
+// walkRoutes returns every route router serves, subrouters included.
+func walkRoutes(router *mux.Router) map[*mux.Route]*mux.Route {
+	out := map[*mux.Route]*mux.Route{}
+	_ = router.Walk(func(route *mux.Route, _ *mux.Router, _ []*mux.Route) error {
+		out[route] = route
+		return nil
+	})
+	return out
 }
 
 func (v1Router *Router) tenantRoutes() {

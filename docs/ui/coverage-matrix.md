@@ -539,20 +539,20 @@ Issue #1666, slice 1 of the UI epic #1665. One row per gRPC operation (`Service.
 | Operation | REST | Web page | platformctl | Playwright spec | Status |
 |---|---|---|---|---|---|
 | `PXEService.RegisterDevice` | - | `(dashboard)/networking/pxe/page.tsx` | - | `networking.spec.ts` | covered |
-| `PXEService.GetDevice` | - | - | - | - | missing |
-| `PXEService.GetDeviceByMAC` | - | - | - | - | missing |
+| `PXEService.GetDevice` | `GET /devices/{id}` | `(dashboard)/networking/pxe/[id]/page.tsx` | - | `real-server/pxe.spec.ts` | covered |
+| `PXEService.GetDeviceByMAC` | `GET /devices/mac/{mac}` | `(dashboard)/networking/pxe/page.tsx` | - | `real-server/pxe.spec.ts` | covered |
 | `PXEService.ListDevices` | - | `(dashboard)/networking/pxe/page.tsx` | - | `networking.spec.ts` | covered |
-| `PXEService.RemoveDevice` | - | `(dashboard)/networking/pxe/page.tsx` (read-only) | - | - | partial |
-| `PXEService.UpdateState` | - | - | - | - | missing |
-| `PXEService.SetDeviceEnrolled` | - | - | - | - | missing |
-| `PXEService.Authorize` | - | - | - | - | missing |
-| `PXEService.Quarantine` | - | - | - | - | missing |
-| `PXEService.Retry` | - | - | - | - | missing |
-| `PXEService.GetEvents` | - | - | - | - | missing |
+| `PXEService.RemoveDevice` | `DELETE /devices/{id}` | `(dashboard)/networking/pxe/page.tsx` | - | `real-server/pxe.spec.ts` | covered |
+| `PXEService.UpdateState` | `PUT /devices/{id}/state` | `(dashboard)/networking/pxe/[id]/page.tsx` | - | `real-server/pxe.spec.ts` | covered |
+| `PXEService.SetDeviceEnrolled` | `POST /devices/{id}/enrolled` | `(dashboard)/networking/pxe/page.tsx` | - | `real-server/pxe.spec.ts` | covered |
+| `PXEService.Authorize` | `POST /devices/{id}/authorize` | `(dashboard)/networking/pxe/page.tsx` | - | `real-server/pxe.spec.ts` | covered |
+| `PXEService.Quarantine` | `POST /devices/{id}/quarantine` | `(dashboard)/networking/pxe/page.tsx` | - | `real-server/pxe.spec.ts` | covered |
+| `PXEService.Retry` | `POST /devices/{id}/retry` | `(dashboard)/networking/pxe/page.tsx` | - | `real-server/pxe.spec.ts` | covered |
+| `PXEService.GetEvents` | `GET /devices/{id}/events` | `(dashboard)/networking/pxe/[id]/page.tsx` | - | `real-server/pxe.spec.ts` | covered |
 | `PXEService.GetStatus` | - | `(dashboard)/networking/pxe/page.tsx` | - | `networking.spec.ts` | covered |
-| `PXEService.StartService` | - | - | - | - | missing |
-| `PXEService.StopService` | - | - | - | - | missing |
-| `PXEService.WebhookComplete` | `POST /webhook/complete` | - | - | - | missing |
+| `PXEService.StartService` | `POST /start` | `(dashboard)/networking/pxe/page.tsx` | - | `real-server/pxe.spec.ts` | covered |
+| `PXEService.StopService` | `POST /stop` | `(dashboard)/networking/pxe/page.tsx` | - | `real-server/pxe.spec.ts` | covered |
+| `PXEService.WebhookComplete` | `POST /webhook/complete` | - | - | - | not-UI: installer callback, no operator session |
 
 ## RegistryService (`registry.proto`)
 
@@ -758,7 +758,7 @@ Issue #1666, slice 1 of the UI epic #1665. One row per gRPC operation (`Service.
 | DNSService | 13 | 12 | 1 | 0 | 0 | 0 |
 | ProvisioningGateway | 4 | 0 | 0 | 0 | 4 | 0 |
 | ProxyService | 14 | 14 | 0 | 0 | 0 | 0 |
-| PXEService | 15 | 3 | 1 | 11 | 0 | 0 |
+| PXEService | 15 | 14 | 0 | 0 | 1 | 0 |
 | RegistryService | 6 | 4 | 0 | 0 | 2 | 0 |
 | SchedulerService | 11 | 0 | 0 | 0 | 0 | 11 |
 | SDNService | 30 | 26 | 0 | 3 | 1 | 0 |
@@ -767,7 +767,7 @@ Issue #1666, slice 1 of the UI epic #1665. One row per gRPC operation (`Service.
 | TPMService | 31 | 23 | 7 | 1 | 0 | 0 |
 | VPNService | 8 | 8 | 0 | 0 | 0 | 0 |
 | VTPMService | 23 | 13 | 9 | 0 | 1 | 0 |
-| **Total** | **530** | **304** | **42** | **100** | **53** | **31** |
+| **Total** | **530** | **315** | **41** | **89** | **54** | **31** |
 
 ## Proposed slices
 
@@ -797,7 +797,7 @@ Each slice builds the missing pages and the missing specs for at most 15 operati
 22. **OverlayService: VTEP, VNI, Tunnel, TunnelStat, RemoteMAC, MAC…**: 8 operations (7 missing, 1 partial): ListVTEPs, GetVTEP, DeleteVNI, ListTunnels, GetTunnelStats, ListRemoteMACs, ForgetMAC, GetOverlayStatus.
 23. **DNSService: Zone, Record, DNSSECStatus, Resolve, Register**: 10 operations (5 missing, 5 partial): GetZone, UpdateZone, SignZone, AddRecord, DeleteRecord, UpdateRecord, ListRecords, GetDNSSECStatus, Resolve, Register.
 24. **ProxyService: Route, Pool, ProxyConfig, ProxyStatus, ZoneMatrix**: 0 operations left: all 14 operations of #2061 are covered (CreateRoute, GetRoute, UpdateRoute, DeleteRoute, ListRoutes, GetProxyStatus and ReloadProxyConfig by (dashboard)/networking/proxy/page.tsx, visited by real-server/proxy-routes.spec.ts; CreatePool, GetPool, UpdatePool, DeletePool, ListPools, GetProxyConfig and GetZoneMatrix by (dashboard)/networking/proxy/pools/page.tsx, visited by real-server/proxy-pools.spec.ts) through the SDK ProxyService.
-25. **PXEService: Device, DeviceByMAC, State, DeviceEnrolled, Authorize, Quarantine…**: 12 operations (11 missing, 1 partial): GetDevice, RemoveDevice, GetDeviceByMAC, UpdateState, SetDeviceEnrolled, Authorize, Quarantine, Retry, GetEvents, StartService, StopService, WebhookComplete.
+25. **PXEService: Device, DeviceByMAC, State, DeviceEnrolled, Authorize, Quarantine…**: 0 operations left: GetDevice, RemoveDevice, GetDeviceByMAC, UpdateState, SetDeviceEnrolled, Authorize, Quarantine, Retry, GetEvents, StartService and StopService are covered by (dashboard)/networking/pxe/page.tsx and (dashboard)/networking/pxe/[id]/page.tsx (#2062); WebhookComplete is not-UI (installer callback).
 26. **RegistryService: List, Inspect, Delete, Status**: 0 operations left: all 4 operations are covered on `/compute/registry` (List through the Images card and the tags list, Inspect, Delete behind the confirm and the read-only check, Status), checked by `real-server/registry-seeded.spec.ts`; Push and Pull are not-UI (streaming plumbing).
 27. **SDNService (1/2): Bridge, Port, PortState, Flow, PortAuth, PortStat…**: 3 operations left (3 missing): FlushFlows, GetFlowStats, ApplyPolicy. FlushFlows and GetFlowStats have no REST route: a bridge-wide flush and per-flow counters need a service/API row with their authorization and failure contracts first. The policies page creates through CreatePolicy, which refuses a taken ID instead of replacing that policy; the bridge, port, flow and policy reads and writes of #2043 are covered.
 28. **SDNService (2/2): NetworkZone**: 0 operations left: CreateNetworkZone, UpdateNetworkZone, DeleteNetworkZone and ListNetworkZones are performed by `(dashboard)/networking/zones/page.tsx` and visited by `real-server/networking-zones.spec.ts` (#2065).
