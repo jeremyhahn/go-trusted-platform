@@ -55,6 +55,8 @@ func newBMCUsersSDKClient(t *testing.T, svc *mockBMCService) platformv1.BMCServi
 	api.HandleFunc("/bmc/{profileID:[0-9]+}/users", h.ListUsers).Methods(http.MethodGet)
 	api.HandleFunc("/bmc/{profileID:[0-9]+}/users", h.CreateUser).Methods(http.MethodPost)
 	api.HandleFunc("/bmc/{profileID:[0-9]+}/users/{slot:[0-9]+}/privilege", h.SetUserPrivilege).Methods(http.MethodPut)
+	api.HandleFunc("/bmc/{profileID:[0-9]+}/users/{slot:[0-9]+}/enable", h.EnableUser).Methods(http.MethodPost)
+	api.HandleFunc("/bmc/{profileID:[0-9]+}/users/{slot:[0-9]+}/disable", h.DisableUser).Methods(http.MethodPost)
 
 	server := httptest.NewTLSServer(router)
 	t.Cleanup(server.Close)
@@ -209,4 +211,71 @@ func TestBMCUsersSDKRoundTrip_UnspecifiedPrivilegeRefusedBeforeBackend(t *testin
 		Slot:      2,
 	})
 	require.Error(t, err)
+}
+
+// bmcUsersSDKEnabledRecorder records what reaches the backend's SetUserEnabled.
+type bmcUsersSDKEnabledRecorder struct {
+	calls   int
+	profile uint64
+	slot    uint8
+	enabled bool
+}
+
+func (r *bmcUsersSDKEnabledRecorder) service(err error) *mockBMCService {
+	return &mockBMCService{
+		setUserEnabledFn: func(_ context.Context, profileID uint64, slot uint8, enabled bool) error {
+			r.calls++
+			r.profile, r.slot, r.enabled = profileID, slot, enabled
+			return err
+		},
+	}
+}
+
+func TestBMCUsersSDKRoundTrip_EnableUser(t *testing.T) {
+	rec := &bmcUsersSDKEnabledRecorder{}
+	client := newBMCUsersSDKClient(t, rec.service(nil))
+
+	_, err := client.EnableUser(context.Background(), &platformv1.BMCEnableUserRequest{ProfileId: 42, Slot: 3})
+	require.NoError(t, err)
+	assert.Equal(t, 1, rec.calls)
+	assert.Equal(t, uint64(42), rec.profile)
+	assert.Equal(t, uint8(3), rec.slot)
+	assert.True(t, rec.enabled)
+}
+
+func TestBMCUsersSDKRoundTrip_DisableUser(t *testing.T) {
+	rec := &bmcUsersSDKEnabledRecorder{}
+	client := newBMCUsersSDKClient(t, rec.service(nil))
+
+	_, err := client.DisableUser(context.Background(), &platformv1.BMCDisableUserRequest{ProfileId: 42, Slot: 4})
+	require.NoError(t, err)
+	assert.Equal(t, 1, rec.calls)
+	assert.Equal(t, uint64(42), rec.profile)
+	assert.Equal(t, uint8(4), rec.slot)
+	assert.False(t, rec.enabled)
+}
+
+// A backend refusal reaches the SDK caller as an error with the handler's
+// status: an invalid slot is a 400, so InvalidArgument.
+func TestBMCUsersSDKRoundTrip_EnableUserBackendRefusal(t *testing.T) {
+	rec := &bmcUsersSDKEnabledRecorder{}
+	client := newBMCUsersSDKClient(t, rec.service(bmcpkg.ErrInvalidConfig{Field: "slot", Reason: "slot must be in 1..63"}))
+
+	_, err := client.EnableUser(context.Background(), &platformv1.BMCEnableUserRequest{ProfileId: 42, Slot: 64})
+	require.Error(t, err)
+	assert.Equal(t, codes.InvalidArgument, status.Code(err), "err = %v", err)
+	assert.Equal(t, 1, rec.calls)
+}
+
+// TestBMCUsersSDKRoundTrip_DisableConnectionAccountIsFailedPrecondition: the
+// REST 409 for the connection account reaches the SDK caller as
+// FailedPrecondition, as on gRPC, not AlreadyExists.
+func TestBMCUsersSDKRoundTrip_DisableConnectionAccountIsFailedPrecondition(t *testing.T) {
+	rec := &bmcUsersSDKEnabledRecorder{}
+	client := newBMCUsersSDKClient(t, rec.service(bmcpkg.ErrConnectionAccount{ProfileID: 42, Slot: 2}))
+
+	_, err := client.DisableUser(context.Background(), &platformv1.BMCDisableUserRequest{ProfileId: 42, Slot: 2})
+	require.Error(t, err)
+	assert.Equal(t, codes.FailedPrecondition, status.Code(err), "err = %v", err)
+	assert.Equal(t, 1, rec.calls)
 }

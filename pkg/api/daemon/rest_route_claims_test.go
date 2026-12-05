@@ -88,7 +88,7 @@ func daemonRouteTableWithKMS(t *testing.T, guard *restapi.ScopeGuard, kms kmscli
 
 	log := logging.DefaultLogger()
 	s.SetConfigDeliveryHandler(routeTableConfigDelivery{})
-	s.SetBMCHandler(routeTableBMC{})
+	s.SetBMCHandler(routeTableBMC{}, guard, "")
 	s.SetNTPHandlers(platformv1.UnimplementedNTPServiceServer{}, guard)
 	s.SetVPNHandlers(platformv1.UnimplementedVPNServiceServer{}, guard)
 	s.SetAppServiceHandlers(restapi.AppServiceServers{}, guard)
@@ -106,6 +106,8 @@ func daemonRouteTableWithKMS(t *testing.T, guard *restapi.ScopeGuard, kms kmscli
 	s.SetRegistryHandlers(statusOnlyRegistry{}, guard)
 	require.NoError(t, s.SetOverlayHandlers(routeTableOverlay{}, guard))
 	s.SetCAHandlers(routeTableCA{}, guard)
+	// The daemon mounts the CA lifecycle routes on every transport (SetCALifecycle), so the SDK's three lifecycle claims resolve.
+	s.SetCALifecycle(platformv1.UnimplementedCAServiceServer{}, guard)
 	s.SetTPMHandlers(platformv1.UnimplementedTPMServiceServer{}, guard)
 	require.NoError(t, s.SetServiceControlHandlers(guard))
 	require.NoError(t, s.SetVTPMService(routeTableVTPM{}, guard))

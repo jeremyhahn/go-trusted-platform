@@ -50,6 +50,7 @@ import (
 	bmcwebsvc "github.com/jeremyhahn/go-trusted-platform/pkg/webservice/v1/bmc"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/webservice/v1/device"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/webservice/v1/response"
+	restca "github.com/jeremyhahn/go-trusted-platform/pkg/webservice/v1/rest/ca"
 	restgateway "github.com/jeremyhahn/go-trusted-platform/pkg/webservice/v1/rest/gateway"
 	restkms "github.com/jeremyhahn/go-trusted-platform/pkg/webservice/v1/rest/kms"
 	restregistry "github.com/jeremyhahn/go-trusted-platform/pkg/webservice/v1/rest/registry"
@@ -331,16 +332,16 @@ func (s *RESTServer) SetConfigDeliveryHandler(handler configdelivery.RestHandler
 }
 
 // SetBMCHandler sets the BMC handler and registers bare metal management
-// routes on the daemon's REST API.
-func (s *RESTServer) SetBMCHandler(handler bmcwebsvc.RestHandler) {
+// routes on the daemon's REST API: the same route table the web console
+// mounts. guard checks each route's bmc:* scope; nil refuses every route.
+// A bearer-token caller must also belong to systemTenantID (bmcRESTGuard).
+func (s *RESTServer) SetBMCHandler(handler bmcwebsvc.RestHandler, guard *restapi.ScopeGuard, systemTenantID string) {
 	if handler == nil {
 		return
 	}
 	s.bmcHandler = handler
 
-	// The same route table the web console mounts; this listener
-	// authenticates by mTLS only, so no scope is checked here.
-	_ = bmcwebsvc.RegisterRoutes(s.router.PathPrefix(restBasePath).Subrouter(), handler, bmcwebsvc.PassThroughGuard{})
+	_ = bmcwebsvc.RegisterRoutes(s.router.PathPrefix(restBasePath).Subrouter(), handler, bmcRESTGuard{guard: guard, systemTenantID: systemTenantID})
 
 	s.logger.Info("BMC management routes registered")
 }
@@ -616,8 +617,14 @@ func (s *RESTServer) SetCAHandlers(ca quicbaasca.CACertificateAuthority, guard *
 	if ca == nil {
 		return
 	}
-	adapter := restapi.NewCAAuthorityAdapter(ca)
-	if adapter == nil {
+	s.SetCAHolder(NewCAHolder(ca), guard)
+}
+
+// SetCAHolder mounts the CA REST routes on the CA held by holder, read on
+// every request, so a CA InitCA swaps into the holder is served without a
+// restart. A nil holder mounts nothing.
+func (s *RESTServer) SetCAHolder(holder *CAHolder, guard *restapi.ScopeGuard) {
+	if holder == nil {
 		return
 	}
 	var caObjStorage objectstorage.Client
@@ -628,18 +635,54 @@ func (s *RESTServer) SetCAHandlers(ca quicbaasca.CACertificateAuthority, guard *
 			caObjStorage = s.config.App.Storage
 		}
 	}
-	handlers := restapi.NewCAHandlers(adapter, s.logger, caObjStorage).WithKMS(caKMS).WithScopeGuard(guard)
+	source := func() restapi.CAServiceInterface {
+		ca := holder.Get()
+		if ca == nil {
+			// Untyped nil: a typed nil *CAAuthorityAdapter in the
+			// interface would pass the handlers' nil check.
+			return nil
+		}
+		return restapi.NewCAAuthorityAdapter(ca)
+	}
+	handlers := restapi.NewCAHandlers(nil, s.logger, caObjStorage).WithCASource(source).WithKMS(caKMS).WithScopeGuard(guard)
 	handlers.RegisterRoutes(s.router)
 	s.logger.Info("CA REST routes registered")
 
 	// Wire auth factor endpoints (AAGUID lookup, mTLS probe, cert issuance,
-	// MFA policy). These share the same CA instance as the CA handlers so
-	// certificate issuance goes through the live platform CA.
+	// MFA policy). They read the holder on every request, so an empty holder
+	// answers 503 and a CA InitCA swaps in is served without a restart.
+	authFactorSource := func() restapi.AuthFactorCA {
+		ca := holder.Get()
+		if ca == nil {
+			// Untyped nil: a typed nil CA in the interface would pass the
+			// handlers' nil check.
+			return nil
+		}
+		return ca
+	}
 	// Issuance is decided by the IAM PEP for the principal the guard
 	// authenticates; a nil PEP (IAM off) refuses it.
-	authFactorHandlers := restapi.NewAuthFactorHandlers(ca, s.logger).WithAuthorization(guard, s.authFactorPEP)
+	authFactorHandlers := restapi.NewAuthFactorHandlers(nil, s.logger).
+		WithCASource(authFactorSource).
+		WithAuthorization(guard, s.authFactorPEP)
 	authFactorHandlers.RegisterRoutes(s.router)
 	s.logger.Info("Auth factor REST routes registered")
+}
+
+// SetCALifecycle mounts POST /api/v1/ca/init, /ca/trust/install and
+// /ca/trust/uninstall on service behind the catalog scope guard (ca:create,
+// trust:write), with or without a loaded CA. A nil service mounts nothing.
+func (s *RESTServer) SetCALifecycle(service platformv1.CAServiceServer, guard *restapi.ScopeGuard) {
+	if service == nil {
+		return
+	}
+	logger := logging.NewFromSlog(s.logger)
+	h := restca.NewCAHandlers(logger, nil, response.NewResponseWriter(logger, nil)).WithService(service)
+	api := s.catalogGuardedAPI(guard)
+	api.HandleFunc("/ca/init", h.InitCA).Methods(http.MethodPost)
+	api.HandleFunc("/ca/trust/install", h.InstallCACertificates).Methods(http.MethodPost)
+	api.HandleFunc("/ca/trust/uninstall", h.UninstallCACertificates).Methods(http.MethodPost)
+	s.logger.Info("CA lifecycle REST routes registered")
 }
 
 // SetTPMHandlers mounts the physical TPM routes (/api/v1/tpm/...). Every
