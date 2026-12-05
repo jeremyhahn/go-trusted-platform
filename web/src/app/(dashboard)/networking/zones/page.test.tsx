@@ -231,9 +231,10 @@ describe('ZonesPage', () => {
     expect(body.lifecycle_role).toBe('provisioning');
   });
 
-  it('a built-in zone offers no Delete', async () => {
+  it('a required built-in zone offers no Delete', async () => {
     render(<ZonesPage />);
-    const row = await screen.findByTestId('row-transit');
+    // The server refuses to omit a required built-in (ErrOmitRequired).
+    const row = await screen.findByTestId('row-provisioning');
 
     expect(within(row).getByRole('button', { name: 'Override (Edit)' })).toBeTruthy();
     expect(within(row).queryByRole('button', { name: 'Delete' })).toBeNull();

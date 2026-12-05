@@ -96,7 +96,8 @@ func (c *AuthorizationChecker) CheckToolAuthorization(ctx context.Context, toolN
 // AuthorizeTool validates the token and authorizes the tool, returning a context
 // enriched with the validated AuthorizedContext (scp -> RBAC, tenant_id -> RLS)
 // when the configured AuthManager supports the claims path. The returned context
-// is the input context unchanged on the legacy / unauthenticated paths.
+// carries the token and the PEP's tenant (ContextWithPEPTenant) on the legacy
+// path, and is the input context unchanged when no permission is required.
 func (c *AuthorizationChecker) AuthorizeTool(ctx context.Context, toolName string, token string) (context.Context, *AuthorizationError) {
 	// Get required permission for tool
 	// A tool with no entry is DENIED. The map is a permission grant, not an
@@ -190,7 +191,10 @@ func (c *AuthorizationChecker) AuthorizeTool(ctx context.Context, toolName strin
 	if err != nil || resp == nil || !resp.Allowed {
 		return ctx, denied
 	}
-	return ctx, nil
+	// The handler sees the token and the tenant the PEP decided in, so a
+	// tool bound to a tenant rule can tell a token caller from a peer
+	// certificate and apply the rule to the verified tenant.
+	return ContextWithPEPTenant(ContextWithToken(ctx, token), subject.TenantID), nil
 }
 
 // pepSubjectFromClaims builds the PEP subject from a token's claims.

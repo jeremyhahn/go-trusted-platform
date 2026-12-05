@@ -610,10 +610,10 @@ Issue #1666, slice 1 of the UI epic #1665. One row per gRPC operation (`Service.
 | `SDNService.GetPolicy` | `GET /policies/{id}` | `(dashboard)/networking/policies/page.tsx` | - | `real-server/sdn-policies.spec.ts` | covered |
 | `SDNService.ListPolicies` | `GET /policies` | `(dashboard)/networking/policies/page.tsx` | - | `real-server/sdn-policies.spec.ts` | covered |
 | `SDNService.DeletePolicy` | `DELETE /policies/{id}` | `(dashboard)/networking/policies/page.tsx` | - | `real-server/sdn-policies.spec.ts` | covered |
-| `SDNService.CreateNetworkZone` | `POST /sdn/zones` | `(dashboard)/networking/zones/page.tsx` | - | `real-server/network-zones.spec.ts` | covered |
-| `SDNService.UpdateNetworkZone` | `PUT /sdn/zones/{name}` | `(dashboard)/networking/zones/page.tsx` | - | `real-server/network-zones.spec.ts` | covered |
-| `SDNService.DeleteNetworkZone` | `DELETE /sdn/zones/{name}` | `(dashboard)/networking/zones/page.tsx` | - | `real-server/network-zones.spec.ts` | covered |
-| `SDNService.ListNetworkZones` | `GET /sdn/zones` | `(dashboard)/networking/zones/page.tsx` | - | `real-server/network-zones.spec.ts` | covered |
+| `SDNService.CreateNetworkZone` | `POST /sdn/zones` | `(dashboard)/networking/zones/page.tsx` | - | `real-server/networking-zones.spec.ts` | covered |
+| `SDNService.UpdateNetworkZone` | `PUT /sdn/zones/{name}` | `(dashboard)/networking/zones/page.tsx` | - | `real-server/networking-zones.spec.ts` | covered |
+| `SDNService.DeleteNetworkZone` | `DELETE /sdn/zones/{name}` | `(dashboard)/networking/zones/page.tsx` | - | `real-server/networking-zones.spec.ts` | covered |
+| `SDNService.ListNetworkZones` | `GET /sdn/zones` | `(dashboard)/networking/zones/page.tsx` | - | `real-server/networking-zones.spec.ts` | covered |
 | `SDNService.StreamFlowLogs` | - | - | - | - | not-UI: streaming plumbing |
 
 ## SwitchService (`switch.proto`)
@@ -800,7 +800,7 @@ Each slice builds the missing pages and the missing specs for at most 15 operati
 25. **PXEService: Device, DeviceByMAC, State, DeviceEnrolled, Authorize, Quarantine…**: 12 operations (11 missing, 1 partial): GetDevice, RemoveDevice, GetDeviceByMAC, UpdateState, SetDeviceEnrolled, Authorize, Quarantine, Retry, GetEvents, StartService, StopService, WebhookComplete.
 26. **RegistryService: List, Inspect, Delete, Status**: 0 operations left: all 4 operations are covered on `/compute/registry` (List through the Images card and the tags list, Inspect, Delete behind the confirm and the read-only check, Status), checked by `real-server/registry-seeded.spec.ts`; Push and Pull are not-UI (streaming plumbing).
 27. **SDNService (1/2): Bridge, Port, PortState, Flow, PortAuth, PortStat…**: 3 operations left (3 missing): FlushFlows, GetFlowStats, ApplyPolicy. FlushFlows and GetFlowStats have no REST route: a bridge-wide flush and per-flow counters need a service/API row with their authorization and failure contracts first. The policies page creates through CreatePolicy, which refuses a taken ID instead of replacing that policy; the bridge, port, flow and policy reads and writes of #2043 are covered.
-28. **SDNService (2/2): NetworkZone**: 0 operations left: all 4 NetworkZone operations of #2065 are covered (CreateNetworkZone, UpdateNetworkZone, DeleteNetworkZone, ListNetworkZones) by (dashboard)/networking/zones/page.tsx, visited by real-server/network-zones.spec.ts; write paths proved by vitest (zones/page.test.tsx), the harness runs sdn.enabled false.
+28. **SDNService (2/2): NetworkZone**: 0 operations left: CreateNetworkZone, UpdateNetworkZone, DeleteNetworkZone and ListNetworkZones are performed by `(dashboard)/networking/zones/page.tsx` and visited by `real-server/networking-zones.spec.ts` (#2065); `real-server/network-zones.spec.ts` checks the page against the daemon's capability answer, and the write paths are proved by vitest (`zones/page.test.tsx`, `zones/page.mutations.test.tsx`), the harness runs sdn.enabled false.
 29. **SwitchService: Port, PortStatus, PortVLAN**: 5 operations (5 missing, 0 partial): ListPorts, EnablePort, DisablePort, GetPortStatus, SetPortVLAN.
 30. **TenantService: Tenant, TenantByName, Quota, Sync, TenantDEK, TenantDEKStatus…**: 15 operations (11 missing, 4 partial): ListTenants, CreateTenant, UpdateTenant, DeleteTenant, SuspendTenant, ResumeTenant, GetTenantByName, UpdateQuotas, CheckQuota, Sync, RotateTenantDEK, GetTenantDEKStatus, InitTenantBarrier, UnsealTenantBarrier, SealTenantBarrier.
 31. **TPMService (1/2): Provision, Clear, Capability, PlatformAttribute, EK, EKCertificate…**: 15 operations (8 missing, 7 partial): Provision, Clear, GetCapabilities, GetPlatformAttributes, CreateEK, DeleteEK, ImportEKCertificate, CreateSRK, DeleteSRK, CreateAK, GetAK, DeleteAK, Quote, VerifyQuote, Certify.

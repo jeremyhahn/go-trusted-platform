@@ -295,6 +295,31 @@ func (c *Client) SetUserPassword(ctx context.Context, profileID uint64, slot uin
 	return nil
 }
 
+// EnableUser turns on the BMC user in the given slot.
+func (c *Client) EnableUser(ctx context.Context, profileID uint64, slot uint32) error {
+	_, err := c.grpc.EnableUser(ctx, &platformv1.BMCEnableUserRequest{
+		ProfileId: profileID,
+		Slot:      slot,
+	})
+	if err != nil {
+		return &ErrUserFailed{ProfileID: profileID, Action: "enable", Cause: err}
+	}
+	return nil
+}
+
+// DisableUser turns off the BMC user in the given slot. The server refuses
+// to disable the profile's own connection account.
+func (c *Client) DisableUser(ctx context.Context, profileID uint64, slot uint32) error {
+	_, err := c.grpc.DisableUser(ctx, &platformv1.BMCDisableUserRequest{
+		ProfileId: profileID,
+		Slot:      slot,
+	})
+	if err != nil {
+		return &ErrUserFailed{ProfileID: profileID, Action: "disable", Cause: err}
+	}
+	return nil
+}
+
 // SetUserPrivilege updates the privilege level for a BMC user slot.
 func (c *Client) SetUserPrivilege(ctx context.Context, profileID uint64, slot, channel uint32, privilege Privilege) error {
 	_, err := c.grpc.SetUserPrivilege(ctx, &platformv1.BMCSetUserPrivilegeRequest{
