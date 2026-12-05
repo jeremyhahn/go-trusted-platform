@@ -1588,6 +1588,12 @@ func (m *Manager) requireDeletableBarrier(ctx context.Context, tenantID string) 
 		return nil
 	}
 	state, err := m.TenantBarrierStatus(ctx, tenantID)
+	if errors.Is(err, ErrBarrierClientUnavailable) {
+		// No tenant client resolves (barrier backend unreachable): the
+		// barrier cannot be read or unsealed here, so it does not block
+		// the delete.
+		return nil
+	}
 	if err != nil {
 		return err
 	}
