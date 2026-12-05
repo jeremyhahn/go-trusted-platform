@@ -131,8 +131,20 @@ describe('KMSService crypto wire shapes', () => {
   });
 
   it('hmac sends the hash algorithm as hash', async () => {
-    await service.hmac({ keyId: 'k', message: 'bXNn', hashAlgorithm: 'SHA384' as never });
-    expect(posted(mockClient).body).toEqual({ data: 'bXNn', hash: 'SHA384' });
+    await service.hmac({ keyId: 'k', message: 'bXNn', hashAlgorithm: 'SHA512' as never });
+    expect(posted(mockClient).body).toEqual({ data: 'bXNn', hash: 'SHA512' });
+  });
+
+  // The pinned go-quicbaas (v0.12.0-alpha) computes an HMAC only with SHA256
+  // or SHA512, so SHA384 is refused before the wire.
+  it('hmac and verifyHMAC refuse SHA384 before the wire', async () => {
+    const mac = await service.hmac({ keyId: 'k', message: 'bXNn', hashAlgorithm: 'SHA384' as never });
+    const ver = await service.verifyHMAC({ keyId: 'k', message: 'bXNn', hmac: 'bWFj', hashAlgorithm: 'SHA384' as never });
+    expect(mac.success).toBe(false);
+    expect(mac.error?.code).toBe('UNSUPPORTED_HASH_ALGORITHM');
+    expect(ver.success).toBe(false);
+    expect(ver.error?.code).toBe('UNSUPPORTED_HASH_ALGORITHM');
+    expect(mockClient.post).not.toHaveBeenCalled();
   });
 
   it('verifyHMAC posts { data, hmac } to /v1/kms/hmac/<keyId>/verify and maps valid', async () => {
