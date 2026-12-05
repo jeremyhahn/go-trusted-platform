@@ -15,6 +15,7 @@ package quicbaas
 
 import (
 	"context"
+	"fmt"
 	"sync"
 
 	quicbaas "github.com/jeremyhahn/go-quicbaas/sdk/go"
@@ -206,8 +207,9 @@ func (f *Factory) Start(ctx context.Context) error {
 
 	f.storage = sdkStorage
 
-	// Adopt the qrdb data store and rewrite raw-KV keys to facade keys
-	// before any getter can read. Fail closed on either error.
+	// Adopt the qrdb data store. The raw-KV to facade key migration runs
+	// once, on the first getter call of a migrated type, after unseal; until
+	// it completes those types stay on the raw-key DAOs. Fail closed on error.
 	store, err := f.sdkClient.Client().DataStore()
 	if err == nil {
 		err = f.adoptQRDBStore(ctx, store)
@@ -228,22 +230,36 @@ func (f *Factory) Start(ctx context.Context) error {
 	return nil
 }
 
-// adoptQRDBStore runs the one-time raw-KV to facade key rewrite for the user,
-// registration and WebAuthn entity types only (owner ruling (a) for #2412: no
-// compatibility path, no dual-key read) and then serves those DAOs from the
-// store. It runs once per Start; a second run finds no raw keys and moves
-// nothing.
-func (f *Factory) adoptQRDBStore(ctx context.Context, store quicbaas.QRDBKVStore) error {
-	moved, err := RewriteRawKVKeys(ctx, store, entityTypeUser, entityTypeRegistration, entityTypeWebAuthn)
-	if err != nil {
-		return err
+// adoptQRDBStore wraps the qrdb data store with the one-time raw-KV to facade
+// key migration for the user, registration and WebAuthn types. Nothing is
+// moved or served from it here: the store stays sealed until the barrier gate
+// unseals it after Start, so the migration runs on the first call of one of
+// the three getters (qrdbFacadeReady). Until it has completed, with a guarded
+// create, those types stay on main's raw-key DAOs and the client does not
+// serve them from the facade: no record is ever read from two keys (owner
+// ruling 1844 (1)).
+func (f *Factory) adoptQRDBStore(_ context.Context, store quicbaas.QRDBKVStore) error {
+	if store == nil {
+		return fmt.Errorf("adopt qrdb store: store cannot be nil")
 	}
-	f.logger.Info("qrdb facade key rewrite done", "moved", moved)
-	f.kvStore = store
-	if f.client != nil {
-		f.client.setFacadeStore(store)
-	}
+	f.kvStore = newMigratingKVStore(store, f.logger, entityTypeUser, entityTypeRegistration, entityTypeWebAuthn)
 	return nil
+}
+
+// qrdbFacadeReady reports whether the user, registration and WebAuthn types
+// are served from the qrdb facade: true only once the one-time migration has
+// completed. The migration runs on the first call and is not retried in this
+// process. When it completes the client's facade is pointed at the store.
+// Called with f.mu held.
+func (f *Factory) qrdbFacadeReady() bool {
+	migrating, ok := f.kvStore.(*migratingKVStore)
+	if !ok || !migrating.migrate(context.Background()) {
+		return false
+	}
+	if f.client != nil {
+		f.client.setFacadeStore(migrating)
+	}
+	return true
 }
 
 // Stop gracefully shuts down the QuicBaaS client.
@@ -304,6 +320,10 @@ func (f *Factory) UserDAO() (datastore.UserDAO, error) {
 	}
 
 	if f.userDAO == nil {
+		if !f.qrdbFacadeReady() {
+			f.userDAO = NewUserDAO(f.storage, f.logger)
+			return f.userDAO, nil
+		}
 		dao, err := NewQRDBGenericDAO(f.kvStore, entityTypeUser, func() *entities.User { return entities.NewUser("") })
 		if err != nil {
 			return nil, err
@@ -331,6 +351,10 @@ func (f *Factory) RegistrationDAO() (datastore.RegistrationDAO, error) {
 	}
 
 	if f.registrationDAO == nil {
+		if !f.qrdbFacadeReady() {
+			f.registrationDAO = NewRegistrationDAO(f.storage, f.logger)
+			return f.registrationDAO, nil
+		}
 		dao, err := NewQRDBGenericDAO(f.kvStore, entityTypeRegistration, func() *entities.Registration { return &entities.Registration{} })
 		if err != nil {
 			return nil, err
@@ -377,6 +401,10 @@ func (f *Factory) WebAuthnDAO() (datastore.WebAuthnDAO, error) {
 	}
 
 	if f.webAuthnDAO == nil {
+		if !f.qrdbFacadeReady() {
+			f.webAuthnDAO = NewWebAuthnDAO(f.storage, f.logger)
+			return f.webAuthnDAO, nil
+		}
 		dao, err := NewQRDBGenericDAO(f.kvStore, entityTypeWebAuthn, func() *entities.Blob { return &entities.Blob{} })
 		if err != nil {
 			return nil, err

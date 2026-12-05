@@ -21,8 +21,12 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+
 	qbservice "github.com/jeremyhahn/go-quicbaas/pkg/service"
 
+	"github.com/jeremyhahn/go-trusted-platform/pkg/logging"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/store/datastore"
 )
 
@@ -47,10 +51,10 @@ func rawKVKey(t *testing.T, entityType string, id uint64) string {
 
 func TestRewriteRawKVKeys_SingleTenantReadBack(t *testing.T) {
 	ctx := context.Background()
-	store := newCountingKVStore()
+	store := newGuardedKVStore()
 	want := map[uint64]string{101: "one", 102: "two", 103: "three"}
 	for id, name := range want {
-		putRawKV(t, store, rawKVKey(t, "widgets", id), &qrdbTestEntity{ID: id, Name: name})
+		putRawKV(t, store.countingKVStore, rawKVKey(t, "widgets", id), &qrdbTestEntity{ID: id, Name: name})
 	}
 
 	moved, err := RewriteRawKVKeys(ctx, store, "widgets")
@@ -130,6 +134,87 @@ func TestRewriteRawKVKeys_ConflictFailsClosed(t *testing.T) {
 	}
 }
 
+// racingAtomicKVStore is a countingKVStore with a guarded create, whose
+// first Exists call for raceKey reports the key absent and then writes
+// raceValue to it, as a writer in another process would between the
+// rewrite's existence check and its create.
+type racingAtomicKVStore struct {
+	*countingKVStore
+	raceKey   string
+	raceValue []byte
+	raced     bool
+}
+
+func (s *racingAtomicKVStore) Exists(ctx context.Context, key string) (bool, error) {
+	if key == s.raceKey && !s.raced {
+		s.raced = true
+		if err := s.countingKVStore.Put(ctx, key, s.raceValue); err != nil {
+			return false, err
+		}
+		return false, nil
+	}
+	return s.countingKVStore.Exists(ctx, key)
+}
+
+func (s *racingAtomicKVStore) PutIfAbsent(_ context.Context, key string, value []byte) (bool, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if _, ok := s.data[key]; ok {
+		return false, nil
+	}
+	s.data[key] = append([]byte(nil), value...)
+	return true, nil
+}
+
+func TestRewriteRawKVKeys_ConcurrentFacadeWriteFailsClosed(t *testing.T) {
+	ctx := context.Background()
+	other, err := json.Marshal(&qrdbTestEntity{ID: 6, Name: "other writer"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	store := &racingAtomicKVStore{countingKVStore: newCountingKVStore(), raceKey: "widgets/6", raceValue: other}
+	putRawKV(t, store.countingKVStore, "widgets:6", &qrdbTestEntity{ID: 6, Name: "raw"})
+
+	if _, err := RewriteRawKVKeys(ctx, store, "widgets"); err == nil {
+		t.Fatal("concurrent facade write overwritten, want error")
+	}
+	if !store.raced {
+		t.Fatal("race hook never ran")
+	}
+	if _, ok := store.data["widgets:6"]; !ok {
+		t.Fatal("raw key deleted after concurrent facade write")
+	}
+	var got qrdbTestEntity
+	if err := json.Unmarshal(store.data["widgets/6"], &got); err != nil || got.Name != "other writer" {
+		t.Fatalf("facade record overwritten: %+v, %v", got, err)
+	}
+}
+
+func TestRewriteRawKVKeys_AtomicStoreIdenticalConcurrentWrite(t *testing.T) {
+	ctx := context.Background()
+	raw := &qrdbTestEntity{ID: 7, Name: "same"}
+	same, err := json.Marshal(raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	store := &racingAtomicKVStore{countingKVStore: newCountingKVStore(), raceKey: "widgets/7", raceValue: same}
+	putRawKV(t, store.countingKVStore, "widgets:7", raw)
+
+	if _, err := RewriteRawKVKeys(ctx, store, "widgets"); err != nil {
+		t.Fatalf("identical concurrent facade write: %v", err)
+	}
+	if !store.raced {
+		t.Fatal("race hook never ran")
+	}
+	if _, ok := store.data["widgets:7"]; ok {
+		t.Fatal("raw key kept after identical concurrent facade write")
+	}
+	var got qrdbTestEntity
+	if err := json.Unmarshal(store.data["widgets/7"], &got); err != nil || got.Name != "same" {
+		t.Fatalf("facade record: %+v, %v", got, err)
+	}
+}
+
 func TestRewriteRawKVKeys_UnrelatedKeysUntouched(t *testing.T) {
 	ctx := context.Background()
 	store := newCountingKVStore()
@@ -162,32 +247,64 @@ func TestRewriteRawKVKeys_UnrelatedKeysUntouched(t *testing.T) {
 // TestRewriteRawKVKeys_TenantScopedRawKeyFailsClosed: the facade serves only
 // the system tenant's keyspace, so a tenant-scoped raw key of a requested
 // entity type has nowhere to move; the rewrite refuses it and changes nothing.
-func TestRewriteRawKVKeys_TenantScopedRawKeyFailsClosed(t *testing.T) {
+func TestRewriteRawKVKeys_TenantScopedRawKeyLeftInPlace(t *testing.T) {
 	ctx := context.Background()
 	store := newCountingKVStore()
 	putRawKV(t, store, "widgets:7", &qrdbTestEntity{ID: 7, Name: "system"})
+	putRawKV(t, store, "widgets/7", &qrdbTestEntity{ID: 7, Name: "system"})
 	putRawKV(t, store, "__t:acme:widgets:42", &qrdbTestEntity{ID: 42, Name: "tenant"})
-	before := make(map[string]string, len(store.data))
-	for k, v := range store.data {
-		before[k] = string(v)
-	}
+	tenantBefore := string(store.data["__t:acme:widgets:42"])
 
 	moved, err := RewriteRawKVKeys(ctx, store, "widgets")
-	if err == nil {
-		t.Fatal("tenant-scoped raw key accepted, want error")
+	if err != nil {
+		t.Fatalf("tenant-scoped raw key refused the entity type: %v", err)
 	}
-	if !strings.Contains(err.Error(), "__t:acme:widgets:42") {
-		t.Fatalf("error %q does not name the tenant-scoped key", err)
+	if moved != 1 {
+		t.Fatalf("moved = %d, want 1 (the system-keyspace record)", moved)
 	}
-	if moved != 0 {
-		t.Fatalf("moved = %d, want 0", moved)
+	if _, ok := store.data["widgets:7"]; ok {
+		t.Fatal("system-keyspace raw key widgets:7 not moved")
 	}
-	if len(store.data) != len(before) {
-		t.Fatalf("store has %d keys after refusal, want %d", len(store.data), len(before))
+	if got, ok := store.data["__t:acme:widgets:42"]; !ok || string(got) != tenantBefore {
+		t.Fatal("tenant-scoped raw key __t:acme:widgets:42 not left in place")
 	}
-	for k, v := range before {
-		if got, ok := store.data[k]; !ok || string(got) != v {
-			t.Fatalf("key %q changed after refusal", k)
-		}
-	}
+}
+
+// TestMigratingKVStore_NoGuardedCreateServesFacadeKeysOnly runs on a store
+// with no PutIfAbsent: the migration never runs and never scans, and Get,
+// Exists, Scan, List and Put touch facade keys only; raw records stay put.
+func TestMigratingKVStore_NoGuardedCreateServesFacadeKeysOnly(t *testing.T) {
+	ctx := context.Background()
+	store := newCountingKVStore()
+	store.data[entityTypeUser+":7401"] = []byte(`{"id":7401}`)
+	store.data[entityTypeUser+":7402"] = []byte(`{"id":7402}`)
+	store.data[entityTypeUser+"/7403"] = []byte(`{"id":7403}`)
+
+	m := newMigratingKVStore(store, logging.DefaultLogger(), entityTypeUser)
+	assert.False(t, m.migrate(ctx), "a store with no guarded create reported the migration done")
+	store.mu.Lock()
+	assert.Zero(t, store.scans, "a store without a guarded create was scanned")
+	store.mu.Unlock()
+
+	got, err := m.Get(ctx, entityTypeUser+"/7401")
+	require.NoError(t, err)
+	assert.Nil(t, got, "a facade Get served the raw record")
+	ok, err := m.Exists(ctx, entityTypeUser+"/7402")
+	require.NoError(t, err)
+	assert.False(t, ok, "Exists answered from the raw key")
+
+	scanned := map[string]string{}
+	require.NoError(t, m.Scan(ctx, entityTypeUser+"/", func(k string, v []byte) error {
+		scanned[k] = string(v)
+		return nil
+	}))
+	assert.Equal(t, map[string]string{entityTypeUser + "/7403": `{"id":7403}`}, scanned)
+	keys, err := m.List(ctx, entityTypeUser+"/")
+	require.NoError(t, err)
+	assert.Equal(t, []string{entityTypeUser + "/7403"}, keys)
+
+	// A facade Put writes the facade key and leaves the raw record alone.
+	require.NoError(t, m.Put(ctx, entityTypeUser+"/7401", []byte(`{"id":7401,"v":2}`)))
+	assert.Equal(t, `{"id":7401,"v":2}`, string(store.data[entityTypeUser+"/7401"]))
+	assert.Equal(t, `{"id":7401}`, string(store.data[entityTypeUser+":7401"]))
 }
