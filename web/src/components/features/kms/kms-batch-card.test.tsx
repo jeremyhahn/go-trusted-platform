@@ -76,6 +76,25 @@ describe('KmsBatchCard (#2057)', () => {
     });
   });
 
+  it('encrypts plaintext lines as typed, whitespace kept, empty lines skipped (F12)', async () => {
+    const sent = renderCard({
+      [BATCH_ENCRYPT]: ok({ key_id: 'payments', results: [], success_count: 2, failure_count: 0 }),
+    });
+    fill('Key name', 'payments');
+    fill('Items (one per line)', '  alpha \n\n\tbeta\t');
+    await clickWhenOffered('Batch encrypt', BATCH_ENCRYPT);
+
+    await screen.findByText('2 succeeded, 0 failed');
+    const call = sent.find((s) => s.method === 'POST' && s.path === '/api/v1/kms/batch-encrypt');
+    expect(call?.body).toEqual({
+      key_id: 'payments',
+      items: [
+        { item_id: 'item-1', plaintext: btoa('  alpha ') },
+        { item_id: 'item-2', plaintext: btoa('\tbeta\t') },
+      ],
+    });
+  });
+
   it('batch-decrypts ciphertext and nonce lines', async () => {
     const sent = renderCard({
       [BATCH_DECRYPT]: ok({
