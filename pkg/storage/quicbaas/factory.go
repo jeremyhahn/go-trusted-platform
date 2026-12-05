@@ -61,7 +61,7 @@ type Factory struct {
 	// Lazy-initialized DAOs
 	userDAO          datastore.UserDAO
 	registrationDAO  datastore.RegistrationDAO
-	invitationDAO    *InvitationDAO
+	invitationDAO    datastore.InvitationDAO
 	webAuthnDAO      datastore.WebAuthnDAO
 	deviceDAO        *DeviceDAO
 	deviceProfileDAO *DeviceProfileDAO
@@ -242,7 +242,7 @@ func (f *Factory) adoptQRDBStore(_ context.Context, store quicbaas.QRDBKVStore) 
 	if store == nil {
 		return fmt.Errorf("adopt qrdb store: store cannot be nil")
 	}
-	f.kvStore = newMigratingKVStore(store, f.logger, entityTypeUser, entityTypeRegistration, entityTypeWebAuthn)
+	f.kvStore = newMigratingKVStore(store, f.logger, entityTypeUser, entityTypeRegistration, entityTypeWebAuthn, entityTypeInvitation)
 	return nil
 }
 
@@ -377,8 +377,20 @@ func (f *Factory) InvitationDAO() (datastore.InvitationDAO, error) {
 		return nil, ErrStorageNotStarted{}
 	}
 
+	if f.kvStore == nil {
+		return nil, ErrStorageNotStarted{}
+	}
+
 	if f.invitationDAO == nil {
-		f.invitationDAO = NewInvitationDAO(f.storage, f.logger)
+		if !f.qrdbFacadeReady() {
+			f.invitationDAO = NewInvitationDAO(f.storage, f.logger)
+			return f.invitationDAO, nil
+		}
+		dao, err := NewQRDBInvitationDAO(f.kvStore)
+		if err != nil {
+			return nil, err
+		}
+		f.invitationDAO = dao
 	}
 	return f.invitationDAO, nil
 }

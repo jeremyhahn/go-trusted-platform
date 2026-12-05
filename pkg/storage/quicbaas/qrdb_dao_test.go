@@ -46,7 +46,28 @@ type countingKVStore struct {
 }
 
 func newCountingKVStore() *countingKVStore {
-	return &countingKVStore{data: make(map[string][]byte)}
+	return &countingKVStore{
+		QRDBKVStore: iamNewIndexPassThrough(quicbaassdk.QRDBKVStore.RegisterEntityIndexes),
+		data:        make(map[string][]byte),
+	}
+}
+
+// iamIndexPassThrough accepts the index registration the upstream DAO makes
+// for an entity with index tags (#2413) and implements nothing else: a fake
+// store built on it still panics on any other method it does not define.
+// The index element type is go-qrdb's kvstore.EntityIndex, which this
+// package may not import (pkg/arch/layerguard_test.go); iamNewIndexPassThrough
+// infers it from the QRDBKVStore method expression.
+type iamIndexPassThrough[I any] struct {
+	quicbaassdk.QRDBKVStore
+}
+
+func (iamIndexPassThrough[I]) RegisterEntityIndexes(string, []I) error { return nil }
+
+func iamNewIndexPassThrough[I any](_ func(quicbaassdk.QRDBKVStore, string, []I) error) quicbaassdk.QRDBKVStore {
+	// I is the method's own element type, so the assertion always holds; the
+	// compiler cannot see that inside the generic body.
+	return any(iamIndexPassThrough[I]{}).(quicbaassdk.QRDBKVStore)
 }
 
 // guardedKVStore is a countingKVStore with the guarded create the facade key

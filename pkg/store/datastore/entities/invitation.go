@@ -60,14 +60,15 @@ func (e ErrTokenGeneration) Unwrap() error {
 // through NewInvitation, so a stored clock would be nil on exactly the objects
 // production handles most.
 type Invitation struct {
-	ID          uint64           `yaml:"id" json:"id"`
-	Token       string           `yaml:"token" json:"token" secret:"true"`
-	TenantID    string           `yaml:"tenant-id" json:"tenant_id"`
-	Email       string           `yaml:"email" json:"email"`
+	ID uint64 `yaml:"id" json:"id"`
+	// secret:"true" is not enforced by the store; protection is the tenant-DEK barrier.
+	Token       string           `yaml:"token" json:"token" secret:"true" index:"unique"`
+	TenantID    string           `yaml:"tenant-id" json:"tenant_id" index:"true"`
+	Email       string           `yaml:"email" json:"email" index:"ci"`
 	Role        string           `yaml:"role" json:"role"`
-	Status      InvitationStatus `yaml:"status" json:"status"`
+	Status      InvitationStatus `yaml:"status" json:"status" index:"true"`
 	InvitedByID uint64           `yaml:"invited-by-id" json:"invited_by_id"`
-	ExpiresAt   time.Time        `yaml:"expires-at" json:"expires_at"`
+	ExpiresAt   time.Time        `yaml:"expires-at" json:"expires_at" index:"true"`
 	CreatedAt   time.Time        `yaml:"created-at" json:"created_at"`
 	UpdatedAt   time.Time        `yaml:"updated-at" json:"updated_at"`
 	AcceptedAt  *time.Time       `yaml:"accepted-at,omitempty" json:"accepted_at,omitempty"`

@@ -16,12 +16,14 @@ package entities
 import "github.com/jeremyhahn/go-trusted-platform/pkg/util"
 
 type Registration struct {
-	ID              uint64 `yaml:"id" json:"id"`
-	Email           string `yaml:"email" json:"email"`
-	Password        string `yaml:"password" json:"password" secret:"true"`
-	OrgID           uint64 `yaml:"org-id" json:"org_id"`
-	OrgName         string `yaml:"org-name" json:"org_name"`
-	SessionData     []byte `yaml:"session-data" json:"session_data"`
+	ID    uint64 `yaml:"id" json:"id"`
+	Email string `yaml:"email" json:"email" index:"unique,ci"`
+	// secret:"true" is not enforced by the store; protection is the tenant-DEK barrier.
+	Password    string `yaml:"password" json:"password" secret:"true"`
+	OrgID       uint64 `yaml:"org-id" json:"org_id"`
+	OrgName     string `yaml:"org-name" json:"org_name"`
+	SessionData []byte `yaml:"session-data" json:"session_data"`
+	// secret:"true" is not enforced by the store; protection is the tenant-DEK barrier.
 	InvitationToken string `yaml:"invitation-token,omitempty" json:"invitation_token,omitempty" secret:"true"`
 	KeyValueEntity  `yaml:"-" json:"-"`
 }
