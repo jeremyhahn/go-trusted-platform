@@ -29,7 +29,7 @@ import (
 // for marshaling and unmarshaling the config.
 type DeviceTemplate struct {
 	ID          uint64     `yaml:"id" json:"id"`
-	TenantID    string     `yaml:"tenant_id" json:"tenant_id"`
+	TenantID    string     `yaml:"tenant_id" json:"tenant_id" index:"true"`
 	Name        string     `yaml:"name" json:"name"`
 	Description string     `yaml:"description" json:"description"`
 	Role        DeviceRole `yaml:"role" json:"role"`

@@ -327,9 +327,9 @@ const (
 // and match rules for automatic device provisioning.
 type DeviceProfile struct {
 	ID       uint64     `yaml:"id" json:"id"`
-	TenantID string     `yaml:"tenant_id" json:"tenant_id"`
+	TenantID string     `yaml:"tenant_id" json:"tenant_id" index:"true"`
 	Name     string     `yaml:"name" json:"name"`
-	Model    string     `yaml:"model" json:"model"`
+	Model    string     `yaml:"model" json:"model" index:"true"`
 	Role     DeviceRole `yaml:"role" json:"role"`
 	EventLog []byte     `yaml:"eventLog" json:"eventLog"`
 

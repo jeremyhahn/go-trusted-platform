@@ -163,7 +163,7 @@ func (s DeviceState) CanTransitionTo(next DeviceState) error {
 // Device represents a registered device with TPM attestation capabilities.
 type Device struct {
 	ID       uint64 `yaml:"id" json:"id"`
-	TenantID string `yaml:"tenant_id" json:"tenant_id"`
+	TenantID string `yaml:"tenant_id" json:"tenant_id" index:"true"`
 
 	AttestPub string `yaml:"att-pub" json:"att_pub"`
 	// AttestCert is the PEM-encoded certificate for the attestation key,
@@ -182,11 +182,11 @@ type Device struct {
 	EKCert     string `yaml:"ek-cert" json:"ek_cert"`
 	EventLog   []byte `yaml:"event-log" json:"event_log"`
 	HashAlgoId uint32 `yaml:"hash-algo" json:"hash_algo"`
-	Model      string `yaml:"model" json:"model"`
-	Serial     string `yaml:"serial" json:"serial"`
+	Model      string `yaml:"model" json:"model" index:"true"`
+	Serial     string `yaml:"serial" json:"serial" index:"unique"`
 	// Hostname is the IDevID common name (FQDN) recorded at enrollment. It is
 	// used by the quarantine observer to map a manifest HostID to this record.
-	Hostname   string `yaml:"hostname,omitempty" json:"hostname,omitempty"`
+	Hostname   string `yaml:"hostname,omitempty" json:"hostname,omitempty" index:"ci"`
 	SigningPub string `yaml:"signing-pub" json:"signing_pub"`
 
 	// SwitchName identifies the physical switch managing this device's port.
