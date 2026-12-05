@@ -390,6 +390,13 @@ func testPortSetState(t *testing.T, ctx context.Context, adapter SDNCommands, br
 	portOpts := DefaultPortOptions(bridgeID, "setstate-port")
 	port := addSuitePort(t, ctx, adapter, portOpts)
 
+	// SetPortState takes the port down with an OpenFlow PORT_MOD, which
+	// needs the OpenFlow number ovs-vswitchd assigns the internal port
+	// asynchronously after the add: wait for it before setting the state.
+	if ofport := waitForOFPort(ctx, t, portOpts.Name); ofport <= 0 {
+		t.Fatalf("ovs-vswitchd assigned %s no OpenFlow port", portOpts.Name)
+	}
+
 	// Set port state, ingress policing (10 Mbps, 1 Mbit burst) and egress
 	// shaping (20 Mbps, 2 Mbit burst).
 	stateOpts := PortSetStateOptions{
