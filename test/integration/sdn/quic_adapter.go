@@ -731,7 +731,8 @@ func (q *QUICAdapter) BridgeGet(ctx context.Context, bridgeID string) (*BridgeGe
 // BridgeDelete deletes a bridge via QUIC.
 func (q *QUICAdapter) BridgeDelete(ctx context.Context, bridgeID string, opts BridgeDeleteOptions) (*BridgeDeleteResult, error) {
 	req := &platformv1.DeleteBridgeRequest{
-		Id: bridgeID,
+		Id:    bridgeID,
+		Force: opts.Force,
 	}
 
 	resp, err := q.sendRequest(ctx, OpQUICSDNBridgeDelete, req)
@@ -786,10 +787,7 @@ func (q *QUICAdapter) BridgeList(ctx context.Context, opts BridgeListOptions) (*
 
 // PortAdd adds a port to a bridge via QUIC.
 func (q *QUICAdapter) PortAdd(ctx context.Context, opts PortAddOptions) (*PortAddResult, error) {
-	req := &platformv1.AddPortRequest{
-		BridgeId: opts.BridgeID,
-		Config:   &platformv1.PortConfig{Name: opts.Name},
-	}
+	req := quicPortAddRequest(opts)
 
 	resp, err := q.sendRequest(ctx, OpQUICSDNPortAdd, req)
 	if err != nil {
@@ -811,6 +809,16 @@ func (q *QUICAdapter) PortAdd(ctx context.Context, opts PortAddOptions) (*PortAd
 		Status:    "active",
 		CreatedAt: time.Now(),
 	}, nil
+}
+
+// quicPortAddRequest builds the AddPortRequest the QUIC PortAdd
+// operation sends for opts: the same PortConfig the gRPC adapter sends, so
+// an internal port gets its device and an OpenFlow port number.
+func quicPortAddRequest(opts PortAddOptions) *platformv1.AddPortRequest {
+	return &platformv1.AddPortRequest{
+		BridgeId: opts.BridgeID,
+		Config:   portConfigFromOptions(opts),
+	}
 }
 
 // PortDelete deletes a port from a bridge via QUIC.

@@ -29,6 +29,7 @@ import (
 
 	"github.com/jeremyhahn/go-trusted-platform/pkg/device"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/device/entities"
+	"github.com/jeremyhahn/go-trusted-platform/pkg/storage/quicbaas"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/store/datastore"
 	platformv1 "github.com/jeremyhahn/go-trusted-platform/sdk/go/gen"
 )
@@ -190,7 +191,9 @@ func (m *mockProfileService) Get(ctx context.Context, id uint64) (*entities.Devi
 	}
 	profile, ok := m.profiles[id]
 	if !ok {
-		return nil, errors.New("profile not found")
+		// The quicbaas DAO answers a miss with its typed ErrNotFound,
+		// which device.ProfileService wraps.
+		return nil, &device.WrappedError{Msg: "profile not found", Err: quicbaas.ErrNotFound{EntityType: "profile", ID: id}}
 	}
 	return profile, nil
 }
