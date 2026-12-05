@@ -216,9 +216,13 @@ func (p *MCPServiceProvider) EABCreateCredential(
 	if err := p.requireEABService(); err != nil {
 		return nil, err
 	}
+	scoped, err := scopeEABTenant(ctx, p.eabSystemTenantID(), tenantID)
+	if err != nil {
+		return nil, ErrEABToolFailure{Class: codes.PermissionDenied, Cause: err}
+	}
 	params := eab.GenerateParams{
 		ProfileID:  profileID,
-		TenantID:   tenantID,
+		TenantID:   scoped,
 		HMACKeyLen: hmacKeyLength,
 	}
 	if expiresInSeconds > 0 {
@@ -289,6 +293,10 @@ func (p *MCPServiceProvider) EABListCredentials(
 	if err := p.requireEABService(); err != nil {
 		return nil, err
 	}
+	tenantID, err := scopeEABTenant(ctx, p.eabSystemTenantID(), params.TenantID)
+	if err != nil {
+		return nil, ErrEABToolFailure{Class: codes.PermissionDenied, Cause: err}
+	}
 	filter := eabCredentialFilter{activeOnly: params.ActiveOnly}
 	if params.Status != "" {
 		statusFilter, known := eabStatusByName[params.Status]
@@ -301,7 +309,7 @@ func (p *MCPServiceProvider) EABListCredentials(
 		filter.status, filter.byStatus = statusFilter, true
 	}
 
-	creds, err := collectEABCredentials(ctx, p.eabService, params.ProfileID, params.TenantID)
+	creds, err := collectEABCredentials(ctx, p.eabService, params.ProfileID, tenantID)
 	if err != nil {
 		return nil, eabServiceFailure(err)
 	}
@@ -321,7 +329,7 @@ func (p *MCPServiceProvider) EABListCredentials(
 		out = append(out, eabCredentialJSON(c, false))
 	}
 	return map[string]interface{}{
-		"tenant_id":   params.TenantID,
+		"tenant_id":   tenantID,
 		"profile_id":  strconv.FormatUint(params.ProfileID, 10),
 		"active_only": params.ActiveOnly,
 		"status":      params.Status,
@@ -443,6 +451,11 @@ func (p *MCPServiceProvider) EABCleanupExpiredCredentials(ctx context.Context, t
 	if err := p.requireEABService(); err != nil {
 		return nil, err
 	}
+	scoped, err := scopeEABTenant(ctx, p.eabSystemTenantID(), tenantID)
+	if err != nil {
+		return nil, ErrEABToolFailure{Class: codes.PermissionDenied, Cause: err}
+	}
+	tenantID = scoped
 	deleted, err := cleanupExpiredEABCredentials(ctx, p.eabService, tenantID)
 	if err != nil {
 		return nil, eabServiceFailure(err)
