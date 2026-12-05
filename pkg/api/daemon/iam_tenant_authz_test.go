@@ -71,6 +71,12 @@ func (g tenantRecordingGroups) Get(_ context.Context, tenantID, groupID string) 
 	return &sdkiam.Group{ID: groupID, TenantID: tenantID}, nil
 }
 
+// ListMembers serves GetGroup's member listing (#2053) for the same tenant.
+func (g tenantRecordingGroups) ListMembers(_ context.Context, tenantID, _ string) (*sdkiam.ListMembersResponse, error) {
+	g.client.servedTenant = tenantID
+	return &sdkiam.ListMembersResponse{}, nil
+}
+
 func tokenCallerContext(tenantID string) context.Context {
 	return grpcapi.ContextWithAuthorizedContext(context.Background(), &platformtoken.AuthorizedContext{TenantID: tenantID})
 }
