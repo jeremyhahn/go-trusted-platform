@@ -219,7 +219,9 @@ func TestSDKREST_PXEAuthorizeEnrolledDevice(t *testing.T) {
 	// so the target must be a zone of the environment-4 plan: control plane.
 	const controlPlaneVLAN = 406
 	svc, id := newRESTAuthorizeService(t)
-	conn := connectPXEREST(t, NewPXEGRPCService(logging.DefaultLogger(), svc), "pxe:write")
+	server := NewPXEGRPCService(logging.DefaultLogger(), svc)
+	server.SetSystemTenant(pxeSDKSystemTenant)
+	conn := connectPXEREST(t, server, "pxe:write")
 	ctx := context.Background()
 
 	err := conn.Invoke(ctx, platformv1.PXEService_Authorize_FullMethodName,
@@ -248,7 +250,9 @@ func TestSDKREST_PXEAuthorizeEnrolledDevice(t *testing.T) {
 // transport parity), and keeps its state.
 func TestSDKREST_PXEAuthorizeNotEnrolledDevice(t *testing.T) {
 	svc, id := newRESTPXEDevice(t, computepxe.StateBooting)
-	conn := connectPXEREST(t, NewPXEGRPCService(logging.DefaultLogger(), svc), "pxe:write")
+	server := NewPXEGRPCService(logging.DefaultLogger(), svc)
+	server.SetSystemTenant(pxeSDKSystemTenant)
+	conn := connectPXEREST(t, server, "pxe:write")
 	ctx := context.Background()
 
 	err := conn.Invoke(ctx, platformv1.PXEService_Authorize_FullMethodName,
