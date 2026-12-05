@@ -8,10 +8,9 @@
 
 ## 1. `pkg/ipxe` has no CLI of its own
 
-**There is no `platformctl pxe` and no `platformctl ipxe` command group.**
-Neither appears in the `rootCmd.AddCommand` list in
-`pkg/cli/commands/root.go` (read 2026-08-18); `pkg/ipxe` exports a library and
-nothing else.
+**There is no `platformctl ipxe` command group**; `pkg/ipxe` exports a library
+and nothing else. The `platformctl pxe` group belongs to provisioning, not to
+this package (below).
 
 Two command-line surfaces reach it, and they are for different audiences:
 
@@ -20,11 +19,12 @@ Two command-line surfaces reach it, and they are for different audiences:
 | `pxeboot` | An operator or an orchestrator running the bootstrap container | A container entrypoint with flags. Not a subcommand of anything. |
 | `platformctl iso test pxe` | An engineer | A test harness that stands up an isolated network, runs a PXE server on it, and boots a QEMU client. |
 
-Everything an operator would want to *do* to a PXE device — register, list,
-authorize, quarantine, retry, start or stop the service — is **API-only** and
-belongs to provisioning. There is no CLI for it at all; see
-[`docs/provisioning/cli.md`](../provisioning/cli.md) §5, which records the same
-absence.
+What an operator does to a PXE device belongs to provisioning:
+`platformctl pxe` registers, lists, inspects, authorizes, quarantines, retries
+and removes devices, sets their state and enrolment, reads their events, and
+reports, starts and stops the PXE service
+([`docs/provisioning/cli.md`](../provisioning/cli.md) §5). Only the
+install-complete webhook stays **API-only**.
 
 ---
 
@@ -202,15 +202,10 @@ is usually the consequence, not the cause.
 
 | Capability | Reach it with |
 |---|---|
-| Register / list / get / remove a PXE device | REST `/api/v1/pxe/devices`, gRPC `PXEService`, QUIC, MCP |
-| **Authorize / quarantine / retry** a device | REST, gRPC, QUIC, MCP |
-| PXE device events, service status, start / stop the service | REST, gRPC, QUIC, MCP |
+| Install-complete webhook | `POST` on the boot server ([api.md](api.md)) |
 | Stage a per-MAC hostname or `installer.yaml` | `PUT /config/mac/{mac}/{key}` on the boot server ([api.md](api.md) §3) |
 | Read an uploaded install log | `GET /installs/` in a browser, or the file under `<InstallsDir>` |
 | Run a boot server outside the container | Embed `ipxe.NewServer` — [api.md](api.md) §2 |
-
-All of the first three rows are documented in
-[`docs/provisioning/api.md`](../provisioning/api.md) §2.
 
 ---
 
