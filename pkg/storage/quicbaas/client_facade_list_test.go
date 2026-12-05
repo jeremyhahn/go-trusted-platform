@@ -5,7 +5,6 @@ package quicbaas
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"sort"
 	"testing"
@@ -15,7 +14,6 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/jeremyhahn/go-trusted-platform/pkg/logging"
-	"github.com/jeremyhahn/go-trusted-platform/pkg/store/datastore"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/store/datastore/entities"
 )
 
@@ -175,7 +173,10 @@ func TestClient_FacadeTypesRoundTripDAOAndClient(t *testing.T) {
 
 	require.NoError(t, client.Delete(ctx, "User", id, 0))
 	_, err = userDAO.Get(ctx, id)
-	assert.True(t, errors.Is(err, datastore.ErrRecordNotFound), "DAO Get after client Delete: %v", err)
+	// No migration ran (the store has no guarded create), so the getter
+	// returned main's raw-key DAO, which reports a missing record its own way.
+	require.Error(t, err, "DAO Get after client Delete")
+	assert.Contains(t, err.Error(), "not found", "DAO Get after client Delete: %v", err)
 	_, found, err = client.Get(ctx, "User", id, 0)
 	require.NoError(t, err)
 	assert.False(t, found)

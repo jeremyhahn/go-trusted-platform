@@ -270,10 +270,9 @@ func TestRewriteRawKVKeys_TenantScopedRawKeyLeftInPlace(t *testing.T) {
 	}
 }
 
-// TestMigratingKVStore_ReadsThroughWithoutGuardedCreate runs on a store with
-// no PutIfAbsent: no rescan ever runs, raw records read through their facade
-// keys (Get, Exists, Scan, List), a write to a raw record's id that was not
-// read through first is refused, and an update after a read moves the record.
+// TestMigratingKVStore_NoGuardedCreateServesFacadeKeysOnly runs on a store
+// with no PutIfAbsent: the migration never runs and never scans, and Get,
+// Exists, Scan, List and Put touch facade keys only; raw records stay put.
 func TestMigratingKVStore_NoGuardedCreateServesFacadeKeysOnly(t *testing.T) {
 	ctx := context.Background()
 	store := newCountingKVStore()

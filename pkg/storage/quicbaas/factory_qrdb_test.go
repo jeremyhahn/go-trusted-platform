@@ -359,6 +359,7 @@ func TestFactory_AdoptDefersRewriteUntilStoreReadable(t *testing.T) {
 func TestFactory_NoGuardedCreate_KeepsRawKeyDAOs(t *testing.T) {
 	ctx := context.Background()
 	storage := NewMockStorage()
+	require.NoError(t, storage.Start(ctx))
 	f := &Factory{storage: storage, logger: logging.DefaultLogger()}
 	store := newCountingKVStore()
 	userKey := rawKVKey(t, "User", 42)
