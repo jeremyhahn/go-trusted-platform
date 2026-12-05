@@ -152,6 +152,47 @@ func TestEABGRPCService_RESTSessionTenantIsEnforced(t *testing.T) {
 	requireEABUntouched(t, svc, credB.ID)
 }
 
+// restSessionContext is the context the REST handlers hand the gRPC
+// service: an IAM session bound to the given tenant.
+func restSessionContext(tenantID string) context.Context {
+	return iammw.SetSessionInContext(context.Background(),
+		iammw.NewIAMSession(&sdkiam.User{TenantID: tenantID}))
+}
+
+func TestEABGRPCService_RESTSession_CreateOtherTenantPermissionDenied(t *testing.T) {
+	service, svc, _, credB := newEABTwoTenantFixture(t)
+	before := len(svc.byID)
+
+	_, err := service.CreateCredential(restSessionContext("tenant-a"),
+		&platformv1.CreateEABCredentialRequest{ProfileId: 1, TenantId: "tenant-b"})
+	requireEABCode(t, "create tenant-b", err, codes.PermissionDenied)
+	if got := len(svc.byID); got != before {
+		t.Fatalf("credentials = %d after a refused create, want %d", got, before)
+	}
+	requireEABUntouched(t, svc, credB.ID)
+}
+
+func TestEABGRPCService_RESTSession_CleanupOtherTenantPermissionDenied(t *testing.T) {
+	service, svc, _, credB := newEABTwoTenantFixture(t)
+
+	_, err := service.CleanupExpiredCredentials(restSessionContext("tenant-a"),
+		&platformv1.CleanupExpiredEABCredentialsRequest{TenantId: "tenant-b"})
+	requireEABCode(t, "cleanup tenant-b", err, codes.PermissionDenied)
+	requireEABUntouched(t, svc, credB.ID)
+}
+
+func TestEABGRPCService_RESTSession_CleanupNoTenantNeverStoreWide(t *testing.T) {
+	service, svc, _, credB := newEABTwoTenantFixture(t)
+	svc.cleanupCount = 99
+
+	resp, err := service.CleanupExpiredCredentials(restSessionContext("tenant-a"),
+		&platformv1.CleanupExpiredEABCredentialsRequest{})
+	if err == nil && resp.GetDeletedCount() == 99 {
+		t.Fatal("a tenant-bound REST cleanup ran the store-wide cleanup")
+	}
+	requireEABUntouched(t, svc, credB.ID)
+}
+
 func TestEABGRPCService_SystemTenantAndOperatorSeeEveryTenant(t *testing.T) {
 	for name, ctx := range map[string]context.Context{
 		"system tenant": tokenCallerContext("system"),

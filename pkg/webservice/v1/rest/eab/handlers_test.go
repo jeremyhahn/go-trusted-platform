@@ -413,6 +413,34 @@ func TestHandlers_ServerErrorIsMappedToItsHTTPStatus(t *testing.T) {
 	}
 }
 
+// requirePermissionDeniedIs403 serves one route against a server that
+// refuses the tenant, as EABGRPCService does for another tenant's
+// tenant_id, and pins the REST answer: 403, no success, one call.
+func requirePermissionDeniedIs403(t *testing.T, name, query, body string) {
+	t.Helper()
+	rt, ok := allRoutes[name]
+	require.True(t, ok, "no route %s", name)
+	srv := &fakeEABServer{err: status.Error(codes.PermissionDenied, "tenant forbidden")}
+	code, env := serve(t, routerWith(srv), rt.method, rt.path+query, body)
+
+	assert.Equal(t, http.StatusForbidden, code)
+	assert.False(t, env.Success)
+	assert.Contains(t, env.Error, "tenant forbidden")
+	assert.Equal(t, []string{name}, srv.calls)
+}
+
+func TestHandlers_Create_PermissionDeniedIs403(t *testing.T) {
+	requirePermissionDeniedIs403(t, "CreateCredential", "", `{"profileId":"1","tenantId":"tenant-b"}`)
+}
+
+func TestHandlers_List_PermissionDeniedIs403(t *testing.T) {
+	requirePermissionDeniedIs403(t, "ListCredentials", "?tenant_id=tenant-b", "")
+}
+
+func TestHandlers_Cleanup_PermissionDeniedIs403(t *testing.T) {
+	requirePermissionDeniedIs403(t, "CleanupExpiredCredentials", "", `{"tenantId":"tenant-b"}`)
+}
+
 func TestHandlers_NilServerIsServiceUnavailable(t *testing.T) {
 	parent := routerWith(nil)
 	for name, rt := range allRoutes {
