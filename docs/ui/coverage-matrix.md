@@ -69,12 +69,12 @@ Issue #1666, slice 1 of the UI epic #1665. One row per gRPC operation (`Service.
 | `BMCService.GetWebCertificate` | `GET /bmc/{profileID:[0-9]+}/cert` | `(dashboard)/devices/bmc/page.tsx` | - | `real-server/bmc.spec.ts` | covered |
 | `BMCService.ReplaceWebCertificate` | `PUT /bmc/{profileID:[0-9]+}/cert` | - | - | - | missing |
 | `BMCService.EnrollBMC` | - | - | - | - | missing |
-| `BMCService.RestoreFactoryCert` | - | - | - | - | missing |
-| `BMCService.ListUsers` | `GET /bmc/{profileID:[0-9]+}/users` | - | - | - | missing |
-| `BMCService.CreateUser` | `POST /bmc/{profileID:[0-9]+}/users` | - | - | - | missing |
-| `BMCService.DeleteUser` | `DELETE /bmc/{profileID:[0-9]+}/users/{slot:[0-9]+}` | - | - | - | missing |
-| `BMCService.SetUserPassword` | `PUT /bmc/{profileID:[0-9]+}/users/{slot:[0-9]+}/password` | - | - | - | missing |
-| `BMCService.SetUserPrivilege` | `PUT /bmc/{profileID:[0-9]+}/users/{slot:[0-9]+}/privilege` | - | - | - | missing |
+| `BMCService.RestoreFactoryCert` | `POST /bmc/{profileID:[0-9]+}/cert/restore` | - | - | - | missing |
+| `BMCService.ListUsers` | `GET /bmc/{profileID:[0-9]+}/users` | `(dashboard)/devices/bmc/page.tsx` | - | `real-server/bmc.spec.ts` | covered |
+| `BMCService.CreateUser` | `POST /bmc/{profileID:[0-9]+}/users` | `(dashboard)/devices/bmc/page.tsx` | - | `real-server/bmc.spec.ts` | covered |
+| `BMCService.DeleteUser` | `DELETE /bmc/{profileID:[0-9]+}/users/{slot:[0-9]+}` | `(dashboard)/devices/bmc/page.tsx` | - | `real-server/bmc.spec.ts` | covered |
+| `BMCService.SetUserPassword` | `PUT /bmc/{profileID:[0-9]+}/users/{slot:[0-9]+}/password` | `(dashboard)/devices/bmc/page.tsx` | - | `real-server/bmc.spec.ts` | covered |
+| `BMCService.SetUserPrivilege` | `PUT /bmc/{profileID:[0-9]+}/users/{slot:[0-9]+}/privilege` | `(dashboard)/devices/bmc/page.tsx` | - | `real-server/bmc.spec.ts` | covered |
 
 ## CAService (`ca.proto`)
 
@@ -733,7 +733,7 @@ Issue #1666, slice 1 of the UI epic #1665. One row per gRPC operation (`Service.
 |---|---|---|---|---|---|---|
 | AttestationService | 16 | 15 | 0 | 0 | 1 | 0 |
 | BarrierService | 5 | 0 | 0 | 0 | 5 | 0 |
-| BMCService | 23 | 15 | 0 | 8 | 0 | 0 |
+| BMCService | 23 | 20 | 0 | 3 | 0 | 0 |
 | CAService | 13 | 7 | 0 | 6 | 0 | 0 |
 | CacheService | 4 | 0 | 0 | 0 | 0 | 4 |
 | CeremonyService | 7 | 0 | 0 | 7 | 0 | 0 |
@@ -767,7 +767,7 @@ Issue #1666, slice 1 of the UI epic #1665. One row per gRPC operation (`Service.
 | TPMService | 31 | 23 | 7 | 1 | 0 | 0 |
 | VPNService | 8 | 8 | 0 | 0 | 0 | 0 |
 | VTPMService | 23 | 13 | 9 | 0 | 1 | 0 |
-| **Total** | **530** | **304** | **42** | **100** | **53** | **31** |
+| **Total** | **530** | **309** | **42** | **95** | **53** | **31** |
 
 ## Proposed slices
 
@@ -775,7 +775,7 @@ Each slice builds the missing pages and the missing specs for at most 15 operati
 
 1. **AttestationService: Manifest, AttestationQuote, HostAttestation, VMAttestation, ContainerAttestation, DeviceVerdicts**: 0 operations left: all 9 operations of #2038 are covered (DescribeCallerPolicy, GetAttestationQuote, VerifyAttestationQuote, CollectHostAttestation, CollectVMAttestation, CollectContainerAttestation, PollDeviceVerdicts, and VerifyManifest and DeleteManifest on manifests the real-server harness seeds into the attestation store).
 2. **BMCService (1/2): On, Off, Reset, Cycle, Status, BootDevice…**: 0 operations left: all 15 operations of #2039 are covered (PowerOn, PowerOff, PowerReset, PowerCycle, PowerStatus, ProvisionStatus, SetBootDevice, GetBootDevice, MountISO, UnmountISO, VirtualMediaStatus, GetSensors, GetSystemInfo, Provision, GetWebCertificate) by (dashboard)/devices/bmc/page.tsx through the SDK BMCService, visited by real-server/bmc.spec.ts.
-3. **BMCService (2/2): ReplaceWebCertificate, BMC, FactoryCert, User, UserPassword, UserPrivilege**: 8 operations (8 missing, 0 partial): ReplaceWebCertificate, EnrollBMC, RestoreFactoryCert, ListUsers, CreateUser, DeleteUser, SetUserPassword, SetUserPrivilege.
+3. **BMCService (2/2): ReplaceWebCertificate, BMC, FactoryCert**: 3 operations (3 missing, 0 partial): ReplaceWebCertificate, EnrollBMC, RestoreFactoryCert.
 4. **CAService: CAInfo, CA, CACertificate, CSR, Certificate**: 6 operations (6 missing, 0 partial): GetCAInfo, InitCA, InstallCACertificates, UninstallCACertificates, SignCSR, VerifyCertificate.
 5. **CeremonyService: Init, Status, Cert, Share, CSR**: 7 operations (7 missing, 0 partial): Init, Status, ClaimCertBegin, ClaimCertComplete, ClaimShareBegin, ClaimShareComplete, SignCSR.
 6. **ClusterService: Bootstrap, Join, Leave, Status, Node**: 5 operations (5 missing, 0 partial): Bootstrap, Join, Leave, GetStatus, ListNodes.

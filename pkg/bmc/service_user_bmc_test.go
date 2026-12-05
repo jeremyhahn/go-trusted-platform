@@ -17,6 +17,7 @@ import (
 	"context"
 	"errors"
 	"log/slog"
+	"net"
 	"sync"
 	"testing"
 	"time"
@@ -39,14 +40,29 @@ func (p simProfiles) Get(_ context.Context, id uint64) (*bmc.Config, error) {
 // RMCP+ simulator, so every user call opens a real IPMI 2.0 session.
 func newSimUserService(t *testing.T) *bmc.Service {
 	t.Helper()
+	svc, _ := newSimUserServiceSim(t)
+	return svc
+}
+
+// newSimUserServiceSim is newSimUserService that also returns the
+// simulator's address, for a second service that logs in as another user.
+func newSimUserServiceSim(t *testing.T) (*bmc.Service, *net.UDPAddr) {
+	t.Helper()
 	sim := startSim(t, "admin", simPassword)
+	return newSimLoginService(t, sim.LocalAddr(), "admin", simPassword), sim.LocalAddr()
+}
+
+// newSimLoginService returns a Service whose profile 1 logs in to the
+// simulator at addr as username/password.
+func newSimLoginService(t *testing.T, addr *net.UDPAddr, username, password string) *bmc.Service {
+	t.Helper()
 	svc, err := bmc.NewService(bmc.ServiceParams{
 		Factory: bmc.NewIPMIClientFactory(slog.Default()),
 		Profiles: simProfiles{1: {
-			Address:  sim.LocalAddr().IP.String(),
-			Port:     sim.LocalAddr().Port,
-			Username: "admin",
-			Password: simPassword,
+			Address:  addr.IP.String(),
+			Port:     addr.Port,
+			Username: username,
+			Password: password,
 			Protocol: bmc.ProtocolIPMI,
 		}},
 		Logger: slog.Default(),
@@ -582,6 +598,38 @@ func TestService_CreateUser_SlotOccupied_Simulator(t *testing.T) {
 			t.Errorf("slot 5 = %+v (found %v), want %s", got, ok, names[winner])
 		}
 	})
+}
+
+// TestService_CreateUserEnabledAuthenticates_Simulator creates users through
+// the Service and then opens a session with each new account's credentials:
+// an Enabled create must enable the IPMI account (Set User Password 01b), so
+// its credentials log in; a disabled create's credentials must not.
+func TestService_CreateUserEnabledAuthenticates_Simulator(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	svc, addr := newSimUserServiceSim(t)
+
+	// FIPS builds refuse IPMI passwords under 14 bytes (HMAC key length), so both passwords are longer.
+	if err := svc.CreateUser(ctx, 1, bmc.User{Slot: 5, Username: "newop", Enabled: true, Privilege: bmc.PrivilegeOperator}, "n3w-op-passw0rd"); err != nil {
+		t.Fatalf("CreateUser enabled: %v", err)
+	}
+	if err := svc.CreateUser(ctx, 1, bmc.User{Slot: 6, Username: "idleop", Enabled: false, Privilege: bmc.PrivilegeOperator}, "idle-op-passw0rd"); err != nil {
+		t.Fatalf("CreateUser disabled: %v", err)
+	}
+
+	loginCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	defer cancel()
+	enabled := newSimLoginService(t, addr, "newop", "n3w-op-passw0rd")
+	if _, err := enabled.ListUsers(loginCtx, 1); err != nil {
+		t.Errorf("session as the enabled new user: %v, want success", err)
+	}
+	// The refused handshake may end only at the deadline; keep it short.
+	refusedCtx, cancelRefused := context.WithTimeout(ctx, 2*time.Second)
+	defer cancelRefused()
+	disabled := newSimLoginService(t, addr, "idleop", "idle-op-passw0rd")
+	if _, err := disabled.ListUsers(refusedCtx, 1); err == nil {
+		t.Error("session as the disabled new user succeeded, want refusal")
+	}
 }
 
 // TestService_CreateUser_UnknownProfiles_LocksBounded checks that creates

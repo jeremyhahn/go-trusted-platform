@@ -16,6 +16,7 @@ import { BMCBootMediaCard } from '@/components/features/bmc/bmc-boot-media-card'
 import { BMCProvisionCard } from '@/components/features/bmc/bmc-provision-card';
 import { BMCSensorsCard } from '@/components/features/bmc/bmc-sensors-card';
 import { BMCWebCertCard } from '@/components/features/bmc/bmc-web-cert-card';
+import { BMCUsersCard } from '@/components/features/bmc/bmc-users-card';
 
 export default function BMCPage() {
   const [profileID, setProfileID] = useState('');
@@ -49,6 +50,7 @@ export default function BMCPage() {
           <BMCProvisionCard profileID={id} />
           <BMCSensorsCard profileID={id} />
           <BMCWebCertCard profileID={id} />
+          <BMCUsersCard profileID={id} />
         </div>
       )}
     </div>

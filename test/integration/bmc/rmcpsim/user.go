@@ -113,6 +113,28 @@ func (s *Simulator) populatedUserCount() byte {
 	return count
 }
 
+// passwordFor returns the password a RAKP handshake for name is keyed with.
+// The configured session account keeps its credentials; any other name
+// authenticates only as an enabled user-table slot with that name, so an
+// account that was named and given a password but never enabled (Set User
+// Password operation 01b) cannot open a session, as on a real BMC.
+func (s *Simulator) passwordFor(name string) (string, bool) {
+	s.credMu.RLock()
+	username, password := s.username, s.password
+	s.credMu.RUnlock()
+	if name == username {
+		return password, true
+	}
+	s.userMu.RLock()
+	defer s.userMu.RUnlock()
+	for i := 2; i <= maxUserSlot; i++ {
+		if u := s.users[i]; u.name != "" && u.name == name {
+			return u.password, u.enabled
+		}
+	}
+	return "", false
+}
+
 // handleSetUserAccess handles IPMI Set User Access (cmd 0x43).
 //
 // IPMI request data layout (payload[6:]):

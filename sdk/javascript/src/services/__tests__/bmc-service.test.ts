@@ -5,6 +5,9 @@
 
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { BMCService } from '../bmc-service.js';
+
+// Test passwords are generated per run, never literals in the source.
+const userSecret = crypto.randomUUID();
 import { BMCService as IndexedBMCService } from '../index.js';
 import { BMCService as RootBMCService } from '../../index.js';
 import type { ApiClient } from '../../client/api-client.js';
@@ -24,7 +27,6 @@ function createMockApiClient(): ApiClient {
 }
 
 const noRetry = { retry: { enabled: false } };
-
 describe('BMCService', () => {
   let service: BMCService;
   let mockClient: ApiClient;
@@ -156,6 +158,84 @@ describe('BMCService', () => {
       ['/v1/bmc/7/provision', { iso_url: 'https://example.com/a.iso' }, noRetry],
       ['/v1/bmc/7/provision', {}, noRetry],
     ]);
+  });
+
+  it('listUsers gets /v1/bmc/{id}/users', async () => {
+    vi.mocked(mockClient.get).mockResolvedValue({
+      success: true,
+      data: [{ slot: 2, username: 'admin', enabled: true, privilege: 4, channel: 1 }],
+    });
+
+    const result = await service.listUsers(7);
+
+    expect(result.data?.[0]?.username).toBe('admin');
+    expect(mockClient.get).toHaveBeenCalledTimes(1);
+    expect(vi.mocked(mockClient.get).mock.calls[0]?.[0]).toBe('/v1/bmc/7/users');
+  });
+
+  it('createUser posts the snake_case request to /v1/bmc/{id}/users with retries off', async () => {
+    vi.mocked(mockClient.post).mockResolvedValue({
+      success: true,
+      data: { slot: 3, username: 'ops', enabled: true, privilege: 3, channel: 1 },
+    });
+
+    await service.createUser(7, {
+      slot: 3,
+      username: 'ops',
+      enabled: true,
+      privilege: 'operator',
+      channel: 1,
+      password: userSecret,
+    });
+
+    expect(mockClient.post).toHaveBeenCalledTimes(1);
+    expect(mockClient.post).toHaveBeenCalledWith(
+      '/v1/bmc/7/users',
+      { slot: 3, username: 'ops', enabled: true, privilege: 'operator', channel: 1, password: userSecret },
+      noRetry,
+    );
+  });
+
+  it('deleteUser deletes /v1/bmc/{id}/users/{slot} with retries off', async () => {
+    vi.mocked(mockClient.delete).mockResolvedValue({ success: true, data: { status: 'ok' } });
+
+    await service.deleteUser(7, 3);
+
+    expect(mockClient.delete).toHaveBeenCalledTimes(1);
+    expect(mockClient.delete).toHaveBeenCalledWith('/v1/bmc/7/users/3', noRetry);
+  });
+
+  it('setUserPassword puts the password to /v1/bmc/{id}/users/{slot}/password with retries off', async () => {
+    vi.mocked(mockClient.put).mockResolvedValue({ success: true, data: { status: 'ok' } });
+
+    await service.setUserPassword(7, 3, userSecret);
+
+    expect(mockClient.put).toHaveBeenCalledTimes(1);
+    expect(mockClient.put).toHaveBeenCalledWith('/v1/bmc/7/users/3/password', { password: userSecret }, noRetry);
+  });
+
+  it('setUserPrivilege puts the privilege and channel to /v1/bmc/{id}/users/{slot}/privilege with retries off', async () => {
+    vi.mocked(mockClient.put).mockResolvedValue({ success: true, data: { status: 'ok' } });
+
+    await service.setUserPrivilege(7, 3, 'administrator', 2);
+    await service.setUserPrivilege(7, 3, 'user');
+
+    expect(vi.mocked(mockClient.put).mock.calls).toEqual([
+      ['/v1/bmc/7/users/3/privilege', { privilege: 'administrator', channel: 2 }, noRetry],
+      ['/v1/bmc/7/users/3/privilege', { privilege: 'user', channel: 1 }, noRetry],
+    ]);
+  });
+
+  it('has no replaceWebCertificate method (the replace workflow does not update the BMC trust records)', () => {
+    expect('replaceWebCertificate' in service).toBe(false);
+  });
+
+  it('has no enrollBMC method until the server enroll path takes a profile ID', () => {
+    expect('enrollBMC' in service).toBe(false);
+  });
+
+  it('has no restoreFactoryCert method until the restore moves the BMC trust records to the new certificate', () => {
+    expect('restoreFactoryCert' in service).toBe(false);
   });
 
   it('escapes a string profile id in the path', async () => {

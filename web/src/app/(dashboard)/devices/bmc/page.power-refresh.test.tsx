@@ -18,6 +18,9 @@ vi.mock('@/components/features/bmc/bmc-power-card', () => ({
 vi.mock('@/components/features/bmc/bmc-boot-media-card', () => ({ BMCBootMediaCard: () => null }));
 vi.mock('@/components/features/bmc/bmc-provision-card', () => ({ BMCProvisionCard: () => null }));
 vi.mock('@/components/features/bmc/bmc-sensors-card', () => ({ BMCSensorsCard: () => null }));
+vi.mock('@/components/features/bmc/bmc-users-card', () => ({
+  BMCUsersCard: ({ profileID }: { profileID: string }) => <div data-testid="bmc-users-card">{profileID}</div>,
+}));
 vi.mock('@/components/features/bmc/bmc-web-cert-card', () => ({ BMCWebCertCard: () => null }));
 
 import BMCPage from './page';

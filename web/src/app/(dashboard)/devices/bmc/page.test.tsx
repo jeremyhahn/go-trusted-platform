@@ -16,6 +16,9 @@ vi.mock('@/components/features/bmc/bmc-provision-card', () => ({
 vi.mock('@/components/features/bmc/bmc-sensors-card', () => ({
   BMCSensorsCard: ({ profileID }: { profileID: string }) => <div data-testid="bmc-sensors-card">{profileID}</div>,
 }));
+vi.mock('@/components/features/bmc/bmc-users-card', () => ({
+  BMCUsersCard: ({ profileID }: { profileID: string }) => <div data-testid="bmc-users-card">{profileID}</div>,
+}));
 vi.mock('@/components/features/bmc/bmc-web-cert-card', () => ({
   BMCWebCertCard: ({ profileID }: { profileID: string }) => <div data-testid="bmc-web-cert-card">{profileID}</div>,
 }));
@@ -29,6 +32,7 @@ const CARDS = [
   'bmc-provision-card',
   'bmc-sensors-card',
   'bmc-web-cert-card',
+  'bmc-users-card',
 ];
 
 afterEach(() => {
@@ -44,7 +48,7 @@ describe('BMCPage', () => {
     }
   });
 
-  it('renders the six BMC cards for the profile ID typed in', () => {
+  it('renders the seven BMC cards for the profile ID typed in', () => {
     render(<BMCPage />);
     fireEvent.change(screen.getByLabelText('BMC profile ID'), { target: { value: '1' } });
     for (const id of CARDS) {

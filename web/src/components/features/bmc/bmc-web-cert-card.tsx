@@ -7,6 +7,12 @@
  * useBMCStatus on mount and on Refresh, words the days remaining, and warns
  * when fewer than 30 days remain or the certificate has expired. A refusal
  * from the control plane is shown verbatim.
+ *
+ * The card offers no certificate write. Restore factory certificate,
+ * Replace certificate and enrollment each change the certificate the
+ * platform pins, and none of them yet moves the pin, the TLSA records and
+ * the enrollment to the new certificate, so offering them would strand
+ * trust in the BMC (Codex P1, #2514). They come back with that transition.
  */
 
 import { useCallback, useEffect, useState } from 'react';
@@ -70,8 +76,22 @@ export function BMCWebCertCard({ profileID }: BMCWebCertCardProps) {
   }, [getWebCertificate]);
 
   useEffect(() => {
-    void reload();
-  }, [reload]);
+    // State is set only in the read's callback, and not after unmount.
+    let live = true;
+    void getWebCertificate().then((res) => {
+      if (!live) return;
+      if (res.success && res.data) {
+        setCert(res.data);
+        setError(null);
+      } else {
+        setCert(null);
+        setError(res.error?.message ?? 'request failed');
+      }
+    });
+    return () => {
+      live = false;
+    };
+  }, [getWebCertificate]);
 
   const expired = cert !== null && certExpired(cert);
 

@@ -9,6 +9,19 @@ import { BMCWebCertCard, certExpiryText } from './bmc-web-cert-card';
 // under 30 days; a refusal reaches the operator verbatim.
 
 const CERT_PATH = 'GET /api/v1/bmc/42/cert';
+const CAPS_PATH = 'GET /api/v1/capabilities';
+
+const RESTORE_OP = 'POST /api/v1/bmc/{profileID:[0-9]+}/cert/restore';
+const CERT_OPS = [RESTORE_OP];
+
+function caps(off: string[] = []): Answer {
+  const capabilities = CERT_OPS.map((op) =>
+    off.includes(op)
+      ? { op, kind: 'route', enabled: false, reason: 'not-configured: bmc' }
+      : { op, kind: 'route', enabled: true },
+  );
+  return ok({ capabilities, total: capabilities.length, enabled: capabilities.filter((c) => c.enabled).length });
+}
 
 function cert(daysRemaining: number): Answer {
   return ok({
@@ -99,6 +112,44 @@ describe('BMCWebCertCard', () => {
     const alert = await screen.findByRole('alert');
     expect(alert.textContent).toContain('Web certificate unavailable: bmc: profile not found: 42');
     expect(screen.queryByTestId('bmc-web-cert')).toBeNull();
+  });
+
+  it('offers no Replace certificate control and no private key input', async () => {
+    stubControlPlane({ [CAPS_PATH]: caps(), [CERT_PATH]: cert(90) });
+    render(withControlPlane(<BMCWebCertCard profileID="42" />));
+    await screen.findByTestId('bmc-web-cert');
+
+    expect(screen.queryByRole('button', { name: 'Replace certificate' })).toBeNull();
+    expect(screen.queryByLabelText('Private key PEM')).toBeNull();
+    expect(screen.queryByLabelText('Certificate PEM')).toBeNull();
+  });
+
+  it('does not offer enrollment as a certificate replacement', async () => {
+    // Codex P1: a profile enrollment skips certificate capture and
+    // replacement, so the card must not offer it as a certificate write.
+    stubControlPlane({ [CAPS_PATH]: caps(), [CERT_PATH]: cert(90) });
+    render(withControlPlane(<BMCWebCertCard profileID="42" />));
+    await screen.findByTestId('bmc-web-cert');
+
+    expect(screen.queryByRole('button', { name: 'Enroll BMC' })).toBeNull();
+    expect(screen.queryByTestId('bmc-enroll-steps')).toBeNull();
+  });
+
+  it('offers no Restore factory certificate control and sends no write', async () => {
+    // Codex P1 (round 6): the restore changes the BMC certificate but leaves
+    // the old pin, TLSA records and enrollment in place, so trust is
+    // stranded. The card offers no restore until that transition lands.
+    const confirm = vi.fn(() => true);
+    vi.stubGlobal('confirm', confirm);
+    const sent = stubControlPlane({ [CAPS_PATH]: caps(), [CERT_PATH]: cert(90) });
+    render(withControlPlane(<BMCWebCertCard profileID="42" />));
+    await screen.findByTestId('bmc-web-cert');
+
+    expect(screen.queryByRole('button', { name: 'Restore factory certificate' })).toBeNull();
+    expect(screen.queryByTestId('bmc-restore-steps')).toBeNull();
+    expect(screen.queryAllByRole('button').map((b) => b.textContent)).toEqual(['Refresh']);
+    expect(confirm).not.toHaveBeenCalled();
+    expect(sent.some((r) => r.method !== 'GET')).toBe(false);
   });
 
   it('words the expiry', () => {
