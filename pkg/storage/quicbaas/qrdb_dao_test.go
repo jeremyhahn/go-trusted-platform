@@ -49,6 +49,31 @@ func newCountingKVStore() *countingKVStore {
 	return &countingKVStore{data: make(map[string][]byte)}
 }
 
+// guardedKVStore is a countingKVStore with the guarded create the facade key
+// rewrite needs to move a record; tests about the move itself use it.
+type guardedKVStore struct {
+	*countingKVStore
+}
+
+func newGuardedKVStore() *guardedKVStore {
+	return &guardedKVStore{countingKVStore: newCountingKVStore()}
+}
+
+func (s *guardedKVStore) PutIfAbsent(_ context.Context, key string, value []byte) (bool, error) {
+	return s.countingKVStore.putIfAbsent(key, value), nil
+}
+
+func (s *countingKVStore) putIfAbsent(key string, value []byte) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if _, ok := s.data[key]; ok {
+		return false
+	}
+	s.puts++
+	s.data[key] = append([]byte(nil), value...)
+	return true
+}
+
 func (s *countingKVStore) Put(_ context.Context, key string, value []byte) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -274,7 +299,7 @@ func TestQRDBGenericDAO_RawKVKeyCompatibility(t *testing.T) {
 		t.Fatalf("raw-KV key = %q, want widgets:42 (RewriteRawKVKeys parses this shape)", rawKey)
 	}
 
-	store := newCountingKVStore()
+	store := newGuardedKVStore()
 	want := &qrdbTestEntity{ID: id, Name: "raw"}
 	data, err := json.Marshal(want)
 	if err != nil {
