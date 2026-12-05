@@ -109,7 +109,12 @@ export function KmsBatchCard(): JSX.Element {
       () =>
         kms.batchEncrypt({
           keyId: key,
-          items: lines(items).map((l, i) => ({ itemId: itemId(i), plaintext: toBase64(l) })),
+          // Plaintext lines go as typed: only empty lines are skipped, so
+          // leading and trailing whitespace is encrypted, not trimmed (F12).
+          items: items
+            .split('\n')
+            .filter((l) => l !== '')
+            .map((l, i) => ({ itemId: itemId(i), plaintext: toBase64(l) })),
         }),
       (data) => setBatch(data),
     );
