@@ -110,6 +110,75 @@ func TestInvitationRoleLister_FullPageAtCapFailsClosed(t *testing.T) {
 	assert.Nil(t, names)
 }
 
+// cappedRoleListClient behaves as the pinned embedded IAM role list does for a
+// tenant holding more than 100 roles: whatever PageSize or PageToken it is
+// asked for, it returns the first 100 of its sorted roles and never sets
+// NextPageToken, HasMore or TotalCount. roles holds every role the tenant has.
+type cappedRoleListClient struct {
+	roles []string
+	err   error
+}
+
+func (f *cappedRoleListClient) List(_ context.Context, _ string, _ *iam.ListRolesRequest) (*iam.ListRolesResponse, error) {
+	if f.err != nil {
+		return nil, f.err
+	}
+	resp := &iam.ListRolesResponse{}
+	for _, name := range f.roles[:min(100, len(f.roles))] {
+		resp.Roles = append(resp.Roles, iam.Role{Name: name})
+	}
+	return resp, nil
+}
+
+// invitationRoleAccepted answers the invitation role check (platformservice
+// checkRoleListed) through the lister the daemon wires in: the role is
+// accepted when the tenant's IAM holds a role of that name.
+func invitationRoleAccepted(ctx context.Context, l platformservice.InvitationRoleLister, tenantID, role string) (bool, error) {
+	names, err := l.RoleNames(ctx, tenantID)
+	if err != nil {
+		return false, err
+	}
+	for _, name := range names {
+		if name == role {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
+// An invitation naming a role past the first 100 is accepted even though the
+// embedded IAM role list stops at 100 roles (#2427, Codex P1 on #1998).
+func TestInvitationRoleLister_RoleBeyondFirstPageAccepted(t *testing.T) {
+	client := &cappedRoleListClient{roles: sortedRoleNames(150)}
+
+	ok, err := invitationRoleAccepted(context.Background(), newInvitationRoleLister(client), "tenant-a", "role-120")
+
+	require.NoError(t, err)
+	assert.True(t, ok, "role-120 exists in the tenant and must be accepted")
+}
+
+// A role the tenant does not hold is still refused (#2427).
+func TestInvitationRoleLister_UnknownRoleRefused(t *testing.T) {
+	client := &cappedRoleListClient{roles: sortedRoleNames(150)}
+
+	ok, err := invitationRoleAccepted(context.Background(), newInvitationRoleLister(client), "tenant-a", "role-999")
+
+	require.NoError(t, err)
+	assert.False(t, ok)
+}
+
+// A failed role lookup refuses the invitation: the error is returned, never
+// an acceptance (#2427).
+func TestInvitationRoleLister_LookupErrorRefuses(t *testing.T) {
+	cause := errors.New("iam unavailable")
+	client := &cappedRoleListClient{roles: sortedRoleNames(150), err: cause}
+
+	ok, err := invitationRoleAccepted(context.Background(), newInvitationRoleLister(client), "tenant-a", "role-120")
+
+	require.ErrorIs(t, err, cause)
+	assert.False(t, ok)
+}
+
 // TestInvitationRoleLister_ReadsEveryPage verifies the adapter returns the
 // names from every page of the tenant's IAM role list, system roles included
 // (#1992).
