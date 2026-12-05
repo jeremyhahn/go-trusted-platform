@@ -71,7 +71,7 @@ REPO = "o/r"
 GATE = "Require a Codex approval of the head, or a no-review change"
 GUARD = "Check the container, the request, the head and any standing verdict"
 CODE_STEP = "Does the change touch code, and is it a SPEC row PR?"
-QUEUE_STEP = "Require a Codex approval of the queued PR's head"
+QUEUE_STEP = "Require an allowlisted approval of the queued PR's head"
 REQUIRED = "Code Review (codex)"
 UNL = "(github.event.action != 'unlabeled' || github.event.label.name == 'needs-owner')"
 READER = re.compile(r"\n( *)# v5\.14\.7 \(ruling 443\): THE CONFIG-ONLY READER,.*?\n\1# End of the config-only reader\.\n", re.S)
