@@ -372,7 +372,7 @@ func TestEAB_GetCredential(t *testing.T) {
 	cred, _ := svc.Generate(context.Background(), eab.GenerateParams{ProfileID: 1, TenantID: "t"})
 	p := newEABProvider(svc, nil)
 
-	result, err := p.EABGetCredential(context.Background(), cred.ID)
+	result, err := p.EABGetCredential(operatorContext(), cred.ID)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -388,7 +388,7 @@ func TestEAB_GetCredential(t *testing.T) {
 func TestEAB_GetCredential_NotFound(t *testing.T) {
 	svc := newFakeEABService()
 	p := newEABProvider(svc, nil)
-	_, err := p.EABGetCredential(context.Background(), 99)
+	_, err := p.EABGetCredential(operatorContext(), 99)
 	var notFound eab.ErrCredentialNotFound
 	if !errors.As(err, &notFound) {
 		t.Errorf("expected ErrCredentialNotFound, got %v", err)
@@ -400,7 +400,7 @@ func TestEAB_GetCredentialByKeyID(t *testing.T) {
 	cred, _ := svc.Generate(context.Background(), eab.GenerateParams{ProfileID: 1, TenantID: "t"})
 	p := newEABProvider(svc, nil)
 
-	result, err := p.EABGetCredentialByKeyID(context.Background(), cred.KeyID)
+	result, err := p.EABGetCredentialByKeyID(operatorContext(), cred.KeyID)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -409,7 +409,7 @@ func TestEAB_GetCredentialByKeyID(t *testing.T) {
 		t.Errorf("key_id mismatch: %v", m["key_id"])
 	}
 
-	_, err = p.EABGetCredentialByKeyID(context.Background(), "nope")
+	_, err = p.EABGetCredentialByKeyID(operatorContext(), "nope")
 	var notFound eab.ErrCredentialNotFound
 	if !errors.As(err, &notFound) {
 		t.Errorf("expected ErrCredentialNotFound, got %v", err)
@@ -558,7 +558,7 @@ func TestEAB_RevokeCredential(t *testing.T) {
 	cred, _ := svc.Generate(context.Background(), eab.GenerateParams{ProfileID: 1, TenantID: "t"})
 	p := newEABProvider(svc, nil)
 
-	result, err := p.EABRevokeCredential(context.Background(), cred.ID, 99)
+	result, err := p.EABRevokeCredential(operatorContext(), cred.ID, 99)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -577,7 +577,7 @@ func TestEAB_RevokeCredential(t *testing.T) {
 func TestEAB_RevokeCredential_PropagatesError(t *testing.T) {
 	svc := newFakeEABService()
 	p := newEABProvider(svc, nil)
-	_, err := p.EABRevokeCredential(context.Background(), 99, 0)
+	_, err := p.EABRevokeCredential(operatorContext(), 99, 0)
 	var notFound eab.ErrCredentialNotFound
 	if !errors.As(err, &notFound) {
 		t.Errorf("expected ErrCredentialNotFound, got %v", err)
@@ -649,7 +649,7 @@ func TestEAB_DeleteCredential(t *testing.T) {
 	cred, _ := svc.Generate(context.Background(), eab.GenerateParams{ProfileID: 1, TenantID: "t"})
 	p := newEABProvider(svc, nil)
 
-	result, err := p.EABDeleteCredential(context.Background(), cred.ID)
+	result, err := p.EABDeleteCredential(operatorContext(), cred.ID)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -658,7 +658,7 @@ func TestEAB_DeleteCredential(t *testing.T) {
 		t.Errorf("expected status=deleted, got %v", m["status"])
 	}
 
-	_, err = p.EABDeleteCredential(context.Background(), 999)
+	_, err = p.EABDeleteCredential(operatorContext(), 999)
 	var notFound eab.ErrCredentialNotFound
 	if !errors.As(err, &notFound) {
 		t.Errorf("expected ErrCredentialNotFound, got %v", err)
@@ -670,7 +670,7 @@ func TestEAB_MarkCredentialUsed(t *testing.T) {
 	cred, _ := svc.Generate(context.Background(), eab.GenerateParams{ProfileID: 1, TenantID: "t"})
 	p := newEABProvider(svc, nil)
 
-	result, err := p.EABMarkCredentialUsed(context.Background(), cred.ID)
+	result, err := p.EABMarkCredentialUsed(operatorContext(), cred.ID)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -682,7 +682,7 @@ func TestEAB_MarkCredentialUsed(t *testing.T) {
 		t.Errorf("expected credential to be marked used, got %v", cred.Status)
 	}
 
-	_, err = p.EABMarkCredentialUsed(context.Background(), 999)
+	_, err = p.EABMarkCredentialUsed(operatorContext(), 999)
 	var notFound eab.ErrCredentialNotFound
 	if !errors.As(err, &notFound) {
 		t.Errorf("expected ErrCredentialNotFound, got %v", err)
@@ -719,7 +719,7 @@ func TestEAB_GetCredentialQRCode_HappyPath(t *testing.T) {
 	del := &fakeEABDelivery{qrPayload: []byte{0x89, 0x50, 0x4e, 0x47}}
 	p := newEABProvider(svc, del)
 
-	result, err := p.EABGetCredentialQRCode(context.Background(), cred.ID, 512)
+	result, err := p.EABGetCredentialQRCode(operatorContext(), cred.ID, 512)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -744,7 +744,7 @@ func TestEAB_GetCredentialQRCode_DeliveryNotConfigured(t *testing.T) {
 	svc := newFakeEABService()
 	_, _ = svc.Generate(context.Background(), eab.GenerateParams{ProfileID: 1, TenantID: "t"})
 	p := newEABProvider(svc, nil)
-	_, err := p.EABGetCredentialQRCode(context.Background(), 1, 256)
+	_, err := p.EABGetCredentialQRCode(operatorContext(), 1, 256)
 	var notConfigured ErrEABDeliveryNotConfigured
 	if !errors.As(err, &notConfigured) {
 		t.Errorf("expected ErrEABDeliveryNotConfigured, got %v", err)
@@ -755,7 +755,7 @@ func TestEAB_GetCredentialQRCode_GetError(t *testing.T) {
 	svc := newFakeEABService()
 	del := &fakeEABDelivery{qrPayload: []byte{1}}
 	p := newEABProvider(svc, del)
-	_, err := p.EABGetCredentialQRCode(context.Background(), 999, 256)
+	_, err := p.EABGetCredentialQRCode(operatorContext(), 999, 256)
 	var notFound eab.ErrCredentialNotFound
 	if !errors.As(err, &notFound) {
 		t.Errorf("expected ErrCredentialNotFound, got %v", err)
@@ -767,7 +767,7 @@ func TestEAB_GetCredentialQRCode_DeliveryError(t *testing.T) {
 	cred, _ := svc.Generate(context.Background(), eab.GenerateParams{ProfileID: 1, TenantID: "t"})
 	del := &fakeEABDelivery{errQR: errors.New("png encode failed")}
 	p := newEABProvider(svc, del)
-	_, err := p.EABGetCredentialQRCode(context.Background(), cred.ID, 256)
+	_, err := p.EABGetCredentialQRCode(operatorContext(), cred.ID, 256)
 	if err == nil {
 		t.Fatal("expected error")
 	}
@@ -779,7 +779,7 @@ func TestEAB_GetEnrollmentURL_NoPath(t *testing.T) {
 	del := &fakeEABDelivery{url: "https://acme.example/enroll?kid=x"}
 	p := newEABProvider(svc, del)
 
-	result, err := p.EABGetEnrollmentURL(context.Background(), cred.ID, "")
+	result, err := p.EABGetEnrollmentURL(operatorContext(), cred.ID, "")
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -795,7 +795,7 @@ func TestEAB_GetEnrollmentURL_WithPath(t *testing.T) {
 	del := &fakeEABDelivery{urlWithPath: "https://acme.example/custom/path?kid=x"}
 	p := newEABProvider(svc, del)
 
-	result, err := p.EABGetEnrollmentURL(context.Background(), cred.ID, "/custom/path")
+	result, err := p.EABGetEnrollmentURL(operatorContext(), cred.ID, "/custom/path")
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -809,7 +809,7 @@ func TestEAB_GetEnrollmentURL_DeliveryNotConfigured(t *testing.T) {
 	svc := newFakeEABService()
 	_, _ = svc.Generate(context.Background(), eab.GenerateParams{ProfileID: 1, TenantID: "t"})
 	p := newEABProvider(svc, nil)
-	_, err := p.EABGetEnrollmentURL(context.Background(), 1, "")
+	_, err := p.EABGetEnrollmentURL(operatorContext(), 1, "")
 	var notConfigured ErrEABDeliveryNotConfigured
 	if !errors.As(err, &notConfigured) {
 		t.Errorf("expected ErrEABDeliveryNotConfigured, got %v", err)
@@ -820,7 +820,7 @@ func TestEAB_GetEnrollmentURL_GetError(t *testing.T) {
 	svc := newFakeEABService()
 	del := &fakeEABDelivery{url: "https://x"}
 	p := newEABProvider(svc, del)
-	_, err := p.EABGetEnrollmentURL(context.Background(), 999, "")
+	_, err := p.EABGetEnrollmentURL(operatorContext(), 999, "")
 	var notFound eab.ErrCredentialNotFound
 	if !errors.As(err, &notFound) {
 		t.Errorf("expected ErrCredentialNotFound, got %v", err)
@@ -832,14 +832,14 @@ func TestEAB_GetEnrollmentURL_DeliveryError(t *testing.T) {
 	cred, _ := svc.Generate(context.Background(), eab.GenerateParams{ProfileID: 1, TenantID: "t"})
 	del := &fakeEABDelivery{errURL: errors.New("base url not configured")}
 	p := newEABProvider(svc, del)
-	_, err := p.EABGetEnrollmentURL(context.Background(), cred.ID, "")
+	_, err := p.EABGetEnrollmentURL(operatorContext(), cred.ID, "")
 	if err == nil {
 		t.Fatal("expected error")
 	}
 
 	del.errURL = nil
 	del.errURLPath = errors.New("bad path")
-	_, err = p.EABGetEnrollmentURL(context.Background(), cred.ID, "/x")
+	_, err = p.EABGetEnrollmentURL(operatorContext(), cred.ID, "/x")
 	if err == nil {
 		t.Fatal("expected error")
 	}
@@ -847,22 +847,22 @@ func TestEAB_GetEnrollmentURL_DeliveryError(t *testing.T) {
 
 func TestEAB_SettersInjectAfterConstruction(t *testing.T) {
 	p := NewMCPServiceProvider(&MCPServiceProviderConfig{})
-	if _, err := p.EABGetCredential(context.Background(), 1); err == nil {
+	if _, err := p.EABGetCredential(operatorContext(), 1); err == nil {
 		t.Fatal("expected ErrEABNotConfigured before SetEABService")
 	}
 
 	svc := newFakeEABService()
 	cred, _ := svc.Generate(context.Background(), eab.GenerateParams{ProfileID: 1, TenantID: "t"})
 	p.SetEABService(svc)
-	if _, err := p.EABGetCredential(context.Background(), cred.ID); err != nil {
+	if _, err := p.EABGetCredential(operatorContext(), cred.ID); err != nil {
 		t.Errorf("expected success after SetEABService, got %v", err)
 	}
 
-	if _, err := p.EABGetEnrollmentURL(context.Background(), cred.ID, ""); err == nil {
+	if _, err := p.EABGetEnrollmentURL(operatorContext(), cred.ID, ""); err == nil {
 		t.Fatal("expected ErrEABDeliveryNotConfigured before SetEABDelivery")
 	}
 	p.SetEABDelivery(&fakeEABDelivery{url: "https://x"})
-	if _, err := p.EABGetEnrollmentURL(context.Background(), cred.ID, ""); err != nil {
+	if _, err := p.EABGetEnrollmentURL(operatorContext(), cred.ID, ""); err != nil {
 		t.Errorf("expected success after SetEABDelivery, got %v", err)
 	}
 }

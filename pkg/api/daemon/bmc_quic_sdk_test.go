@@ -30,7 +30,13 @@ import (
 // connects the SDK's QUIC adapter as a caller holding scopes.
 func connectBMCQUIC(t *testing.T, server platformv1.BMCServiceServer, scopes ...string) grpc.ClientConnInterface {
 	t.Helper()
-	validator := &quicScopeValidator{scopes: scopes}
+	return connectBMCQUICTenant(t, server, bmcSDKSystemTenant, scopes...)
+}
+
+// connectBMCQUICTenant connects with a token of tenant holding scopes.
+func connectBMCQUICTenant(t *testing.T, server platformv1.BMCServiceServer, tenant string, scopes ...string) grpc.ClientConnInterface {
+	t.Helper()
+	validator := &quicScopeValidator{scopes: scopes, tenant: tenant}
 	handler, err := NewQUICServiceHandler(logging.DefaultLogger(),
 		WithQUICAuthMiddleware(quic.NewAuthMiddleware(quic.WithQUICTokenValidator(validator))))
 	if err != nil {
@@ -52,4 +58,5 @@ func TestSDKQUIC_BMCMethods(t *testing.T) {
 func TestSDKQUIC_BMCMethodsRefuse(t *testing.T) {
 	testSDKBMCRefusesScope(t, "QUIC", connectBMCQUIC)
 	testSDKBMCRefusesNotFound(t, "QUIC", connectBMCQUIC)
+	testSDKBMCTogglesRefuseOtherTenant(t, "QUIC", connectBMCQUICTenant)
 }
