@@ -238,7 +238,11 @@ Six boundaries.
    identified by a MAC address it asserts. Any machine on the segment can claim
    any MAC and receive that MAC's boot script, hostname and `installer.yaml`.
    **The security control is the network segment, not the protocol.** Run the
-   boot server on an isolated provisioning VLAN.
+   boot server on an isolated provisioning VLAN. The SDN provisioning zone's
+   flows admit TCP 8080, 8081 and 10809 to the boot server only
+   ([template listing](../sdn/configuration.md#per-zone-openflow-templates)),
+   so that segment is what "anything that can reach TCP 8080" in boundaries 5
+   and 6 means.
 2. **The boot server is the machine's first root of trust.** It chooses the
    iPXE binary, the kernel, the initrd and the kernel command line. Whoever
    controls it controls every node that boots from it — including the
