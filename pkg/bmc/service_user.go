@@ -15,6 +15,8 @@ package bmc
 
 import (
 	"context"
+	"errors"
+	"strings"
 
 	"github.com/jeremyhahn/go-trusted-platform/pkg/memguard"
 )
@@ -35,14 +37,17 @@ func (s *Service) userManagerFor(ctx context.Context, profileID uint64) (Managed
 }
 
 // profileConfig loads the stored BMC config of the given profile; a missing
-// store or profile is ErrProfileNotFound.
+// store is ErrProfileNotFound. The store's own error passes through
+// unchanged: the store says whether the profile is missing
+// (ErrProfileNotFound) or the lookup failed, and a storage fault must not
+// reach the caller as a missing profile.
 func (s *Service) profileConfig(ctx context.Context, profileID uint64) (*Config, error) {
 	if s.profiles == nil {
 		return nil, ErrProfileNotFound{ProfileID: profileID}
 	}
 	cfg, err := s.profiles.Get(ctx, profileID)
 	if err != nil {
-		return nil, ErrProfileNotFound{ProfileID: profileID}
+		return nil, err
 	}
 	return cfg, nil
 }
@@ -117,7 +122,9 @@ func loginAccountSlot(ctx context.Context, mgr ManagedUserManager, cfg *Config, 
 			continue
 		}
 		listed = true
-		if u.Username == cfg.Username {
+		// Compared case-insensitively: firmware that accepts a login in
+		// any letter case would otherwise let the login account pass.
+		if strings.EqualFold(u.Username, cfg.Username) {
 			return true, nil
 		}
 	}
@@ -249,4 +256,57 @@ func (s *Service) SetUserPrivilege(ctx context.Context, profileID uint64, slot, 
 		return err
 	}
 	return mgr.SetUserPrivilege(ctx, slot, channel, privilege)
+}
+
+// SetUserEnabled enables or disables a user slot on the profile's BMC without
+// touching its password, privilege or channel access (#2489). Disabling the
+// profile's own connection account is refused, as SetUserPrivilege refuses a
+// non-admin privilege on it: the daemon would lock itself out.
+//
+// A Redfish profile is served by the Redfish AccountService manager; every
+// other user operation keeps its IPMI manager (NewUserManager). On Redfish
+// the connection-account guard is the manager's own: it reads only the
+// target account URI it builds itself, refuses a disable of an account it
+// cannot positively identify as another user (ErrConnectionAccount, login
+// names compared case-insensitively), and writes conditionally on the ETag
+// of that read. The account collection is not walked: its member links are
+// service-supplied and are never fetched with the profile's credential.
+func (s *Service) SetUserEnabled(ctx context.Context, profileID uint64, slot uint8, enabled bool) error {
+	cfg, err := s.profileConfig(ctx, profileID)
+	if err != nil {
+		return err
+	}
+	redfish := cfg.Protocol == ProtocolRedfish
+	var mgr ManagedUserManager
+	if redfish {
+		mgr, err = NewRedfishUserManager(cfg, s.logger)
+	} else {
+		// A slot IPMI cannot name is refused before any session is opened.
+		if err := validateSlot(slot); err != nil {
+			return err
+		}
+		mgr, err = NewUserManager(ctx, cfg, s.logger)
+	}
+	if err != nil {
+		return err
+	}
+	defer mgr.Close()
+	if !enabled && !redfish {
+		// The guard reads every IPMI slot; it fails closed when the
+		// login account's slot cannot be established.
+		if err := refuseConnectionAccount(ctx, mgr, cfg, profileID, slot); err != nil {
+			return err
+		}
+	}
+	// The lookup above may have spent the caller's deadline: a request that
+	// has ended changes nothing.
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	err = mgr.SetUserEnabled(ctx, slot, enabled)
+	var conn ErrConnectionAccount
+	if errors.As(err, &conn) {
+		return ErrConnectionAccount{ProfileID: profileID, Slot: slot}
+	}
+	return err
 }
