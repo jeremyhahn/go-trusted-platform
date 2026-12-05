@@ -1209,6 +1209,60 @@ func TestVerifyCertificate_ValidWithDER(t *testing.T) {
 	}
 }
 
+// TestVerifyCertificate_AcceptsClientAndCodeSigningLeaves checks that a
+// trusted leaf whose only extended key usage is client auth or code signing
+// verifies as valid.
+func TestVerifyCertificate_AcceptsClientAndCodeSigningLeaves(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name string
+		eku  x509.ExtKeyUsage
+	}{
+		{"client auth", x509.ExtKeyUsageClientAuth},
+		{"code signing", x509.ExtKeyUsageCodeSigning},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			rootCA := createTestCAWithKey(t, "Test Root CA")
+			key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+			if err != nil {
+				t.Fatalf("failed to generate key: %v", err)
+			}
+			tmpl := &x509.Certificate{
+				SerialNumber:          big.NewInt(time.Now().UnixNano()),
+				Subject:               pkix.Name{CommonName: "leaf.example.com", Organization: []string{"Test Org"}},
+				NotBefore:             time.Now().Add(-time.Hour),
+				NotAfter:              time.Now().Add(24 * time.Hour),
+				KeyUsage:              x509.KeyUsageDigitalSignature,
+				ExtKeyUsage:           []x509.ExtKeyUsage{tc.eku},
+				BasicConstraintsValid: true,
+			}
+			leafDER, err := x509.CreateCertificate(rand.Reader, tmpl, rootCA.cert, &key.PublicKey, rootCA.key)
+			if err != nil {
+				t.Fatalf("failed to create certificate: %v", err)
+			}
+			leaf, err := x509.ParseCertificate(leafDER)
+			if err != nil {
+				t.Fatalf("failed to parse certificate: %v", err)
+			}
+
+			svc := NewCAGRPCService(createTestLogger(), &configurableMockCA{trustedRoot: rootCA.cert}, nil)
+			resp, err := svc.VerifyCertificate(context.Background(), &platformv1.VerifyCertificateRequest{
+				CertificateDer: leaf.Raw,
+			})
+			if err != nil {
+				t.Fatalf("unexpected error: %v", err)
+			}
+			if !resp.Valid || len(resp.Errors) != 0 {
+				t.Errorf("expected valid certificate, valid=%v errors: %v", resp.Valid, resp.Errors)
+			}
+		})
+	}
+}
+
 func TestVerifyCertificate_Expired(t *testing.T) {
 	t.Parallel()
 

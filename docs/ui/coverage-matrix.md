@@ -80,17 +80,17 @@ Issue #1666, slice 1 of the UI epic #1665. One row per gRPC operation (`Service.
 
 | Operation | REST | Web page | platformctl | Playwright spec | Status |
 |---|---|---|---|---|---|
-| `CAService.GetCAInfo` | - | - | - | - | missing |
+| `CAService.GetCAInfo` | `GET /ca/info` | `(dashboard)/ca/info/page.tsx` | - | `real-server/ca-info.spec.ts` | covered |
 | `CAService.InitCA` | - | - | - | - | missing |
 | `CAService.InstallCACertificates` | - | - | - | - | missing |
 | `CAService.UninstallCACertificates` | - | - | - | - | missing |
 | `CAService.IssueCertificate` | `POST /certificates` | `(dashboard)/ca/certificates/page.tsx` | - | `ca.spec.ts`<br>`dashboard.spec.ts` | covered |
-| `CAService.SignCSR` | `POST /sign-csr` | - | - | - | missing |
+| `CAService.SignCSR` | `POST /sign-csr` | - | - | `real-server/ca-info.spec.ts` (asserts no control) | missing: not in the console; needs a platform token scoped `ca:sign-csr`, which a browser session does not hold (waits on a scoped-token design). Rescoped out of PR #2506 (CAService slice 4); the browser Sign CSR workflow stays a tracked #2041 deliverable |
 | `CAService.GetCertificate` | `GET /certificates/{serial}` | `(dashboard)/ca/certificates/[id]/page.tsx` | - | `ca.spec.ts` | covered |
 | `CAService.ListCertificates` | `GET /certificates` | `(dashboard)/ca/certificates/page.tsx`<br>`(dashboard)/dashboard/page.tsx` | - | `auth.spec.ts`<br>`ca.spec.ts`<br>`dashboard.spec.ts` (+1) | covered |
 | `CAService.RevokeCertificate` | `DELETE /certificates/{serial}` | `(dashboard)/ca/certificates/[id]/page.tsx`<br>`(dashboard)/ca/certificates/page.tsx` | - | `ca.spec.ts`<br>`dashboard.spec.ts` | covered |
 | `CAService.RenewCertificate` | `POST /certificates/{serial}/renew` | `(dashboard)/ca/certificates/page.tsx` | - | `ca.spec.ts`<br>`dashboard.spec.ts` | covered |
-| `CAService.VerifyCertificate` | `POST /certificates/verify` | - | - | - | missing |
+| `CAService.VerifyCertificate` | `POST /certificates/verify` | `(dashboard)/ca/info/page.tsx` | - | `real-server/ca-info.spec.ts` | covered |
 | `CAService.GetCRL` | `GET /crl` | `(dashboard)/ca/crl/page.tsx` | - | `ca.spec.ts` | covered |
 | `CAService.GetCABundle` | - | `(dashboard)/ca/bundle/page.tsx` | - | `ca.spec.ts` | covered |
 
@@ -734,7 +734,7 @@ Issue #1666, slice 1 of the UI epic #1665. One row per gRPC operation (`Service.
 | AttestationService | 16 | 15 | 0 | 0 | 1 | 0 |
 | BarrierService | 5 | 0 | 0 | 0 | 5 | 0 |
 | BMCService | 23 | 15 | 0 | 8 | 0 | 0 |
-| CAService | 13 | 7 | 0 | 6 | 0 | 0 |
+| CAService | 13 | 9 | 0 | 4 | 0 | 0 |
 | CacheService | 4 | 0 | 0 | 0 | 0 | 4 |
 | CeremonyService | 7 | 0 | 0 | 7 | 0 | 0 |
 | ClusterService | 5 | 0 | 0 | 5 | 0 | 0 |
@@ -767,7 +767,7 @@ Issue #1666, slice 1 of the UI epic #1665. One row per gRPC operation (`Service.
 | TPMService | 31 | 23 | 7 | 1 | 0 | 0 |
 | VPNService | 8 | 8 | 0 | 0 | 0 | 0 |
 | VTPMService | 23 | 13 | 9 | 0 | 1 | 0 |
-| **Total** | **530** | **304** | **42** | **100** | **53** | **31** |
+| **Total** | **530** | **306** | **42** | **98** | **53** | **31** |
 
 ## Proposed slices
 
@@ -776,7 +776,7 @@ Each slice builds the missing pages and the missing specs for at most 15 operati
 1. **AttestationService: Manifest, AttestationQuote, HostAttestation, VMAttestation, ContainerAttestation, DeviceVerdicts**: 0 operations left: all 9 operations of #2038 are covered (DescribeCallerPolicy, GetAttestationQuote, VerifyAttestationQuote, CollectHostAttestation, CollectVMAttestation, CollectContainerAttestation, PollDeviceVerdicts, and VerifyManifest and DeleteManifest on manifests the real-server harness seeds into the attestation store).
 2. **BMCService (1/2): On, Off, Reset, Cycle, Status, BootDevice…**: 0 operations left: all 15 operations of #2039 are covered (PowerOn, PowerOff, PowerReset, PowerCycle, PowerStatus, ProvisionStatus, SetBootDevice, GetBootDevice, MountISO, UnmountISO, VirtualMediaStatus, GetSensors, GetSystemInfo, Provision, GetWebCertificate) by (dashboard)/devices/bmc/page.tsx through the SDK BMCService, visited by real-server/bmc.spec.ts.
 3. **BMCService (2/2): ReplaceWebCertificate, BMC, FactoryCert, User, UserPassword, UserPrivilege**: 8 operations (8 missing, 0 partial): ReplaceWebCertificate, EnrollBMC, RestoreFactoryCert, ListUsers, CreateUser, DeleteUser, SetUserPassword, SetUserPrivilege.
-4. **CAService: CAInfo, CA, CACertificate, CSR, Certificate**: 6 operations (6 missing, 0 partial): GetCAInfo, InitCA, InstallCACertificates, UninstallCACertificates, SignCSR, VerifyCertificate.
+4. **CAService: CAInfo, CA, CACertificate, CSR, Certificate**: 4 operations left (4 missing, 0 partial): InitCA, InstallCACertificates, UninstallCACertificates, SignCSR. GetCAInfo and VerifyCertificate are covered by PR #2506 ((dashboard)/ca/info/page.tsx, visited by real-server/ca-info.spec.ts); SignCSR waits on a `ca:sign-csr` scoped-token design (docs/plans/2041.md).
 5. **CeremonyService: Init, Status, Cert, Share, CSR**: 7 operations (7 missing, 0 partial): Init, Status, ClaimCertBegin, ClaimCertComplete, ClaimShareBegin, ClaimShareComplete, SignCSR.
 6. **ClusterService: Bootstrap, Join, Leave, Status, Node**: 5 operations (5 missing, 0 partial): Bootstrap, Join, Leave, GetStatus, ListNodes.
 7. **ComputeService (1/2): VM, VMMetric, Disk, Snapshot, Migration**: 0 operations left: all 13 operations of #2044 are covered (SuspendVM, ResumeVM, GetVM, MigrateVM, AttestVM, GetVMMetrics, AttachDisk, DetachDisk, ResizeDisk, CreateSnapshot, GetSnapshot, PrepareMigration, FinalizeMigration) by (dashboard)/compute/vms/[id]/page.tsx, (dashboard)/compute/snapshots pages and (dashboard)/compute/migrations/page.tsx through the SDK ComputeService, visited by real-server/compute.spec.ts, compute-vm-detail.spec.ts and compute-migrations.spec.ts.

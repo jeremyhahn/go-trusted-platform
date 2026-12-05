@@ -198,6 +198,16 @@ func (c *Config) csrKMS() issuance.KMS {
 	return nil
 }
 
+// caPlatformDir returns the platform directory the per-CA object stores are
+// rooted at (<platformDir>/ca/<cn>), where the issuing CA persists its
+// revocation records; empty when the daemon runs without an App.
+func (c *Config) caPlatformDir() string {
+	if c == nil || c.App == nil {
+		return ""
+	}
+	return c.App.PlatformDir
+}
+
 // MCPConfig holds MCP server configuration
 type MCPConfig struct {
 	// ServerName is the MCP server name displayed to clients

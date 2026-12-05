@@ -582,7 +582,7 @@ func (s *RESTServer) SetCAHolder(holder *CAHolder, guard *restapi.ScopeGuard) {
 		}
 		return restapi.NewCAAuthorityAdapter(ca)
 	}
-	handlers := restapi.NewCAHandlers(nil, s.logger, caObjStorage).WithCASource(source).WithKMS(caKMS).WithScopeGuard(guard)
+	handlers := restapi.NewCAHandlers(nil, s.logger, caObjStorage).WithCASource(source).WithPlatformDir(s.config.caPlatformDir()).WithKMS(caKMS).WithScopeGuard(guard)
 	handlers.RegisterRoutes(s.router)
 	s.logger.Info("CA REST routes registered")
 

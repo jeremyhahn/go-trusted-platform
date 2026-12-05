@@ -8,9 +8,11 @@ import (
 	"crypto/rand"
 	"crypto/x509"
 	"crypto/x509/pkix"
+	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"encoding/pem"
+	"errors"
 	"math/big"
 	"net"
 	"net/http"
@@ -24,6 +26,7 @@ import (
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/client/objectstorage"
 	xkmssdk "github.com/jeremyhahn/go-quicbaas/sdk/go/xkms"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/ca/issuance"
+	"github.com/jeremyhahn/go-trusted-platform/pkg/store/object"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"google.golang.org/protobuf/types/known/emptypb"
@@ -102,9 +105,10 @@ func (c *storeOverrideCA) CertificateStore() xkmssdk.CertStore { return c.store 
 type revocationCheckingCA struct {
 	*mockCAService
 	revoked bool
+	err     error
 }
 
-func (c *revocationCheckingCA) IsRevoked(*big.Int) (bool, error) { return c.revoked, nil }
+func (c *revocationCheckingCA) IsRevoked(*big.Int) (bool, error) { return c.revoked, c.err }
 
 // noCRLCA hides the mock's GenerateCRL so the CA lacks CRL support.
 type noCRLCA struct {
@@ -117,19 +121,31 @@ type objectNotFoundError struct{ key string }
 
 func (e objectNotFoundError) Error() string { return "object not found: " + e.key }
 
-// revocationObjects is an object store holding only the listed keys.
+// revocationObjects is an object store holding only the listed keys. A
+// missing key answers with the SDK not-found error; fail, when set, is
+// returned for every lookup instead.
 type revocationObjects struct {
 	objectstorage.Client
 	keys      map[string]bool
+	fail      error
 	requested []string
 }
 
-func (o *revocationObjects) GetObject(_ context.Context, req *objectstorage.GetObjectRequest) (*objectstorage.GetObjectResponse, error) {
+// HeadObject answers whether the key exists, the explicit-absence operation
+// the per-CA object store's Exists uses.
+func (o *revocationObjects) HeadObject(_ context.Context, req *objectstorage.HeadObjectRequest) (*objectstorage.HeadObjectResponse, error) {
 	o.requested = append(o.requested, req.Key)
-	if !o.keys[req.Key] {
-		return nil, objectNotFoundError{key: req.Key}
+	if o.fail != nil {
+		return nil, o.fail
 	}
-	return &objectstorage.GetObjectResponse{}, nil
+	return &objectstorage.HeadObjectResponse{Exists: o.keys[req.Key]}, nil
+}
+
+// caRevocationKey is the full object key of serial's revocation record in
+// the per-CA store of the CA named issuerCN, for a handler with no platform
+// directory set: the adapter namespace plus ca/<issuerCN>/revocations/.
+func caRevocationKey(issuerCN string, serial *big.Int) string {
+	return object.DefaultNamespace + ":ca/" + issuerCN + "/revocations/" + serial.Text(10) + ".json"
 }
 
 // failWriteRecorder records the status but fails every body write.
@@ -337,7 +353,7 @@ func TestCAAPIRest_VerifyCertificate(t *testing.T) {
 	})
 
 	t.Run("revocation record in the object store marks the certificate revoked", func(t *testing.T) {
-		key := "revocations/" + leaf.cert.SerialNumber.Text(10) + ".json"
+		key := caRevocationKey(leaf.cert.Issuer.CommonName, leaf.cert.SerialNumber)
 		objects := &revocationObjects{keys: map[string]bool{key: true}}
 		ca := &revocationCheckingCA{mockCAService: newCA(), revoked: false}
 		resp := verify(t, ca, objects, CertificateVerifyRequest{CertificateDER: leaf.cert.Raw, VerifyRevocation: true})
@@ -353,10 +369,11 @@ func TestCAAPIRest_VerifyCertificate(t *testing.T) {
 		assert.Len(t, objects.requested, 1)
 	})
 
-	t.Run("no object store and no checker is not revoked", func(t *testing.T) {
+	t.Run("no object store and no checker is undetermined, not valid", func(t *testing.T) {
 		resp := verify(t, newCA(), nil, CertificateVerifyRequest{CertificateDER: leaf.cert.Raw, VerifyRevocation: true})
 		assert.False(t, resp.Revoked)
-		assert.True(t, resp.Valid)
+		assert.False(t, resp.Valid)
+		assert.Equal(t, []string{"revocation status could not be determined"}, resp.Errors)
 	})
 
 	t.Run("untrusted chain reports the verifier error", func(t *testing.T) {
@@ -366,6 +383,55 @@ func TestCAAPIRest_VerifyCertificate(t *testing.T) {
 		require.Len(t, resp.Errors, 1)
 		assert.Equal(t, "certificate verification failed: "+resp.Errors[0], resp.Message)
 		assert.Empty(t, resp.Chain)
+	})
+
+	t.Run("revocation store failure is not a Valid verdict", func(t *testing.T) {
+		objects := &revocationObjects{keys: map[string]bool{}, fail: errors.New("store unavailable")}
+		resp := verify(t, newCA(), objects, CertificateVerifyRequest{CertificateDER: leaf.cert.Raw, VerifyRevocation: true})
+		assert.False(t, resp.Valid)
+		assert.False(t, resp.Revoked)
+		assert.Equal(t, []string{"revocation status could not be determined"}, resp.Errors)
+	})
+
+	t.Run("CA revocation check error with no store is not a Valid verdict", func(t *testing.T) {
+		ca := &revocationCheckingCA{mockCAService: newCA(), err: errors.New("lookup failed")}
+		resp := verify(t, ca, nil, CertificateVerifyRequest{CertificateDER: leaf.cert.Raw, VerifyRevocation: true})
+		assert.False(t, resp.Valid)
+		assert.False(t, resp.Revoked)
+		assert.Equal(t, []string{"revocation status could not be determined"}, resp.Errors)
+	})
+
+	t.Run("a record at the bare unprefixed key is not the CA's record", func(t *testing.T) {
+		objects := &revocationObjects{keys: map[string]bool{"revocations/" + leaf.cert.SerialNumber.Text(10) + ".json": true}}
+		resp := verify(t, newCA(), objects, CertificateVerifyRequest{CertificateDER: leaf.cert.Raw, VerifyRevocation: true})
+		assert.True(t, resp.Valid)
+		assert.False(t, resp.Revoked)
+	})
+
+	leafPEM64 := base64.StdEncoding.EncodeToString(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: leaf.cert.Raw}))
+	verifyRaw := func(t *testing.T, ca CAServiceInterface, body []byte) CAVerifyCertificateResponse {
+		t.Helper()
+		router := mux.NewRouter()
+		NewCAHandlers(ca, nil, nil).RegisterRoutes(router)
+		rec := caServe(router, http.MethodPost, "/api/v1/ca/certificates/verify", body)
+		require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+		var resp CAVerifyCertificateResponse
+		require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &resp))
+		return resp
+	}
+
+	t.Run("protobuf JSON body: base64 certificatePem verifies and verifyRevocation is honoured", func(t *testing.T) {
+		body := []byte(`{"certificatePem":"` + leafPEM64 + `","verifyRevocation":true}`)
+		resp := verifyRaw(t, &revocationCheckingCA{mockCAService: newCA(), revoked: true}, body)
+		assert.True(t, resp.Revoked)
+		assert.False(t, resp.Valid)
+		assert.Equal(t, []string{"certificate has been revoked"}, resp.Errors)
+	})
+
+	t.Run("protobuf JSON body: base64 certificatePem of a good certificate is valid", func(t *testing.T) {
+		body := []byte(`{"certificatePem":"` + leafPEM64 + `"}`)
+		resp := verifyRaw(t, newCA(), body)
+		assert.True(t, resp.Valid)
 	})
 }
 

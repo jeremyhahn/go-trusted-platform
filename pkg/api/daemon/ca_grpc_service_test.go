@@ -30,12 +30,14 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jeremyhahn/go-quicbaas/sdk/go/client/objectstorage"
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/platformtoken"
 	xkmssdk "github.com/jeremyhahn/go-quicbaas/sdk/go/xkms"
 	xkmsbackend "github.com/jeremyhahn/go-quicbaas/sdk/go/xkms/backend"
 	xkmsca "github.com/jeremyhahn/go-quicbaas/sdk/go/xkms/ca"
 	grpcapi "github.com/jeremyhahn/go-trusted-platform/pkg/api/grpc"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/ca/issuance/issuancetest"
+	"github.com/jeremyhahn/go-trusted-platform/pkg/store/object"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/util/peercred"
 	platformv1 "github.com/jeremyhahn/go-trusted-platform/sdk/go/gen"
 	"google.golang.org/grpc/codes"
@@ -1258,6 +1260,114 @@ func TestCAGRPCService_VerifyCertificate_ValidDER(t *testing.T) {
 	}
 }
 
+// revocationObjectsDaemon is an object store that holds revocation records
+// at the keys in keys, answers every lookup with fail when it is set, and
+// records the keys requested.
+type revocationObjectsDaemon struct {
+	objectstorage.Client
+	keys      map[string]bool
+	fail      error
+	requested []string
+}
+
+// HeadObject answers whether the key exists, the explicit-absence operation
+// the per-CA object store's Exists uses.
+func (o *revocationObjectsDaemon) HeadObject(_ context.Context, req *objectstorage.HeadObjectRequest) (*objectstorage.HeadObjectResponse, error) {
+	o.requested = append(o.requested, req.Key)
+	if o.fail != nil {
+		return nil, o.fail
+	}
+	return &objectstorage.HeadObjectResponse{Exists: o.keys[req.Key]}, nil
+}
+
+func TestCAGRPCService_VerifyCertificate_RevocationFailsClosed(t *testing.T) {
+	t.Parallel()
+
+	rootCA := createTestCAWithKey(t, "Test Root CA")
+	leafCert := createCertSignedByCA(t, "test.example.com", rootCA)
+	// The record lives in the issuing CA's own store: the adapter's
+	// namespace plus <platformDir>/ca/<issuer CN>.
+	const platformDir = "/var/lib/trusted-platform"
+	revocationKey := object.DefaultNamespace + ":" + "var/lib/trusted-platform/ca/" + leafCert.Issuer.CommonName +
+		"/revocations/" + leafCert.SerialNumber.Text(10) + ".json"
+	const unknown = "revocation status could not be determined"
+
+	tests := []struct {
+		name        string
+		revokedErr  error
+		objects     objectstorage.Client
+		wantValid   bool
+		wantRevoked bool
+		wantErrors  []string
+	}{
+		{
+			name:       "store failure is not valid",
+			objects:    &revocationObjectsDaemon{fail: errors.New("store unavailable")},
+			wantErrors: []string{unknown},
+		},
+		{
+			name:       "CA lookup error is not valid",
+			revokedErr: errors.New("lookup failed"),
+			wantErrors: []string{unknown},
+		},
+		{
+			name:      "no record means not revoked",
+			objects:   &revocationObjectsDaemon{},
+			wantValid: true,
+		},
+		{
+			name:      "a record at the bare unprefixed key is not the CA's record",
+			objects:   &revocationObjectsDaemon{keys: map[string]bool{"revocations/" + leafCert.SerialNumber.Text(10) + ".json": true}},
+			wantValid: true,
+		},
+		{
+			name:        "revocation record means revoked",
+			objects:     &revocationObjectsDaemon{keys: map[string]bool{revocationKey: true}},
+			wantRevoked: true,
+			wantErrors:  []string{"certificate has been revoked"},
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			mockCA := &configurableMockCA{
+				trustedRoot: rootCA.cert,
+				revokedErr:  tc.revokedErr,
+			}
+			svc := &CAGRPCService{ca: mockCA, objStorage: tc.objects, platformDir: platformDir}
+
+			resp, err := svc.VerifyCertificate(context.Background(), &platformv1.VerifyCertificateRequest{
+				CertificateDer:   leafCert.Raw,
+				VerifyRevocation: true,
+			})
+			if err != nil {
+				t.Fatalf("unexpected error: %v", err)
+			}
+			if resp.Valid != tc.wantValid {
+				t.Errorf("Valid = %v, want %v (errors: %v)", resp.Valid, tc.wantValid, resp.Errors)
+			}
+			if resp.Revoked != tc.wantRevoked {
+				t.Errorf("Revoked = %v, want %v", resp.Revoked, tc.wantRevoked)
+			}
+			if len(resp.Errors) != len(tc.wantErrors) {
+				t.Fatalf("Errors = %v, want %v", resp.Errors, tc.wantErrors)
+			}
+			for i := range tc.wantErrors {
+				if resp.Errors[i] != tc.wantErrors[i] {
+					t.Errorf("Errors[%d] = %q, want %q", i, resp.Errors[i], tc.wantErrors[i])
+				}
+			}
+			if store, ok := tc.objects.(*revocationObjectsDaemon); ok && tc.wantRevoked {
+				if len(store.requested) != 1 || store.requested[0] != revocationKey {
+					t.Errorf("requested keys = %v, want [%s]", store.requested, revocationKey)
+				}
+			}
+		})
+	}
+}
+
 func TestCAGRPCService_VerifyCertificate_ValidPEM(t *testing.T) {
 	t.Parallel()
 
@@ -1357,6 +1467,60 @@ func TestCAGRPCService_VerifyCertificate_WithIntermediate(t *testing.T) {
 	}
 	if !resp.Valid {
 		t.Errorf("expected valid certificate, errors: %v", resp.Errors)
+	}
+}
+
+// TestCAGRPCService_VerifyCertificate_AcceptsClientAndCodeSigningLeaves checks
+// that a trusted leaf whose only extended key usage is client auth or code
+// signing verifies as valid.
+func TestCAGRPCService_VerifyCertificate_AcceptsClientAndCodeSigningLeaves(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name string
+		eku  x509.ExtKeyUsage
+	}{
+		{"client auth", x509.ExtKeyUsageClientAuth},
+		{"code signing", x509.ExtKeyUsageCodeSigning},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			rootCA := createTestCAWithKey(t, "Test Root CA")
+			key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+			if err != nil {
+				t.Fatalf("failed to generate key: %v", err)
+			}
+			tmpl := &x509.Certificate{
+				SerialNumber:          big.NewInt(time.Now().UnixNano()),
+				Subject:               pkix.Name{CommonName: "leaf.example.com", Organization: []string{"Test Org"}},
+				NotBefore:             time.Now().Add(-time.Hour),
+				NotAfter:              time.Now().Add(24 * time.Hour),
+				KeyUsage:              x509.KeyUsageDigitalSignature,
+				ExtKeyUsage:           []x509.ExtKeyUsage{tc.eku},
+				BasicConstraintsValid: true,
+			}
+			leafDER, err := x509.CreateCertificate(rand.Reader, tmpl, rootCA.cert, &key.PublicKey, rootCA.key)
+			if err != nil {
+				t.Fatalf("failed to create certificate: %v", err)
+			}
+			leaf, err := x509.ParseCertificate(leafDER)
+			if err != nil {
+				t.Fatalf("failed to parse certificate: %v", err)
+			}
+
+			svc := &CAGRPCService{ca: &configurableMockCA{trustedRoot: rootCA.cert}}
+			resp, err := svc.VerifyCertificate(context.Background(), &platformv1.VerifyCertificateRequest{
+				CertificateDer: leaf.Raw,
+			})
+			if err != nil {
+				t.Fatalf("unexpected error: %v", err)
+			}
+			if !resp.Valid || len(resp.Errors) != 0 {
+				t.Errorf("expected valid certificate, valid=%v errors: %v", resp.Valid, resp.Errors)
+			}
+		})
 	}
 }
 
@@ -1460,6 +1624,37 @@ func TestCAGRPCService_VerifyCertificate_WithTrustedRoots(t *testing.T) {
 	}
 	if !resp.Valid {
 		t.Errorf("expected valid certificate with trusted root, errors: %v", resp.Errors)
+	}
+}
+
+// TestCAGRPCService_VerifyCertificate_TrustedRootEncodings: a PEM trusted root
+// anchors the chain like a DER one, and a malformed root is a request error
+// rather than a silently dropped anchor.
+func TestCAGRPCService_VerifyCertificate_TrustedRootEncodings(t *testing.T) {
+	t.Parallel()
+
+	rootCA := createTestCAWithKey(t, "External Root CA")
+	leafCert := createCertSignedByCA(t, "test.example.com", rootCA)
+	svc := &CAGRPCService{ca: &configurableMockCA{}}
+	rootPEM := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: rootCA.cert.Raw})
+
+	resp, err := svc.VerifyCertificate(context.Background(), &platformv1.VerifyCertificateRequest{
+		CertificateDer: leafCert.Raw,
+		TrustedRoots:   [][]byte{rootPEM},
+	})
+	if err != nil {
+		t.Fatalf("PEM root: unexpected error: %v", err)
+	}
+	if !resp.Valid {
+		t.Errorf("PEM root: expected valid, errors: %v", resp.Errors)
+	}
+
+	_, err = svc.VerifyCertificate(context.Background(), &platformv1.VerifyCertificateRequest{
+		CertificateDer: leafCert.Raw,
+		TrustedRoots:   [][]byte{[]byte("not a certificate")},
+	})
+	if status.Code(err) != codes.InvalidArgument {
+		t.Fatalf("malformed root: err = %v, want InvalidArgument", err)
 	}
 }
 func TestCAGRPCService_GetCRL_NilCA(t *testing.T) {
@@ -2744,6 +2939,7 @@ type configurableMockCA struct {
 	issuedCert             *x509.Certificate
 	issueCertErr           error
 	revokeErr              error
+	revokedErr             error
 	bundleErr              error
 	bundleFilteredErr      error
 	bundle                 []byte
@@ -2822,7 +3018,7 @@ func (m *configurableMockCA) GenerateCRL(_ context.Context) ([]byte, error) {
 	return nil, errors.New("CRL generation not supported")
 }
 func (m *configurableMockCA) IsRevoked(serial *big.Int) (bool, error) {
-	return false, nil
+	return false, m.revokedErr
 }
 
 // mockCAWithCRL extends configurableMockCA with CRL generation support
