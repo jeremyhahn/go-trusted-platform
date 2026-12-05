@@ -7,15 +7,15 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"io"
 	"strings"
 	"sync"
 
 	quicbaassdk "github.com/jeremyhahn/go-quicbaas/sdk/go"
 )
 
-// TenantClientFactory returns a fresh QRDB tenant client. The daemon passes
-// the SDK's TenantMgmtService().Tenant so every tenant gets its own client.
+// TenantClientFactory returns a QRDB tenant client. The daemon passes the
+// SDK's TenantMgmtService().Tenant, whose client is the SDK's shared QRDB
+// transport: this package binds a wrapper per tenant and never closes it.
 type TenantClientFactory func() (quicbaassdk.QRDBTenantClient, error)
 
 // ErrBarrierTenantMismatch is returned when a tenant-bound barrier client is
@@ -34,10 +34,13 @@ var ErrBarrierInitShares = errors.New("tenant barrier share strategy is not supp
 // backend is unreachable, not the tenant's barrier state unknown.
 var ErrBarrierClientUnavailable = errors.New("tenant barrier client unavailable")
 
-// ProbeTenantClientFactory resolves one QRDB tenant client from factory and
-// closes it, so the daemon advertises the barrier only when the factory
+// ProbeTenantClientFactory resolves one QRDB tenant client from factory, so
+// the daemon advertises the barrier only when the factory
 // yields a usable client. A nil factory, a factory error and a nil client
-// all return an error wrapping ErrBarrierClientUnavailable.
+// all return an error wrapping ErrBarrierClientUnavailable. The client shares
+// the SDK's QRDB transport (TenantMgmt returns the client's shared transport),
+// so it is never closed here: closing it would cut the daemon's only QRDB
+// connection.
 func ProbeTenantClientFactory(factory TenantClientFactory) error {
 	if factory == nil {
 		return fmt.Errorf("%w: no factory", ErrBarrierClientUnavailable)
@@ -49,7 +52,6 @@ func ProbeTenantClientFactory(factory TenantClientFactory) error {
 	if tc == nil {
 		return fmt.Errorf("%w: no client", ErrBarrierClientUnavailable)
 	}
-	closeTenantClient(tc)
 	return nil
 }
 
@@ -97,19 +99,17 @@ func (p *perTenantBarrierClient) clientFor(ctx context.Context, tenantID string)
 	// Cache a client only for a tenant the server knows, so arbitrary
 	// tenant IDs cannot grow the map (it is pruned on DeleteTenant).
 	resp, err := tc.GetTenant(ctx, tenantID)
+	// A discarded tc is never closed: it shares the SDK's QRDB transport.
 	if err != nil {
-		closeTenantClient(tc)
 		return nil, fmt.Errorf("resolve tenant barrier client for %s: %w", tenantID, err)
 	}
 	if resp == nil {
-		closeTenantClient(tc)
 		return nil, fmt.Errorf("resolve tenant barrier client for %s: %w", tenantID, ErrNilTenantInfo)
 	}
 	p.mu.Lock()
 	if c, ok := p.clients[tenantID]; ok {
-		// Another caller cached a client first: use it, close ours.
+		// Another caller cached a client first: use it, drop ours.
 		p.mu.Unlock()
-		closeTenantClient(tc)
 		return c, nil
 	}
 	c = &boundTenantBarrierClient{tenantID: tenantID, inner: &sdkTenantBarrierClient{c: tc}}
@@ -118,24 +118,12 @@ func (p *perTenantBarrierClient) clientFor(ctx context.Context, tenantID string)
 	return c, nil
 }
 
-// closeTenantClient closes a tenant client that is not cached, when it holds
-// a connection (implements io.Closer).
-func closeTenantClient(tc quicbaassdk.QRDBTenantClient) {
-	if cl, ok := tc.(io.Closer); ok {
-		_ = cl.Close()
-	}
-}
-
-// forget drops the client bound to tenantID (after its tenant is deleted)
-// and closes it, like the discard paths in clientFor.
+// forget drops the client bound to tenantID (after its tenant is deleted).
+// The client shares the SDK's QRDB transport, so it is never closed here.
 func (p *perTenantBarrierClient) forget(tenantID string) {
 	p.mu.Lock()
-	c, ok := p.clients[tenantID]
 	delete(p.clients, tenantID)
 	p.mu.Unlock()
-	if ok && c != nil && c.inner != nil && c.inner.c != nil {
-		closeTenantClient(c.inner.c)
-	}
 }
 
 func (p *perTenantBarrierClient) TenantBarrierInit(ctx context.Context, req *quicbaassdk.QRDBTenantBarrierInitRequest) error {
