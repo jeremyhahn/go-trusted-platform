@@ -23,14 +23,18 @@ import "time"
 // owned by pkg/webservice/v1/rest/device (`POST /api/v1/devices/templates`)
 // and never reaches this handler.
 type TemplateRequest struct {
-	ID          ID                     `json:"id,omitempty"`
-	TenantID    string                 `json:"tenant_id,omitempty"`
-	Name        string                 `json:"name,omitempty"`
-	Description string                 `json:"description,omitempty"`
-	Role        string                 `json:"role,omitempty"`
-	Config      []byte                 `json:"config,omitempty"`
-	MatchRules  *MatchRulesRequest     `json:"match_rules,omitempty"`
-	Template    *TemplateRequestNested `json:"template,omitempty"`
+	ID          ID                 `json:"id,omitempty"`
+	TenantID    string             `json:"tenant_id,omitempty"`
+	Name        string             `json:"name,omitempty"`
+	Description string             `json:"description,omitempty"`
+	Role        string             `json:"role,omitempty"`
+	Config      []byte             `json:"config,omitempty"`
+	MatchRules  *MatchRulesRequest `json:"match_rules,omitempty"`
+	// UpdatedAt (RFC3339), when a PUT sends it, must equal the stored
+	// template's: a different value means another update won, and the PUT
+	// answers 409 instead of overwriting it.
+	UpdatedAt string                 `json:"updated_at,omitempty"`
+	Template  *TemplateRequestNested `json:"template,omitempty"`
 }
 
 // TemplateRequestNested mirrors TemplateRequest's flat fields for the
@@ -43,6 +47,7 @@ type TemplateRequestNested struct {
 	Role        string             `json:"role,omitempty"`
 	Config      []byte             `json:"config,omitempty"`
 	MatchRules  *MatchRulesRequest `json:"match_rules,omitempty"`
+	UpdatedAt   string             `json:"updated_at,omitempty"`
 }
 
 // TemplateResponse represents a device template in API responses.
