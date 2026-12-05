@@ -12,6 +12,7 @@ import { Gated } from '@/components/features/capabilities/gated';
 import { useCapabilities } from '@/hooks/use-capabilities';
 import { usePXE, useToast } from '@/hooks';
 import { PXE_OPS, pxeErrorMessage } from './ops';
+import { PXEConfirm } from './pxe-confirm';
 
 /** The provisioning states an operator can set (UpdateState). */
 export const PROVISIONING_STATES: ProvisioningState[] = [
@@ -222,21 +223,16 @@ export function PXEDeviceDialog({ deviceId, mac, open, onOpenChange, onChanged }
             </div>
 
             {pending ? (
-              <div className="rounded-md border border-border p-3 space-y-2" data-testid="pxe-device-confirm">
-                <p className="text-sm">
-                  {pending.kind === 'state'
+              <PXEConfirm
+                message={
+                  pending.kind === 'state'
                     ? `Set device ${device.id} to ${pending.state}? The server records the change as a provisioning event.`
-                    : `Mark device ${device.id} enrolled with certificate ${pending.serial}?`}
-                </p>
-                <div className="flex gap-2">
-                  <Button variant="outline" size="sm" disabled={busy} onClick={() => setPending(null)}>
-                    Cancel
-                  </Button>
-                  <Button size="sm" disabled={busy} onClick={onConfirm}>
-                    Confirm
-                  </Button>
-                </div>
-              </div>
+                    : `Mark device ${device.id} enrolled with certificate ${pending.serial}?`
+                }
+                busy={busy}
+                onCancel={() => setPending(null)}
+                onConfirm={onConfirm}
+              />
             ) : null}
 
             <div className="space-y-2" data-testid="pxe-device-events" data-capability-op={PXE_OPS.events}>
