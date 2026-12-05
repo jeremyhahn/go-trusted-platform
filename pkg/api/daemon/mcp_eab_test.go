@@ -558,7 +558,7 @@ func TestEAB_RevokeCredential(t *testing.T) {
 	cred, _ := svc.Generate(context.Background(), eab.GenerateParams{ProfileID: 1, TenantID: "t"})
 	p := newEABProvider(svc, nil)
 
-	result, err := p.EABRevokeCredential(context.Background(), cred.ID, 99)
+	result, err := p.EABRevokeCredential(operatorContext(), cred.ID, 99)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -577,7 +577,7 @@ func TestEAB_RevokeCredential(t *testing.T) {
 func TestEAB_RevokeCredential_PropagatesError(t *testing.T) {
 	svc := newFakeEABService()
 	p := newEABProvider(svc, nil)
-	_, err := p.EABRevokeCredential(context.Background(), 99, 0)
+	_, err := p.EABRevokeCredential(operatorContext(), 99, 0)
 	var notFound eab.ErrCredentialNotFound
 	if !errors.As(err, &notFound) {
 		t.Errorf("expected ErrCredentialNotFound, got %v", err)
@@ -649,7 +649,7 @@ func TestEAB_DeleteCredential(t *testing.T) {
 	cred, _ := svc.Generate(context.Background(), eab.GenerateParams{ProfileID: 1, TenantID: "t"})
 	p := newEABProvider(svc, nil)
 
-	result, err := p.EABDeleteCredential(context.Background(), cred.ID)
+	result, err := p.EABDeleteCredential(operatorContext(), cred.ID)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -658,7 +658,7 @@ func TestEAB_DeleteCredential(t *testing.T) {
 		t.Errorf("expected status=deleted, got %v", m["status"])
 	}
 
-	_, err = p.EABDeleteCredential(context.Background(), 999)
+	_, err = p.EABDeleteCredential(operatorContext(), 999)
 	var notFound eab.ErrCredentialNotFound
 	if !errors.As(err, &notFound) {
 		t.Errorf("expected ErrCredentialNotFound, got %v", err)
@@ -670,7 +670,7 @@ func TestEAB_MarkCredentialUsed(t *testing.T) {
 	cred, _ := svc.Generate(context.Background(), eab.GenerateParams{ProfileID: 1, TenantID: "t"})
 	p := newEABProvider(svc, nil)
 
-	result, err := p.EABMarkCredentialUsed(context.Background(), cred.ID)
+	result, err := p.EABMarkCredentialUsed(operatorContext(), cred.ID)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -682,7 +682,7 @@ func TestEAB_MarkCredentialUsed(t *testing.T) {
 		t.Errorf("expected credential to be marked used, got %v", cred.Status)
 	}
 
-	_, err = p.EABMarkCredentialUsed(context.Background(), 999)
+	_, err = p.EABMarkCredentialUsed(operatorContext(), 999)
 	var notFound eab.ErrCredentialNotFound
 	if !errors.As(err, &notFound) {
 		t.Errorf("expected ErrCredentialNotFound, got %v", err)
