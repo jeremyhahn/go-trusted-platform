@@ -7,7 +7,7 @@
  * sits in the capability gate on its POST op (#2067).
  */
 
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 
 import { Gated } from '@/components/features/capabilities/gated';
 import { Button } from '@/components/ui/button';
@@ -48,19 +48,29 @@ export function TenantDEKCard({ tenantId }: { tenantId: string }) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
+  // loadGeneration drops a status read that a later load or a rotation
+  // overtook, so a late answer never overwrites the rotated version (F11).
+  const loadGeneration = useRef(0);
+
   const load = useCallback(async () => {
     if (!statusCap.enabled) {
       return;
     }
+    const generation = ++loadGeneration.current;
     try {
       const res = await tenant.getDEKStatus(tenantId);
+      if (generation !== loadGeneration.current) {
+        return;
+      }
       if (res.success) {
         setStatus((res.data?.dekStatus ?? null) as DEKStatus | null);
       } else {
         setError(res.error?.message ?? 'request failed');
       }
     } catch (e) {
-      setError(e instanceof Error ? e.message : 'request failed');
+      if (generation === loadGeneration.current) {
+        setError(e instanceof Error ? e.message : 'request failed');
+      }
     }
   }, [tenant, tenantId, statusCap.enabled]);
 
@@ -72,6 +82,8 @@ export function TenantDEKCard({ tenantId }: { tenantId: string }) {
     setConfirm(false);
     setBusy(true);
     setError(null);
+    // A status read still in flight answers for the pre-rotation key: drop it.
+    loadGeneration.current += 1;
     let succeeded = false;
     try {
       const res = await tenant.rotateDEK({ tenantId });

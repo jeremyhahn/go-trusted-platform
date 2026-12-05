@@ -97,6 +97,46 @@ describe('TenantDEKCard', () => {
     await waitFor(() => expect(statusReads(sent)).toBe(2));
   });
 
+);
+
+  it('drops a status read that a rotation overtook (F11)', async () => {
+    const sent = stubControlPlane({
+      'GET /api/v1/capabilities': caps(),
+      'GET /api/v1/tenants/t1/dek': ok({ dekStatus: { tenantId: 't1', version: 4 } }),
+      'POST /api/v1/tenants/t1/dek/rotate': ok({ tenantId: 't1', oldVersion: 3, newVersion: 4 }),
+    });
+    // Hold the first status read in flight; it answers the pre-rotation version.
+    const inner = globalThis.fetch;
+    let release: () => void = () => {};
+    let held = false;
+    vi.stubGlobal('fetch', async (input: RequestInfo | URL, init?: RequestInit) => {
+      const res = await inner(input, init);
+      const url = new URL(input instanceof Request ? input.url : String(input));
+      if (!held && (init?.method ?? 'GET').toUpperCase() === 'GET' && url.pathname === '/api/v1/tenants/t1/dek') {
+        held = true;
+        await new Promise<void>((r) => (release = r));
+        return new Response(JSON.stringify({ success: true, data: { dekStatus: { tenantId: 't1', version: 3 } } }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      return res;
+    });
+    renderCard();
+
+    await waitFor(() => expect(statusReads(sent)).toBe(1));
+    fireEvent.click(await enabledButton('Rotate DEK'));
+    await screen.findByText('Rotate the tenant DEK?');
+    fireEvent.click(await enabledButton('Rotate'));
+    const status = screen.getByTestId('tenant-dek-status');
+    await waitFor(() => expect(status.textContent).toContain('version 4'));
+
+    release();
+    await new Promise((r) => setTimeout(r, 20));
+    expect(status.textContent).toContain('version 4');
+    expect(status.textContent).not.toContain('version 3');
+  }
+
   it('withholds the status read and rotate the server does not offer', async () => {
     const sent = stubControlPlane({
       'GET /api/v1/capabilities': caps([STATUS, ROTATE]),
