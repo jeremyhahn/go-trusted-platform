@@ -23,8 +23,10 @@ import (
 	quicbaassdk "github.com/jeremyhahn/go-quicbaas/sdk/go"
 )
 
-// rawKVTenantPrefix starts every multi-tenant key the quicbaas
-// KeyspaceResolver builds: "__t:{tenant}:{entityType}:{id}".
+// rawKVTenantPrefix starts every tenant-scoped raw-KV key:
+// "__t:{tenant}:{entityType}:{id}". The facade serves only the system
+// tenant's keyspace, so such a key of a requested entity type stops the
+// rewrite instead of moving.
 const rawKVTenantPrefix = "__t:"
 
 // rawKVRecord is one stored record waiting to move to its facade key.
@@ -36,16 +38,17 @@ type rawKVRecord struct {
 
 // RewriteRawKVKeys moves the records of each entity type once from the
 // raw-KV keys the quicbaas KeyspaceResolver builds to the keys the qrdb
-// facade (NewQRDBGenericDAO, NewTenantQRDBGenericDAO) reads:
+// facade (NewQRDBGenericDAO, the system tenant's keyspace) reads:
 //
-//	"{entityType}:{id}"                -> "{entityType}/{id}"
-//	"__t:{tenant}:{entityType}:{id}"   -> "{tenant}/{entityType}/{id}"
+//	"{entityType}:{id}" -> "{entityType}/{id}"
 //
 // The stored bytes are copied unchanged, then the raw key is deleted. A
 // facade key that already holds the same bytes only has its raw key deleted;
 // one that holds different bytes stops the rewrite with an error naming the
-// entity type and both keys, and nothing more is deleted. A tenant that is
-// empty or contains "/" is refused, as NewTenantQRDBGenericDAO refuses it.
+// entity type and both keys, and nothing more is deleted. A tenant-scoped
+// raw key "__t:{tenant}:{entityType}:{id}" of a requested entity type has no
+// facade key in the system keyspace: the rewrite refuses it before anything
+// is written for that entity type.
 // Keys of other entity types, index keys and facade keys are left as they
 // are, so a second run moves nothing. It returns the number of records moved.
 //
@@ -74,9 +77,10 @@ func RewriteRawKVKeys(ctx context.Context, store quicbaassdk.QRDBKVStore, entity
 	return moved, nil
 }
 
-// collectRawKVRecords scans the single-tenant and multi-tenant raw-KV
-// prefixes for entityType before anything is written, so the scan never sees
-// its own changes.
+// collectRawKVRecords scans the raw-KV prefix for entityType before anything
+// is written, so the scan never sees its own changes. It then scans the
+// tenant-scoped prefix and fails closed on any "__t:{tenant}:{entityType}:{id}"
+// record: the facade serves only the system tenant's keyspace.
 func collectRawKVRecords(ctx context.Context, store quicbaassdk.QRDBKVStore, entityType string) ([]rawKVRecord, error) {
 	var records []rawKVRecord
 	plainPrefix := entityType + ":"
@@ -94,27 +98,23 @@ func collectRawKVRecords(ctx context.Context, store quicbaassdk.QRDBKVStore, ent
 		return nil, fmt.Errorf("rewrite raw-KV keys %q: scan %q: %w", entityType, plainPrefix, err)
 	}
 
-	err = store.Scan(ctx, rawKVTenantPrefix, func(key string, value []byte) error {
-		tenant, rest, found := strings.Cut(strings.TrimPrefix(key, rawKVTenantPrefix), ":")
+	var tenantKey string
+	err = store.Scan(ctx, rawKVTenantPrefix, func(key string, _ []byte) error {
+		_, rest, found := strings.Cut(strings.TrimPrefix(key, rawKVTenantPrefix), ":")
 		if !found || !strings.HasPrefix(rest, plainPrefix) {
 			return nil
 		}
-		id, ok := rawKVID(strings.TrimPrefix(rest, plainPrefix))
-		if !ok {
-			return nil
+		if _, ok := rawKVID(strings.TrimPrefix(rest, plainPrefix)); ok && tenantKey == "" {
+			tenantKey = key
 		}
-		if tenant == "" || strings.Contains(tenant, "/") {
-			return fmt.Errorf("raw-KV key %q: tenant %q must be non-empty and must not contain '/'", key, tenant)
-		}
-		records = append(records, rawKVRecord{
-			rawKey:    key,
-			facadeKey: tenant + "/" + entityType + "/" + id,
-			value:     append([]byte(nil), value...),
-		})
 		return nil
 	})
 	if err != nil {
 		return nil, fmt.Errorf("rewrite raw-KV keys %q: scan %q: %w", entityType, rawKVTenantPrefix, err)
+	}
+	if tenantKey != "" {
+		return nil, fmt.Errorf("rewrite raw-KV keys %q: tenant-scoped record %q cannot move to the system keyspace",
+			entityType, tenantKey)
 	}
 	return records, nil
 }
