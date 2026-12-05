@@ -106,10 +106,26 @@ attestation is what actually establishes trust afterwards
 
 ---
 
-## Managing devices — API only
+## Managing devices
 
-**There is no `platformctl pxe` command group.** Every device-lifecycle
-operation is an API call:
+`platformctl pxe` covers the device lifecycle:
+
+```bash
+platformctl pxe register --mac 00:11:22:33:44:55 --port <port-id>
+platformctl pxe list
+platformctl pxe get <device-id>
+platformctl pxe get-by-mac 00:11:22:33:44:55
+platformctl pxe events <device-id>
+
+platformctl pxe authorize <device-id> --target-vlan <vlan-id>
+platformctl pxe quarantine <device-id> --reason <reason>
+platformctl pxe retry <device-id>
+platformctl pxe set-state <device-id> --state <state> --reason <reason>
+platformctl pxe set-enrolled <device-id> --certificate-serial <serial>
+platformctl pxe remove <device-id>
+```
+
+The same operations are API calls:
 
 ```bash
 curl -s        https://platform.example.com/api/v1/pxe/devices
@@ -128,7 +144,8 @@ the device's provisioning history.
 to an isolated state rather than being left ambiguous, and `retry` is how it
 comes back once you know why.
 
-You can also start and stop the PXE service itself:
+You can also start and stop the PXE service itself, with
+`platformctl pxe status|start|stop` or over the API:
 
 ```bash
 curl -s        https://platform.example.com/api/v1/pxe/status
