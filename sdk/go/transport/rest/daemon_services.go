@@ -77,8 +77,21 @@ const daemonAlreadyRunningPrefix = "service already running: "
 // process), which its gRPC service reports as FailedPrecondition, so the
 // generic POST-409-is-AlreadyExists rule would break parity (docs/SPEC.md).
 // A 409 from AttestDevice is the challenge refusing (FailedPrecondition, #2136).
+// A 409 from the PXE service's start or stop is its state refusing (FailedPrecondition over gRPC).
+// A 409 from PXE Authorize is the device's state refusing it (FailedPrecondition over gRPC).
+// A 409 from PXE UpdateState is the device's state refusing the transition (FailedPrecondition over gRPC).
+// A 409 from PXE Quarantine, Retry or SetDeviceEnrolled is the device's state
+// refusing it (FailedPrecondition over gRPC). PXE RegisterDevice keeps the
+// generic rule: its 409 is a duplicate device (AlreadyExists over gRPC).
 var restConflictCodes = map[string]func(message string) codes.Code{
-	platformv1.DeviceService_AttestDevice_FullMethodName: alwaysFailedPrecondition,
+	platformv1.DeviceService_AttestDevice_FullMethodName:   alwaysFailedPrecondition,
+	platformv1.PXEService_StartService_FullMethodName:      alwaysFailedPrecondition,
+	platformv1.PXEService_StopService_FullMethodName:       alwaysFailedPrecondition,
+	platformv1.PXEService_Authorize_FullMethodName:         alwaysFailedPrecondition,
+	platformv1.PXEService_UpdateState_FullMethodName:       alwaysFailedPrecondition,
+	platformv1.PXEService_Quarantine_FullMethodName:        alwaysFailedPrecondition,
+	platformv1.PXEService_Retry_FullMethodName:             alwaysFailedPrecondition,
+	platformv1.PXEService_SetDeviceEnrolled_FullMethodName: alwaysFailedPrecondition,
 	platformv1.PlatformDaemon_StartService_FullMethodName: func(message string) codes.Code {
 		if strings.HasPrefix(message, daemonAlreadyRunningPrefix) {
 			return codes.AlreadyExists
@@ -87,6 +100,10 @@ var restConflictCodes = map[string]func(message string) codes.Code{
 	},
 	platformv1.PlatformDaemon_StopService_FullMethodName:    alwaysFailedPrecondition,
 	platformv1.PlatformDaemon_RestartService_FullMethodName: alwaysFailedPrecondition,
+	// The BMC handler's 409 on a user enable or disable is the refusal to
+	// change the profile's connection account, FailedPrecondition on gRPC.
+	platformv1.BMCService_EnableUser_FullMethodName:  alwaysFailedPrecondition,
+	platformv1.BMCService_DisableUser_FullMethodName: alwaysFailedPrecondition,
 }
 
 // alwaysFailedPrecondition is the conflict code of a route whose every 409
