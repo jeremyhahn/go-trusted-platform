@@ -15,6 +15,7 @@ package daemon
 
 import (
 	"context"
+	"fmt"
 	"testing"
 
 	"github.com/jeremyhahn/go-trusted-platform/pkg/sdn/ovs"
@@ -97,6 +98,41 @@ func TestSDNService_FlushFlows_FlushesNonPolicyFlows(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, uint32(2), resp.GetDeletedCount())
 	assert.Equal(t, 1, m.GetCallCount("DeleteAllFlows"), "the flush is unconditional (docs/sdn/engineering.md)")
+}
+
+// TestFlushFlows_RefusesLivePolicyCookieAfterRestart covers F3: after a
+// daemon restart s.policies is empty, so the guard must read the live flow
+// cookies, not only the in-memory policy map.
+func TestFlushFlows_RefusesLivePolicyCookieAfterRestart(t *testing.T) {
+	t.Run("live policy cookie refuses", func(t *testing.T) {
+		svc, m := newPolicyFlowsService(t)
+		m.OnListFlows(func(ctx context.Context, bridgeName string) ([]*ovs.Flow, error) {
+			return []*ovs.Flow{
+				{Cookie: "0x0", Table: 0, Priority: 0},
+				{Cookie: fmt.Sprintf("0x%x", policyFlowCookie("p1", 0)), Table: 0, Priority: 100},
+			}, nil
+		})
+
+		_, err := svc.FlushFlows(context.Background(), &platformv1.FlushFlowsRequest{BridgeId: "br0"})
+		require.Error(t, err)
+		assert.Equal(t, codes.FailedPrecondition, status.Code(err))
+		assert.Contains(t, err.Error(), "br0")
+		assert.Zero(t, m.GetCallCount("DeleteAllFlows"))
+	})
+
+	t.Run("non-policy cookie still flushes", func(t *testing.T) {
+		svc, m := newPolicyFlowsService(t)
+		m.OnListFlows(func(ctx context.Context, bridgeName string) ([]*ovs.Flow, error) {
+			return []*ovs.Flow{
+				{Cookie: fmt.Sprintf("0x%x", uint64(0x1234)<<48|0x77), Table: 0, Priority: 100},
+			}, nil
+		})
+
+		resp, err := svc.FlushFlows(context.Background(), &platformv1.FlushFlowsRequest{BridgeId: "br0"})
+		require.NoError(t, err)
+		assert.Equal(t, uint32(1), resp.GetDeletedCount())
+		assert.Equal(t, 1, m.GetCallCount("DeleteAllFlows"))
+	})
 }
 
 // A flush deletes only the flows it observed, by exact cookie: a gateway
