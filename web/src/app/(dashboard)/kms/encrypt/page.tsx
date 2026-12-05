@@ -58,6 +58,11 @@ const HASH_OP = "POST /api/v1/kms/hash";
 const RANDOM_OP = "POST /api/v1/kms/random";
 const HMAC_OP = "POST /api/v1/kms/hmac/{name}";
 const VERIFY_OP = "POST /api/v1/kms/hmac/{name}/verify";
+// The pinned go-quicbaas (v0.12.0-alpha) keys each MAC with a fresh random
+// data key (go-quicbaas#1782), so a verify of a MAC it just computed answers
+// Invalid. HMAC compute and verify stay withheld until the pin bump (#906,
+// #937) adopts the fix; drop this and re-gate both buttons then.
+const HMAC_WITHHELD = "HMAC waits on the go-quicbaas pin bump (#906)";
 const DATA_KEY_OP = "POST /api/v1/kms/data-keys";
 const WRAPPED_OP = "POST /api/v1/kms/data-keys/wrapped";
 const VERSIONS_OP = "GET /api/v1/kms/keys/{name}/versions";
@@ -318,26 +323,35 @@ export default function KMSCryptoToolsPage() {
             <Label htmlFor="hmac-message">Message</Label>
             <Input id="hmac-message" value={hmacMessage} onChange={(e) => setHmacMessage(e.target.value)} />
           </div>
-          <Gated op={HMAC_OP}>
-            <Button onClick={() => void onHMAC()} disabled={!hmacKey.trim() || hmac.isLoading}>
+          <p data-testid="hmac-withheld" className="text-sm text-muted-foreground">
+            {HMAC_WITHHELD}
+          </p>
+          <Button
+            data-capability-op={HMAC_OP}
+            onClick={() => void onHMAC()}
+            disabled
+            title={HMAC_WITHHELD}
+          >
               {hmac.isLoading && <Loader2 className="mr-2 h-4 w-4 animate-spin" />}
               Compute HMAC
             </Button>
-          </Gated>
+          </Button>
+          
           <div className="space-y-2">
             <Label htmlFor="hmac-value">HMAC (base64)</Label>
             <Input id="hmac-value" value={hmacValue} onChange={(e) => setHmacValue(e.target.value)} />
           </div>
-          <Gated op={VERIFY_OP}>
-            <Button
-              variant="outline"
-              onClick={() => void onVerify()}
-              disabled={!hmacKey.trim() || !hmacValue.trim() || verify.isLoading}
-            >
+          <Button
+            data-capability-op={VERIFY_OP}
+            variant="outline"
+            onClick={() => void onVerify()}
+            disabled
+            title={HMAC_WITHHELD}
+          >
               {verify.isLoading && <Loader2 className="mr-2 h-4 w-4 animate-spin" />}
               Verify HMAC
             </Button>
-          </Gated>
+          </Button>
           {shownVerdict !== undefined && (
             <p data-testid="hmac-verdict" className={shownVerdict ? "text-sm text-green-600" : "text-sm text-destructive"}>
               {shownVerdict ? "Valid" : "Invalid"}

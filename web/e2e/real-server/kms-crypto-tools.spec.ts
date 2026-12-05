@@ -27,6 +27,8 @@ const RANDOM_PATH = '/api/v1/kms/random';
 const DATA_KEY_PATH = '/api/v1/kms/data-keys';
 const WRAPPED_PATH = '/api/v1/kms/data-keys/wrapped';
 const NOT_OFFERED = 'not offered by this server';
+// The reason the page withholds HMAC compute and verify (go-quicbaas#1782).
+const HMAC_WITHHELD = 'HMAC waits on the go-quicbaas pin bump (#906)';
 
 const CREATE_KEY_OP = 'POST /api/v1/kms/keys';
 const KMS_OPS = [STATUS_OP, HASH_OP, RANDOM_OP, HMAC_OP, VERIFY_OP, DATA_KEY_OP, WRAPPED_OP, VERSIONS_OP, CREATE_KEY_OP];
@@ -213,19 +215,38 @@ test.describe('KMS Crypto tools (real server)', () => {
     await expect(adminPage.getByTestId('kms-random-bytes')).toHaveText(b64Hex(answer.bytes ?? ''));
   });
 
-  test('HMAC compute is withheld when the server does not offer it', async ({ adminPage, sdk }) => {
+  // The page withholds HMAC compute and verify until the go-quicbaas pin bump
+  // (#906, #937) adopts go-quicbaas#1782. The tests that press the HMAC
+  // buttons below are fixme until then; drop this test and unfix them with it.
+  test('HMAC compute and verify are withheld until the go-quicbaas pin bump (#906)', async ({ adminPage }) => {
+    const seen: string[] = [];
+    adminPage.on('request', (req) => {
+      if (req.method() === 'POST' && new URL(req.url()).pathname.startsWith('/api/v1/kms/hmac')) seen.push(req.url());
+    });
+    await openTools(adminPage);
+    await expect(adminPage.getByTestId('hmac-withheld')).toHaveText(HMAC_WITHHELD);
+    for (const name of ['Compute HMAC', 'Verify HMAC']) {
+      const button = adminPage.getByRole('button', { name, exact: true });
+      await expect(button).toBeDisabled();
+      await expect(button).toHaveAttribute('title', HMAC_WITHHELD);
+      await button.click({ force: true });
+    }
+    expect(seen).toEqual([]);
+  });
+
+  test.fixme('HMAC compute is withheld when the server does not offer it (go-quicbaas#1782, pin bump #906)', async ({ adminPage, sdk }) => {
     const caps = await kmsCapabilities(sdk);
     test.skip(caps[HMAC_OP].enabled, 'the server offers HMAC compute');
     await expectWithheld(adminPage, 'Compute HMAC', caps[HMAC_OP], 'POST', hmacPath(HMAC_KEY));
   });
 
-  test('HMAC verify is withheld when the server offers compute but not verify', async ({ adminPage, sdk }) => {
+  test.fixme('HMAC verify is withheld when the server offers compute but not verify (go-quicbaas#1782, pin bump #906)', async ({ adminPage, sdk }) => {
     const caps = await kmsCapabilities(sdk);
     test.skip(!caps[HMAC_OP].enabled || caps[VERIFY_OP].enabled, 'verify is offered, or compute is not');
     await expectWithheld(adminPage, 'Verify HMAC', caps[VERIFY_OP], 'POST', verifyPath(HMAC_KEY));
   });
 
-  test('HMAC computes with a created key and rejects a tampered MAC', async ({ adminPage, sdk }) => {
+  test.fixme('HMAC computes with a created key and rejects a tampered MAC (go-quicbaas#1782, pin bump #906)', async ({ adminPage, sdk }) => {
     const caps = await kmsCapabilities(sdk);
     test.skip(!caps[HMAC_OP].enabled || !caps[VERIFY_OP].enabled || !caps[CREATE_KEY_OP].enabled, 'HMAC or key create not offered');
     const made: string[] = [];
@@ -253,11 +274,11 @@ test.describe('KMS Crypto tools (real server)', () => {
 
   // Upstream gap in go-quicbaas v0.12.0-alpha: MemoryCryptoManager keys
   // each HMAC with a fresh random data key (KMSService.GenerateDataKey), so
-  // the server answers valid=false for the MAC it just computed. Unfix this
-  // together with TestUpstreamCryptoManagerHMACRoundTrip
-  // (pkg/webservice/v1/rest/kms/hmac_roundtrip_test.go) once go-quicbaas
-  // derives the HMAC key from the named key's stored material.
-  test.fixme('HMAC verifies the MAC it computed with a created key', async ({ adminPage, sdk }) => {
+  // the server answers valid=false for the MAC it just computed. Fixed by
+  // go-quicbaas#1782; unfix this together with
+  // TestUpstreamCryptoManagerHMACRoundTrip
+  // (pkg/webservice/v1/rest/kms/hmac_roundtrip_test.go) in the pin bump #906/#937.
+  test.fixme('HMAC verifies the MAC it computed with a created key (go-quicbaas#1782, pin bump #906)', async ({ adminPage, sdk }) => {
     const caps = await kmsCapabilities(sdk);
     test.skip(!caps[HMAC_OP].enabled || !caps[VERIFY_OP].enabled || !caps[CREATE_KEY_OP].enabled, 'HMAC or key create not offered');
     const made: string[] = [];
@@ -277,7 +298,7 @@ test.describe('KMS Crypto tools (real server)', () => {
     }
   });
 
-  test('HMAC shows the server refusal for a key it does not hold', async ({ adminPage, sdk }) => {
+  test.fixme('HMAC shows the server refusal for a key it does not hold (go-quicbaas#1782, pin bump #906)', async ({ adminPage, sdk }) => {
     const caps = await kmsCapabilities(sdk);
     test.skip(!caps[HMAC_OP].enabled, 'the server does not offer HMAC compute');
     const key = unknownKey(HMAC_KEY);
