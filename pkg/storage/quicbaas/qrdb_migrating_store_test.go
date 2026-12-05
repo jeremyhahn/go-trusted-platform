@@ -226,16 +226,33 @@ func TestMigratingKVStore_ScanAndListServeFacadeKeysOnly(t *testing.T) {
 // A facade Get reads the facade key and nothing else: a record under its raw
 // key is never served.
 func TestMigratingKVStore_GetNeverReadsRawKey(t *testing.T) {
+	real := startRealQRDBStore(t)
 	ctx := context.Background()
-	inner := newCountingKVStore()
-	inner.data[entityTypeUser+":42"] = []byte(`{"id":42}`)
+	rawKey := entityTypeUser + ":7501"
+	facadeKey := entityTypeUser + "/7501"
+	mustPut(t, real, rawKey, `{"id":7501}`)
 
-	m := newMigratingKVStore(inner, logging.DefaultLogger(), entityTypeUser)
-	got, err := m.Get(ctx, entityTypeUser+"/42")
-	require.NoError(t, err)
+	recording := &getRecordingKVStore{QRDBKVStore: real}
+	m := newMigratingKVStore(recording, logging.DefaultLogger(), entityTypeUser)
+	got, _ := m.Get(ctx, facadeKey)
 	assert.Nil(t, got, "a facade Get served the raw record")
 
-	inner.mu.Lock()
-	defer inner.mu.Unlock()
-	assert.Equal(t, 1, inner.gets, "a facade Get read a second key")
+	recording.mu.Lock()
+	defer recording.mu.Unlock()
+	assert.Equal(t, []string{facadeKey}, recording.keys, "a facade Get read a second key")
+}
+
+// getRecordingKVStore forwards every call to the real store and records the
+// keys Get was asked for.
+type getRecordingKVStore struct {
+	quicbaassdk.QRDBKVStore
+	mu   sync.Mutex
+	keys []string
+}
+
+func (s *getRecordingKVStore) Get(ctx context.Context, key string) ([]byte, error) {
+	s.mu.Lock()
+	s.keys = append(s.keys, key)
+	s.mu.Unlock()
+	return s.QRDBKVStore.Get(ctx, key)
 }

@@ -66,9 +66,10 @@ type rawKVRecord struct {
 // Keys of other entity types, index keys and facade keys are left as they
 // are, so a second run moves nothing. It returns the number of records moved.
 //
-// migratingKVStore runs the rewrite on first use of the store and retries a
-// failed one later; until a record moves, its Get falls back to the raw key
-// (read-through).
+// migratingKVStore runs the rewrite once, on the factory's first getter call
+// of a migrated type, and only on a store with a guarded create. Until it has
+// completed the factory keeps the raw-key DAOs for those types; the facade
+// never reads a raw key.
 func RewriteRawKVKeys(ctx context.Context, store quicbaassdk.QRDBKVStore, entityTypes ...string) (int, error) {
 	return rewriteRawKVKeys(ctx, store, nil, entityTypes...)
 }
