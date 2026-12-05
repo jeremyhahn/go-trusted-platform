@@ -184,7 +184,10 @@ func TestDaemonREST_RegistryAdmitsTheMTLSOperator(t *testing.T) {
 		reg := &deleteRecordingRegistry{}
 		guard := restapi.NewScopeGuard(roleTokens{
 			"scoped": {Scopes: []string{"registry:read", "registry:write", "registry:delete"}, Roles: []string{"operator"}},
-		}, newTestMTLSPeerAuthenticator(t, bundle.CAPool), nil)
+		}, newTestMTLSPeerAuthenticator(t, bundle.CAPool), nil,
+			// The IAM PEP decides a certificate caller's permission (#2016);
+			// the admin gate then admits the operator certificate's role.
+			restapi.WithPeerAuthorizationChecker(allowingPeerChecker{}))
 		s.SetRegistryHandlers(statusRecordingRegistry{reg}, guard)
 		return s, reg
 	}
