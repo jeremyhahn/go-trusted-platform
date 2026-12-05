@@ -15,6 +15,7 @@ package quicbaas
 
 import (
 	"context"
+	"errors"
 	"strings"
 
 	"github.com/jeremyhahn/go-trusted-platform/pkg/device/entities"
@@ -200,6 +201,9 @@ func (d *DeviceProfileDAO) FindMatchingProfile(ctx context.Context, macAddr, ser
 	macAddr = strings.ToLower(macAddr)
 	serial = strings.ToUpper(serial)
 
+	// A record that fails to decode may be the device's own profile: a scan
+	// that matched nothing returns the decode failure, not a miss.
+	var decodeErr error
 	pageToken := ""
 
 	for {
@@ -212,6 +216,9 @@ func (d *DeviceProfileDAO) FindMatchingProfile(ctx context.Context, macAddr, ser
 			var profile entities.DeviceProfile
 			if err := datastore.DecodeEntity(entity.Data, &profile); err != nil {
 				d.logger.Warn("Failed to deserialize device profile", "id", entity.ID, "error", err)
+				if decodeErr == nil {
+					decodeErr = ErrDeserializationFailed{EntityType: entityTypeDeviceProfile, Cause: err}
+				}
 				continue
 			}
 
@@ -226,6 +233,9 @@ func (d *DeviceProfileDAO) FindMatchingProfile(ctx context.Context, macAddr, ser
 		pageToken = nextToken
 	}
 
+	if decodeErr != nil {
+		return nil, decodeErr
+	}
 	return nil, ErrNotFoundByIndex{EntityType: entityTypeDeviceProfile, IndexField: "MatchRules", Value: "no match"}
 }
 
@@ -251,6 +261,9 @@ func (d *DeviceProfileDAO) FindByEKSerial(ctx context.Context, ekSerial string) 
 		return nil, ErrNotFoundByIndex{EntityType: entityTypeDeviceProfile, IndexField: "EKSerial", Value: ekSerial}
 	}
 
+	// A record that fails to decode may be the device's own profile: a scan
+	// that matched nothing returns the decode failure, not a miss.
+	var decodeErr error
 	pageToken := ""
 
 	for {
@@ -263,6 +276,9 @@ func (d *DeviceProfileDAO) FindByEKSerial(ctx context.Context, ekSerial string) 
 			var profile entities.DeviceProfile
 			if err := datastore.DecodeEntity(entity.Data, &profile); err != nil {
 				d.logger.Warn("Failed to deserialize device profile", "id", entity.ID, "error", err)
+				if decodeErr == nil {
+					decodeErr = ErrDeserializationFailed{EntityType: entityTypeDeviceProfile, Cause: err}
+				}
 				continue
 			}
 
@@ -277,6 +293,9 @@ func (d *DeviceProfileDAO) FindByEKSerial(ctx context.Context, ekSerial string) 
 		pageToken = nextToken
 	}
 
+	if decodeErr != nil {
+		return nil, decodeErr
+	}
 	return nil, ErrNotFoundByIndex{EntityType: entityTypeDeviceProfile, IndexField: "EKSerial", Value: ekSerial}
 }
 
@@ -329,6 +348,9 @@ func (d *DeviceProfileDAO) FindByExactMAC(ctx context.Context, mac string) (*ent
 		return nil, ErrNotFoundByIndex{EntityType: entityTypeDeviceProfile, IndexField: "MACAddress", Value: mac}
 	}
 
+	// A record that fails to decode may be the device's own profile: a scan
+	// that matched nothing returns the decode failure, not a miss.
+	var decodeErr error
 	pageToken := ""
 
 	for {
@@ -341,6 +363,9 @@ func (d *DeviceProfileDAO) FindByExactMAC(ctx context.Context, mac string) (*ent
 			var profile entities.DeviceProfile
 			if err := datastore.DecodeEntity(entity.Data, &profile); err != nil {
 				d.logger.Warn("Failed to deserialize device profile", "id", entity.ID, "error", err)
+				if decodeErr == nil {
+					decodeErr = ErrDeserializationFailed{EntityType: entityTypeDeviceProfile, Cause: err}
+				}
 				continue
 			}
 
@@ -355,6 +380,9 @@ func (d *DeviceProfileDAO) FindByExactMAC(ctx context.Context, mac string) (*ent
 		pageToken = nextToken
 	}
 
+	if decodeErr != nil {
+		return nil, decodeErr
+	}
 	return nil, ErrNotFoundByIndex{EntityType: entityTypeDeviceProfile, IndexField: "MACAddress", Value: mac}
 }
 
@@ -362,13 +390,18 @@ func (d *DeviceProfileDAO) FindByExactMAC(ctx context.Context, mac string) (*ent
 // 1. Exact EK serial match
 // 2. Exact MAC address match
 // 3. Prefix match rules (MAC prefix, serial prefix, model)
-// Returns ErrNotFoundByIndex if no matching profile is found.
+// Returns ErrNotFoundByIndex if no matching profile is found. Only a step
+// that finds no record falls through to the next; a storage failure at any
+// step is returned as is.
 func (d *DeviceProfileDAO) FindConfigForDevice(ctx context.Context, ekSerial, mac string) (*entities.DeviceProfile, error) {
 	// Try exact EK serial match first
 	if ekSerial != "" {
 		profile, err := d.FindByEKSerial(ctx, ekSerial)
 		if err == nil {
 			return profile, nil
+		}
+		if !isProfileNotFound(err) {
+			return nil, err
 		}
 	}
 
@@ -378,6 +411,9 @@ func (d *DeviceProfileDAO) FindConfigForDevice(ctx context.Context, ekSerial, ma
 		if err == nil {
 			return profile, nil
 		}
+		if !isProfileNotFound(err) {
+			return nil, err
+		}
 	}
 
 	// Fall back to prefix match rules using MAC
@@ -386,7 +422,16 @@ func (d *DeviceProfileDAO) FindConfigForDevice(ctx context.Context, ekSerial, ma
 		if err == nil {
 			return profile, nil
 		}
+		if !isProfileNotFound(err) {
+			return nil, err
+		}
 	}
 
 	return nil, ErrNotFoundByIndex{EntityType: entityTypeDeviceProfile, IndexField: "ConfigForDevice", Value: "no match"}
+}
+
+// isProfileNotFound reports whether a profile lookup step found no record,
+// as opposed to failing in storage.
+func isProfileNotFound(err error) bool {
+	return errors.As(err, &ErrNotFoundByIndex{}) || errors.Is(err, datastore.ErrRecordNotFound)
 }

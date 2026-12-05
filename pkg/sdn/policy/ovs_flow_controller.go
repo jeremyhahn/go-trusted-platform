@@ -132,7 +132,7 @@ func (c *OVSFlowController) DeleteFlow(bridgeName string, match string) error {
 	return nil
 }
 
-// DeleteFlowsByPort deletes all flows for a specific port
+// DeleteFlowsByPort deletes the port's table-0 flows
 func (c *OVSFlowController) DeleteFlowsByPort(bridgeName string, portID string) error {
 	if bridgeName == "" {
 		return ErrInvalidBridgeName
@@ -145,8 +145,11 @@ func (c *OVSFlowController) DeleteFlowsByPort(bridgeName string, portID string) 
 	ctx, cancel := context.WithTimeout(context.Background(), c.timeout)
 	defer cancel()
 
-	// Build match string for port
-	match := fmt.Sprintf("in_port=%s", portID)
+	// The port's flows in table 0 only: every flow the zone manager and
+	// the policy engine install on a port sits there, while the gateway
+	// pipeline's later tables (conntrack gate, verdict, reply hand-off)
+	// belong to other owners and must survive a zone move.
+	match := fmt.Sprintf("table=0,in_port=%s", portID)
 
 	if err := c.client.DeleteFlow(ctx, bridgeName, match); err != nil {
 		return &WrappedError{Msg: fmt.Sprintf("failed to delete flows for port %s", portID), Err: err}

@@ -143,8 +143,8 @@ this server has no such route.
 | PUT | `/installs/{hostname}/{filename}` | Install-log upload | always |
 | GET | `/installs/` · `/installs/{hostname}/` | HTML index | always |
 | GET | `/installs/{hostname}/{filename}` | Serve a stored log as `text/plain` | always |
-| PUT | `/config/mac/{mac}/{key}` | Orchestrator stages a per-node value | always (503 if `InstallsDir == ""`) |
-| GET | `/config/mac/{mac}/{key}` | Node reads the staged value | always (503 if `InstallsDir == ""`) |
+| PUT | `/config/mac/{mac}/{key}` | Orchestrator stages a per-node value | only on a listener with `UnauthenticatedConfigWrites` (the bootstrap container); otherwise 403, and always 403 on a `DeviceFacing` listener (platformd). 503 if `InstallsDir == ""` |
+| GET | `/config/mac/{mac}/{key}` | Node reads the staged value | bootstrap listener only; 403 on a `DeviceFacing` listener, which also refuses the `GET /installs/` index (503 if `InstallsDir == ""`) |
 
 **The two MAC formats are not the same, and this is the single easiest thing to
 get wrong here.**
@@ -224,7 +224,10 @@ a stale record is not evidence, and the probe treats 503 as "ask again".
   log never appears in the index.
 - `/proxy/` accepts `https` only; anything else is a 400. TLS verification is
   mandatory, TLS 1.3 is the floor, and the root pool is `ProxyCACertPool` or the
-  system pool. **There is no host allowlist.**
+  system pool. On the bootstrap listener there is no host allowlist; a
+  `DeviceFacing` listener (platformd) fetches only the boot-entry asset URLs
+  and `ProxyAllowedHosts` (pxe `proxy-allowed-hosts`), on every redirect hop,
+  and answers 403 otherwise. Logged proxy URLs carry no query or user info.
 
 **Keys in use today:** `hostname` and `installer.yaml`. The server stores plain
 bytes and interprets nothing — the consumer decides the format.
@@ -263,10 +266,33 @@ who arrived here can find them:
 
 **The install-complete webhook route exists only when the operator sets
 `pxe.ServiceConfig.WebhookEnabled`** (default `false`). Disabled, the path is
-not registered and answers 404 like any unknown path. Enabled, it is
-**unauthenticated**: the caller is a booting node that presents no credential,
-and the device is identified by the MAC in the request body. What a booting
-node should present is #238; `WebhookSecret` is reserved for it and unused.
+not registered and answers 404 like any unknown path. Enabled, it admits only
+a report that passes two checks, in this order:
+
+1. **HMAC signature (#240).** The `X-PXE-Webhook-Signature` header is `sha256=`
+   and the lower-case hex HMAC-SHA256 of the raw request body under
+   `pxe.ServiceConfig.WebhookSecret`.
+2. **Device identity (ruling 673).** The TLS connection carries a verified mTLS
+   client certificate chain, and the lower-case hex SHA-256 of its leaf
+   certificate is the IDevID fingerprint recorded for the device registered
+   under the MAC address the report names. A re-enrolment before install
+   completion replaces the recorded fingerprint; once the install-complete
+   webhook has presented it, the fingerprint is binding and a later enrolment
+   does not change it (owner ruling 1234).
+
+The refusals:
+
+| Status | When |
+|---|---|
+| `401` | no webhook secret configured (every report is refused); `X-PXE-Webhook-Signature` missing or wrong; no verified device client certificate on the connection |
+| `400` | the body cannot be read, does not decode, or names no MAC address |
+| `403` | no device is recorded for the reported MAC; the device has no IDevID fingerprint recorded; the client certificate is not the one whose fingerprint is recorded for that device (for example another device's certificate) |
+
+Any other failure of the device lookup maps through the normal error writer (a
+server without the device lookup answers service unavailable). The HMAC secret
+is shared by every machine; the client certificate is what ties a report to one
+device, so a report signed with the right secret but sent over another
+device's certificate is refused.
 
 **The `REST base` column is a locator, not the contract.** It gives the prefix a
 route hangs under; it does not give the route. The normative per-route path
@@ -366,8 +392,9 @@ the role gate alone applies.
 | `GET /api/v1/pxe/devices/{id}/events` | `GetEvents` | `pxe:read` |
 
 `POST /api/v1/pxe/webhook/complete` takes neither the admin gate nor a scope:
-its caller is a booting node, and it presents no credential (#238). It is the
-one PXE route wider than its RPC, `WebhookComplete`, which needs `pxe:write`. [`docs/provisioning/api.md`](../provisioning/api.md) §6
+its caller is a booting node, which presents an HMAC of the body under
+`WebhookSecret` instead (#240, §4). Its RPC, `WebhookComplete`, needs
+`pxe:write`. [`docs/provisioning/api.md`](../provisioning/api.md) §6
 covers the provisioning half of the control plane.
 
 ---

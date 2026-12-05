@@ -38,6 +38,25 @@ func TestConnect_NilOptions(t *testing.T) {
 	}
 }
 
+// TestConnect_RefusesAShortPXEWebhookKey: the PXE webhook key is an
+// HMAC-SHA256 key, and FIPS 140-only mode panics in crypto/hmac on one
+// shorter than 112 bits, so Connect refuses a 1-13 byte key before dialing.
+// No key at all still means no webhook signing.
+func TestConnect_RefusesAShortPXEWebhookKey(t *testing.T) {
+	ctx := context.Background()
+	for _, n := range []int{1, MinPXEWebhookKeyLen - 1} {
+		opts := &platform.Options{RESTAddr: "https://127.0.0.1:1", PXEWebhookKey: make([]byte, n)}
+		_, err := Connect(ctx, opts)
+		var short ErrPXEWebhookKeyShort
+		if !errors.As(err, &short) || short.Len != n {
+			t.Errorf("Connect with a %d-byte PXE webhook key error = %v, want ErrPXEWebhookKeyShort", n, err)
+		}
+	}
+	if got := signPXEWebhookBody(make([]byte, MinPXEWebhookKeyLen-1), []byte("{}")); got != "" {
+		t.Errorf("signPXEWebhookBody with a short key = %q, want empty", got)
+	}
+}
+
 func TestConnect_EmptyAddress(t *testing.T) {
 	ctx := context.Background()
 	opts := platform.NewOptions()

@@ -541,9 +541,11 @@ device mount fails (`ErrTransportConstructionFailed`).
 `zones/{zone}/sign`, `zones/{zone}/dnssec` and `register`.
 `SetPXERouterHandlers` (`pkg/api/daemon/pxe_rest.go`) mounts the PXE operator
 routes (`pkg/webservice/v1/rest/pxe`) at `/api/v1/pxe` over the same
-`PXEGRPCService`: `status`, `start`, `stop` and `devices/**`. platformd sets no
-PXE backend, so every PXE route answers 503 `SERVICE_NOT_CONFIGURED`, as the
-other transports do. Both run behind the REST scope guard; the PXE router
+`PXEGRPCService`: `status`, `start`, `stop` and `devices/**`. platformd builds
+the PXE backend from its `pxe:` section and starts the backend's listeners with
+the daemon; with no `pxe:` section, or with `enabled: false`, there is no
+backend and every PXE route answers 503 `SERVICE_NOT_CONFIGURED`, as the other
+transports do. The PXE RPCs accept only system-tenant callers. Both run behind the REST scope guard; the PXE router
 checks each route's scope itself through the guard:
 
 | Routes | Scope |
@@ -556,8 +558,8 @@ checks each route's scope itself through the guard:
 | `DELETE /api/v1/pxe/devices/{id}` | `pxe:delete` |
 
 Each scope is the one the gRPC catalog gives the matching rpc. A missing
-credential answers 401 and a missing scope 403. The credential-less install
-webhook (`POST /api/v1/pxe/webhook/complete`, #238) and the per-MAC PXE gateway
+credential answers 401 and a missing scope 403. The HMAC-signed install
+webhook (`POST /api/v1/pxe/webhook/complete`, #240) and the per-MAC PXE gateway
 routes are the webservice's; the daemon does not mount them. The daemon refuses
 to start when either mount fails (`ErrTransportConstructionFailed`).
 

@@ -28,6 +28,7 @@ import (
 	"regexp"
 	"strings"
 	"sync/atomic"
+	"syscall"
 	"time"
 
 	"github.com/jeremyhahn/go-trusted-platform/pkg/logging"
@@ -573,7 +574,10 @@ func (s *HTTPServer) handleDataFiles(w http.ResponseWriter, r *http.Request) {
 // handleProxy proxies HTTPS requests for iPXE (which doesn't support HTTPS).
 func (s *HTTPServer) handleProxy(w http.ResponseWriter, r *http.Request) {
 	// Extract the URL from the path: /proxy/https/host/path
-	path := strings.TrimPrefix(r.URL.Path, "/proxy/")
+	// The escaped path and the raw query rebuild the upstream URL exactly as
+	// configured (a signed or versioned kernel URL keeps its query); the same
+	// string is authorized and fetched.
+	path := strings.TrimPrefix(r.URL.EscapedPath(), "/proxy/")
 	if path == "" {
 		http.Error(w, "Missing URL", http.StatusBadRequest)
 		return
@@ -589,14 +593,20 @@ func (s *HTTPServer) handleProxy(w http.ResponseWriter, r *http.Request) {
 	scheme := parts[0]
 	rest := parts[1]
 	targetURL := fmt.Sprintf("%s://%s", scheme, rest)
+	if r.URL.RawQuery != "" {
+		targetURL += "?" + r.URL.RawQuery
+	}
 
 	// Validate URL
 	parsedURL, err := url.Parse(targetURL)
 	if err != nil {
-		s.logger.Errorf("invalid proxy URL %s: %v", targetURL, err)
+		s.logger.Errorf("invalid proxy URL %s://%s", scheme, logSafePath(rest))
 		http.Error(w, "Invalid URL", http.StatusBadRequest)
 		return
 	}
+	// Logs never carry the query or user information: a signed asset
+	// URL's signature stays out of the daemon log.
+	logURL := logSafeURL(parsedURL)
 
 	// Only allow https proxying
 	if parsedURL.Scheme != "https" {
@@ -604,7 +614,13 @@ func (s *HTTPServer) handleProxy(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	s.logger.Info("proxying request", "url", targetURL)
+	if !s.proxyTargetAllowed(parsedURL) {
+		s.logger.Warn("proxy destination refused", "url", logURL)
+		http.Error(w, "Proxy destination not allowed", http.StatusForbidden)
+		return
+	}
+
+	s.logger.Info("proxying request", "url", logURL)
 
 	// Create HTTP client with reasonable timeout for large files.
 	// TLS verification is mandatory — use the configured CA pool or the
@@ -615,17 +631,64 @@ func (s *HTTPServer) handleProxy(w http.ResponseWriter, r *http.Request) {
 	if s.config.ProxyCACertPool != nil {
 		tlsCfg.RootCAs = s.config.ProxyCACertPool
 	}
+	// Internal destinations stay refused unless the operator named this
+	// exact URL as a boot asset; a host or prefix match is not enough.
+	// The exception is recomputed for every redirect hop, so a configured
+	// asset cannot lead the proxy to an internal URL nobody named.
+	var allowPrivate atomic.Bool
+	allowPrivate.Store(s.config.proxyAllowPrivateDestinations || s.configuredBootAssetURL(targetURL))
+	dialer := &net.Dialer{
+		Timeout: 30 * time.Second,
+		// Control runs for every resolved address, so names that resolve inside are refused too.
+		Control: func(network, address string, _ syscall.RawConn) error {
+			host, _, err := net.SplitHostPort(address)
+			if err != nil {
+				return fmt.Errorf("proxy destination %q: %w", address, err)
+			}
+			ip := net.ParseIP(host)
+			if ip == nil {
+				return fmt.Errorf("proxy destination %q is not an IP address", address)
+			}
+			if !allowPrivate.Load() && proxyDestinationBlocked(ip) {
+				return fmt.Errorf("proxy destination %s is not allowed", ip)
+			}
+			return nil
+		},
+	}
 	client := &http.Client{
 		Timeout: 5 * time.Minute, // Large files like kernels/initrds
 		Transport: &http.Transport{
 			TLSClientConfig: tlsCfg,
+			DialContext:     dialer.DialContext,
+			// Every hop dials afresh, so each one passes the destination check.
+			DisableKeepAlives: true,
+		},
+		CheckRedirect: func(req *http.Request, via []*http.Request) error {
+			if len(via) >= maxProxyRedirects {
+				return fmt.Errorf("proxy stopped after %d redirects", len(via))
+			}
+			if req.URL.Scheme != "https" {
+				return fmt.Errorf("proxy refuses redirect to %s", logSafeURL(req.URL))
+			}
+			if !s.proxyTargetAllowed(req.URL) {
+				return fmt.Errorf("proxy refuses redirect to unauthorized destination %s", logSafeURL(req.URL))
+			}
+			allowPrivate.Store(s.config.proxyAllowPrivateDestinations || s.configuredBootAssetURL(req.URL.String()))
+			return nil
 		},
 	}
 
 	// Fetch the remote resource
 	resp, err := client.Get(targetURL)
 	if err != nil {
-		s.logger.Errorf("proxy fetch failed for %s: %v", targetURL, err)
+		// *url.Error repeats the request URL, query included: log its
+		// cause only.
+		cause := err
+		var urlErr *url.Error
+		if errors.As(err, &urlErr) {
+			cause = urlErr.Err
+		}
+		s.logger.Errorf("proxy fetch failed for %s: %v", logURL, cause)
 		http.Error(w, "Failed to fetch remote resource", http.StatusBadGateway)
 		return
 	}
@@ -643,6 +706,68 @@ func (s *HTTPServer) handleProxy(w http.ResponseWriter, r *http.Request) {
 	if _, err := io.Copy(w, resp.Body); err != nil {
 		s.logger.Errorf("error streaming proxy response: %v", err)
 	}
+}
+
+// sharedAddressSpace is the 100.64.0.0/10 carrier-grade NAT range.
+var sharedAddressSpace = &net.IPNet{IP: net.IPv4(100, 64, 0, 0).To4(), Mask: net.CIDRMask(10, 32)}
+
+// maxProxyRedirects bounds the HTTPS redirect hops a boot-asset fetch follows.
+const maxProxyRedirects = 10
+
+// proxyDestinationBlocked reports whether the proxy must not dial ip.
+// It applies on every listener, the bootstrap one included: a bootstrap
+// /proxy/ fetch reaches a loopback, private, link-local or shared-address
+// destination only when that URL is a configured boot asset (#1694), so
+// the proxy cannot be pointed at internal services nobody configured.
+func proxyDestinationBlocked(ip net.IP) bool {
+	return ip.IsLoopback() ||
+		ip.IsPrivate() ||
+		ip.IsLinkLocalUnicast() ||
+		ip.IsLinkLocalMulticast() ||
+		ip.IsInterfaceLocalMulticast() ||
+		ip.IsMulticast() ||
+		ip.IsUnspecified() ||
+		sharedAddressSpace.Contains(ip)
+}
+
+// proxyTargetAllowed reports whether /proxy/ may fetch u. A listener that
+// is not DeviceFacing keeps the historical open proxy (address checks
+// still apply); a DeviceFacing one fetches only a configured boot asset
+// URL or a URL on ProxyAllowedHosts (#1694).
+func (s *HTTPServer) proxyTargetAllowed(u *url.URL) bool {
+	if !s.config.DeviceFacing {
+		return true
+	}
+	if u == nil || u.Scheme != "https" || u.User != nil {
+		return false
+	}
+	if s.configuredBootAssetURL(u.String()) {
+		return true
+	}
+	host := strings.ToLower(u.Hostname())
+	for _, allowed := range s.config.ProxyAllowedHosts {
+		if host != "" && strings.ToLower(strings.Trim(allowed, "[]")) == host {
+			return true
+		}
+	}
+	return false
+}
+
+// logSafeURL renders u for a log line: scheme, host and path, with no
+// query, fragment or user information.
+func logSafeURL(u *url.URL) string {
+	if u == nil {
+		return ""
+	}
+	return (&url.URL{Scheme: u.Scheme, Host: u.Host, Path: u.Path, RawPath: u.RawPath}).String()
+}
+
+// logSafePath drops anything after a '?' or '#' from a raw path.
+func logSafePath(p string) string {
+	if i := strings.IndexAny(p, "?#"); i >= 0 {
+		return p[:i]
+	}
+	return p
 }
 
 // generateNetbootScript generates a boot script for network boot scenarios.
@@ -677,25 +802,7 @@ prompt
 chain menu.ipxe
 `
 
-	// Build kernel/initrd URLs from ISO URL base
-	baseURL := strings.TrimSuffix(entry.ISOURL, ".iso")
-	if strings.Contains(entry.ISOURL, "alpine") {
-		// Alpine specific netboot URLs
-		baseURL = strings.Replace(entry.ISOURL, "/releases/", "/netboot/", 1)
-		baseURL = strings.Replace(baseURL, "-standard-", "-netboot-", 1)
-		baseURL = strings.TrimSuffix(baseURL, ".iso")
-	}
-
-	kernelURL := fmt.Sprintf("%s/vmlinuz-lts", strings.TrimSuffix(baseURL, "-lts"))
-	initrdURL := fmt.Sprintf("%s/initramfs-lts", strings.TrimSuffix(baseURL, "-lts"))
-
-	// If custom kernel/initrd paths provided, use those
-	if entry.Kernel != "" && strings.HasPrefix(entry.Kernel, "http") {
-		kernelURL = entry.Kernel
-	}
-	if entry.Initrd != "" && strings.HasPrefix(entry.Initrd, "http") {
-		initrdURL = entry.Initrd
-	}
+	kernelURL, initrdURL := netbootAssetURLs(entry)
 
 	// Convert HTTPS URLs to proxy URLs since iPXE doesn't support HTTPS
 	kernelURL = s.proxyURL(kernelURL)
@@ -714,6 +821,33 @@ chain menu.ipxe
 	}
 
 	return fmt.Sprintf(tmpl, entry.Description, entry.ISOURL, kernelURL, initrdURL, args)
+}
+
+// netbootAssetURLs returns the kernel and initrd URLs an ISO boot entry
+// boots: derived from ISOURL unless the entry names its own. The script
+// generator and the proxy's private-address exception share it, so the
+// exception covers exactly the URLs the script hands out.
+func netbootAssetURLs(entry *BootEntry) (kernelURL, initrdURL string) {
+	// Build kernel/initrd URLs from ISO URL base
+	baseURL := strings.TrimSuffix(entry.ISOURL, ".iso")
+	if strings.Contains(entry.ISOURL, "alpine") {
+		// Alpine specific netboot URLs
+		baseURL = strings.Replace(entry.ISOURL, "/releases/", "/netboot/", 1)
+		baseURL = strings.Replace(baseURL, "-standard-", "-netboot-", 1)
+		baseURL = strings.TrimSuffix(baseURL, ".iso")
+	}
+
+	kernelURL = fmt.Sprintf("%s/vmlinuz-lts", strings.TrimSuffix(baseURL, "-lts"))
+	initrdURL = fmt.Sprintf("%s/initramfs-lts", strings.TrimSuffix(baseURL, "-lts"))
+
+	// If custom kernel/initrd paths provided, use those
+	if entry.Kernel != "" && strings.HasPrefix(entry.Kernel, "http") {
+		kernelURL = entry.Kernel
+	}
+	if entry.Initrd != "" && strings.HasPrefix(entry.Initrd, "http") {
+		initrdURL = entry.Initrd
+	}
+	return kernelURL, initrdURL
 }
 
 // generateKernelScript generates a boot script for direct kernel boot.
@@ -751,6 +885,44 @@ func (s *HTTPServer) proxyURL(originalURL string) string {
 	// Convert https://host/path to http://server:port/proxy/https/host/path
 	stripped := strings.TrimPrefix(originalURL, "https://")
 	return fmt.Sprintf("%s/proxy/https/%s", s.config.ExternalURL, stripped)
+}
+
+// configuredBootAssetURL reports whether target is exactly an https:// URL
+// the operator configured in a BootEntry: its Kernel, its Initrd, or an
+// https:// token in its Args (split as proxyArgsURLs splits them).
+func (s *HTTPServer) configuredBootAssetURL(target string) bool {
+	if !strings.HasPrefix(target, "https://") {
+		return false
+	}
+	for i := range s.config.BootEntries {
+		entry := &s.config.BootEntries[i]
+		if entry.Kernel == target || entry.Initrd == target {
+			return true
+		}
+		if entry.ISOURL != "" {
+			kernelURL, initrdURL := netbootAssetURLs(entry)
+			if kernelURL == target || initrdURL == target {
+				return true
+			}
+		}
+		args := entry.Args
+		for {
+			idx := strings.Index(args, "https://")
+			if idx == -1 {
+				break
+			}
+			args = args[idx:]
+			end := strings.IndexAny(args, " \t\n")
+			if end == -1 {
+				end = len(args)
+			}
+			if args[:end] == target {
+				return true
+			}
+			args = args[end:]
+		}
+	}
+	return false
 }
 
 // maxInstallLogUploadBytes caps install-log uploads. 16 MiB is plenty for a
@@ -838,8 +1010,23 @@ var installIndexTemplate = template.Must(template.New("installIndex").Parse(
 func (s *HTTPServer) handleInstalls(w http.ResponseWriter, r *http.Request) {
 	switch r.Method {
 	case http.MethodPut:
+		if s.config.DeviceFacing {
+			// Uploads are unauthenticated and name any host or MAC: on
+			// a device-facing listener one machine could overwrite
+			// another node's install record, with no aggregate quota.
+			// Bootstrap-only, like /config writes (#1694).
+			http.Error(w, "install uploads are not accepted on this listener", http.StatusForbidden)
+			return
+		}
 		s.handleInstallUpload(w, r)
 	case http.MethodGet:
+		if s.config.DeviceFacing {
+			// The index lists every node's uploads and the staged
+			// config directory, and a per-file GET serves any node's
+			// log: both are bootstrap-only (#1694).
+			http.Error(w, "install logs are not served on this listener", http.StatusForbidden)
+			return
+		}
 		s.handleInstallIndex(w, r)
 	default:
 		w.Header().Set("Allow", "GET, PUT")
@@ -1044,6 +1231,12 @@ const maxConfigValueBytes int64 = 256 * 1024
 // plain bytes — no interpretation by the server; the consumer decides
 // the format.
 func (s *HTTPServer) handleConfig(w http.ResponseWriter, r *http.Request) {
+	if s.config.DeviceFacing {
+		// Staged per-MAC values are bootstrap-only: a machine on the
+		// provisioning segment must not read another node's (#1694).
+		http.Error(w, "config is not served on this listener", http.StatusForbidden)
+		return
+	}
 	if s.config.InstallsDir == "" {
 		http.Error(w, "installs directory not configured", http.StatusServiceUnavailable)
 		return
@@ -1064,6 +1257,10 @@ func (s *HTTPServer) handleConfig(w http.ResponseWriter, r *http.Request) {
 
 	switch r.Method {
 	case http.MethodPut:
+		if !s.configWriteAllowed(r) {
+			http.Error(w, "config writes are not accepted on this listener", http.StatusForbidden)
+			return
+		}
 		if err := os.MkdirAll(dir, 0o755); err != nil {
 			http.Error(w, "mkdir failed", http.StatusInternalServerError)
 			return
@@ -1110,4 +1307,12 @@ func (s *HTTPServer) handleConfig(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Allow", "GET, PUT")
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 	}
+}
+
+// configWriteAllowed reports whether r may stage a per-MAC config value.
+// Writes are accepted only when the listener opted into
+// UnauthenticatedConfigWrites (the bootstrap container) and is not
+// DeviceFacing; the request itself carries no credential to check.
+func (s *HTTPServer) configWriteAllowed(_ *http.Request) bool {
+	return s.config.UnauthenticatedConfigWrites && !s.config.DeviceFacing
 }

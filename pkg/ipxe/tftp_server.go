@@ -102,8 +102,13 @@ func NewTFTPServer(cfg *ServerConfig, serverIP net.IP, logger *logging.Logger) *
 
 // Start begins the TFTP server with proper shutdown handling.
 func (s *TFTPServer) Start(ctx context.Context, bound chan<- struct{}) error {
-	// Load iPXE firmware before starting
-	if err := s.loadFirmware(); err != nil {
+	// A stop that landed before Start must not begin a firmware download.
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	// Load iPXE firmware before starting; a download follows ctx, so a
+	// stop or a forced stop does not wait out a hanging upstream.
+	if err := s.loadFirmware(ctx); err != nil {
 		return &WrappedError{Msg: "failed to load firmware", Err: err}
 	}
 
@@ -240,7 +245,7 @@ func (s *TFTPServer) serveFromDir(filename string, rf io.ReaderFrom) error {
 }
 
 // loadFirmware downloads or loads iPXE firmware from cache.
-func (s *TFTPServer) loadFirmware() error {
+func (s *TFTPServer) loadFirmware(ctx context.Context) error {
 	cacheDir := s.getCacheDir()
 
 	// Required firmware (64-bit EFI) - server won't start without this
@@ -270,7 +275,7 @@ func (s *TFTPServer) loadFirmware() error {
 		if s.hasFirmware(filename) {
 			continue
 		}
-		if err := s.loadFirmwareFile(filename, url, cacheDir); err != nil {
+		if err := s.loadFirmwareFile(ctx, filename, url, cacheDir); err != nil {
 			return &WrappedError{Msg: fmt.Sprintf("failed to load required firmware %s", filename), Err: err}
 		}
 	}
@@ -280,7 +285,7 @@ func (s *TFTPServer) loadFirmware() error {
 		if s.hasFirmware(filename) {
 			continue
 		}
-		if err := s.loadFirmwareFile(filename, url, cacheDir); err != nil {
+		if err := s.loadFirmwareFile(ctx, filename, url, cacheDir); err != nil {
 			s.logger.Warn("Optional firmware unavailable",
 				"filename", filename,
 				"error", err,
@@ -292,7 +297,7 @@ func (s *TFTPServer) loadFirmware() error {
 }
 
 // loadFirmwareFile loads an individual firmware file from cache or downloads it.
-func (s *TFTPServer) loadFirmwareFile(filename, url, cacheDir string) error {
+func (s *TFTPServer) loadFirmwareFile(ctx context.Context, filename, url, cacheDir string) error {
 	cachePath := filepath.Join(cacheDir, filename)
 
 	// Try to load from cache first
@@ -316,7 +321,7 @@ func (s *TFTPServer) loadFirmwareFile(filename, url, cacheDir string) error {
 		"url", url,
 	)
 
-	data, err = s.downloadFile(url)
+	data, err = s.downloadFile(ctx, url)
 	if err != nil {
 		return &WrappedError{Msg: fmt.Sprintf("failed to download firmware from %s", url), Err: err}
 	}
@@ -390,7 +395,7 @@ func (s *TFTPServer) hasFirmware(filename string) bool {
 }
 
 // downloadFile downloads a file from the specified URL.
-func (s *TFTPServer) downloadFile(url string) ([]byte, error) {
+func (s *TFTPServer) downloadFile(ctx context.Context, url string) ([]byte, error) {
 	timeout := s.downloadTimeout
 	if timeout <= 0 {
 		timeout = httpTimeout
@@ -399,7 +404,11 @@ func (s *TFTPServer) downloadFile(url string) ([]byte, error) {
 		Timeout: timeout,
 	}
 
-	resp, err := client.Get(url)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
+	if err != nil {
+		return nil, &WrappedError{Msg: "HTTP request build failed", Err: err}
+	}
+	resp, err := client.Do(req)
 	if err != nil {
 		return nil, &WrappedError{Msg: "HTTP GET failed", Err: err}
 	}

@@ -20,6 +20,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"path/filepath"
 	"testing"
@@ -275,6 +276,25 @@ func TestServer_NewServer_InvalidServerIP(t *testing.T) {
 	}
 }
 
+// An IPv6 bind host yields a bracketed, usable advertised boot URL.
+func TestServer_NewServer_IPv6BindHostBracketsURL(t *testing.T) {
+	config := DefaultServerConfig()
+	config.BindHost = "2001:db8::10"
+	config.HTTPPort = 18089
+	config.LocalFilesDir = t.TempDir()
+	config.InstallsDir = t.TempDir()
+	config.BootEntries = []BootEntry{{Name: "test", Description: "Test", Kernel: "https://example.com/kernel"}}
+
+	_, err := NewServer(config, logging.DefaultLogger())
+	require.NoError(t, err)
+	assert.Equal(t, "http://[2001:db8::10]:18089", config.ExternalURL)
+	assert.Equal(t, "http://[2001:db8::10]:18089/boot.ipxe", config.IPXEScript)
+	u, err := url.Parse(config.IPXEScript)
+	require.NoError(t, err)
+	assert.Equal(t, "2001:db8::10", u.Hostname())
+	assert.Equal(t, "18089", u.Port())
+}
+
 // TestTFTPServer_getCacheDir_UserCacheDirAvailable tests getCacheDir when
 // user cache dir is available.
 func TestTFTPServer_getCacheDir_UserCacheDirAvailable(t *testing.T) {
@@ -307,7 +327,7 @@ func TestTFTPServer_loadFirmwareFile_CacheSaveError(t *testing.T) {
 	// (only works if we're not root)
 	if os.Geteuid() != 0 {
 		invalidCacheDir := "/root/nonexistent/cache"
-		err := server.loadFirmwareFile("test.efi", mockServer.URL, invalidCacheDir)
+		err := server.loadFirmwareFile(context.Background(), "test.efi", mockServer.URL, invalidCacheDir)
 
 		// Should succeed loading to memory even if caching fails
 		// (caching failure is logged but doesn't cause error)
@@ -647,6 +667,7 @@ func TestHTTPServer_handleProxy_ServerReturnsError(t *testing.T) {
 	pool := x509.NewCertPool()
 	pool.AddCert(testServer.Certificate())
 	cfg.ProxyCACertPool = pool
+	cfg.proxyAllowPrivateDestinations = true
 	server := NewHTTPServer(cfg, logging.DefaultLogger())
 
 	// Extract host from test server URL
@@ -822,7 +843,7 @@ func TestTFTPServer_loadFirmwareFile_FromCache(t *testing.T) {
 	server := NewTFTPServer(config, net.ParseIP("192.168.1.1"), logger)
 
 	// Load from cache (no HTTP server needed)
-	err := server.loadFirmwareFile("cached.efi", "http://unreachable/firmware", cacheDir)
+	err := server.loadFirmwareFile(context.Background(), "cached.efi", "http://unreachable/firmware", cacheDir)
 	assert.NoError(t, err)
 
 	// Verify loaded from cache

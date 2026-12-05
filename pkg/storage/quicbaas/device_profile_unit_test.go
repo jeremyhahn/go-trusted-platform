@@ -596,6 +596,37 @@ func TestDeviceProfileDAO_FindByDICEDeviceID_Mock(t *testing.T) {
 	}
 }
 
+// A stored profile that fails to decode may be the enrolling device's own
+// binding: a lookup that matches nothing returns the decode failure rather
+// than a miss, through FindConfigForDevice too; a decodable match still wins.
+func TestDeviceProfileDAO_FindConfigForDevice_CorruptRecordNotAMiss_Mock(t *testing.T) {
+	dao, mock := setupMockDeviceProfileDAO(t)
+	defer mock.Stop(context.Background())
+
+	ctx := context.Background()
+	good := &entities.DeviceProfile{ID: 1, Model: "M", EKSerial: "EK-GOOD", MACAddress: "aa:bb:cc:dd:ee:01"}
+	require.NoError(t, dao.Save(ctx, good))
+	mock.SetData(entityTypeDeviceProfile, 2, []byte("\xff not a profile"))
+
+	var decodeErr ErrDeserializationFailed
+
+	_, err := dao.FindByEKSerial(ctx, "EK-MISSING")
+	require.ErrorAs(t, err, &decodeErr)
+	_, err = dao.FindByExactMAC(ctx, "aa:bb:cc:dd:ee:02")
+	require.ErrorAs(t, err, &decodeErr)
+	_, err = dao.FindMatchingProfile(ctx, "aa:bb:cc:dd:ee:02", "", "")
+	require.ErrorAs(t, err, &decodeErr)
+
+	_, err = dao.FindConfigForDevice(ctx, "EK-MISSING", "aa:bb:cc:dd:ee:02")
+	require.ErrorAs(t, err, &decodeErr)
+	var notFound ErrNotFoundByIndex
+	assert.False(t, errors.As(err, &notFound), "a decode failure is not a miss")
+
+	found, err := dao.FindConfigForDevice(ctx, "EK-GOOD", "")
+	require.NoError(t, err)
+	assert.Equal(t, good.ID, found.ID)
+}
+
 func TestDeviceProfileDAO_FindMatchingProfile_AllCriteria_Mock(t *testing.T) {
 	dao, mock := setupMockDeviceProfileDAO(t)
 	defer mock.Stop(context.Background())
