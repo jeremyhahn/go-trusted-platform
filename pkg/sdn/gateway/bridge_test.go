@@ -119,6 +119,11 @@ func (c *testController) DeleteFlow(_ string, match string) error {
 	return nil
 }
 
+func (c *testController) DeleteFlowsByPortKeepHold(bridgeName, portID string) error {
+	return c.DeleteFlowsByPort(bridgeName, portID)
+}
+func (c *testController) DeleteHoldFlow(string, string) error { return nil }
+
 func (c *testController) DeleteFlowsByPort(_ string, portID string) error {
 	b := c.b
 	b.deleteFlows(func(k testFlowKey, _ testFlow) bool {

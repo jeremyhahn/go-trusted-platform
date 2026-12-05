@@ -30,6 +30,7 @@ import (
 	"github.com/jeremyhahn/go-trusted-platform/pkg/sdn/ovs"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/sdn/policy"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/sdn/zone"
+	"github.com/jeremyhahn/go-trusted-platform/pkg/tenant"
 	platformv1 "github.com/jeremyhahn/go-trusted-platform/sdk/go/gen"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
@@ -40,7 +41,10 @@ import (
 type SDNService struct {
 	platformv1.UnimplementedSDNServiceServer
 
-	ovsClient      ovs.ClientInterface
+	ovsClient ovs.ClientInterface
+	// systemTenantID is the only tenant whose callers may write host port
+	// state (WithSDNSystemTenant).
+	systemTenantID string
 	netlinkManager *netlink.Manager
 	zoneSvc        gateway.ZoneService
 	mu             sync.RWMutex
@@ -125,6 +129,37 @@ func WithOVSClient(client ovs.ClientInterface) SDNServiceOption {
 	return func(s *SDNService) {
 		s.ovsClient = client
 	}
+}
+
+// unoccupiedBridgeDeleter is the OVS client's one-step delete of a bridge
+// that carries no port but its own internal one (ovs.Client implements it).
+type unoccupiedBridgeDeleter interface {
+	DeleteBridgeIfUnoccupied(ctx context.Context, name string) error
+}
+
+// WithSDNSystemTenant names the system tenant. Host port writes
+// (SetPortState) are refused to any authenticated caller outside it: the
+// switch's ports carry no tenant owner, so a tenant administrator must not
+// reach host uplinks or another tenant's ports.
+func WithSDNSystemTenant(tenantID string) SDNServiceOption {
+	return func(s *SDNService) {
+		s.systemTenantID = tenantID
+	}
+}
+
+// requireSystemTenantCaller refuses an authenticated caller outside the
+// system tenant. A caller with no bound identity (the in-process CLI and
+// the local socket) is admitted, as before.
+func (s *SDNService) requireSystemTenantCaller(ctx context.Context) error {
+	caller, bound := callerTenant(ctx)
+	if !bound {
+		return nil
+	}
+	if tenant.IsSystemTenant(s.systemTenantID, caller) {
+		return nil
+	}
+	return status.Error(codes.PermissionDenied,
+		"host port state is managed by the system tenant only")
 }
 
 // NewSDNService creates a new SDN service
@@ -263,9 +298,39 @@ func (s *SDNService) DeleteBridge(ctx context.Context, req *platformv1.DeleteBri
 	}
 
 	client := s.getOVSClient()
+	if client == nil {
+		return nil, errOVSUnavailable
+	}
 
-	// Delete the bridge via OVS without holding the lock
-	if err := client.DeleteBridge(ctx, bridgeName); err != nil {
+	// An occupied bridge is deleted only with force (docs/sdn/cli-usage.md):
+	// deleting it would disconnect the workloads on its ports. The bridge's
+	// own internal port, named after it, does not count.
+	// The OVS client makes the check and the delete one transaction (a wait
+	// on the bridge's port set) and counts an unreadable port as attached,
+	// so neither a port attached after the check nor a failed port read
+	// lets the delete through. A client without that step is checked here.
+	var deleteErr error
+	if guarded, ok := client.(unoccupiedBridgeDeleter); ok && !req.GetForce() {
+		deleteErr = guarded.DeleteBridgeIfUnoccupied(ctx, bridgeName)
+		if errors.Is(deleteErr, ovs.ErrBridgeOccupied) {
+			return nil, status.Errorf(codes.FailedPrecondition, "bridge %s: %v: delete its ports first or delete with force", bridgeName, deleteErr)
+		}
+	} else {
+		if !req.GetForce() {
+			ports, err := client.ListPorts(ctx, bridgeName)
+			if err != nil {
+				return nil, ovsCallError("failed to list the bridge's ports", err)
+			}
+			for _, p := range ports {
+				if p != nil && p.Name != bridgeName {
+					return nil, status.Errorf(codes.FailedPrecondition, "bridge %s still has port %s attached: delete its ports first or delete with force", bridgeName, p.Name)
+				}
+			}
+		}
+		// Delete the bridge via OVS without holding the lock
+		deleteErr = client.DeleteBridge(ctx, bridgeName)
+	}
+	if err := deleteErr; err != nil {
 		return nil, status.Error(codes.Internal, fmt.Sprintf("failed to delete bridge: %v", err))
 	}
 
@@ -309,11 +374,14 @@ func (s *SDNService) GetBridge(ctx context.Context, req *platformv1.GetBridgeReq
 // ListBridges lists all bridges
 func (s *SDNService) ListBridges(ctx context.Context, req *platformv1.ListBridgesRequest) (*platformv1.ListBridgesResponse, error) {
 	client := s.getOVSClient()
+	if client == nil {
+		return nil, errOVSUnavailable
+	}
 
 	// List bridges from OVS without holding the lock
 	ovsBridges, err := client.ListBridges(ctx)
 	if err != nil {
-		return nil, status.Error(codes.Internal, fmt.Sprintf("failed to list bridges: %v", err))
+		return nil, ovsCallError("failed to list bridges", err)
 	}
 
 	bridges := make([]*platformv1.Bridge, 0, len(ovsBridges))
@@ -484,7 +552,10 @@ func (s *SDNService) GetPort(ctx context.Context, req *platformv1.GetPortRequest
 		return nil, status.Error(codes.InvalidArgument, "port_id is required")
 	}
 
-	portName, _, found := s.findPortName(req.GetPortId())
+	portName, found, err := s.resolvePortName(ctx, req.GetBridgeId(), req.GetPortId())
+	if err != nil {
+		return nil, err
+	}
 	if !found {
 		return nil, status.Error(codes.NotFound, "port not found")
 	}
@@ -660,6 +731,8 @@ func (s *SDNService) policyOwningCookie(bridgeName string, cookie uint64) (strin
 	return "", false
 }
 
+// policyOwningBridge returns the ID of a recorded policy with a flow on
+// bridgeName. The caller holds policyMu so no apply publishes meanwhile.
 // ListFlows lists flows on a bridge
 func (s *SDNService) ListFlows(ctx context.Context, req *platformv1.ListFlowsRequest) (*platformv1.ListFlowsResponse, error) {
 	if req.GetBridgeId() == "" {
@@ -975,7 +1048,10 @@ func (s *SDNService) GetPortStats(ctx context.Context, req *platformv1.GetPortSt
 		return nil, status.Error(codes.InvalidArgument, "port_id is required")
 	}
 
-	portName, _, found := s.findPortName(req.GetPortId())
+	portName, found, err := s.resolvePortName(ctx, req.GetBridgeId(), req.GetPortId())
+	if err != nil {
+		return nil, err
+	}
 	if !found {
 		return nil, status.Error(codes.NotFound, "port not found")
 	}
@@ -1035,8 +1111,11 @@ func (s *SDNService) GetFlowStats(ctx context.Context, req *platformv1.GetFlowSt
 	if len(flows) == 0 {
 		return nil, status.Error(codes.NotFound, "flow not found")
 	}
+	if len(flows) > 1 {
+		return nil, status.Errorf(codes.FailedPrecondition, "flow %s is ambiguous: %d installed flows on bridge %s share its cookie; its counters cannot be told apart", req.GetFlowId(), len(flows), bridgeName)
+	}
 
-	// Return stats from the first matching flow
+	// Exactly one flow carries the cookie: its counters
 	flow := flows[0]
 	stats := &platformv1.FlowStats{
 		PacketCount:     uint64(flow.PacketCount),
@@ -1123,8 +1202,15 @@ func (s *SDNService) SetPortState(ctx context.Context, req *platformv1.SetPortSt
 	if err := ovs.ValidateEgressShaping(req.GetEgressRate(), req.GetEgressBurst()); err != nil {
 		return nil, status.Error(codes.InvalidArgument, err.Error())
 	}
+	// Ownership before OVS: no port is looked up for a tenant caller.
+	if err := s.requireSystemTenantCaller(ctx); err != nil {
+		return nil, err
+	}
 
-	portName, _, found := s.findPortName(req.GetPortId())
+	portName, found, err := s.resolvePortName(ctx, req.GetBridgeId(), req.GetPortId())
+	if err != nil {
+		return nil, err
+	}
 	if !found {
 		return nil, status.Error(codes.NotFound, "port not found")
 	}
@@ -1144,6 +1230,11 @@ func (s *SDNService) SetPortState(ctx context.Context, req *platformv1.SetPortSt
 
 	// Set port state via OVS without holding the lock
 	if err := client.SetPortState(ctx, portName, portState); err != nil {
+		if errors.Is(err, ovs.ErrInterfaceNotFound) {
+			// A bond has no interface of its own name: nothing was updated.
+			return nil, status.Error(codes.FailedPrecondition, fmt.Sprintf(
+				"port %s has no interface of its own name (a bond?); admin state was not set", portName))
+		}
 		return nil, status.Error(codes.Internal, fmt.Sprintf("failed to set port state: %v", err))
 	}
 
@@ -1238,17 +1329,50 @@ func (s *SDNService) SetPortState(ctx context.Context, req *platformv1.SetPortSt
 // colliding ID: with no record, a reapply after a restart is refused too.
 // The whole call runs under policyMu.
 func (s *SDNService) ApplyPolicy(ctx context.Context, req *platformv1.ApplyPolicyRequest) (*platformv1.ApplyPolicyResponse, error) {
-	if req.GetConfig() == nil {
+	policy, err := s.applyPolicy(ctx, req.GetPolicyId(), req.GetConfig(), false)
+	if err != nil {
+		return nil, err
+	}
+	return &platformv1.ApplyPolicyResponse{
+		Status: &platformv1.Status{
+			Success: true,
+			Message: "policy applied successfully",
+		},
+		Policy: policy,
+	}, nil
+}
+
+// CreatePolicy creates a policy only when its ID has no record: unlike
+// ApplyPolicy it never replaces one, and answers AlreadyExists, before any
+// switch change, when the requested ID is taken. The check and the record
+// write happen under the one policyMu hold ApplyPolicy and DeletePolicy
+// take, so concurrent creates of one ID give exactly one success (#2533).
+func (s *SDNService) CreatePolicy(ctx context.Context, req *platformv1.CreatePolicyRequest) (*platformv1.CreatePolicyResponse, error) {
+	policy, err := s.applyPolicy(ctx, req.GetPolicyId(), req.GetConfig(), true)
+	if err != nil {
+		return nil, err
+	}
+	return &platformv1.CreatePolicyResponse{
+		Status: &platformv1.Status{
+			Success: true,
+			Message: "policy created successfully",
+		},
+		Policy: policy,
+	}, nil
+}
+
+// applyPolicy is the body of ApplyPolicy and CreatePolicy. With createOnly
+// set, a policy ID that already has a record is refused with AlreadyExists.
+func (s *SDNService) applyPolicy(ctx context.Context, policyID string, config *platformv1.PolicyConfig, createOnly bool) (*platformv1.Policy, error) {
+	if config == nil {
 		return nil, status.Error(codes.InvalidArgument, "config is required")
 	}
 
-	config := req.GetConfig()
 	if config.GetName() == "" {
 		return nil, status.Error(codes.InvalidArgument, "policy name is required")
 	}
 
 	// Determine policy ID
-	policyID := req.GetPolicyId()
 	if policyID == "" {
 		// Random, not a timestamp: two policies applied within the clock's
 		// resolution would otherwise share an ID (#284).
@@ -1259,6 +1383,9 @@ func (s *SDNService) ApplyPolicy(ctx context.Context, req *platformv1.ApplyPolic
 	// rule's, else the policy's) the wire encoding would truncate, before
 	// any lock or switch change (#2234).
 	for _, rule := range config.GetRules() {
+		if err := unenforcedPolicyMatch(rule.GetMatch()); err != nil {
+			return nil, status.Errorf(codes.InvalidArgument, "rule %q: %v", rule.GetRuleId(), err)
+		}
 		priority := rule.GetPriority()
 		if priority == 0 {
 			priority = config.GetPriority()
@@ -1280,6 +1407,10 @@ func (s *SDNService) ApplyPolicy(ctx context.Context, req *platformv1.ApplyPolic
 	s.mu.RLock()
 	var prior *policyResource
 	if p, ok := s.policies[policyID]; ok {
+		if createOnly {
+			s.mu.RUnlock()
+			return nil, status.Errorf(codes.AlreadyExists, "policy %q already exists", policyID)
+		}
 		snapshot := *p
 		prior = &snapshot
 	}
@@ -1299,6 +1430,11 @@ func (s *SDNService) ApplyPolicy(ctx context.Context, req *platformv1.ApplyPolic
 	policyType := strings.ToLower(strings.TrimPrefix(config.GetType().String(), "POLICY_TYPE_"))
 
 	client := s.getOVSClient()
+	// A disabled policy with no prior flows installs and withdraws
+	// nothing, so it is recorded without OVS; anything else needs it.
+	if client == nil && (config.GetEnabled() || (prior != nil && len(s.recordFlows(*prior)) > 0)) {
+		return nil, errOVSUnavailable
+	}
 
 	// Validate every target before any flow is installed: a non-bridge
 	// target or an unresolved bridge fails the whole call (#2234).
@@ -1463,15 +1599,7 @@ func (s *SDNService) ApplyPolicy(ctx context.Context, req *platformv1.ApplyPolic
 		}
 	}
 
-	policy := s.storePolicy(policyID, policyType, config, bridgeNames, policyStatus, flowIDs, nil)
-
-	return &platformv1.ApplyPolicyResponse{
-		Status: &platformv1.Status{
-			Success: true,
-			Message: "policy applied successfully",
-		},
-		Policy: policy,
-	}, nil
+	return s.storePolicy(policyID, policyType, config, bridgeNames, policyStatus, flowIDs, nil), nil
 }
 
 // GetPolicy retrieves a policy by ID
@@ -1484,15 +1612,7 @@ func (s *SDNService) GetPolicy(ctx context.Context, req *platformv1.GetPolicyReq
 	defer s.mu.RUnlock()
 
 	// Find policy by ID or name
-	var foundID string
-	var foundPolicy *policyResource
-	for id, p := range s.policies {
-		if id == req.GetPolicyId() || p.name == req.GetPolicyId() {
-			foundID = id
-			foundPolicy = p
-			break
-		}
-	}
+	foundID, foundPolicy := s.findPolicyLocked(req.GetPolicyId())
 
 	if foundPolicy == nil {
 		return nil, status.Error(codes.NotFound, "policy not found")
@@ -1503,15 +1623,32 @@ func (s *SDNService) GetPolicy(ctx context.Context, req *platformv1.GetPolicyReq
 	}, nil
 }
 
+// findPolicyLocked resolves key to a policy: the exact ID first, and a name
+// only when no policy has that ID, so a policy whose name equals another's
+// ID never shadows it. The caller holds s.mu.
+func (s *SDNService) findPolicyLocked(key string) (string, *policyResource) {
+	if p, ok := s.policies[key]; ok {
+		return key, p
+	}
+	for id, p := range s.policies {
+		if p.name == key {
+			return id, p
+		}
+	}
+	return "", nil
+}
+
 // ListPolicies lists all policies with optional filtering
 func (s *SDNService) ListPolicies(ctx context.Context, req *platformv1.ListPoliciesRequest) (*platformv1.ListPoliciesResponse, error) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 
 	policies := make([]*platformv1.Policy, 0, len(s.policies))
+	// Accept the enum name ("POLICY_TYPE_ACL") as well as the short name ("acl").
+	want := strings.ToLower(strings.TrimPrefix(strings.ToUpper(req.GetType()), "POLICY_TYPE_"))
 	for id, p := range s.policies {
 		// Filter by type if specified
-		if req.GetType() != "" && p.policyType != strings.ToLower(req.GetType()) {
+		if req.GetType() != "" && p.policyType != want {
 			continue
 		}
 
@@ -1539,7 +1676,21 @@ func (s *SDNService) ListPolicies(ctx context.Context, req *platformv1.ListPolic
 
 // DeletePolicy removes a policy and its associated OpenFlow rules
 func (s *SDNService) DeletePolicy(ctx context.Context, req *platformv1.DeletePolicyRequest) (*platformv1.DeletePolicyResponse, error) {
-	if req.GetPolicyId() == "" {
+	return s.deletePolicy(ctx, req.GetPolicyId(), false)
+}
+
+// DeletePolicyByID deletes the policy whose ID is exactly id. Unlike
+// DeletePolicy it never falls back to a policy name: a missing ID is
+// NotFound even when another policy is named after it. The REST route
+// DELETE /policies/{id} uses it.
+func (s *SDNService) DeletePolicyByID(ctx context.Context, id string) (*platformv1.DeletePolicyResponse, error) {
+	return s.deletePolicy(ctx, id, true)
+}
+
+// deletePolicy removes the policy keyed by key: by exact ID only when
+// exactID is set, else by ID or name.
+func (s *SDNService) deletePolicy(ctx context.Context, key string, exactID bool) (*platformv1.DeletePolicyResponse, error) {
+	if key == "" {
 		return nil, status.Error(codes.InvalidArgument, "policy_id is required")
 	}
 
@@ -1549,14 +1700,18 @@ func (s *SDNService) DeletePolicy(ctx context.Context, req *platformv1.DeletePol
 
 	// Find policy by ID or name and snapshot its data under read lock
 	s.mu.RLock()
-	var foundID string
 	var record policyResource
-	for id, p := range s.policies {
-		if id == req.GetPolicyId() || p.name == req.GetPolicyId() {
-			foundID = id
-			record = *p
-			break
+	var foundID string
+	var found *policyResource
+	if exactID {
+		if p, ok := s.policies[key]; ok {
+			foundID, found = key, p
 		}
+	} else {
+		foundID, found = s.findPolicyLocked(key)
+	}
+	if found != nil {
+		record = *found
 	}
 	s.mu.RUnlock()
 
@@ -1610,22 +1765,24 @@ func (s *SDNService) policyRuleToFlowMod(rule *platformv1.PolicyRule, policyPrio
 		return nil, err
 	}
 
-	// Map policy action to OpenFlow action
+	// Map policy action to OpenFlow action. Only the actions a flow can
+	// enforce are accepted: an unset, rate-limit, mirror or unknown action
+	// was installed as "normal" (allow) before, which silently lets
+	// through traffic the rule meant to shape or copy.
 	switch rule.GetAction() {
 	case platformv1.PolicyRuleAction_POLICY_RULE_ACTION_ALLOW:
 		flowMod.Actions = "normal"
 	case platformv1.PolicyRuleAction_POLICY_RULE_ACTION_DENY:
 		flowMod.Actions = "drop"
-	case platformv1.PolicyRuleAction_POLICY_RULE_ACTION_RATE_LIMIT:
-		flowMod.Actions = "normal"
 	case platformv1.PolicyRuleAction_POLICY_RULE_ACTION_REDIRECT:
-		if rule.GetActionValue() != "" {
-			flowMod.Actions = fmt.Sprintf("output:%s", rule.GetActionValue())
+		if rule.GetActionValue() == "" {
+			return nil, fmt.Errorf("a redirect action needs action_value naming the output port")
 		}
+		flowMod.Actions = fmt.Sprintf("output:%s", rule.GetActionValue())
 	case platformv1.PolicyRuleAction_POLICY_RULE_ACTION_LOG:
 		flowMod.Actions = "controller"
 	default:
-		flowMod.Actions = "normal"
+		return nil, fmt.Errorf("action %s is not supported on an enabled policy (allow, deny, redirect, log)", rule.GetAction())
 	}
 
 	return flowMod, nil
@@ -1636,9 +1793,31 @@ func (s *SDNService) policyRuleToFlowMod(rule *platformv1.PolicyRule, policyPrio
 // under tcp or udp; icmp is pinned to IPv4 and icmpv6 to IPv6, so the codec
 // refuses an address of the other family. Protocol 0 is refused: ip_proto 0
 // means unset in FlowMatch, so it would encode no nw_proto term.
+// unenforcedPolicyMatch returns an ErrUnencodableFlow naming the first match
+// field no policy flow encodes: direction, interface, DSCP or application.
+// A rule naming one was installed without it and matched more traffic than
+// asked, so it is refused instead.
+func unenforcedPolicyMatch(match *platformv1.PolicyRuleMatch) error {
+	const reason = "policy flows do not enforce this field; leave it empty"
+	switch {
+	case match.GetDirection() != "":
+		return ErrUnencodableFlow{Field: "match.direction", Reason: reason}
+	case match.GetInterface() != "":
+		return ErrUnencodableFlow{Field: "match.interface", Reason: reason}
+	case match.GetDscp() != 0:
+		return ErrUnencodableFlow{Field: "match.dscp", Reason: reason}
+	case match.GetApplication() != "":
+		return ErrUnencodableFlow{Field: "match.application", Reason: reason}
+	}
+	return nil
+}
+
 func policyRuleFlowMatch(match *platformv1.PolicyRuleMatch) (*platformv1.FlowMatch, error) {
 	if match == nil {
 		return nil, nil
+	}
+	if err := unenforcedPolicyMatch(match); err != nil {
+		return nil, err
 	}
 	flowMatch := &platformv1.FlowMatch{
 		IpSrc:  match.GetSourceIp(),
@@ -2078,6 +2257,10 @@ func (s *SDNService) storePolicy(policyID, policyType string, config *platformv1
 	now := time.Now()
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if s.policies == nil {
+		// The zone-only stub the daemon builds without OVS has no maps.
+		s.policies = make(map[string]*policyResource)
+	}
 	s.policies[policyID] = &policyResource{
 		id:          policyID,
 		name:        config.GetName(),
@@ -2342,6 +2525,59 @@ func (s *SDNService) findPortName(id string) (string, platformv1.PortType, bool)
 	return "", platformv1.PortType_PORT_TYPE_UNSPECIFIED, false
 }
 
+// resolvePortName finds a port on the given bridge by UUID or name. Ports
+// this process added are found in memory; ports created before this process
+// started, or outside it, are known only to OVS, so on a miss the bridge's
+// ports are listed from OVS.
+func (s *SDNService) resolvePortName(ctx context.Context, bridgeID, portID string) (string, bool, error) {
+	bridgeName, found, err := s.lookupBridgeName(ctx, bridgeID)
+	if err != nil {
+		return "", false, ovsCallError("failed to look up the bridge", err)
+	}
+	if !found {
+		return "", false, nil
+	}
+	// The port cache never answers on its own: a port removed or re-created
+	// outside this process would still be there. The live bridge decides,
+	// by the port's UUID or its name.
+	client := s.getOVSClient()
+	if client == nil {
+		return "", false, errOVSUnavailable
+	}
+	ovsPorts, err := client.ListPorts(ctx, bridgeName)
+	if err != nil {
+		// A failed lookup is not absence: never answer NotFound for it.
+		return "", false, ovsCallError("failed to list the bridge's ports", err)
+	}
+	listed := make(map[string]bool, len(ovsPorts))
+	for _, p := range ovsPorts {
+		if p == nil {
+			continue
+		}
+		if p.UUID == portID || p.Name == portID {
+			return p.Name, true, nil
+		}
+		listed[p.UUID] = true
+	}
+	// The OVS client skips a Port row it fails to read and still answers
+	// with a nil error. Absence is only proven when every port the bridge
+	// carries was read.
+	ovsBridge, err := client.GetBridge(ctx, bridgeName)
+	if err != nil {
+		return "", false, ovsCallError("failed to look up the bridge's ports", err)
+	}
+	if ovsBridge == nil {
+		return "", false, nil
+	}
+	for _, uuid := range ovsBridge.Ports {
+		if !listed[uuid] {
+			return "", false, ovsCallError("failed to read every port on the bridge",
+				fmt.Errorf("port %s on bridge %s could not be read", uuid, bridgeName))
+		}
+	}
+	return "", false, nil
+}
+
 // FindPortBridge looks up the bridge ID associated with a port by port ID or name.
 // Returns the bridge ID and true if found, or empty string and false if not found.
 func (s *SDNService) FindPortBridge(portID string) (string, bool) {
@@ -2362,6 +2598,20 @@ func (s *SDNService) getOVSClient() ovs.ClientInterface {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	return s.ovsClient
+}
+
+// errOVSUnavailable answers a call that needs Open vSwitch on a service
+// built without an OVS client (no socket path configured): Unavailable,
+// REST 503, never a nil-interface panic that drops the connection (#2043).
+var errOVSUnavailable = status.Error(codes.Unavailable, "sdn: Open vSwitch is not configured on this host")
+
+// ovsCallError maps an OVS call failure to a gRPC status: a failed connect
+// (no socket, connection refused) is Unavailable, anything else Internal.
+func ovsCallError(msg string, err error) error {
+	if errors.Is(err, ovs.ErrConnectionFailed) {
+		return status.Errorf(codes.Unavailable, "%s: %v", msg, err)
+	}
+	return status.Errorf(codes.Internal, "%s: %v", msg, err)
 }
 
 // Helper conversion functions

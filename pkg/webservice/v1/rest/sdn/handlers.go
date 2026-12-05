@@ -16,7 +16,6 @@ package sdn
 import (
 	"net/http"
 
-	"github.com/gorilla/mux"
 	"google.golang.org/protobuf/proto"
 
 	"github.com/jeremyhahn/go-trusted-platform/pkg/logging"
@@ -83,7 +82,7 @@ func (h *SDNHandlers) reply(w http.ResponseWriter, r *http.Request, resp proto.M
 // bridgeScope is the bridge a route addresses: the path's, else the
 // bridge_id query parameter, else the one the body carried.
 func bridgeScope(r *http.Request, fromBody string) string {
-	vars := mux.Vars(r)
+	vars := pathVars(r)
 	if name := vars["name"]; name != "" {
 		return name
 	}
@@ -98,7 +97,7 @@ func bridgeScope(r *http.Request, fromBody string) string {
 
 // portPath is the bridge and port a /bridges/{name}/ports/{port} route names.
 func portPath(r *http.Request) (bridgeID, portID string) {
-	vars := mux.Vars(r)
+	vars := pathVars(r)
 	return vars["name"], vars["port"]
 }
 
@@ -130,7 +129,7 @@ func (h *SDNHandlers) GetBridge(w http.ResponseWriter, r *http.Request) {
 	if !h.ensureAvailable(w, r) {
 		return
 	}
-	req := &platformv1.GetBridgeRequest{Id: mux.Vars(r)["name"]}
+	req := &platformv1.GetBridgeRequest{Id: pathVars(r)["name"]}
 	resp, err := h.sdnService.GetBridge(r.Context(), req)
 	h.reply(w, r, resp, err)
 }
@@ -140,7 +139,8 @@ func (h *SDNHandlers) DeleteBridge(w http.ResponseWriter, r *http.Request) {
 	if !h.ensureAvailable(w, r) {
 		return
 	}
-	req := &platformv1.DeleteBridgeRequest{Id: mux.Vars(r)["name"]}
+	// ?force=true deletes a bridge that still has ports attached.
+	req := &platformv1.DeleteBridgeRequest{Id: pathVars(r)["name"], Force: r.URL.Query().Get("force") == "true"}
 	resp, err := h.sdnService.DeleteBridge(r.Context(), req)
 	h.reply(w, r, resp, err)
 }
@@ -154,7 +154,7 @@ func (h *SDNHandlers) AddPort(w http.ResponseWriter, r *http.Request) {
 	if !h.decode(w, r, req) {
 		return
 	}
-	req.BridgeId = mux.Vars(r)["name"]
+	req.BridgeId = pathVars(r)["name"]
 	resp, err := h.sdnService.AddPort(r.Context(), req)
 	h.reply(w, r, resp, err)
 }
@@ -165,7 +165,7 @@ func (h *SDNHandlers) ListPorts(w http.ResponseWriter, r *http.Request) {
 	if !h.decode(w, r, req) {
 		return
 	}
-	req.BridgeId = mux.Vars(r)["name"]
+	req.BridgeId = pathVars(r)["name"]
 	resp, err := h.sdnService.ListPorts(r.Context(), req)
 	h.reply(w, r, resp, err)
 }
@@ -294,12 +294,35 @@ func (h *SDNHandlers) ApplyPolicy(w http.ResponseWriter, r *http.Request) {
 	protorest.WriteSuccessStatus(w, r, h.respWriter, http.StatusCreated, resp)
 }
 
-// ListPolicies handles GET /api/v1/sdn/policies; an optional body carries the
-// ListPoliciesRequest filters.
+// CreatePolicy creates a policy only when its ID has no record: 201 with the
+// policy, 409 when the ID is taken (#2533).
+func (h *SDNHandlers) CreatePolicy(w http.ResponseWriter, r *http.Request) {
+	req := &platformv1.CreatePolicyRequest{}
+	if !h.decode(w, r, req) {
+		return
+	}
+	resp, err := h.sdnService.CreatePolicy(r.Context(), req)
+	if err != nil {
+		protorest.WriteError(w, r, h.respWriter, err)
+		return
+	}
+	protorest.WriteSuccessStatus(w, r, h.respWriter, http.StatusCreated, resp)
+}
+
+// ListPolicies handles GET /api/v1/sdn/policies?type=&target_id=. The type
+// and target_id query filters (the SDK's wire form) win over the
+// ListPoliciesRequest filters an optional body carries.
 func (h *SDNHandlers) ListPolicies(w http.ResponseWriter, r *http.Request) {
 	req := &platformv1.ListPoliciesRequest{}
 	if !h.decode(w, r, req) {
 		return
+	}
+	q := r.URL.Query()
+	if v := q.Get("type"); v != "" {
+		req.Type = v
+	}
+	if v := q.Get("target_id"); v != "" {
+		req.TargetId = v
 	}
 	resp, err := h.sdnService.ListPolicies(r.Context(), req)
 	h.reply(w, r, resp, err)
@@ -310,7 +333,7 @@ func (h *SDNHandlers) GetPolicy(w http.ResponseWriter, r *http.Request) {
 	if !h.ensureAvailable(w, r) {
 		return
 	}
-	req := &platformv1.GetPolicyRequest{PolicyId: mux.Vars(r)["id"]}
+	req := &platformv1.GetPolicyRequest{PolicyId: pathVars(r)["id"]}
 	resp, err := h.sdnService.GetPolicy(r.Context(), req)
 	h.reply(w, r, resp, err)
 }

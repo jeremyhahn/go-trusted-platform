@@ -18,6 +18,7 @@ import (
 	"errors"
 	"testing"
 
+	"github.com/google/go-tpm/tpm2"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"google.golang.org/grpc/codes"
@@ -42,8 +43,11 @@ type fakeTPM struct {
 	ek, srk, iak          *xkmssdk.KeyAttributes
 	ekErr, srkErr, iakErr error
 
-	banks       []xkmssdk.PCRBank
-	banksErr    error
+	banks    []xkmssdk.PCRBank
+	banksErr error
+	// residentErr is the error the live residency read (KeyAttributes)
+	// answers for a handle; a handle without an entry is resident.
+	residentErr map[xkmssdk.TPMHandle]error
 	readPCRList []uint
 }
 
@@ -61,6 +65,14 @@ func (f *fakeTPM) FixedProperties() (*xkmssdk.PropertiesFixed, error) {
 func (f *fakeTPM) EKAttributes() (*xkmssdk.KeyAttributes, error)   { return f.ek, f.ekErr }
 func (f *fakeTPM) SSRKAttributes() (*xkmssdk.KeyAttributes, error) { return f.srk, f.srkErr }
 func (f *fakeTPM) IAKAttributes() (*xkmssdk.KeyAttributes, error)  { return f.iak, f.iakErr }
+
+// KeyAttributes answers that every cached key is still resident.
+func (f *fakeTPM) KeyAttributes(handle xkmssdk.TPMHandle) (*xkmssdk.KeyAttributes, error) {
+	if err := f.residentErr[handle]; err != nil {
+		return nil, err
+	}
+	return &xkmssdk.KeyAttributes{TPMAttributes: &xkmssdk.TPMAttributes{Handle: handle}}, nil
+}
 
 func keyAttrs(handle uint32, alg x509.PublicKeyAlgorithm) *xkmssdk.KeyAttributes {
 	return &xkmssdk.KeyAttributes{
@@ -124,7 +136,8 @@ func TestReadPlatform_ReportsEveryAttribute(t *testing.T) {
 		iak:         keyAttrs(0x81010002, x509.ECDSA),
 	}
 
-	got := ReadPlatform(tpm)
+	got, err := ReadPlatform(tpm)
+	require.NoError(t, err)
 
 	assert.Equal(t, Platform{
 		Device:       "/dev/tpmrm0",
@@ -139,6 +152,39 @@ func TestReadPlatform_ReportsEveryAttribute(t *testing.T) {
 	}, got)
 }
 
+// A cached EK whose live residency read answers TPM_RC_HANDLE is no longer
+// in the TPM (cleared or never persisted): the platform read reports no EK
+// and succeeds.
+func TestReadPlatform_HandleErrorMeansAbsent(t *testing.T) {
+	tpm := &fakeTPM{
+		ek:          keyAttrs(0x81010001, x509.RSA),
+		srk:         keyAttrs(0x81000001, x509.RSA),
+		residentErr: map[xkmssdk.TPMHandle]error{0x81010001: tpm2.TPMRCHandle},
+	}
+
+	got, err := ReadPlatform(tpm)
+
+	require.NoError(t, err)
+	assert.Nil(t, got.EK, "an EK the TPM answers TPM_RC_HANDLE for is absent")
+	assert.Equal(t, &KeyRef{Handle: 0x81000001, Algorithm: "RSA"}, got.SRK)
+}
+
+// A cached EK whose live residency read fails for any other reason (a
+// transport or TPM fault) is unknown, not absent: the platform read returns
+// the device error instead of reporting the key missing.
+func TestReadPlatform_DeviceErrorIsReturned(t *testing.T) {
+	deviceErr := errors.New("tpm: device busy")
+	tpm := &fakeTPM{
+		ek:          keyAttrs(0x81010001, x509.RSA),
+		residentErr: map[xkmssdk.TPMHandle]error{0x81010001: deviceErr},
+	}
+
+	_, err := ReadPlatform(tpm)
+
+	require.Error(t, err)
+	assert.ErrorIs(t, err, deviceErr)
+}
+
 func TestReadPlatform_LeavesWhatTheTPMCannotReportEmpty(t *testing.T) {
 	tpm := &fakeTPM{
 		device:   "/dev/tpmrm0",
@@ -150,7 +196,8 @@ func TestReadPlatform_LeavesWhatTheTPMCannotReportEmpty(t *testing.T) {
 		srk:      &xkmssdk.KeyAttributes{},
 	}
 
-	got := ReadPlatform(tpm)
+	got, err := ReadPlatform(tpm)
+	require.NoError(t, err)
 
 	assert.Equal(t, Platform{Device: "/dev/tpmrm0"}, got,
 		"a refused read is false or empty, never the value returned beside the error")

@@ -123,12 +123,20 @@ func (s *scriptedSDNServer) ApplyPolicy(_ context.Context, req *platformv1.Apply
 	return answer[*platformv1.ApplyPolicyResponse](s, req)
 }
 
+func (s *scriptedSDNServer) CreatePolicy(_ context.Context, req *platformv1.CreatePolicyRequest) (*platformv1.CreatePolicyResponse, error) {
+	return answer[*platformv1.CreatePolicyResponse](s, req)
+}
+
 func (s *scriptedSDNServer) ListPolicies(_ context.Context, req *platformv1.ListPoliciesRequest) (*platformv1.ListPoliciesResponse, error) {
 	return answer[*platformv1.ListPoliciesResponse](s, req)
 }
 
 func (s *scriptedSDNServer) GetPolicy(_ context.Context, req *platformv1.GetPolicyRequest) (*platformv1.GetPolicyResponse, error) {
 	return answer[*platformv1.GetPolicyResponse](s, req)
+}
+
+func (s *scriptedSDNServer) DeletePolicy(_ context.Context, req *platformv1.DeletePolicyRequest) (*platformv1.DeletePolicyResponse, error) {
+	return answer[*platformv1.DeletePolicyResponse](s, req)
 }
 
 func (s *scriptedSDNServer) CreateVLAN(_ context.Context, req *platformv1.CreateVLANRequest) (*platformv1.CreateVLANResponse, error) {
@@ -141,10 +149,6 @@ func (s *scriptedSDNServer) ListVLANs(_ context.Context, req *platformv1.ListVLA
 
 func (s *scriptedSDNServer) DeleteVLAN(_ context.Context, req *platformv1.DeleteVLANRequest) (*platformv1.DeleteVLANResponse, error) {
 	return answer[*platformv1.DeleteVLANResponse](s, req)
-}
-
-func (s *scriptedSDNServer) DeletePolicy(_ context.Context, req *platformv1.DeletePolicyRequest) (*platformv1.DeletePolicyResponse, error) {
-	return answer[*platformv1.DeletePolicyResponse](s, req)
 }
 
 func newTestLogger() *logging.Logger {
@@ -370,6 +374,11 @@ func TestRoutesDecodeTheProtoRequest(t *testing.T) {
 			resp: &platformv1.GetPolicyResponse{Policy: testPolicy()}, reply: &platformv1.GetPolicyResponse{},
 		},
 		{
+			name: "DeletePolicy", method: http.MethodDelete, target: "/api/v1/sdn/policies/p1",
+			want: &platformv1.DeletePolicyRequest{PolicyId: "p1"},
+			resp: &platformv1.DeletePolicyResponse{}, reply: &platformv1.DeletePolicyResponse{},
+		},
+		{
 			name: "CreateVLAN", method: http.MethodPost, target: "/api/v1/sdn/vlans",
 			body: `{"config":{"vlanId":20,"name":"lab","bridgeId":"br0"}}`,
 			want: &platformv1.CreateVLANRequest{Config: &platformv1.VLANConfig{VlanId: 20, Name: "lab", BridgeId: "br0"}},
@@ -478,6 +487,26 @@ func TestPortAuth_RefusalIsConflict(t *testing.T) {
 	}
 }
 
+// TestCreatePolicy_CreatedThenConflict: the create-only route answers 201 with
+// the created policy, and 409 when the service refuses an existing ID (#2533).
+func TestCreatePolicy_CreatedThenConflict(t *testing.T) {
+	body := `{"policy_id":"p1","config":{"name":"web"}}`
+	server := &scriptedSDNServer{resp: &platformv1.CreatePolicyResponse{
+		Status: &platformv1.Status{Success: true},
+		Policy: &platformv1.Policy{Id: "p1"},
+	}}
+	rec := serve(server, http.MethodPost, "/api/v1/sdn/policies/create", body)
+	assert.Equal(t, http.StatusCreated, rec.Code, rec.Body.String())
+	got, ok := server.got.(*platformv1.CreatePolicyRequest)
+	require.True(t, ok, "the route decodes a CreatePolicyRequest")
+	assert.Equal(t, "p1", got.GetPolicyId())
+	assert.Equal(t, "web", got.GetConfig().GetName())
+
+	rec = serve(&scriptedSDNServer{err: status.Error(codes.AlreadyExists, `policy "p1" already exists`)},
+		http.MethodPost, "/api/v1/sdn/policies/create", body)
+	assert.Equal(t, http.StatusConflict, rec.Code, rec.Body.String())
+}
+
 // everyRoute is one request to each bridge, port, flow, policy and VLAN
 // route.
 var everyRoute = []struct{ method, target string }{
@@ -499,8 +528,10 @@ var everyRoute = []struct{ method, target string }{
 	{http.MethodPost, "/api/v1/sdn/bridges/br0/flows"},
 	{http.MethodGet, "/api/v1/sdn/bridges/br0/flows"},
 	{http.MethodPost, "/api/v1/sdn/policies"},
+	{http.MethodPost, "/api/v1/sdn/policies/create"},
 	{http.MethodGet, "/api/v1/sdn/policies"},
 	{http.MethodGet, "/api/v1/sdn/policies/p1"},
+	{http.MethodDelete, "/api/v1/sdn/policies/p1"},
 	{http.MethodPost, "/api/v1/sdn/vlans"},
 	{http.MethodGet, "/api/v1/sdn/vlans"},
 	{http.MethodPost, "/api/v1/sdn/bridges/br0/vlans"},
