@@ -13,6 +13,8 @@
 
 package quicbaas
 
+import "strconv"
+
 import "fmt"
 
 // NilStorageError indicates a nil ObjectStorage client was provided to the factory.
@@ -125,4 +127,38 @@ type AtomicWriteUnsupportedError struct {
 func (e AtomicWriteUnsupportedError) Error() string {
 	return "acme storage: " + e.EntityType +
 		": underlying object storage does not support atomic conditional writes (SaveIfAbsent)"
+}
+
+// ACMECreateConflictError is returned by the qrdb-backed ACME DAOs when a
+// create lost a race: the ID was not stored when Save read it, and another
+// writer created it before this call's SaveIfAbsent. Storage holds the other
+// writer's entity, unchanged by this call.
+type ACMECreateConflictError struct {
+	// EntityType is the DAO entity type the create was made against.
+	EntityType string
+	// ID is the entity ID both writers tried to create.
+	ID uint64
+}
+
+// Error implements the error interface.
+func (e ACMECreateConflictError) Error() string {
+	return "acme storage: " + e.EntityType + ": entity " +
+		strconv.FormatUint(e.ID, 10) + " was created by another writer"
+}
+
+// ErrGuardedCreateUnavailable is returned by NewQRDBFactory when the store it
+// is given has no guarded create (PutIfAbsent). It wraps
+// AtomicWriteUnsupportedError, so errors.As checks for that type still match.
+var ErrGuardedCreateUnavailable error = guardedCreateUnavailableError{}
+
+type guardedCreateUnavailableError struct{}
+
+// Error implements the error interface.
+func (guardedCreateUnavailableError) Error() string {
+	return "acme storage: qrdb store has no guarded create (PutIfAbsent)"
+}
+
+// Unwrap exposes the AtomicWriteUnsupportedError this refusal stands for.
+func (guardedCreateUnavailableError) Unwrap() error {
+	return AtomicWriteUnsupportedError{EntityType: "acme"}
 }
