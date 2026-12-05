@@ -353,8 +353,8 @@ func TestToolRegistry_ExecuteTool_EAB_ArgValidation(t *testing.T) {
 	})
 
 	t.Run("list accepts empty tenant_id", func(t *testing.T) {
-		// tenant_id is optional for list (empty = all tenants), matching
-		// the gRPC ListCredentials filter cascade.
+		// tenant_id is optional for list at the tool layer; the provider,
+		// not the tool, binds it to the caller's tenant.
 		if _, err := registry.ExecuteTool(ctx, "platform_eab_list_credentials",
 			map[string]interface{}{}); err != nil {
 			t.Errorf("list with empty tenant_id should succeed, got %v", err)

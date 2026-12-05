@@ -233,9 +233,13 @@ MCP errors carry the gRPC class of §4 (`ErrEABToolFailure`,
 `pkg/api/daemon/mcp_eab.go`), so a missing credential is `NotFound` and a bad
 argument is `InvalidArgument` on both transports, not `Internal`.
 
-**No transport binds EAB to the caller's tenant.** gRPC, QUIC and MCP serve the
-`tenant_id` the request names, or the whole store when it names none; `eab:*`
-is a store-wide grant.
+**Create, list and cleanup are bound to the caller's tenant.** gRPC (TCP, Unix
+socket and embedded) and the MCP `platform_eab_create_credential`,
+`platform_eab_list_credentials` and `platform_eab_cleanup_expired_credentials`
+tools pass the requested `tenant_id` through one decision, `scopeEABTenant`
+(`pkg/api/daemon/eab_tenant_authz.go`). A caller bound to a tenant that names
+another tenant's `tenant_id` is refused with `PermissionDenied`, and one that
+names no tenant never receives or removes another tenant's credentials.
 
 **`eab:read` does reach the HMAC secret.** `get_credential`, `get_by_key_id`
 and `list` omit `hmac_key` (`eabCredentialToPb(..., false)` and the MCP
