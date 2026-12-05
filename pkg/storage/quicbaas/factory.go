@@ -240,6 +240,9 @@ func (f *Factory) adoptQRDBStore(ctx context.Context, store quicbaas.QRDBKVStore
 	}
 	f.logger.Info("qrdb facade key rewrite done", "moved", moved)
 	f.kvStore = store
+	if f.client != nil {
+		f.client.setFacadeStore(store)
+	}
 	return nil
 }
 
