@@ -3,7 +3,7 @@
 import * as React from 'react';
 
 import { useGateway } from 'trusted-platform-sdk';
-import type { LBStatus, VIPStatus } from 'trusted-platform-sdk';
+import type { LBStatus, LBVIP } from 'trusted-platform-sdk';
 
 export interface UseGatewayVIPsOptions {
   /** Skip fetching entirely. */
@@ -11,7 +11,7 @@ export interface UseGatewayVIPsOptions {
 }
 
 export interface UseGatewayVIPsResult {
-  vips: VIPStatus[];
+  vips: LBVIP[];
   lbStatus: LBStatus | null;
   isLoading: boolean;
   error: string | null;
@@ -20,15 +20,15 @@ export interface UseGatewayVIPsResult {
 
 /**
  * useGatewayVIPs reads the gateway load balancer through the SDK:
- * `client.gateway.listVIPs()` (GET /api/v1/gateway/lb/vips) and
- * `client.gateway.getLBStatus()` (GET /api/v1/gateway/lb/status), together,
+ * `client.gateway.listVIPs()` (GET /api/v1/sdn/gateway/lb/vips) and
+ * `client.gateway.getLBStatus()` (GET /api/v1/sdn/gateway/lb/status), together,
  * on mount and on refetch (#2052).
  */
 export function useGatewayVIPs(options: UseGatewayVIPsOptions = {}): UseGatewayVIPsResult {
   const { enabled = true } = options;
   const gateway = useGateway();
 
-  const [vips, setVIPs] = React.useState<VIPStatus[]>([]);
+  const [vips, setVIPs] = React.useState<LBVIP[]>([]);
   const [lbStatus, setLBStatus] = React.useState<LBStatus | null>(null);
   const [inFlight, setInFlight] = React.useState(false);
   const [loaded, setLoaded] = React.useState(false);
@@ -74,7 +74,7 @@ export function useGatewayVIPs(options: UseGatewayVIPsOptions = {}): UseGatewayV
         firstError = firstError ?? status.error.message;
         setLBStatus(null);
       } else {
-        setLBStatus(status.data?.status ?? null);
+        setLBStatus(status.data ?? null);
       }
       setError(firstError);
     } catch (e: unknown) {

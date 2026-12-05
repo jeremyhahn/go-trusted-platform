@@ -14,13 +14,10 @@ vi.mock('trusted-platform-sdk', async (importOriginal) => ({
 import { useGatewayVIPs } from './use-gateway-vips';
 
 const vip = {
-  vip: {
-    address: '10.0.0.5',
-    port: 443,
-    protocol: 'tcp',
-    algorithm: 'hash',
-    backends: [{ address: '10.0.1.1', port: 8443, weight: 1 }],
-  },
+  address: '10.0.0.5',
+  port: 443,
+  protocol: 'tcp',
+  algorithm: 'hash',
   ctZone: 7,
   groupId: 3,
   backends: [{ backend: { address: '10.0.1.1', port: 8443, weight: 1 }, healthy: true }],
@@ -31,7 +28,7 @@ const lbStatus = {
   vipCount: 1,
   healthyBackends: 1,
   totalBackends: 1,
-  lastReconcile: null,
+  timestamp: '2026-12-05T00:00:00Z',
 };
 
 function deferred<T>() {
@@ -59,11 +56,11 @@ function overlappingReads() {
   });
   const resolveOld = () => {
     oldList.resolve({ success: true, data: { vips: [vip] } });
-    oldStatus.resolve({ success: true, data: { status: lbStatus } });
+    oldStatus.resolve({ success: true, data: lbStatus });
   };
   const resolveNew = () => {
     newList.resolve({ success: true, data: { vips: [] } });
-    newStatus.resolve({ success: true, data: { status: { ...lbStatus, vipCount: 0 } } });
+    newStatus.resolve({ success: true, data: { ...lbStatus, vipCount: 0 } });
   };
   return { result: hook.result, resolveOld, resolveNew };
 }
@@ -73,7 +70,7 @@ describe('useGatewayVIPs', () => {
     gateway.listVIPs.mockReset();
     gateway.getLBStatus.mockReset();
     gateway.listVIPs.mockResolvedValue({ success: true, data: { vips: [vip] } });
-    gateway.getLBStatus.mockResolvedValue({ success: true, data: { status: lbStatus } });
+    gateway.getLBStatus.mockResolvedValue({ success: true, data: lbStatus });
   });
 
   it('loads the VIPs and the LB status on mount', async () => {
