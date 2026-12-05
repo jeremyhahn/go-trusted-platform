@@ -18,6 +18,7 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"fmt"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
@@ -39,7 +40,9 @@ import (
 	"google.golang.org/protobuf/types/known/timestamppb"
 
 	iamsdk "github.com/jeremyhahn/go-quicbaas/sdk/go/client/iam"
+	"github.com/jeremyhahn/go-quicbaas/sdk/go/transport/embedded"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/logging"
+	"github.com/jeremyhahn/go-trusted-platform/pkg/webservice/v1/response"
 )
 
 // Mock SDK clients for testing
@@ -64,6 +67,7 @@ type mockIAMClient struct {
 	deleteGroupFn       func(ctx context.Context, tenantID, groupID string) error
 	addGroupMemberFn    func(ctx context.Context, tenantID, groupID, userID string) error
 	removeGroupMemberFn func(ctx context.Context, tenantID, groupID, userID string) error
+	listGroupMembersFn  func(ctx context.Context, tenantID, groupID string) (*iamsdk.ListMembersResponse, error)
 
 	// Role methods
 	createRoleFn func(ctx context.Context, tenantID string, req *iamsdk.CreateRoleRequest) (*iamsdk.Role, error)
@@ -209,6 +213,13 @@ func (m *mockIAMClient) RemoveGroupMember(ctx context.Context, tenantID, groupID
 		return m.removeGroupMemberFn(ctx, tenantID, groupID, userID)
 	}
 	return status.Error(codes.Unimplemented, "not implemented")
+}
+
+func (m *mockIAMClient) ListGroupMembers(ctx context.Context, tenantID, groupID string) (*iamsdk.ListMembersResponse, error) {
+	if m.listGroupMembersFn != nil {
+		return m.listGroupMembersFn(ctx, tenantID, groupID)
+	}
+	return nil, status.Error(codes.Unimplemented, "not implemented")
 }
 
 func (m *mockIAMClient) CreateRole(ctx context.Context, tenantID string, req *iamsdk.CreateRoleRequest) (*iamsdk.Role, error) {
@@ -1216,6 +1227,16 @@ func TestGetGroup_Success(t *testing.T) {
 				Name: "Engineering",
 			}, nil
 		},
+		listGroupMembersFn: func(ctx context.Context, tenantID, groupID string) (*iamsdk.ListMembersResponse, error) {
+			assert.Equal(t, "tenant-1", tenantID)
+			assert.Equal(t, "engineering", groupID)
+			return &iamsdk.ListMembersResponse{
+				Members: []iamsdk.GroupMember{
+					{UserID: "u-1", Username: "alice"},
+					{UserID: "u-2", Username: "bob"},
+				},
+			}, nil
+		},
 	}
 
 	handlers, writer := newTestHandlers(iamClient, &mockPEPClient{})
@@ -1226,6 +1247,15 @@ func TestGetGroup_Success(t *testing.T) {
 	handlers.GetGroup(rec, req)
 
 	assert.Equal(t, http.StatusOK, writer.lastStatus)
+	body, err := json.Marshal(writer.lastPayload)
+	require.NoError(t, err)
+	var got struct {
+		ID      string   `json:"id"`
+		Members []string `json:"members"`
+	}
+	require.NoError(t, json.Unmarshal(body, &got))
+	assert.Equal(t, "engineering", got.ID)
+	assert.Equal(t, []string{"u-1", "u-2"}, got.Members)
 }
 
 func TestUpdateGroup_Success(t *testing.T) {
@@ -2458,6 +2488,102 @@ func TestGetGroup_GRPCError(t *testing.T) {
 	assert.Equal(t, http.StatusNotFound, writer.lastStatus)
 }
 
+func TestGetGroup_MembersError(t *testing.T) {
+	t.Parallel()
+	// A group the backend can read stays readable when its member list is
+	// not: the answer is 200 with the group's metadata, no members, and the
+	// reason the list is unavailable, so the detail page still renders
+	// (and its Delete control with it).
+	tests := []struct {
+		name       string
+		membersErr error
+		wantReason string
+	}{
+		{
+			name:       "not found",
+			membersErr: status.Error(codes.NotFound, "group members not found"),
+			wantReason: "group members not found",
+		},
+		{
+			name:       "unimplemented",
+			membersErr: status.Error(codes.Unimplemented, "IAM.Group/ListMembers is not served"),
+			wantReason: "IAM.Group/ListMembers is not served",
+		},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			iamClient := &mockIAMClient{
+				getGroupFn: func(ctx context.Context, tenantID, groupID string) (*iamsdk.Group, error) {
+					return &iamsdk.Group{ID: groupID, Name: "Engineering"}, nil
+				},
+				listGroupMembersFn: func(ctx context.Context, tenantID, groupID string) (*iamsdk.ListMembersResponse, error) {
+					return nil, tc.membersErr
+				},
+			}
+
+			handlers, writer := newTestHandlers(iamClient, &mockPEPClient{})
+
+			req := createRequestWithVars(http.MethodGet, "/api/v1/iam/tenants/tenant-1/groups/engineering", nil, map[string]string{"tenant": "tenant-1", "id": "engineering"})
+			rec := httptest.NewRecorder()
+
+			handlers.GetGroup(rec, req)
+
+			require.Equal(t, http.StatusOK, writer.lastStatus)
+			body, err := json.Marshal(writer.lastPayload)
+			require.NoError(t, err)
+			var got struct {
+				ID                 string   `json:"id"`
+				Name               string   `json:"name"`
+				Members            []string `json:"members"`
+				MembersUnavailable string   `json:"members_unavailable"`
+			}
+			require.NoError(t, json.Unmarshal(body, &got))
+			assert.Equal(t, "engineering", got.ID)
+			assert.Equal(t, "Engineering", got.Name)
+			assert.Empty(t, got.Members)
+			assert.Equal(t, tc.wantReason, got.MembersUnavailable)
+		})
+	}
+}
+
+// legacyIAMClient is an adapter written against the IAMClient interface
+// before member listing: embedding the interface promotes only its methods,
+// so it has no ListGroupMembers.
+type legacyIAMClient struct{ IAMClient }
+
+func TestGetGroup_AdapterWithoutMemberListing(t *testing.T) {
+	t.Parallel()
+	// An adapter that does not implement GroupMemberListingClient still
+	// satisfies IAMClient; GetGroup answers the group and says why its
+	// members are not listed.
+	var client IAMClient = legacyIAMClient{IAMClient: &mockIAMClient{
+		getGroupFn: func(ctx context.Context, tenantID, groupID string) (*iamsdk.Group, error) {
+			return &iamsdk.Group{ID: groupID, Name: "Engineering"}, nil
+		},
+	}}
+	_, lists := client.(GroupMemberListingClient)
+	require.False(t, lists)
+
+	writer := &mockHttpWriter{}
+	handlers := NewIAMHandlers(newTestLogger(), client, &mockPEPClient{}, writer)
+	req := createRequestWithVars(http.MethodGet, "/api/v1/iam/tenants/tenant-1/groups/engineering", nil, map[string]string{"tenant": "tenant-1", "id": "engineering"})
+	handlers.GetGroup(httptest.NewRecorder(), req)
+
+	require.Equal(t, http.StatusOK, writer.lastStatus)
+	body, err := json.Marshal(writer.lastPayload)
+	require.NoError(t, err)
+	var got struct {
+		ID                 string   `json:"id"`
+		Members            []string `json:"members"`
+		MembersUnavailable string   `json:"members_unavailable"`
+	}
+	require.NoError(t, json.Unmarshal(body, &got))
+	assert.Equal(t, "engineering", got.ID)
+	assert.Empty(t, got.Members)
+	assert.Equal(t, MembersNotListedReason, got.MembersUnavailable)
+}
+
 func TestUpdateGroup_MissingTenantID(t *testing.T) {
 	t.Parallel()
 	handlers, writer := newTestHandlers(&mockIAMClient{}, &mockPEPClient{})
@@ -3433,9 +3559,61 @@ func TestCheckPermission_NoPEPIsServiceUnavailable(t *testing.T) {
 	handlers.CheckPermission(rec, req)
 
 	assert.Equal(t, http.StatusServiceUnavailable, writer.lastStatus)
-	payload, ok := writer.lastPayload.(restwire.WebServiceResponse)
-	require.True(t, ok)
+	payload, ok := writer.lastPayload.(response.ServiceUnavailableResponse)
+	require.True(t, ok, "payload %T", writer.lastPayload)
 	assert.Equal(t, ErrPEPClientMissing{}.Error(), payload.Error)
+	assert.Equal(t, response.ReasonServiceNotConfigured, payload.Reason)
+	assert.Equal(t, pepServiceName, payload.Service)
+}
+
+// The default embedded deployment wires a PEP client whose Check answers
+// embedded.ServiceNotConfiguredError: that is the structured
+// SERVICE_NOT_CONFIGURED 503, never a 500.
+func TestCheckPermission_EmbeddedPEPNotConfiguredIsServiceUnavailable(t *testing.T) {
+	t.Parallel()
+	pepClient := &mockPEPClient{
+		checkFn: func(ctx context.Context, req *iamsdk.CheckRequest) (*iamsdk.CheckResponse, error) {
+			return nil, fmt.Errorf("check: %w", embedded.NewServiceNotConfiguredError("IAM.PEP"))
+		},
+	}
+	handlers, writer := newTestHandlers(&mockIAMClient{}, pepClient)
+
+	body := CheckPermissionRequest{SubjectID: "user-123", Action: "read", Resource: "files/1"}
+	req := createRequestWithVars(http.MethodPost, "/api/v1/iam/tenants/tenant-1/permissions/check", body, map[string]string{"tenant": "tenant-1"})
+	rec := httptest.NewRecorder()
+
+	handlers.CheckPermission(rec, req)
+
+	assert.Equal(t, http.StatusServiceUnavailable, writer.lastStatus)
+	payload, ok := writer.lastPayload.(response.ServiceUnavailableResponse)
+	require.True(t, ok, "payload %T", writer.lastPayload)
+	assert.Equal(t, response.ReasonServiceNotConfigured, payload.Reason)
+	assert.Equal(t, "IAM.PEP", payload.Service)
+}
+
+// TestCheckPermission_EmbeddedRequestTypeMismatchIsNotImplemented pins the
+// pinned go-quicbaas embedded transport's PEP/Check defect: the SDK hands the
+// transport its internal request type, which the transport refuses with
+// InvalidRequestTypeError. The text says "invalid", which handleError mapped
+// to 400 as if the caller's body were wrong (the Web Console E2E red on
+// iam-groups-members.spec.ts:219). The transport cannot serve the operation
+// at all, so the answer is 501, the integration-gap status the console shows.
+func TestCheckPermission_EmbeddedRequestTypeMismatchIsNotImplemented(t *testing.T) {
+	t.Parallel()
+	pepClient := &mockPEPClient{
+		checkFn: func(ctx context.Context, req *iamsdk.CheckRequest) (*iamsdk.CheckResponse, error) {
+			return nil, embedded.NewInvalidRequestTypeError("quicbaas.IAM.PEP", "Check", "*iam.CheckRequest", "*iam.checkRequestInternal")
+		},
+	}
+	handlers, writer := newTestHandlers(&mockIAMClient{}, pepClient)
+
+	body := CheckPermissionRequest{SubjectID: "user-123", Action: "device:read", Resource: "device://e2e-check"}
+	req := createRequestWithVars(http.MethodPost, "/api/v1/iam/tenants/tenant-1/permissions/check", body, map[string]string{"tenant": "tenant-1"})
+	rec := httptest.NewRecorder()
+
+	handlers.CheckPermission(rec, req)
+
+	assert.Equal(t, http.StatusNotImplemented, writer.lastStatus)
 }
 
 func TestCheckPermission_MissingTenantID(t *testing.T) {
