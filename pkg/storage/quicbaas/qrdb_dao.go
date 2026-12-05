@@ -17,6 +17,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"sort"
+	"strconv"
 	"strings"
 
 	quicbaassdk "github.com/jeremyhahn/go-quicbaas/sdk/go"
@@ -27,11 +29,18 @@ import (
 
 // QRDBGenericDAO is a datastore.GenericDAO backed by the go-qrdb DAO that the
 // go-quicbaas SDK re-exports (quicbaassdk.NewDAO). Entities are stored with
-// the qrdb JSON codec at the key "{entityType}/{id}". Page and Count use the
-// qrdb DAO's prefix scan; nothing lists keys.
+// the qrdb JSON codec at the key "{entityType}/{id}". Save, Delete and Count
+// write and count through the go-qrdb DAO. Get and Page read the stored
+// bytes themselves: Page scans the type prefix once and pages in ID order
+// (the store's scan order is not stable), and both decode with
+// datastore.DecodeEntity so numbers in any-typed fields read back exactly.
+// Nothing lists keys.
 type QRDBGenericDAO[E entities.KeyValueEntity] struct {
 	dao        quicbaassdk.QRDBGenericDAO[E]
+	store      quicbaassdk.QRDBKVStore
+	newEntity  func() E
 	entityType string
+	prefix     string
 }
 
 var _ datastore.GenericDAO[entities.KeyValueEntity] = (*QRDBGenericDAO[entities.KeyValueEntity])(nil)
@@ -49,7 +58,13 @@ func NewQRDBGenericDAO[E entities.KeyValueEntity](
 	if err != nil {
 		return nil, fmt.Errorf("qrdb generic dao %q: %w", entityType, err)
 	}
-	return &QRDBGenericDAO[E]{dao: dao, entityType: entityType}, nil
+	return &QRDBGenericDAO[E]{
+		dao:        dao,
+		store:      store,
+		newEntity:  newEntity,
+		entityType: entityType,
+		prefix:     entityType + "/",
+	}, nil
 }
 
 // NewTenantQRDBGenericDAO builds a qrdb-backed DAO whose entity type is
@@ -97,18 +112,36 @@ func (d *QRDBGenericDAO[E]) Save(ctx context.Context, entity E) error {
 // Get returns the entity with the given ID, or an error matching ErrNotFound,
 // datastore.ErrRecordNotFound and quicbaassdk.IsDAONotFound when it is absent.
 func (d *QRDBGenericDAO[E]) Get(ctx context.Context, id uint64) (E, error) {
-	entity, err := d.dao.Get(ctx, id)
-	if err != nil {
-		var zero E
-		if quicbaassdk.IsDAONotFound(err) {
-			return zero, qrdbNotFoundError{
-				notFound: ErrNotFound{EntityType: d.entityType, ID: id},
-				cause:    err,
-			}
-		}
-		return zero, err
+	var zero E
+	data, err := d.store.Get(ctx, d.prefix+strconv.FormatUint(id, 10))
+	if err != nil || data == nil {
+		return zero, d.classifyGetError(ctx, id, err)
+	}
+	entity := d.newEntity()
+	if err := datastore.DecodeEntity(data, entity); err != nil {
+		return zero, fmt.Errorf("qrdb generic dao %q: decode entity %d: %w", d.entityType, id, err)
 	}
 	return entity, nil
+}
+
+// classifyGetError turns a failed or empty store read into the error Get
+// returns. The go-qrdb DAO is asked only so that its not-found result maps to
+// qrdbNotFoundError; its entity is never used.
+func (d *QRDBGenericDAO[E]) classifyGetError(ctx context.Context, id uint64, storeErr error) error {
+	_, err := d.dao.Get(ctx, id)
+	if err != nil && quicbaassdk.IsDAONotFound(err) {
+		return qrdbNotFoundError{
+			notFound: ErrNotFound{EntityType: d.entityType, ID: id},
+			cause:    err,
+		}
+	}
+	if storeErr != nil {
+		return storeErr
+	}
+	if err != nil {
+		return err
+	}
+	return fmt.Errorf("qrdb generic dao %q: entity %d changed during read", d.entityType, id)
 }
 
 // Delete removes an entity; deleting a missing entity is not an error.
@@ -121,22 +154,66 @@ func (d *QRDBGenericDAO[E]) Count(ctx context.Context) (int, error) {
 	return d.dao.Count(ctx)
 }
 
-// Page returns one page of entities in storage-key order.
+// qrdbRecord is one stored entity found by Page's prefix scan.
+type qrdbRecord struct {
+	id   uint64
+	data []byte
+}
+
+// Page returns one page of entities in ID order, ascending or descending per
+// query.SortOrder. It scans the type prefix once, so page boundaries do not
+// depend on the store's scan order. Page < 1 reads page 1 and PageSize < 1
+// reads 25 entities. A record that does not decode fails the page.
 func (d *QRDBGenericDAO[E]) Page(ctx context.Context, query datastore.PageQuery) (datastore.PageResult[E], error) {
-	res, err := d.dao.Page(ctx, quicbaassdk.QRDBPageQuery{
-		Page:      query.Page,
-		PageSize:  query.PageSize,
-		SortOrder: query.SortOrder,
+	if query.Page < 1 {
+		query.Page = 1
+	}
+	if query.PageSize < 1 {
+		query.PageSize = 25
+	}
+	var records []qrdbRecord
+	err := d.store.Scan(ctx, d.prefix, func(key string, value []byte) error {
+		id, perr := strconv.ParseUint(strings.TrimPrefix(key, d.prefix), 10, 64)
+		if perr != nil || !strings.HasPrefix(key, d.prefix) {
+			return nil
+		}
+		records = append(records, qrdbRecord{id: id, data: append([]byte(nil), value...)})
+		return nil
 	})
 	if err != nil {
-		return datastore.PageResult[E]{}, err
+		return datastore.PageResult[E]{}, fmt.Errorf("qrdb generic dao %q: scan: %w", d.entityType, err)
+	}
+	descending := query.SortOrder == datastore.SortDescending
+	sort.Slice(records, func(i, j int) bool {
+		if descending {
+			return records[i].id > records[j].id
+		}
+		return records[i].id < records[j].id
+	})
+
+	total := len(records)
+	start := (query.Page - 1) * query.PageSize
+	if start > total || start < 0 {
+		start = total
+	}
+	end := start + query.PageSize
+	if end > total || end < start {
+		end = total
+	}
+	page := make([]E, 0, end-start)
+	for _, rec := range records[start:end] {
+		entity := d.newEntity()
+		if err := datastore.DecodeEntity(rec.data, entity); err != nil {
+			return datastore.PageResult[E]{}, fmt.Errorf("qrdb generic dao %q: decode entity %d: %w", d.entityType, rec.id, err)
+		}
+		page = append(page, entity)
 	}
 	return datastore.PageResult[E]{
-		Entities: res.Entities,
-		Page:     res.Page,
-		PageSize: res.PageSize,
-		Total:    res.Total,
-		HasMore:  res.HasMore,
+		Entities: page,
+		Page:     query.Page,
+		PageSize: query.PageSize,
+		Total:    total,
+		HasMore:  end < total,
 	}, nil
 }
 
