@@ -31,7 +31,8 @@ import (
 // empty Inspect repository or reference is refused by the templated path
 // substitution with InvalidArgument before any request. List carries only
 // repository, limit and offset, so it refuses a type, label selector,
-// cursor or sort order with InvalidArgument before any request too.
+// cursor or sort order with InvalidArgument before any request too, and
+// Inspect refuses digest, include_signatures and include_scan_result.
 func init() {
 	templatedRouteTable[platformv1.RegistryService_List_FullMethodName] = templatedRoute{
 		path:   "/api/v1/compute/images",
@@ -65,10 +66,21 @@ func init() {
 // refuseRegistryInspectDigest refuses an Inspect carrying a Digest: the
 // REST route resolves the reference only, while gRPC gives the digest
 // precedence, so a moved tag would make REST return a different artifact.
-// Any other request goes on unchanged.
+// It also refuses include_signatures and include_scan_result: the route
+// returns the artifact and its tags only, so that evidence would be
+// silently absent. Any other request goes on unchanged.
 func refuseRegistryInspectDigest(body interface{}) (interface{}, error) {
-	if req, ok := body.(*platformv1.InspectArtifactRequest); ok && req.GetDigest() != "" {
+	req, ok := body.(*platformv1.InspectArtifactRequest)
+	if !ok {
+		return body, nil
+	}
+	switch {
+	case req.GetDigest() != "":
 		return nil, fmt.Errorf("REST Inspect request cannot pin digest %q; it resolves the reference only, use gRPC", req.GetDigest())
+	case req.GetIncludeSignatures():
+		return nil, fmt.Errorf("REST Inspect request cannot carry include_signatures; the route returns the artifact and tags only, use gRPC")
+	case req.GetIncludeScanResult():
+		return nil, fmt.Errorf("REST Inspect request cannot carry include_scan_result; the route returns the artifact and tags only, use gRPC")
 	}
 	return body, nil
 }

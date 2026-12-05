@@ -30,7 +30,9 @@ package mcp
 // An owner password is never sent over a plaintext http:// connection: a
 // request carrying one is refused with FailedPrecondition
 // (ErrInsecureTransport) before any call goes out
-// (tpmKeysRefusePlaintextSecret).
+// (tpmKeysRefusePlaintextSecret). Seal and unseal data never go over
+// plaintext http://, with or without a password: those calls are refused
+// the same way whatever their arguments hold.
 //
 // Every tool answers {"success", "message"}, the create tools also "handle".
 // They send no public key, so PublicKey on the create replies and the
@@ -126,19 +128,53 @@ func tpmKeysOwnerArgs(password string) map[string]interface{} {
 
 // tpmKeysRefusePlaintextSecret refuses a call whose arguments carry an owner
 // password when the connection is plaintext http://, so the TPM
-// authorization never travels unencrypted. It returns nil otherwise.
+// authorization never travels unencrypted. Seal and Unseal are refused on
+// plaintext http:// whatever their arguments hold, with or without a
+// password: Seal sends the secret and Unseal returns it. It returns nil
+// otherwise.
 func tpmKeysRefusePlaintextSecret(address, method string, arguments map[string]interface{}) error {
 	if !strings.HasPrefix(address, "http://") {
 		return nil
 	}
-	if _, ok := arguments["owner_password"]; !ok {
-		return nil
+	for _, refused := range tpmPlaintextRefusedMethods {
+		if method == refused {
+			return status.Error(codes.FailedPrecondition, platform.ErrInsecureTransport{
+				Protocol: platform.ProtocolMCP,
+				Target:   address,
+				Reason:   "sealed data requires https://",
+			}.Error()+" ("+method+")")
+		}
 	}
-	return status.Error(codes.FailedPrecondition, platform.ErrInsecureTransport{
-		Protocol: platform.ProtocolMCP,
-		Target:   address,
-		Reason:   "owner_password requires https://",
-	}.Error()+" ("+method+")")
+	keys := []string{"owner_password"}
+	// The TPM tools also carry seal, NV and parent authorisations; other
+	// tools may use a "password" argument of their own, so those keys are
+	// refused for the TPM service only.
+	if strings.HasPrefix(method, "/"+platformv1.TPMService_ServiceDesc.ServiceName+"/") {
+		keys = append(keys, tpmPlaintextSecretKeys...)
+	}
+	for _, key := range keys {
+		if _, ok := arguments[key]; !ok {
+			continue
+		}
+		return status.Error(codes.FailedPrecondition, platform.ErrInsecureTransport{
+			Protocol: platform.ProtocolMCP,
+			Target:   address,
+			Reason:   key + " requires https://",
+		}.Error()+" ("+method+")")
+	}
+	return nil
+}
+
+// tpmPlaintextSecretKeys are the TPM tool arguments, besides
+// owner_password, that carry an authorisation value.
+var tpmPlaintextSecretKeys = []string{"password", "parent_password", "auth_password", "nv_password", "key_password"}
+
+// tpmPlaintextRefusedMethods are the TPM methods whose data is the secret
+// itself (Seal sends it, Unseal returns it), so they never go over
+// plaintext http://, with or without a password.
+var tpmPlaintextRefusedMethods = []string{
+	platformv1.TPMService_Seal_FullMethodName,
+	platformv1.TPMService_Unseal_FullMethodName,
 }
 
 // buildTPMKeysProvisionArgs sends the owner password only. The tool always

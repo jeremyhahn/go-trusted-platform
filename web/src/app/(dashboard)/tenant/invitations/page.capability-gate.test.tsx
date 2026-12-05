@@ -1,6 +1,7 @@
 // #2033: the tenant Invitations page reads the capability gate. The list is
 // not fetched when its GET op is off, Send Invitation follows POST, each row's
-// Resend follows POST .../resend and Cancel follows DELETE.
+// Resend follows POST .../resend and Cancel follows POST .../revoke, the
+// route invitations.revoke calls.
 import * as React from 'react';
 import { cleanup, fireEvent, render, screen, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -99,6 +100,8 @@ vi.mock('@/components/ui/dropdown-menu', async (importOriginal) => {
 const listOp = 'GET /api/v1/invitations';
 const createOp = 'POST /api/v1/invitations';
 const resendOp = 'POST /api/v1/invitations/{id:[0-9]+}/resend';
+// Cancel calls invitations.revoke, which is POST .../revoke.
+const revokeOp = 'POST /api/v1/invitations/{id:[0-9]+}/revoke';
 const deleteOp = 'DELETE /api/v1/invitations/{id:[0-9]+}';
 const reason = 'not-configured: invitation';
 
@@ -165,8 +168,8 @@ describe('InvitationsPage capability gate', () => {
     expect(h.resend).not.toHaveBeenCalled();
   });
 
-  it('withholds Cancel while the delete op is off', () => {
-    offOnly(deleteOp);
+  it('withholds Cancel while the revoke op is off', () => {
+    offOnly(revokeOp);
     render(<InvitationsPage />);
 
     const cancel = item('Cancel Invitation');
@@ -175,6 +178,14 @@ describe('InvitationsPage capability gate', () => {
     fireEvent.click(cancel);
     expect(window.confirm).not.toHaveBeenCalled();
     expect(h.revoke).not.toHaveBeenCalled();
+  });
+
+  it('keeps Cancel on while only the DELETE op is off, since Cancel revokes', () => {
+    offOnly(deleteOp);
+    render(<InvitationsPage />);
+
+    const cancel = item('Cancel Invitation');
+    expect(cancel.getAttribute('aria-disabled')).toBeNull();
   });
 
   it('offers every control when the server does', () => {

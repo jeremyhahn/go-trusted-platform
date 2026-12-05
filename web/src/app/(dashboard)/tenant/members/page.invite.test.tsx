@@ -62,10 +62,12 @@ afterEach(() => {
 });
 
 describe("MembersPage Invite Member", () => {
-  it("creates the invitation through the SDK create hook and shows its token", async () => {
+  it("creates the invitation through the SDK hook and shows a copyable link, claiming no delivery", async () => {
     invitationHooks.create.mutateAsync.mockResolvedValue({
-      invitation: { token: "tok-123" },
+      invitation: { id: "9", token: "tok-abc", email: "new-member", role: "admin" },
     });
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    Object.defineProperty(navigator, "clipboard", { value: { writeText }, configurable: true });
     render(<MembersPage />);
 
     await act(async () => {
@@ -79,17 +81,28 @@ describe("MembersPage Invite Member", () => {
       role: "admin",
       expiresIn: 72,
     });
+    // The server sends no email: the page says so and never claims "sent".
     expect(toastResult.toast).toHaveBeenCalledWith(
-      expect.objectContaining({
-        title: "Invitation created",
-        variant: "success",
-        description: expect.stringContaining("tok-123"),
-      }),
+      expect.objectContaining({ title: "Invitation created", variant: "success" }),
     );
+    expect(toastResult.toast).not.toHaveBeenCalledWith(
+      expect.objectContaining({ title: "Invitation sent" }),
+    );
+    const link = `${window.location.origin}/auth/webauthn?invitation=tok-abc`;
+    const panel = screen.getByTestId("invitation-link");
+    expect(panel.textContent).toContain(link);
+    expect(panel.textContent).toContain("No email is sent");
+
+    await act(async () => {
+      screen.getByRole("button", { name: "Copy link" }).click();
+    });
+    expect(writeText).toHaveBeenCalledWith(link);
   });
 
-  it("says created, not sent, when the response carries no token", async () => {
-    invitationHooks.create.mutateAsync.mockResolvedValue({ invitation: {} });
+  it("shows the server's invite URL when the reply carries one", async () => {
+    invitationHooks.create.mutateAsync.mockResolvedValue({
+      invitation: { id: "9", token: "tok-abc", inviteUrl: "https://tp.example/join/tok-abc" },
+    });
     render(<MembersPage />);
 
     await act(async () => {
@@ -97,13 +110,7 @@ describe("MembersPage Invite Member", () => {
       await submitted;
     });
 
-    expect(toastResult.toast).toHaveBeenCalledTimes(1);
-    const shown = toastResult.toast.mock.calls[0][0] as {
-      title?: string;
-      description?: string;
-    };
-    expect(shown.title).toBe("Invitation created");
-    expect(`${shown.title} ${shown.description ?? ""}`).not.toMatch(/sent/i);
+    expect(screen.getByTestId("invitation-link").textContent).toContain("https://tp.example/join/tok-abc");
   });
 
   it("toasts the create failure and rejects so the form stays open", async () => {

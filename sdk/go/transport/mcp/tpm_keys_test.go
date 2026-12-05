@@ -358,3 +358,91 @@ func TestInvoke_TPMKeys_NoPasswordGoesOverPlaintext(t *testing.T) {
 		&platformv1.TPMClearRequest{Confirm: true}, &platformv1.TPMClearResponse{})
 	tpmKeysExpectOneCall(t, calls, err, "platform_tpm_clear", map[string]interface{}{})
 }
+
+// TestTPMSecretsRefusedOverPlaintext pins Codex round 16 on #1965: a seal,
+// unseal or NV password, and the owner auth of an NV undefine, never go out
+// over plaintext http://; over https:// the same call is sent.
+func TestTPMSecretsRefusedOverPlaintext(t *testing.T) {
+	cases := []struct {
+		name, tool, method string
+		in, reply          proto.Message
+		result             interface{}
+	}{
+		{"seal", "platform_tpm_seal", platformv1.TPMService_Seal_FullMethodName,
+			&platformv1.SealRequest{Data: []byte("secret"), Password: "pw"}, &platformv1.SealResponse{},
+			map[string]interface{}{"sealed_data": "YmxvYg=="}},
+		{"unseal", "platform_tpm_unseal", platformv1.TPMService_Unseal_FullMethodName,
+			&platformv1.UnsealRequest{Cn: "k", Password: "pw"}, &platformv1.UnsealResponse{},
+			map[string]interface{}{"data": "YmxvYg=="}},
+		{"undefine NV", "platform_tpm_nv_delete", platformv1.TPMService_UndefineNVRAM_FullMethodName,
+			&platformv1.UndefineNVRAMRequest{Index: 0x01500000, ParentPassword: "owner"}, &platformv1.UndefineNVRAMResponse{},
+			map[string]interface{}{"success": true}},
+		{"read NV", "platform_tpm_nv_read", platformv1.TPMService_ReadNVRAM_FullMethodName,
+			&platformv1.ReadNVRAMRequest{Index: 0x01500000, Password: "pw"}, &platformv1.ReadNVRAMResponse{},
+			map[string]interface{}{"data": "YmxvYg=="}},
+		{"write NV", "platform_tpm_nv_write", platformv1.TPMService_WriteNVRAM_FullMethodName,
+			&platformv1.WriteNVRAMRequest{Index: 0x01500000, Data: []byte("x"), Password: "pw"}, &platformv1.WriteNVRAMResponse{},
+			map[string]interface{}{"success": true}},
+		{"certify", "platform_tpm_certify", platformv1.TPMService_Certify_FullMethodName,
+			&platformv1.CertifyRequest{KeyHandle: 0x81000003, KeyPassword: "pw"}, &platformv1.CertifyResponse{},
+			map[string]interface{}{}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			calls, err := tpmKeysInvoke(t, tc.tool, tc.result, tc.method, tc.in, tc.reply)
+			if status.Code(err) != codes.FailedPrecondition {
+				t.Errorf("plaintext: Invoke code = %v (%v), want FailedPrecondition", status.Code(err), err)
+			}
+			if len(calls) != 0 {
+				t.Errorf("plaintext: calls = %v, want none", calls)
+			}
+
+			var tlsCalls []toolCall
+			adapter := provisioningTLSTestServer(t, map[string]interface{}{tc.tool: tc.result}, &tlsCalls)
+			if err := adapter.Connection().Invoke(context.Background(), tc.method, tc.in, tc.reply); err != nil {
+				t.Errorf("https: Invoke = %v, want nil", err)
+			}
+			if len(tlsCalls) != 1 || tlsCalls[0].Name != tc.tool {
+				t.Errorf("https: calls = %v, want one %s call", tlsCalls, tc.tool)
+			}
+		})
+	}
+}
+
+// TestTPMSealUnsealRefusedOverPlaintextWithoutAPassword: Seal sends the
+// secret and Unseal returns it, so both are refused on a plaintext http://
+// connection even when no password is set, and still go over https://.
+func TestTPMSealUnsealRefusedOverPlaintextWithoutAPassword(t *testing.T) {
+	cases := []struct {
+		name, tool, method string
+		in, reply          proto.Message
+		result             interface{}
+	}{
+		{"seal", "platform_tpm_seal", platformv1.TPMService_Seal_FullMethodName,
+			&platformv1.SealRequest{Data: []byte("secret"), Cn: "k"}, &platformv1.SealResponse{},
+			map[string]interface{}{"sealed_data": "YmxvYg=="}},
+		{"unseal", "platform_tpm_unseal", platformv1.TPMService_Unseal_FullMethodName,
+			&platformv1.UnsealRequest{Cn: "k"}, &platformv1.UnsealResponse{},
+			map[string]interface{}{"data": "YmxvYg=="}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			calls, err := tpmKeysInvoke(t, tc.tool, tc.result, tc.method, tc.in, tc.reply)
+			if status.Code(err) != codes.FailedPrecondition {
+				t.Errorf("plaintext: Invoke code = %v (%v), want FailedPrecondition", status.Code(err), err)
+			}
+			if len(calls) != 0 {
+				t.Errorf("plaintext: calls = %v, want none", calls)
+			}
+
+			var tlsCalls []toolCall
+			adapter := provisioningTLSTestServer(t, map[string]interface{}{tc.tool: tc.result}, &tlsCalls)
+			if err := adapter.Connection().Invoke(context.Background(), tc.method, tc.in, tc.reply); err != nil {
+				t.Errorf("https: Invoke = %v, want nil", err)
+			}
+			if len(tlsCalls) != 1 || tlsCalls[0].Name != tc.tool {
+				t.Errorf("https: calls = %v, want one %s call", tlsCalls, tc.tool)
+			}
+		})
+	}
+}

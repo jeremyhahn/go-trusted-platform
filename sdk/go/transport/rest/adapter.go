@@ -756,6 +756,9 @@ type queryParam struct {
 	name   string
 	field  string
 	encode fieldEncoder
+	// check, when set, refuses a value the server cannot take (it returns
+	// a gRPC status error) before anything is sent.
+	check func(protoreflect.Value) error
 }
 
 // render returns the parameter's raw query values; none when it is unset.
@@ -767,6 +770,11 @@ func (q queryParam) render(rm protoreflect.Message) ([]string, error) {
 	if !ok {
 		return nil, status.Errorf(codes.Internal,
 			"REST adapter: query field %q missing on %s", q.field, rm.Descriptor().FullName())
+	}
+	if q.check != nil {
+		if err := q.check(v); err != nil {
+			return nil, err
+		}
 	}
 	if raw := q.encode(v); raw != "" {
 		return []string{raw}, nil

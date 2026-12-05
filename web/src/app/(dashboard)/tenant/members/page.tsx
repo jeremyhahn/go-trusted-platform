@@ -10,6 +10,7 @@ import {
   CardHeader,
   CardTitle,
 } from "@/components/ui/card";
+import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
 import { MemberTable } from "@/components/features/tenant/member-table";
@@ -19,11 +20,44 @@ import { useIAM, useApi, useMutation, useToast, useInvitation } from "@/hooks";
 import type { IAMUser } from "trusted-platform-sdk";
 import type { Member, TenantRole, SendInvitationInput } from "@/types/tenant";
 
+/**
+ * The link an invitee opens to accept invitation: the server's invite URL
+ * when it returns one, else the WebAuthn sign-up page with the token, as the
+ * admin invitations page builds it. Empty when the reply carries neither.
+ */
+function invitationLinkFrom(created: unknown): string {
+  const inv = (created as { invitation?: Record<string, unknown> } | undefined)?.invitation;
+  if (!inv) return "";
+  const url = inv.inviteUrl ?? inv.invite_url;
+  if (typeof url === "string" && url !== "") return url;
+  const token = inv.token;
+  if (typeof token === "string" && token !== "") {
+    return `${window.location.origin}/auth/webauthn?invitation=${encodeURIComponent(token)}`;
+  }
+  return "";
+}
+
 export default function MembersPage() {
   const { tenantId, isLoading: authLoading } = useAuth();
   const { toast } = useToast();
   const iam = useIAM();
   const { create } = useInvitation();
+  // The invitation just created, shown with its link until dismissed.
+  const [createdInvitation, setCreatedInvitation] = React.useState<{ email: string; link: string } | null>(null);
+  const [linkCopied, setLinkCopied] = React.useState(false);
+
+  const copyInvitationLink = async (link: string) => {
+    try {
+      await navigator.clipboard.writeText(link);
+      setLinkCopied(true);
+    } catch {
+      toast({
+        title: "Copy failed",
+        description: "Select the link and copy it by hand.",
+        variant: "destructive",
+      });
+    }
+  };
 
   // #1992: invitations take one of the tenant's IAM roles.
   const { data: rolesData } = useApi(
@@ -126,20 +160,21 @@ export default function MembersPage() {
 
   const handleSendInvitation = async (data: SendInvitationInput) => {
     try {
-      const result = await create.mutateAsync({
+      const created = await create.mutateAsync({
         email: data.email,
         role: data.role,
         expiresIn: 72, // 72 hours expiration
       });
-      // Create stores the invitation; no email is delivered. Show the
-      // token the API returned so it can be shared by hand.
-      const token = (result as { invitation?: { token?: string } } | undefined)
-        ?.invitation?.token;
+      // The server only stores the invitation and returns its token: it
+      // sends no email. The administrator shares the link shown below.
+      const link = invitationLinkFrom(created);
+      setCreatedInvitation(link ? { email: data.email, link } : null);
+      setLinkCopied(false);
       toast({
         title: "Invitation created",
-        description: token
-          ? `Invitation for ${data.email} created. Share this token with them: ${token}`
-          : `Invitation for ${data.email} created.`,
+        description: link
+          ? `No email is sent: copy the invitation link below and share it with ${data.email}.`
+          : `No email is sent, and the server returned no invitation link for ${data.email}.`,
         variant: "success",
       });
     } catch (err) {
@@ -194,6 +229,38 @@ export default function MembersPage() {
           }
         />
       </div>
+
+      {createdInvitation && (
+        <Alert data-testid="invitation-link">
+          <AlertCircle className="h-4 w-4" />
+          <AlertTitle>Invitation link for {createdInvitation.email}</AlertTitle>
+          <AlertDescription>
+            <p>No email is sent. Copy this link and share it with the invitee.</p>
+            <code className="mt-2 block break-all rounded bg-muted px-2 py-1 text-xs">
+              {createdInvitation.link}
+            </code>
+            <div className="mt-2 flex gap-2">
+              <Button
+                variant="outline"
+                size="sm"
+                onClick={() => copyInvitationLink(createdInvitation.link)}
+              >
+                {linkCopied ? "Copied" : "Copy link"}
+              </Button>
+              <Button
+                variant="ghost"
+                size="sm"
+                onClick={() => {
+                  setCreatedInvitation(null);
+                  setLinkCopied(false);
+                }}
+              >
+                Dismiss
+              </Button>
+            </div>
+          </AlertDescription>
+        </Alert>
+      )}
 
       <Card>
         <CardHeader>

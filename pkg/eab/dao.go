@@ -71,6 +71,11 @@ func NewQuicBaaSDAO(storage quicbaas.Storage, logger *logging.Logger, opts ...qu
 }
 
 // FindByKeyID retrieves a credential by its KeyID.
+//
+// Storage Query may return entities whose KeyID does not match (the
+// quicbaas client lists every entity of the type, in no fixed order), so
+// each result's KeyID is checked and only an exact match is returned. When
+// no result matches, it falls back to a full scan.
 func (d *QuicBaaSDAO) FindByKeyID(ctx context.Context, keyID string) (*EABCredential, error) {
 	// Try secondary index query first
 	results, err := d.storage.Query(ctx, entityTypeEABCredential, "KeyID", []byte(keyID), d.shardID)
@@ -78,16 +83,17 @@ func (d *QuicBaaSDAO) FindByKeyID(ctx context.Context, keyID string) (*EABCreden
 		return d.findByKeyIDScan(ctx, keyID)
 	}
 
-	if len(results) == 0 {
-		return d.findByKeyIDScan(ctx, keyID)
+	for _, result := range results {
+		var cred EABCredential
+		if err := json.Unmarshal(result.Data, &cred); err != nil {
+			return nil, quicbaas.ErrDeserializationFailed{EntityType: entityTypeEABCredential, Cause: err}
+		}
+		if cred.KeyID == keyID {
+			return &cred, nil
+		}
 	}
 
-	var cred EABCredential
-	if err := json.Unmarshal(results[0].Data, &cred); err != nil {
-		return nil, quicbaas.ErrDeserializationFailed{EntityType: entityTypeEABCredential, Cause: err}
-	}
-
-	return &cred, nil
+	return d.findByKeyIDScan(ctx, keyID)
 }
 
 // findByKeyIDScan scans all credentials to find one by KeyID.

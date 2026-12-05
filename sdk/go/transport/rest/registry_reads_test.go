@@ -142,6 +142,31 @@ func TestRegistryReads_InspectRefusesPinnedDigest(t *testing.T) {
 	}
 }
 
+// The REST Inspect route returns the artifact and its tags only, so a
+// request asking for signatures or the scan result is refused rather than
+// answered with that evidence silently absent.
+func TestRegistryReads_InspectRefusesEvidenceOptions(t *testing.T) {
+	for name, req := range map[string]*platformv1.InspectArtifactRequest{
+		"include_signatures":  {Repository: "team/app", Reference: "latest", IncludeSignatures: true},
+		"include_scan_result": {Repository: "team/app", Reference: "latest", IncludeScanResult: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			a, seen := registryReadsAdapter(t, func(*http.Request) string { return registryReadsEnvelope(`{}`) })
+			err := a.Connection().Invoke(context.Background(), platformv1.RegistryService_Inspect_FullMethodName,
+				req, &platformv1.InspectArtifactResponse{})
+			if status.Code(err) != codes.InvalidArgument {
+				t.Errorf("code = %v (%v), want InvalidArgument", status.Code(err), err)
+			}
+			if err != nil && !strings.Contains(err.Error(), name) {
+				t.Errorf("error %q does not name %s", err, name)
+			}
+			if calls := seen(); len(calls) != 0 {
+				t.Errorf("server saw %+v, want no request", calls)
+			}
+		})
+	}
+}
+
 // TestRegistryReads_ListRefusesUnsupportedOptions pins Codex round 14: the
 // REST List route carries repository, limit and offset only, so a type,
 // label selector, cursor or sort order is refused with InvalidArgument

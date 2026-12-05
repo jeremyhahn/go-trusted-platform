@@ -15,6 +15,7 @@ package service
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"time"
 
@@ -78,6 +79,11 @@ type InvitationService struct {
 	// roleLister is the tenant IAM role list Create checks a role against
 	// (#1992); nil refuses every Create. CreateInitialAdmin is not checked.
 	roleLister InvitationRoleLister
+
+	// revokers verifies a revoker against IAM (#1965). When set, Revoke
+	// asks it instead of userDAO, which holds neither the /init admin nor
+	// IAM-only administrators.
+	revokers InvitationRevokerVerifier
 
 	// clk is the service's view of time. entities.Invitation takes time as a
 	// parameter (#311), so this is where the clock is read: once per
@@ -190,6 +196,47 @@ func (s *InvitationService) checkRoleListed(ctx context.Context, tenantID, role 
 // InvitationRoleLister names the roles in a tenant's IAM role list (#1992).
 type InvitationRoleLister interface {
 	RoleNames(ctx context.Context, tenantID string) ([]string, error)
+}
+
+// InvitationRevokerVerifier reports whether a user id names a known IAM
+// user for an invitation in tenantID. An unknown user is (false, nil); any
+// other error is a lookup failure.
+type InvitationRevokerVerifier interface {
+	KnownUser(ctx context.Context, tenantID string, userID uint64) (bool, error)
+}
+
+// SetRevokerVerifier wires the IAM lookup Revoke verifies the revoker with.
+func (s *InvitationService) SetRevokerVerifier(v InvitationRevokerVerifier) {
+	s.revokers = v
+}
+
+// verifyRevoker refuses a revoker that is not a known user: through IAM
+// when a verifier is wired, else through the platform-local user store.
+// Only an unknown user is an invalid revoker; any other lookup failure is
+// returned as it is, so the caller sees a retryable failure.
+func (s *InvitationService) verifyRevoker(ctx context.Context, invitation *entities.Invitation, revokerID uint64) error {
+	if s.revokers != nil {
+		known, err := s.revokers.KnownUser(ctx, invitation.TenantID, revokerID)
+		if err != nil {
+			return fmt.Errorf("look up revoker %d: %w", revokerID, err)
+		}
+		if !known {
+			s.logger.Debug("unknown revoker", "invitation_id", invitation.ID, "revoker_id", revokerID)
+			return ErrInvalidInvitation{Reason: "revoker is not a known user"}
+		}
+		return nil
+	}
+	if s.userDAO == nil {
+		return ErrInvalidInvitation{Reason: "revoker cannot be verified"}
+	}
+	if _, err := s.userDAO.Get(ctx, revokerID); err != nil {
+		if errors.Is(err, datastore.ErrRecordNotFound) {
+			s.logger.Debug("unknown revoker", "invitation_id", invitation.ID, "revoker_id", revokerID)
+			return ErrInvalidInvitation{Reason: "revoker is not a known user"}
+		}
+		return fmt.Errorf("look up revoker %d: %w", revokerID, err)
+	}
+	return nil
 }
 
 // ErrInvitationRolesUnavailable is returned when the tenant's IAM role list
@@ -459,6 +506,13 @@ func (s *InvitationService) Revoke(ctx context.Context, id uint64, revokerID uin
 		// Continue processing
 	default:
 		return ErrInvalidInvitationStatus{Status: string(invitation.Status)}
+	}
+
+	// The revoker must be a known user: an ID IAM (or, without IAM, the
+	// user store) does not hold, a forged or stale revoker_id, never
+	// revokes an invitation.
+	if err := s.verifyRevoker(ctx, invitation, revokerID); err != nil {
+		return err
 	}
 
 	invitation.Revoke(s.clk.Now())

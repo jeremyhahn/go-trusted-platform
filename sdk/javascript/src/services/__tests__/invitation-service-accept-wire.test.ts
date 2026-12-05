@@ -7,10 +7,10 @@
  * normalized, as get() does.
  */
 
-import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { describe, it, expect, expectTypeOf, vi, beforeEach } from 'vitest';
 import { InvitationService } from '../invitation-service.js';
 import type { ApiClient } from '../../client/api-client.js';
-import type { Invitation } from '../../types/invitation.js';
+import type { AcceptInvitationResponse, Invitation } from '../../types/invitation.js';
 
 function createMockApiClient(): ApiClient {
   return {
@@ -67,10 +67,22 @@ describe('InvitationService.accept wire shape', () => {
       token: 'tok-1',
       userId: 'u-1',
     });
-    expect(result.data?.invitation.status).toBe('accepted');
+    expect(result.data?.invitation?.status).toBe('accepted');
     expect(result.data?.status).toEqual(served.status);
     expect(result.data?.status.success).toBe(true);
     expect(result.data?.status.message).toBe('accepted');
-    expect(result.data?.invitation.id).toBe('7');
+    expect(result.data?.invitation?.id).toBe('7');
+  });
+
+  it('reads a reply that carries no invitation', async () => {
+    // The accept reply may omit the invitation, so the type marks it optional.
+    expectTypeOf<AcceptInvitationResponse['invitation']>().toEqualTypeOf<Invitation | undefined>();
+    const served = { status: { success: true, message: 'accepted' } };
+    vi.mocked(mockClient.post).mockResolvedValue({ success: true, data: served });
+
+    const result = await service.accept({ token: 'tok-1', userId: 'u-1' });
+
+    expect(result.data?.status.success).toBe(true);
+    expect(result.data?.invitation).toBeUndefined();
   });
 });

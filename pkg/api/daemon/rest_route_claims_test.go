@@ -86,7 +86,7 @@ func daemonRouteTable(t *testing.T, guard *restapi.ScopeGuard) (*RESTServer, []s
 	require.NoError(t, s.SetDNSRouterHandlers(log, platformv1.UnimplementedDNSServiceServer{}, guard, ""))
 	require.NoError(t, s.SetPXERouterHandlers(log, platformv1.UnimplementedPXEServiceServer{}, guard))
 	s.SetTenantHandlers(routeTableTenants{}, guard, "")
-	s.SetKMSHandlers(routeTableKMS{})
+	s.SetKMSHandlers(routeTableKMS{}, guard)
 	s.SetComputeHandlers(platformv1.UnimplementedComputeServiceServer{}, guard)
 	s.SetRegistryHandlers(statusOnlyRegistry{}, guard)
 	require.NoError(t, s.SetOverlayHandlers(routeTableOverlay{}, guard))

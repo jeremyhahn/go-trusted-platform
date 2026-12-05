@@ -577,7 +577,7 @@ export interface IAMPolicy {
   description?: string;
   /** Priority */
   priority: number;
-  /** Policy spec YAML (base64) */
+  /** Policy spec as YAML text (not base64; the server reads spec_yaml as a string) */
   specYaml: string;
   /** Labels */
   labels?: Record<string, string>;
@@ -599,7 +599,7 @@ export interface CreateIAMPolicyRequest {
   description?: string;
   /** Priority */
   priority?: number;
-  /** Policy spec YAML (base64) */
+  /** Policy spec as YAML text (not base64; the server reads spec_yaml as a string) */
   specYaml: string;
   /** Labels */
   labels?: Record<string, string>;
@@ -639,7 +639,7 @@ export interface UpdateIAMPolicyRequest {
   description?: string;
   /** Updated priority */
   priority?: number;
-  /** Updated policy spec YAML (base64) */
+  /** Updated policy spec as YAML text (not base64; the server reads spec_yaml as a string) */
   specYaml?: string;
   /** Updated labels */
   labels?: Record<string, string>;
@@ -661,7 +661,7 @@ export interface DeleteIAMPolicyRequest {
 export interface ValidateIAMPolicyRequest {
   /** Tenant ID */
   tenantId: string;
-  /** Policy spec YAML (base64) */
+  /** Policy spec as YAML text (not base64; the server reads spec_yaml as a string) */
   specYaml: string;
 }
 
@@ -1067,6 +1067,30 @@ export interface IAMPolicyResponse {
   policy: IAMPolicy;
   /** Response timestamp */
   timestamp: string;
+}
+
+/**
+ * The policy record the REST create and update handlers answer with: the
+ * bare snake_case PolicyResponse (pkg/webservice/v1/rest/iam/types.go),
+ * with no {policy} wrapper.
+ */
+export interface IAMPolicyRecord {
+  /** Policy name */
+  name: string;
+  /** Tenant ID */
+  tenant_id: string;
+  /** Description */
+  description?: string;
+  /** Priority */
+  priority: number;
+  /** Policy spec as YAML text */
+  spec_yaml?: string;
+  /** Labels */
+  labels?: Record<string, string>;
+  /** Creation time (RFC 3339) */
+  created_at?: string;
+  /** Last update time (RFC 3339) */
+  updated_at?: string;
 }
 
 /**

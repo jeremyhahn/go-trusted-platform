@@ -41,7 +41,39 @@ type toolCall struct {
 func provisioningTestServer(t *testing.T, results map[string]interface{}, calls *[]toolCall) *Adapter {
 	t.Helper()
 
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	server := httptest.NewServer(provisioningTestHandler(t, results, calls))
+	t.Cleanup(server.Close)
+
+	adapter, err := Connect(context.Background(), platform.NewOptions(platform.WithMCPAddr(server.URL)))
+	if err != nil {
+		t.Fatalf("Connect: %v", err)
+	}
+	t.Cleanup(func() { _ = adapter.Close() })
+
+	return adapter.(*Adapter)
+}
+
+// provisioningTLSTestServer is provisioningTestServer over https://, for
+// calls carrying a TPM password the adapter refuses to send in plaintext.
+func provisioningTLSTestServer(t *testing.T, results map[string]interface{}, calls *[]toolCall) *Adapter {
+	t.Helper()
+
+	server := httptest.NewTLSServer(provisioningTestHandler(t, results, calls))
+	t.Cleanup(server.Close)
+
+	adapter, err := Connect(context.Background(), platform.NewOptions(platform.WithMCPAddr(server.URL), trustServer(server)))
+	if err != nil {
+		t.Fatalf("Connect: %v", err)
+	}
+	t.Cleanup(func() { _ = adapter.Close() })
+
+	return adapter.(*Adapter)
+}
+
+// provisioningTestHandler answers initialize and records every tools/call,
+// answering it with the tool's entry in results.
+func provisioningTestHandler(t *testing.T, results map[string]interface{}, calls *[]toolCall) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		var req mcpwire.JSONRPCRequest
 		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 			w.WriteHeader(http.StatusBadRequest)
@@ -73,16 +105,7 @@ func provisioningTestServer(t *testing.T, results map[string]interface{}, calls 
 		default:
 			w.WriteHeader(http.StatusNotFound)
 		}
-	}))
-	t.Cleanup(server.Close)
-
-	adapter, err := Connect(context.Background(), platform.NewOptions(platform.WithMCPAddr(server.URL)))
-	if err != nil {
-		t.Fatalf("Connect: %v", err)
-	}
-	t.Cleanup(func() { _ = adapter.Close() })
-
-	return adapter.(*Adapter)
+	})
 }
 
 func TestProvisioning_GetNonce_ToolMappingAndDecode(t *testing.T) {

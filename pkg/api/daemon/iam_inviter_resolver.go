@@ -84,3 +84,34 @@ func (r *iamInviterResolver) GetByEmail(ctx context.Context, email string) (*ent
 	}
 	return &entities.User{ID: id, Email: user.Email}, nil
 }
+
+// KnownUser reports whether userID is an IAM user in tenantID or, failing
+// that, in the platform tenant, where the unclaimed /init admin and
+// IAM-only system administrators live (#1965). It satisfies
+// platformservice.InvitationRevokerVerifier.
+func (r *iamInviterResolver) KnownUser(ctx context.Context, tenantID string, userID uint64) (bool, error) {
+	if userID == 0 {
+		return false, nil
+	}
+	id := strconv.FormatUint(userID, 10)
+	tenants := []string{tenantID}
+	if r.tenantID != "" && r.tenantID != tenantID {
+		tenants = append(tenants, r.tenantID)
+	}
+	for _, tenant := range tenants {
+		if tenant == "" {
+			continue
+		}
+		user, err := r.client.GetUser(ctx, tenant, id)
+		if err != nil {
+			if sdkerrors.IsNotFound(err) {
+				continue
+			}
+			return false, fmt.Errorf("verify the revoker in IAM: %w", err)
+		}
+		if user != nil {
+			return true, nil
+		}
+	}
+	return false, nil
+}

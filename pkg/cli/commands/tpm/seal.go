@@ -51,6 +51,12 @@ Examples:
   platformctl tpm seal --cn my-secret --data "new secret" --overwrite`,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			flags := getFlags()
+			// The default names the server's own SSRK; send a parent only
+			// when the operator chose one, so transports that refuse an
+			// explicit parent (MCP) still take the ordinary command.
+			if !cmd.Flags().Changed("parent") {
+				parentHandle = 0
+			}
 			opts := &sealOptions{
 				CN:             cn,
 				Data:           data,
