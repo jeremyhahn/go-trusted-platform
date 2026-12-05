@@ -45,6 +45,10 @@ func (f *fakeUM) SetUserPrivilege(context.Context, uint8, uint8, Privilege) erro
 	return nil
 }
 
+func (f *fakeUM) SetUserEnabled(context.Context, uint8, bool) error {
+	return nil
+}
+
 func (f *fakeUM) SetUserPassword(_ context.Context, slot uint8, pw *memguard.MemoryEnclave) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()

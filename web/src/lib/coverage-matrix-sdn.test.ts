@@ -63,7 +63,8 @@ describe('coverage matrix: SDNService bridge and port rows (#2064)', () => {
     for (const op of ['CreateNetworkZone', 'UpdateNetworkZone', 'DeleteNetworkZone', 'ListNetworkZones']) {
       const row = lines.filter((l) => l.startsWith(`| \`SDNService.${op}\` |`));
       expect(row, op).toHaveLength(1);
-      expect(row[0], op).toContain('`(dashboard)/networking/zones/page.tsx` | - | - | partial |');
+      // #2065: real-server/networking-zones.spec.ts visits the page, so the rows are covered.
+      expect(row[0], op).toContain('`(dashboard)/networking/zones/page.tsx` | - | `real-server/networking-zones.spec.ts` | covered |');
     }
   });
 
