@@ -19,7 +19,7 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-const STATUS_OPS = ['GET /api/v1/gateway/lb/status', 'GET /api/v1/gateway/nat64/status'] as const;
+const STATUS_OPS = ['GET /api/v1/sdn/gateway/lb/status', 'GET /api/v1/sdn/gateway/nat64/status'] as const;
 
 // The server's capabilities listing: both status reads enabled except those in off.
 function caps(off: string[] = []): Answer {
@@ -50,8 +50,8 @@ const NAT64 = ok({
 function routes(extra: Record<string, Answer> = {}): Record<string, Answer> {
   return {
     'GET /api/v1/capabilities': caps(),
-    'GET /api/v1/gateway/lb/status': LB,
-    'GET /api/v1/gateway/nat64/status': NAT64,
+    'GET /api/v1/sdn/gateway/lb/status': LB,
+    'GET /api/v1/sdn/gateway/nat64/status': NAT64,
     ...extra,
   };
 }
@@ -95,13 +95,13 @@ describe('GatewayLBNAT64StatusCard', () => {
       fireEvent.click(refresh);
     });
 
-    await waitFor(() => expect(count(sent, 'GET', '/api/v1/gateway/lb/status')).toBe(2));
-    expect(count(sent, 'GET', '/api/v1/gateway/nat64/status')).toBe(1);
+    await waitFor(() => expect(count(sent, 'GET', '/api/v1/sdn/gateway/lb/status')).toBe(2));
+    expect(count(sent, 'GET', '/api/v1/sdn/gateway/nat64/status')).toBe(1);
     expect(sent.filter((r) => r.method !== 'GET')).toEqual([]);
   });
 
   it('a refused read shows the server message', async () => {
-    stubControlPlane(routes({ 'GET /api/v1/gateway/nat64/status': refused(409, 'nat64: kernel module missing') }));
+    stubControlPlane(routes({ 'GET /api/v1/sdn/gateway/nat64/status': refused(409, 'nat64: kernel module missing') }));
     render(withControlPlane(<GatewayLBNAT64StatusCard />));
 
     expect((await screen.findByTestId('nat64-status-error')).textContent).toContain('kernel module missing');
@@ -109,7 +109,7 @@ describe('GatewayLBNAT64StatusCard', () => {
   });
 
   it('withholds the refresh the server does not offer', async () => {
-    stubControlPlane(routes({ 'GET /api/v1/capabilities': caps(['GET /api/v1/gateway/nat64/status']) }));
+    stubControlPlane(routes({ 'GET /api/v1/capabilities': caps(['GET /api/v1/sdn/gateway/nat64/status']) }));
     render(withControlPlane(<GatewayLBNAT64StatusCard />));
 
     await waitFor(() => {

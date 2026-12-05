@@ -2,7 +2,7 @@
 
 /**
  * GatewayPerfFlowsCard — the gateway's flow-programming benchmark
- * (GatewayService.GetPerfFlows, POST /api/v1/gateway/perf/flows, #2052).
+ * (GatewayService.GetPerfFlows, POST /api/v1/sdn/gateway/perf/flows, #2052).
  *
  * The run installs temporary drop flows in OpenFlow table 250 and times the
  * install; the server deletes them when the run ends, also when it fails.
@@ -10,7 +10,7 @@
  * dialog that says what it installs and when the flows expire. A non-admin
  * sees it disabled with the reason; a refused run shows the server's message
  * and can be run again. The Run and confirm buttons are also gated on the
- * server's capability for POST /api/v1/gateway/perf/flows.
+ * server's capability for POST /api/v1/sdn/gateway/perf/flows.
  */
 
 import { useState } from 'react';
@@ -31,7 +31,7 @@ import type { GetPerfFlowsResponse } from 'trusted-platform-sdk';
 import { Gated } from '@/components/features/capabilities/gated';
 
 /** The server's capability op for a benchmark run. */
-const FLOWS_OP = 'POST /api/v1/gateway/perf/flows';
+const FLOWS_OP = 'POST /api/v1/sdn/gateway/perf/flows';
 
 /** Flows one run installs. */
 export const PERF_FLOW_COUNT = 1000;

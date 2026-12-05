@@ -139,7 +139,7 @@ async function expectGated(page: Page, testId: string, op: string, caps: Map<str
 }
 
 test.describe('Gateway VIPs, LB/NAT64 status and perf counters (real server)', () => {
-  test('the VIP card shows what GET /api/v1/gateway/lb/vips answered', async ({ adminPage }) => {
+  test('the VIP card shows what GET /api/v1/sdn/gateway/lb/vips answered', async ({ adminPage }) => {
     const [res] = await Promise.all([answerOf(adminPage, VIPS_PATH), adminPage.goto('/networking/gateway')]);
     expectNotAuthRefused(res);
 

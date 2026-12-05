@@ -4,7 +4,7 @@ import { ApiClient, GatewayService } from "trusted-platform-sdk";
 
 import { GatewayPerfFlowsCard } from "./gateway-perf-flows-card";
 
-// #2052: the card drives POST /api/v1/gateway/perf/flows through the real SDK
+// #2052: the card drives POST /api/v1/sdn/gateway/perf/flows through the real SDK
 // GatewayService; only fetch and the session are stubbed.
 
 const fetchMock = vi.fn<typeof fetch>();
@@ -29,7 +29,7 @@ vi.mock("@/hooks/use-capabilities", () => ({
   }),
 }));
 
-const FLOWS_OP = "POST /api/v1/gateway/perf/flows";
+const FLOWS_OP = "POST /api/v1/sdn/gateway/perf/flows";
 
 function jsonResponse(status: number, body: unknown): Response {
   return new Response(JSON.stringify(body), {
@@ -111,7 +111,7 @@ describe("GatewayPerfFlowsCard", () => {
     const result = await screen.findByTestId("perf-flows-result");
     expect(fetchMock).toHaveBeenCalledTimes(1);
     const [url, init] = fetchMock.mock.calls[0];
-    expect(String(url)).toBe("https://platform.test/api/v1/gateway/perf/flows");
+    expect(String(url)).toBe("https://platform.test/api/v1/sdn/gateway/perf/flows");
     expect((init as RequestInit).method).toBe("POST");
     expect(JSON.parse(String((init as RequestInit).body))).toEqual({ count: 1000, batch: true });
     const text = result.textContent ?? "";

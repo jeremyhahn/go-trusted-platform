@@ -32,10 +32,10 @@ vi.mock("@/hooks/use-capabilities", () => ({
   }),
 }));
 
-const ADD_OP = "POST /api/v1/gateway/lb/vips";
-const BACKENDS_OP = "PUT /api/v1/gateway/lb/vips/{protocol}/{address}/{port}/backends";
-const REMOVE_OP = "DELETE /api/v1/gateway/lb/vips/{protocol}/{address}/{port}";
-const GET_OP = "GET /api/v1/gateway/lb/vips/{protocol}/{address}/{port}";
+const ADD_OP = "POST /api/v1/sdn/gateway/lb/vips";
+const BACKENDS_OP = "PUT /api/v1/sdn/gateway/lb/vips/{protocol}/{address}/{port}/backends";
+const REMOVE_OP = "DELETE /api/v1/sdn/gateway/lb/vips/{protocol}/{address}/{port}";
+const GET_OP = "GET /api/v1/sdn/gateway/lb/vips/{protocol}/{address}/{port}";
 
 function jsonResponse(status: number, body: unknown): Response {
   return new Response(JSON.stringify(body), {
@@ -44,8 +44,8 @@ function jsonResponse(status: number, body: unknown): Response {
   });
 }
 
-const LIST_URL = "https://platform.test/api/v1/gateway/lb/vips";
-const VIP_URL = "https://platform.test/api/v1/gateway/lb/vips/tcp/192.0.2.10/443";
+const LIST_URL = "https://platform.test/api/v1/sdn/gateway/lb/vips";
+const VIP_URL = "https://platform.test/api/v1/sdn/gateway/lb/vips/tcp/192.0.2.10/443";
 const KEY = "tcp-192.0.2.10-443";
 
 const listedVIP = {

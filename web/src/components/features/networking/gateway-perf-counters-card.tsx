@@ -2,14 +2,14 @@
 
 /**
  * GatewayPerfCountersCard — the gateway's live datapath and conntrack counters
- * (GatewayService.GetPerfDatapath, GET /api/v1/gateway/perf/datapath, and
- * GatewayService.GetPerfConntrack, GET /api/v1/gateway/perf/conntrack, #2052).
+ * (GatewayService.GetPerfDatapath, GET /api/v1/sdn/gateway/perf/datapath, and
+ * GatewayService.GetPerfConntrack, GET /api/v1/sdn/gateway/perf/conntrack, #2052).
  *
  * Both calls only read counters, so there is no confirm dialog. The server
  * serves them to the admin role only; a non-admin sees both reads disabled
  * with the reason. A refused read shows the server's message and can be
  * tried again. Each read is also gated on the server's capability for its
- * route (GET /api/v1/gateway/perf/datapath, GET /api/v1/gateway/perf/conntrack).
+ * route (GET /api/v1/sdn/gateway/perf/datapath, GET /api/v1/sdn/gateway/perf/conntrack).
  */
 
 import { useState } from 'react';
@@ -24,8 +24,8 @@ import type { GetPerfConntrackResponse, GetPerfDatapathResponse } from 'trusted-
 import { Gated } from '@/components/features/capabilities/gated';
 
 /** The server's capability ops for the two reads. */
-const DATAPATH_OP = 'GET /api/v1/gateway/perf/datapath';
-const CONNTRACK_OP = 'GET /api/v1/gateway/perf/conntrack';
+const DATAPATH_OP = 'GET /api/v1/sdn/gateway/perf/datapath';
+const CONNTRACK_OP = 'GET /api/v1/sdn/gateway/perf/conntrack';
 
 /** Largest conntrack zone (zones are 16-bit). */
 const MAX_ZONE = 65535;

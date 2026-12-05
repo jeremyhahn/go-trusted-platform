@@ -13,7 +13,7 @@ import { expect, test } from './fixtures';
  * again.
  */
 
-const PERF_FLOWS_PATH = '/api/v1/gateway/perf/flows';
+const PERF_FLOWS_PATH = '/api/v1/sdn/gateway/perf/flows';
 
 function isPerfFlowsPost(r: Request): boolean {
   return r.url().includes(PERF_FLOWS_PATH) && r.method() === 'POST';
@@ -62,7 +62,7 @@ test.describe('Gateway flow benchmark', () => {
     // the server writes as its JSON error envelope (no bridge: 404; no gateway
     // server: 503; 409 or 500 from the backend), and the page must show it; a
     // missing route, a wrong method or a non-JSON answer fails. A 200 must
-    // show the benchmark result. /api/v1/gateway/perf/* admits only the
+    // show the benchmark result. /api/v1/sdn/gateway/perf/* admits only the
     // system tenant (iam RequireTenant) and the E2E admin belongs to its own
     // tenant, so a 403 passes only with the guard's "required tenant" text.
     expect(res.status(), 'the session is server-issued').not.toBe(401);

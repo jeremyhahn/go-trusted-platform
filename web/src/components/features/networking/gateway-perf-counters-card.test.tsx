@@ -4,8 +4,8 @@ import { ApiClient, GatewayService } from "trusted-platform-sdk";
 
 import { GatewayPerfCountersCard, parseZone } from "./gateway-perf-counters-card";
 
-// #2052: the card drives GET /api/v1/gateway/perf/datapath and
-// GET /api/v1/gateway/perf/conntrack through the real SDK GatewayService;
+// #2052: the card drives GET /api/v1/sdn/gateway/perf/datapath and
+// GET /api/v1/sdn/gateway/perf/conntrack through the real SDK GatewayService;
 // only fetch and the session are stubbed.
 
 const fetchMock = vi.fn<typeof fetch>();
@@ -30,8 +30,8 @@ vi.mock("@/hooks/use-capabilities", () => ({
   }),
 }));
 
-const DATAPATH_OP = "GET /api/v1/gateway/perf/datapath";
-const CONNTRACK_OP = "GET /api/v1/gateway/perf/conntrack";
+const DATAPATH_OP = "GET /api/v1/sdn/gateway/perf/datapath";
+const CONNTRACK_OP = "GET /api/v1/sdn/gateway/perf/conntrack";
 
 function jsonResponse(status: number, body: unknown): Response {
   return new Response(JSON.stringify(body), {
@@ -101,7 +101,7 @@ describe("GatewayPerfCountersCard", () => {
     const result = await screen.findByTestId("perf-datapath-result");
     expect(fetchMock).toHaveBeenCalledTimes(1);
     const [url, init] = fetchMock.mock.calls[0];
-    expect(String(url)).toBe("https://platform.test/api/v1/gateway/perf/datapath?bridge=br-int");
+    expect(String(url)).toBe("https://platform.test/api/v1/sdn/gateway/perf/datapath?bridge=br-int");
     expect(((init as RequestInit).method ?? "GET").toUpperCase()).toBe("GET");
     const text = result.textContent ?? "";
     expect(text).toContain("system");
@@ -124,7 +124,7 @@ describe("GatewayPerfCountersCard", () => {
 
     const result = await screen.findByTestId("perf-conntrack-result");
     const [url] = fetchMock.mock.calls[0];
-    expect(String(url)).toBe("https://platform.test/api/v1/gateway/perf/conntrack");
+    expect(String(url)).toBe("https://platform.test/api/v1/sdn/gateway/perf/conntrack");
     const text = result.textContent ?? "";
     expect(text).toContain("Total entries 42");
     const zone0 = text.indexOf("Zone 0: 30");

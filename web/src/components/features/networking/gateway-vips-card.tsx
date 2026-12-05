@@ -3,7 +3,7 @@
 /**
  * GatewayVIPsCard — the gateway's load-balancer VIPs (#2052).
  *
- * Lists the VIPs (GET /api/v1/gateway/lb/vips) with their backend health and,
+ * Lists the VIPs (GET /api/v1/sdn/gateway/lb/vips) with their backend health and,
  * for an admin, adds a VIP (POST /lb/vips), replaces its backend set
  * (PUT /lb/vips/{protocol}/{address}/{port}/backends) and removes it after a
  * confirm (DELETE /lb/vips/{protocol}/{address}/{port}). Every write
@@ -39,24 +39,24 @@ import {
 import { Input } from '@/components/ui/input';
 import { Textarea } from '@/components/ui/textarea';
 import { useGateway, useOptionalAuth } from '@/hooks';
-import type { VIPBackend, VIPStatus } from 'trusted-platform-sdk';
+import type { LBBackend, LBVIP } from 'trusted-platform-sdk';
 import { Gated } from '@/components/features/capabilities/gated';
 
 const BACKEND_LINE = /^(\S+):(\d+)(?:\s+(\d+))?$/;
 
 // The server's op strings for the writes (routes.golden).
-const ADD_OP = 'POST /api/v1/gateway/lb/vips';
-const BACKENDS_OP = 'PUT /api/v1/gateway/lb/vips/{protocol}/{address}/{port}/backends';
-const REMOVE_OP = 'DELETE /api/v1/gateway/lb/vips/{protocol}/{address}/{port}';
-const GET_OP = 'GET /api/v1/gateway/lb/vips/{protocol}/{address}/{port}';
+const ADD_OP = 'POST /api/v1/sdn/gateway/lb/vips';
+const BACKENDS_OP = 'PUT /api/v1/sdn/gateway/lb/vips/{protocol}/{address}/{port}/backends';
+const REMOVE_OP = 'DELETE /api/v1/sdn/gateway/lb/vips/{protocol}/{address}/{port}';
+const GET_OP = 'GET /api/v1/sdn/gateway/lb/vips/{protocol}/{address}/{port}';
 
 /**
  * Parse one backend per line as `address:port [weight]` (weight defaults to
  * 0, which the server treats as 1). Blank lines are skipped. Returns the
  * backends, or a message naming the first bad line.
  */
-export function parseBackends(text: string): VIPBackend[] | string {
-  const backends: VIPBackend[] = [];
+export function parseBackends(text: string): LBBackend[] | string {
+  const backends: LBBackend[] = [];
   const lines = text.split('\n');
   for (let i = 0; i < lines.length; i++) {
     const line = lines[i].trim();
@@ -73,12 +73,12 @@ export function parseBackends(text: string): VIPBackend[] | string {
   return backends;
 }
 
-function formatBackends(backends: VIPBackend[]): string {
+function formatBackends(backends: LBBackend[]): string {
   return backends.map((b) => `${b.address}:${b.port}${b.weight ? ` ${b.weight}` : ''}`).join('\n');
 }
 
-function keyOf(vip: VIPStatus): string {
-  return `${vip.vip?.protocol ?? ''}-${vip.vip?.address ?? ''}-${vip.vip?.port ?? 0}`;
+function keyOf(vip: LBVIP): string {
+  return `${vip.protocol ?? ''}-${vip.address ?? ''}-${vip.port ?? 0}`;
 }
 
 function errorText(err: unknown): string {
@@ -91,7 +91,7 @@ export function GatewayVIPsCard({ refreshKey }: { refreshKey?: number } = {}) {
   const auth = useOptionalAuth();
   const isAdmin = auth?.user?.roles.includes('admin') ?? false;
 
-  const [vips, setVIPs] = useState<VIPStatus[]>([]);
+  const [vips, setVIPs] = useState<LBVIP[]>([]);
   // listed: a list read has succeeded at least once. listError: the newest
   // list read failed (initial load or the re-read after a write).
   const [listed, setListed] = useState(false);
@@ -110,8 +110,8 @@ export function GatewayVIPsCard({ refreshKey }: { refreshKey?: number } = {}) {
 
   const [editKey, setEditKey] = useState<string | null>(null);
   const [editText, setEditText] = useState('');
-  const [removing, setRemoving] = useState<VIPStatus | null>(null);
-  const [detail, setDetail] = useState<{ key: string; vip: VIPStatus | null; error: string | null } | null>(null);
+  const [removing, setRemoving] = useState<LBVIP | null>(null);
+  const [detail, setDetail] = useState<{ key: string; vip: LBVIP | null; error: string | null } | null>(null);
   const [detailBusy, setDetailBusy] = useState(false);
   // Each list read takes the next generation; only the newest one applies.
   const generation = useRef(0);
@@ -119,7 +119,7 @@ export function GatewayVIPsCard({ refreshKey }: { refreshKey?: number } = {}) {
 
   // Reads the list without touching state, so the mount effect and the
   // post-write re-read share it.
-  const readList = useCallback(async (): Promise<{ vips: VIPStatus[] } | { error: string }> => {
+  const readList = useCallback(async (): Promise<{ vips: LBVIP[] } | { error: string }> => {
     try {
       const res = await gateway.listVIPs();
       if (res.error) {
@@ -131,7 +131,7 @@ export function GatewayVIPsCard({ refreshKey }: { refreshKey?: number } = {}) {
     }
   }, [gateway]);
 
-  const applyList = useCallback((list: { vips: VIPStatus[] } | { error: string }) => {
+  const applyList = useCallback((list: { vips: LBVIP[] } | { error: string }) => {
     if ('error' in list) {
       setListError(list.error);
     } else {
@@ -203,7 +203,7 @@ export function GatewayVIPsCard({ refreshKey }: { refreshKey?: number } = {}) {
     }
     setFormError(null);
     const ok = await write(() =>
-      gateway.addVIP({ protocol, address: address.trim(), port: portNum, algorithm: '', backends })
+      gateway.addVIP({ protocol, address: address.trim(), port: portNum, backends })
     );
     if (ok) {
       setAddress('');
@@ -212,45 +212,45 @@ export function GatewayVIPsCard({ refreshKey }: { refreshKey?: number } = {}) {
     }
   };
 
-  const handleSave = async (vip: VIPStatus) => {
+  const handleSave = async (vip: LBVIP) => {
     const backends = parseBackends(editText);
     if (typeof backends === 'string') {
       setError(backends);
       return;
     }
-    const cfg = vip.vip;
+    const cfg: LBVIP | undefined = vip;
     if (!cfg) {
       return;
     }
-    const ok = await write(() => gateway.setVIPBackends(cfg.protocol, cfg.address, cfg.port, backends));
+    const ok = await write(() => gateway.setVIPBackends(cfg, backends));
     if (ok) {
       setEditKey(null);
     }
   };
 
   const handleRemove = async () => {
-    const cfg = removing?.vip;
+    const cfg = removing;
     setRemoving(null);
     if (!cfg) {
       return;
     }
-    await write(() => gateway.removeVIP(cfg.protocol, cfg.address, cfg.port));
+    await write(() => gateway.removeVIP(cfg$!1));
   };
 
   // Reads one VIP through GetVIP. A read: open to every role, no list re-read.
-  const handleDetails = async (vip: VIPStatus) => {
-    const cfg = vip.vip;
+  const handleDetails = async (vip: LBVIP) => {
+    const cfg: LBVIP | undefined = vip;
     if (!cfg) {
       return;
     }
     const key = keyOf(vip);
     setDetailBusy(true);
     try {
-      const res = await gateway.getVIP(cfg.protocol, cfg.address, cfg.port);
+      const res = await gateway.getVIP(cfg$!1);
       if (res.error) {
         setDetail({ key, vip: null, error: res.error.message || 'The gateway did not return the VIP' });
       } else {
-        setDetail({ key, vip: res.data?.vip ?? null, error: null });
+        setDetail({ key, vip: res.data ?? null, error: null });
       }
     } catch (err) {
       setDetail({ key, vip: null, error: errorText(err) });
@@ -310,7 +310,7 @@ export function GatewayVIPsCard({ refreshKey }: { refreshKey?: number } = {}) {
         <ul className="space-y-3">
           {vips.map((vip) => {
             const key = keyOf(vip);
-            const cfg = vip.vip;
+            const cfg: LBVIP | undefined = vip;
             const healthy = vip.backends.filter((b) => b.healthy).length;
             return (
               <li key={key} className="rounded-md border p-3 text-sm" data-testid={`vip-${key}`}>
@@ -476,8 +476,8 @@ export function GatewayVIPsCard({ refreshKey }: { refreshKey?: number } = {}) {
           <DialogHeader>
             <DialogTitle>Remove this VIP?</DialogTitle>
             <DialogDescription>
-              {removing?.vip
-                ? `${removing.vip.protocol} ${removing.vip.address}:${removing.vip.port} stops balancing ` +
+              {removing
+                ? `${removing.protocol} ${removing.address}:${removing.port} stops balancing ` +
                   `across its ${removing.backends.length} backends; the gateway's switch is reprogrammed.`
                 : ''}
             </DialogDescription>

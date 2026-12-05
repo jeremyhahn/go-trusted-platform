@@ -2,8 +2,8 @@
 
 /**
  * GatewayLBNAT64StatusCard — the gateway's load-balancer summary
- * (GatewayService.GetLBStatus, GET /api/v1/gateway/lb/status) and NAT64
- * status (GatewayService.GetNAT64Status, GET /api/v1/gateway/nat64/status,
+ * (GatewayService.GetLBStatus, GET /api/v1/sdn/gateway/lb/status) and NAT64
+ * status (GatewayService.GetNAT64Status, GET /api/v1/sdn/gateway/nat64/status,
  * #2052), read through the SDK.
  *
  * Both are reads. Each section has its own Refresh behind the capability
@@ -18,7 +18,7 @@ import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import { Gated } from '@/components/features/capabilities/gated';
 import { useGateway } from '@/hooks';
-import type { GatewayNAT64Status, LBStatus } from 'trusted-platform-sdk';
+import type { NAT64Status, LBStatus } from 'trusted-platform-sdk';
 
 type Read<T> = () => Promise<{ data?: T | null; error?: { message?: string } | null }>;
 
@@ -31,7 +31,7 @@ interface Section<S> {
 const EMPTY = { loading: false, status: null, error: null };
 
 /** useStatusRead keeps one status read's result, its error and its loading flag. */
-function useStatusRead<S>(read: Read<{ status: S | null }>) {
+function useStatusRead<S>(read: Read<S>) {
   const [state, setState] = useState<Section<S>>(EMPTY);
 
   const load = useCallback(async () => {
@@ -41,7 +41,7 @@ function useStatusRead<S>(read: Read<{ status: S | null }>) {
       if (res.error) {
         setState({ loading: false, status: null, error: res.error.message || 'The gateway did not answer the read' });
       } else {
-        setState({ loading: false, status: res.data?.status ?? null, error: null });
+        setState({ loading: false, status: res.data ?? null, error: null });
       }
     } catch (err) {
       setState({ loading: false, status: null, error: err instanceof Error ? err.message : String(err) });
@@ -62,9 +62,9 @@ function ActiveBadge({ active }: { active: boolean }) {
 export function GatewayLBNAT64StatusCard() {
   const gateway = useGateway();
   const readLB = useCallback(() => gateway.getLBStatus(), [gateway]);
-  const readNAT64 = useCallback(() => gateway.getGatewayNAT64Status(), [gateway]);
+  const readNAT64 = useCallback(() => gateway.getNAT64Status(), [gateway]);
   const lb = useStatusRead<LBStatus>(readLB);
-  const nat64 = useStatusRead<GatewayNAT64Status>(readNAT64);
+  const nat64 = useStatusRead<NAT64Status>(readNAT64);
   const loadLB = lb.load;
   const loadNAT64 = nat64.load;
 
@@ -88,7 +88,7 @@ export function GatewayLBNAT64StatusCard() {
         <section className="space-y-2">
           <div className="flex items-center justify-between">
             <h3 className="text-sm font-medium">Load balancer</h3>
-            <Gated op="GET /api/v1/gateway/lb/status">
+            <Gated op="GET /api/v1/sdn/gateway/lb/status">
               <Button
                 variant="outline"
                 size="sm"
@@ -124,7 +124,7 @@ export function GatewayLBNAT64StatusCard() {
         <section className="space-y-2">
           <div className="flex items-center justify-between">
             <h3 className="text-sm font-medium">NAT64</h3>
-            <Gated op="GET /api/v1/gateway/nat64/status">
+            <Gated op="GET /api/v1/sdn/gateway/nat64/status">
               <Button
                 variant="outline"
                 size="sm"
@@ -152,13 +152,13 @@ export function GatewayLBNAT64StatusCard() {
                 <Field>{nat64.status.prefix}</Field>
                 <Field>{nat64.status.instance}</Field>
                 <Field>{`${nat64.status.sessions} sessions`}</Field>
-                <Field>{`${nat64.status.pool4Used} pool4 used`}</Field>
-                <Field>{`${nat64.status.flowCount} flows`}</Field>
-                <Field>{nat64.status.moduleVersion}</Field>
-                <Field>{`Last reconcile ${nat64.status.lastReconcile ?? 'never'}`}</Field>
-                {nat64.status.lastError !== '' && (
+                <Field>{`${nat64.status.pool4_used} pool4 used`}</Field>
+                <Field>{`${nat64.status.flow_count} flows`}</Field>
+                <Field>{nat64.status.module_version}</Field>
+                <Field>{`Last reconcile ${nat64.status.last_reconcile ?? 'never'}`}</Field>
+                {nat64.status.last_error && (
                   <Field>
-                    <span className="text-destructive">{nat64.status.lastError}</span>
+                    <span className="text-destructive">{nat64.status.last_error}</span>
                   </Field>
                 )}
               </>
