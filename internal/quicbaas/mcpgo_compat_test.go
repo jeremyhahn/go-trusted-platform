@@ -1,11 +1,11 @@
 package quicbaas
 
-// mcp-go v1.4.0 compatibility for the pinned go-quicbaas MCP transport.
+// mcp-go compatibility (the version go.mod pins) for the pinned go-quicbaas MCP transport. for the pinned go-quicbaas MCP transport.
 //
 // The platform links mark3labs/mcp-go through go-quicbaas/sdk/go (the
 // ModuleMCPServer alias) and go-quicbaas/sdk/go/transport/mcp (the SDK's MCP
-// client). These tests run that pinned client against a real mcp-go v1.4.0
-// Streamable HTTP server, so a major-version bump of mcp-go is proven against
+// client). These tests run that pinned client against a real mcp-go Streamable
+// HTTP server at the version go.mod pins, so any bump of mcp-go is proven against
 // the contracts the client relies on: initialize, tools/call, the
 // quicbaas_login bearer flow, tool errors and session teardown.
 
