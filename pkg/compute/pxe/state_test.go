@@ -1217,6 +1217,40 @@ func TestStateManager_Transition_UpdatesStateChangedAt(t *testing.T) {
 	assert.True(t, afterTransition.StateChangedAt.After(beforeTransition.StateChangedAt))
 }
 
+// TestStateManager_Transition_RecordsEvent checks that a transition stores its
+// event on the device, so GetEvents shows it and not only the discovery event.
+func TestStateManager_Transition_RecordsEvent(t *testing.T) {
+	sm := NewStateManager()
+	mac, _ := net.ParseMAC("00:11:22:33:44:55")
+
+	err := sm.Register(&DeviceInfo{
+		ID:         "device-123",
+		MACAddress: mac,
+		State:      StateDiscovered,
+	})
+	require.NoError(t, err)
+
+	before, err := sm.Get("device-123")
+	require.NoError(t, err)
+	eventsBefore := len(before.Events)
+
+	require.NoError(t, sm.Transition("device-123", StateBooting, "r"))
+
+	after, err := sm.Get("device-123")
+	require.NoError(t, err)
+	require.Len(t, after.Events, eventsBefore+1)
+	last := after.Events[len(after.Events)-1]
+	require.NotNil(t, last)
+	assert.Equal(t, "device-123", last.DeviceID)
+	assert.Equal(t, StateDiscovered, last.FromState)
+	assert.Equal(t, StateBooting, last.ToState)
+	assert.Equal(t, stateToEventType(StateBooting), last.EventType)
+	assert.Equal(t, "r", last.Details["reason"])
+
+	// The earlier copy is not touched by the transition.
+	assert.Len(t, before.Events, eventsBefore)
+}
+
 func TestStateManager_Transition_RejectedLeavesStateChangedAt(t *testing.T) {
 	clock := &stepClock{now: time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)}
 	sm := newStateManager(clock.Now)
