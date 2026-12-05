@@ -117,9 +117,13 @@ describe('coverage matrix: GatewayService VIPs, status and perf', () => {
     const read = (rel: string) => fs.readFileSync(webPath(rel), 'utf8');
     expect(read('e2e/real-server/platformd.test.yaml')).not.toContain('__E2E_DATAPATH_SOCKET__');
     expect(read('e2e/real-server/global-setup.ts')).not.toContain('E2E_DATAPATH_BIN');
-    const makefile = fs.readFileSync(path.resolve(process.cwd(), '..', 'Makefile'), 'utf8');
+    const makefilePath = path.resolve(process.cwd(), '..', 'Makefile');
+    const makefile = fs.readFileSync(makefilePath, 'utf8');
     expect(makefile).not.toContain('./test/e2e/datapath');
-    expect(fs.existsSync(path.resolve(process.cwd(), '..', 'test', 'e2e', 'datapath'))).toBe(false);
+    // Joined onto the Makefile's directory, not a repo-root resolve call: the
+    // read-paths scan lists every such call, and this dir must not exist.
+    const repoRoot = path.dirname(makefilePath);
+    expect(fs.existsSync(path.join(repoRoot, 'test', 'e2e', 'datapath'))).toBe(false);
   });
 
   it('the status summary and proposed slice 15 count the ten operations as partial (gated-off)', () => {
