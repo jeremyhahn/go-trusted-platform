@@ -32,7 +32,14 @@ async function registerApp(
   name: string,
   opts: { redirectUris?: string[]; grantTypes?: string[] } = {},
 ): Promise<string> {
-  const res = await sdk.iam.registerApp({ tenantId: tenant.id, name, ...opts });
+  // The server refuses an app with no grant type ("at least one grant type
+  // is required"): seed client_credentials unless the test names its own.
+  const res = await sdk.iam.registerApp({
+    tenantId: tenant.id,
+    name,
+    ...opts,
+    grantTypes: opts.grantTypes ?? ['client_credentials'],
+  });
   if (!res.success || !res.data) throw new Error(`[real-server] registerApp(${name}): ${JSON.stringify(res.error)}`);
   // RegisterApp answers the AppResponse itself (snake_case), not the
   // { app } wrapper the SDK type declares.
@@ -183,11 +190,11 @@ test.describe('IAM applications, real server', () => {
       await page.getByRole('menuitem', { name: /view/i }).click();
       await expect(page).toHaveURL(new RegExp(`/iam/apps/${escapeRe(clientId)}`));
 
-      // The static export serves the detail route as /__placeholder__/; the
-      // console reaches a real app the way attest-cert-record.spec.ts does.
-      await page.goto('/iam/apps/__placeholder__/');
-      await expect(page.getByText(/error loading application/i)).toBeVisible();
-      await page.evaluate((id) => window.history.pushState(null, '', `/iam/apps/${id}/`), clientId);
+      // The page reached by clicking View must itself show the seeded app: the
+      // static export pre-renders one placeholder detail page, the server
+      // serves it for every real id and app-detail-client.tsx resolves the id
+      // from the URL. A blank page or a 404 at the right URL fails here.
+      await expect(page.getByRole('button', { name: /back to applications/i })).toBeVisible();
       await expect(page.getByText(name, { exact: true })).toBeVisible();
       await expect(page.getByText('https://app.example.com/view', { exact: true })).toBeVisible();
     });
@@ -298,6 +305,7 @@ test.describe('IAM applications, real server', () => {
       const name = appName();
       const clientId = await seed(sdk, tenant, name, {
         grantTypes: ['authorization_code', 'refresh_token', 'client_credentials'],
+        redirectUris: ['https://app.example.com/callback'],
       });
       const grants = (await listedApp(sdk, tenant, clientId)).grantTypes ?? [];
       await openApps(page);

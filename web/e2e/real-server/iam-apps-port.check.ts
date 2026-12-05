@@ -58,4 +58,18 @@ for (const t of MOCKED) {
   assert.ok(port.includes(t), `iam-apps-port.spec.ts ports or lists: ${t}`);
 }
 
+// The View case asserts the app on the page the click reached: it must not
+// load the __placeholder__ page itself or rewrite the URL with pushState.
+const viewStart = port.indexOf("test('should navigate to application details on view'");
+assert.ok(viewStart >= 0, 'iam-apps-port.spec.ts has the View navigation case');
+const viewEnd = port.indexOf('\n    test(', viewStart + 1);
+const view = port.slice(viewStart, viewEnd < 0 ? undefined : viewEnd);
+assert.ok(!view.includes('__placeholder__'), 'the View case does not load the placeholder page itself');
+assert.ok(!view.includes('pushState'), 'the View case does not rewrite the URL after the click');
+const click = view.indexOf("getByRole('menuitem', { name: /view/i }).click()");
+assert.ok(click >= 0, 'the View case clicks View');
+for (const shown of ['getByText(name, { exact: true })', "getByText('https://app.example.com/view'"]) {
+  assert.ok(view.indexOf(shown, click) > click, `the View case asserts ${shown} after the click`);
+}
+
 console.log('iam-apps-port.check: ok');

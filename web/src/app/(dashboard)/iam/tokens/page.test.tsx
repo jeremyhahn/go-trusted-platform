@@ -16,15 +16,24 @@ vi.mock('@/contexts/AuthContext', () => ({
 }));
 
 // The Radix row menu does not open in jsdom; the row actions call
-// action.onClick(row) from DropdownMenuItem's onClick, so a flat menu serves.
+// action.onClick(row) from DropdownMenuItem's onSelect (Radix withholds it
+// from a disabled item), so a flat menu whose click fires onSelect serves.
 vi.mock('@/components/ui/dropdown-menu', () => ({
   DropdownMenu: ({ children }: { children: ReactNode }) => <div>{children}</div>,
   DropdownMenuTrigger: ({ children }: { children: ReactNode }) => <>{children}</>,
   DropdownMenuContent: ({ children }: { children: ReactNode }) => <div role="menu">{children}</div>,
   DropdownMenuLabel: ({ children }: { children: ReactNode }) => <div>{children}</div>,
   DropdownMenuSeparator: () => <hr />,
-  DropdownMenuItem: ({ children, onClick }: { children: ReactNode; onClick?: () => void }) => (
-    <div role="menuitem" onClick={onClick}>
+  DropdownMenuItem: ({
+    children,
+    onSelect,
+    disabled,
+  }: {
+    children: ReactNode;
+    onSelect?: () => void;
+    disabled?: boolean;
+  }) => (
+    <div role="menuitem" aria-disabled={disabled} onClick={disabled ? undefined : onSelect}>
       {children}
     </div>
   ),
@@ -41,7 +50,7 @@ function routes() {
       name: 'fresh',
       grant_types: ['client_credentials'],
     }),
-    [`POST ${APPS}/app-1/rotate-secret`]: ok({ client_id: 'app-1', name: 'demo', client_secret: 'secret-rotated' }),
+    [`POST ${APPS}/app-1/rotate`]: ok({ client_id: 'app-1', name: 'demo', client_secret: 'secret-rotated' }),
   };
 }
 
@@ -89,7 +98,7 @@ describe('API credentials page', () => {
     });
 
     await waitFor(() =>
-      expect(sent.some((r) => r.method === 'POST' && r.path === `${APPS}/app-1/rotate-secret`)).toBe(true),
+      expect(sent.some((r) => r.method === 'POST' && r.path === `${APPS}/app-1/rotate`)).toBe(true),
     );
     const dialog = await credentialsDialog();
     expect(within(dialog).getByText('secret-rotated')).toBeTruthy();

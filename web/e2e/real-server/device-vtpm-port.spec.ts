@@ -8,10 +8,9 @@ import { test, expect } from './fixtures';
  *
  * Bundles are seeded through sdk.vtpm.createBundle with a unique hostname
  * (the page shows a bundle by its manifest hostname, its id as the VM ID) and
- * deleted after each case. The page lists with GET /api/v1/vtpm/bundles; if
- * the server refuses the seed or the list (the test config has no vtpm
- * section, so the service may answer 503), the case asserts what the page
- * shows for that refusal instead of the seeded row.
+ * deleted after each case. The page lists with GET /api/v1/vtpm/bundles.
+ * platformd.test.yaml configures the vtpm service and CI installs swtpm, so
+ * a refused seed or a refused list fails the case (Codex round 3 on #2509).
  *
  * The page maps every bundle to state `active` and an empty PCR profile
  * (devices/vtpm/page.tsx :63-78), so the Sealed, Migrating and Suspended
@@ -109,34 +108,15 @@ async function openList(page: Page): Promise<Answer> {
   return answer;
 }
 
-/** What the page shows for a refused list: the Error toast over an empty table. */
-async function expectListRefused(page: Page, list: Answer): Promise<void> {
-  expect(list.ok).toBe(false);
-  await expect(page.getByText('Error', { exact: true }).first()).toBeVisible();
-  await expect(page.getByText('No vTPM instances found')).toBeVisible();
-}
-
 /**
- * Seeds count bundles and opens the list. Returns the seeds when the server
- * took them and lists them; otherwise asserts what the page shows for the
- * refusal and returns null.
+ * Seeds count bundles and opens the list. The harness configures the vtpm
+ * service, so a refused seed or a refused list fails the case.
  */
-async function seedAndOpen(page: Page, sdk: PlatformClient, count: number): Promise<Seed[] | null> {
+async function seedAndOpen(page: Page, sdk: PlatformClient, count: number): Promise<Seed[]> {
   const { seeds, refusal } = await seedBundles(sdk, count);
+  expect(refusal, 'createBundle refused').toBeNull();
   const list = await openList(page);
-  if (refusal !== null) {
-    expect(refusal).not.toBe('');
-    if (!list.ok) {
-      await expectListRefused(page, list);
-    } else {
-      await expect(page.getByRole('columnheader', { name: 'Name' })).toBeVisible();
-    }
-    return null;
-  }
-  if (!list.ok) {
-    await expectListRefused(page, list);
-    return null;
-  }
+  expect(list.ok, `vTPM list refused: ${JSON.stringify(list.body)}`).toBe(true);
   for (const s of seeds) await expect(rowOf(page, s.name)).toBeVisible();
   return seeds;
 }
@@ -170,7 +150,7 @@ test.describe('Device vTPM, real server', () => {
       const list = await openList(adminPage);
       await expect(adminPage.getByText('Manage virtual TPM instances for VMs and containers')).toBeVisible();
       await expect(adminPage.getByRole('button', { name: /create vtpm/i })).toBeVisible();
-      if (!list.ok) await expectListRefused(adminPage, list);
+      expect(list.ok, 'vTPM list refused').toBe(true);
     });
 
     test('should display vTPM table with columns', async ({ adminPage, sdk }) => {
@@ -178,7 +158,6 @@ test.describe('Device vTPM, real server', () => {
       for (const h of ['Name', 'VM/Container', 'State', 'PCR Profile', 'Created', 'Actions']) {
         await expect(adminPage.getByRole('columnheader', { name: h })).toBeVisible();
       }
-      if (!seeds) return;
       const row = rowOf(adminPage, seeds[0].name);
       // Name and VM name are the manifest hostname; the VM ID is the bundle id.
       await expect(row.getByRole('cell').nth(0)).toHaveText(seeds[0].name);
@@ -190,17 +169,13 @@ test.describe('Device vTPM, real server', () => {
       // The page maps every bundle to `active`: Sealed, Migrating and
       // Suspended cannot come from the server (page.tsx :68).
       const seeds = await seedAndOpen(adminPage, sdk, 1);
-      if (!seeds) return;
       await expect(rowOf(adminPage, seeds[0].name).getByRole('cell').nth(2)).toHaveText('Active');
     });
 
     test('should show empty state when no vTPM instances', async ({ adminPage }) => {
       // Shared server state: a search no bundle matches is the empty list.
       const list = await openList(adminPage);
-      if (!list.ok) {
-        await expectListRefused(adminPage, list);
-        return;
-      }
+      expect(list.ok, 'vTPM list refused').toBe(true);
       await adminPage.getByPlaceholder('Search vTPM instances...').fill(`e2e-vtpm-none-${Date.now()}`);
       await expect(adminPage.getByText('No vTPM instances found')).toBeVisible();
     });
@@ -209,7 +184,6 @@ test.describe('Device vTPM, real server', () => {
 
     test('should filter vTPM instances by search query', async ({ adminPage, sdk }) => {
       const seeds = await seedAndOpen(adminPage, sdk, 2);
-      if (!seeds) return;
       await adminPage.getByPlaceholder('Search vTPM instances...').fill(seeds[0].name);
       await expect(rowOf(adminPage, seeds[0].name)).toBeVisible();
       await expect(rowOf(adminPage, seeds[1].name)).toHaveCount(0);
@@ -217,31 +191,33 @@ test.describe('Device vTPM, real server', () => {
 
     test('should filter vTPM instances by VM ID', async ({ adminPage, sdk }) => {
       const seeds = await seedAndOpen(adminPage, sdk, 2);
-      if (!seeds) return;
       await adminPage.getByPlaceholder('Filter by VM ID...').fill(seeds[1].id);
       await expect(rowOf(adminPage, seeds[1].name)).toBeVisible();
       await expect(rowOf(adminPage, seeds[0].name)).toHaveCount(0);
     });
 
     test('should filter vTPM instances by state', async ({ adminPage, sdk }) => {
-      // The page re-reads the list on a state change but neither sends the
-      // state nor filters by it, and every bundle is `active`: a Sealed
-      // filter still shows the seeded bundle (gap for the route audit).
+      // The list route takes no state, so the page filters the rows itself:
+      // every real bundle is `active`, so Sealed hides the seeded bundle and
+      // Active shows it again.
       const seeds = await seedAndOpen(adminPage, sdk, 1);
-      if (!seeds) return;
+      const row = rowOf(adminPage, seeds[0].name);
       const reread = adminPage.waitForResponse(isList);
       await adminPage.getByRole('combobox').click();
       await adminPage.getByRole('option', { name: 'Sealed' }).click();
-      const list = await answerOf(await reread);
-      expect(new URL((await reread).url()).searchParams.has('state')).toBe(false);
-      expect(list.ok).toBe(true);
-      await expect(rowOf(adminPage, seeds[0].name).getByRole('cell').nth(2)).toHaveText('Active');
+      expect((await answerOf(await reread)).ok).toBe(true);
+      await expect(row).toHaveCount(0);
       await expect(adminPage.getByRole('button', { name: 'Clear filters' })).toBeVisible();
+
+      const back = adminPage.waitForResponse(isList);
+      await adminPage.getByRole('combobox').click();
+      await adminPage.getByRole('option', { name: 'Active', exact: true }).click();
+      expect((await answerOf(await back)).ok).toBe(true);
+      await expect(row.getByRole('cell').nth(2)).toHaveText('Active');
     });
 
     test('should clear filters', async ({ adminPage, sdk }) => {
       const seeds = await seedAndOpen(adminPage, sdk, 2);
-      if (!seeds) return;
       const search = adminPage.getByPlaceholder('Search vTPM instances...');
       await search.fill(seeds[0].name);
       await expect(rowOf(adminPage, seeds[1].name)).toHaveCount(0);
@@ -283,23 +259,17 @@ test.describe('Device vTPM, real server', () => {
       // The console sends the VM name as the bundle hostname.
       expect((res.request().postDataJSON() as { hostname?: string }).hostname).toBe(name);
       const created1 = await answerOf(res);
-      if (created1.ok) {
-        await expect(adminPage.getByText('vTPM instance created successfully')).toBeVisible();
-        await expect(adminPage.getByRole('dialog')).toBeHidden();
-        await expect(rowOf(adminPage, name)).toBeVisible();
-      } else {
-        expect(serverMessage(created1.body)).not.toBe('');
-        await expect(adminPage.getByText('Error', { exact: true }).first()).toBeVisible();
-        await expect(adminPage.getByText('vTPM instance created successfully')).toBeHidden();
-        await expect(adminPage.getByRole('dialog')).toBeVisible();
-      }
+      expect(created1.ok, `vTPM create refused: ${created1.status} ${JSON.stringify(created1.body)}`).toBe(true);
+      await expect(adminPage.getByText('vTPM instance created successfully')).toBeVisible();
+      await expect(adminPage.getByRole('dialog')).toBeHidden();
+      await expect(rowOf(adminPage, name)).toBeVisible();
     });
 
     test('should validate vTPM name is required', async ({ adminPage }) => {
       await openList(adminPage);
       await openCreate(adminPage);
       await submitButton(adminPage).click();
-      await expect(adminPage.getByText('Name is required')).toBeVisible();
+      await expect(adminPage.getByText('Name is required', { exact: true })).toBeVisible();
       await expect(adminPage.getByRole('dialog')).toBeVisible();
     });
 
@@ -338,7 +308,6 @@ test.describe('Device vTPM, real server', () => {
   test.describe('vTPM Actions', () => {
     test('should open actions menu for vTPM', async ({ adminPage, sdk }) => {
       const seeds = await seedAndOpen(adminPage, sdk, 1);
-      if (!seeds) return;
       await openMenu(adminPage, seeds[0].name);
       for (const item of ['View Details', 'Seal Data', 'Suspend', 'Migrate', 'Delete']) {
         await expect(adminPage.getByRole('menuitem', { name: item })).toBeVisible();
@@ -348,7 +317,6 @@ test.describe('Device vTPM, real server', () => {
 
     test('should navigate to vTPM details from actions menu', async ({ adminPage, sdk }) => {
       const seeds = await seedAndOpen(adminPage, sdk, 1);
-      if (!seeds) return;
       await openMenu(adminPage, seeds[0].name);
       await adminPage.getByRole('menuitem', { name: 'View Details' }).click();
       await expect(adminPage).toHaveURL(new RegExp(`/devices/vtpm/${escapeRe(seeds[0].id)}/?$`));
@@ -356,7 +324,6 @@ test.describe('Device vTPM, real server', () => {
 
     test('should navigate to seal data action', async ({ adminPage, sdk }) => {
       const seeds = await seedAndOpen(adminPage, sdk, 1);
-      if (!seeds) return;
       await openMenu(adminPage, seeds[0].name);
       await adminPage.getByRole('menuitem', { name: 'Seal Data' }).click();
       await expect(adminPage).toHaveURL(new RegExp(`/devices/vtpm/${escapeRe(seeds[0].id)}/?\\?action=seal$`));
@@ -365,7 +332,6 @@ test.describe('Device vTPM, real server', () => {
     test('should show suspend info toast for active vTPM', async ({ adminPage, sdk }) => {
       // Suspend sends nothing to the server: the page answers it itself.
       const seeds = await seedAndOpen(adminPage, sdk, 1);
-      if (!seeds) return;
       await openMenu(adminPage, seeds[0].name);
       await adminPage.getByRole('menuitem', { name: 'Suspend' }).click();
       await expect(adminPage.getByText('Suspend operation not yet implemented in SDK')).toBeVisible();
@@ -374,7 +340,6 @@ test.describe('Device vTPM, real server', () => {
 
     test('should navigate to migrate action', async ({ adminPage, sdk }) => {
       const seeds = await seedAndOpen(adminPage, sdk, 1);
-      if (!seeds) return;
       await openMenu(adminPage, seeds[0].name);
       await adminPage.getByRole('menuitem', { name: 'Migrate' }).click();
       await expect(adminPage).toHaveURL(new RegExp(`/devices/vtpm/${escapeRe(seeds[0].id)}/?\\?action=migrate$`));
@@ -382,7 +347,6 @@ test.describe('Device vTPM, real server', () => {
 
     test('should delete vTPM with confirmation', async ({ adminPage, sdk }) => {
       const seeds = await seedAndOpen(adminPage, sdk, 1);
-      if (!seeds) return;
       let prompt = '';
       adminPage.once('dialog', (d) => {
         prompt = d.message();
@@ -393,20 +357,14 @@ test.describe('Device vTPM, real server', () => {
       await adminPage.getByRole('menuitem', { name: 'Delete' }).click();
       const res = await answerOf(await answer);
       expect(prompt).toContain(`Are you sure you want to delete vTPM ${seeds[0].name}?`);
-      if (res.ok) {
-        await expect(adminPage.getByText('vTPM deleted successfully')).toBeVisible();
-        await expect(rowOf(adminPage, seeds[0].name)).toHaveCount(0);
-        expect((await sdk.vtpm.getBundle(seeds[0].id)).success).toBe(false);
-      } else {
-        expect(serverMessage(res.body)).not.toBe('');
-        await expect(adminPage.getByText('Error', { exact: true }).first()).toBeVisible();
-        await expect(adminPage.getByText('vTPM deleted successfully')).toBeHidden();
-      }
+      expect(res.ok, `vTPM delete refused: ${res.status} ${JSON.stringify(res.body)}`).toBe(true);
+      await expect(adminPage.getByText('vTPM deleted successfully')).toBeVisible();
+      await expect(rowOf(adminPage, seeds[0].name)).toHaveCount(0);
+      expect((await sdk.vtpm.getBundle(seeds[0].id)).success).toBe(false);
     });
 
     test('should cancel delete when dialog is dismissed', async ({ adminPage, sdk }) => {
       const seeds = await seedAndOpen(adminPage, sdk, 1);
-      if (!seeds) return;
       let deletes = 0;
       adminPage.on('response', (r) => {
         if (isDelete(r)) deletes++;
@@ -421,14 +379,13 @@ test.describe('Device vTPM, real server', () => {
   });
 
   test.describe('Error States', () => {
-    // gap: should handle fetch vTPM error: the mock injected a 500 on the list; the real server lists, or refuses for want of a vtpm service, which the vTPM List cases assert through expectListRefused.
+    // gap: should handle fetch vTPM error: the mock injected a 500 on the list; the harness configures the vtpm service, so the real server lists and has no reason to refuse.
     // gap: should handle create vTPM error: the mock injected a 500 on create; the form sends only the hostname of a valid VM name, which the server has no reason to refuse (a refusal is asserted by "should create a new vTPM instance").
 
     test('should handle delete vTPM error', async ({ adminPage, sdk }) => {
       // The bundle is deleted behind the page's back: the console's delete
       // then reaches a bundle the server no longer has.
       const seeds = await seedAndOpen(adminPage, sdk, 1);
-      if (!seeds) return;
       expect((await sdk.vtpm.deleteBundle(seeds[0].id)).success).toBe(true);
       adminPage.once('dialog', (d) => void d.accept());
       await openMenu(adminPage, seeds[0].name);
@@ -457,7 +414,6 @@ test.describe('Device vTPM, real server', () => {
       // the badge renders with no text; a named profile cannot come from the
       // server (gap for the route audit).
       const seeds = await seedAndOpen(adminPage, sdk, 1);
-      if (!seeds) return;
       await expect(rowOf(adminPage, seeds[0].name).getByRole('cell').nth(3)).toHaveText('');
     });
   });
@@ -465,7 +421,6 @@ test.describe('Device vTPM, real server', () => {
   test.describe('Date Formatting', () => {
     test('should display formatted creation date', async ({ adminPage, sdk }) => {
       const seeds = await seedAndOpen(adminPage, sdk, 1);
-      if (!seeds) return;
       const cell = rowOf(adminPage, seeds[0].name).getByRole('cell').nth(4);
       // en-US short month, day, year, time: "Nov 23, 2026, 10:04 AM".
       await expect(cell).toHaveText(/^[A-Z][a-z]{2} \d{1,2}, \d{4}, \d{2}:\d{2}\s?[AP]M$/);
@@ -476,7 +431,6 @@ test.describe('Device vTPM, real server', () => {
   test.describe('Multiple vTPM Instances', () => {
     test('should display multiple vTPM instances correctly', async ({ adminPage, sdk }) => {
       const seeds = await seedAndOpen(adminPage, sdk, 3);
-      if (!seeds) return;
       for (const s of seeds) {
         const row = rowOf(adminPage, s.name);
         await expect(row).toHaveCount(1);
@@ -487,7 +441,6 @@ test.describe('Device vTPM, real server', () => {
 
     test('should handle actions on specific vTPM in list', async ({ adminPage, sdk }) => {
       const seeds = await seedAndOpen(adminPage, sdk, 2);
-      if (!seeds) return;
       await openMenu(adminPage, seeds[1].name);
       await adminPage.getByRole('menuitem', { name: 'View Details' }).click();
       await expect(adminPage).toHaveURL(new RegExp(`/devices/vtpm/${escapeRe(seeds[1].id)}/?$`));

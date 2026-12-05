@@ -11,7 +11,7 @@ import React, { useState, useMemo, useCallback } from 'react';
 import { useRouter } from 'next/navigation';
 import { useIAM, useApi, useMutation, useToast } from '@/hooks';
 import { useAuth } from '@/contexts/AuthContext';
-import { useCapabilities } from '@/hooks/use-capabilities';
+import { useCapabilities, type CapabilityAnswer } from '@/hooks/use-capabilities';
 import { Gated } from '@/components/features/capabilities/gated';
 import type {
   LegacyUser,
@@ -171,36 +171,14 @@ export default function UsersPage() {
     }
   );
 
-  // Toggle user status mutation
-  const toggleUserStatusMutation = useMutation(
-    async (user: LegacyUser) => {
-      if (!tenantId) {
-        throw new Error('No tenant ID available');
-      }
-      return iam.updateUser({
-        tenantId,
-        userId: user.id,
-        name: user.name,
-      });
-    },
-    {
-      onSuccess: (_, user) => {
-        toast({
-          title: `User ${user.status === 'active' ? 'disabled' : 'enabled'}`,
-          description: `The user has been ${user.status === 'active' ? 'disabled' : 'enabled'} successfully`,
-          variant: 'success',
-        });
-        refetchUsers();
-      },
-      onError: (error) => {
-        toast({
-          title: 'Error updating user',
-          description: error.message,
-          variant: 'destructive',
-        });
-      },
-    }
-  );
+  // The server keeps no user status (pkg/webservice/v1/rest/iam
+  // UpdateUserRequest carries no status field), so the console cannot
+  // disable or enable an account: the action is offered disabled with this
+  // reason, never sent as a name-only update reported as a success.
+  const disableGate: CapabilityAnswer = {
+    enabled: false,
+    reason: 'This server keeps no user status: accounts cannot be disabled or enabled',
+  };
 
   const handleView = (user: LegacyUser) => {
     router.push(`/iam/users/${user.id}`);
@@ -210,8 +188,12 @@ export default function UsersPage() {
     router.push(`/iam/users/${user.id}`);
   };
 
-  const handleDisable = (user: LegacyUser) => {
-    toggleUserStatusMutation.mutate(user);
+  const handleDisable = (_user: LegacyUser) => {
+    toast({
+      title: 'Cannot change user status',
+      description: disableGate.reason,
+      variant: 'destructive',
+    });
   };
 
   const handleDelete = (user: LegacyUser) => {
@@ -395,7 +377,7 @@ export default function UsersPage() {
             onDisable={handleDisable}
             onDelete={handleDelete}
             onBulkDelete={handleBulkDelete}
-            gates={{ edit: updateCap, disable: updateCap, remove: deleteCap }}
+            gates={{ edit: updateCap, disable: disableGate, remove: deleteCap }}
           />
         </CardContent>
       </Card>

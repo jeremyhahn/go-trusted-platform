@@ -25,6 +25,7 @@ interface Inv {
   email?: string;
   role?: string;
   token?: string;
+  status?: string;
 }
 
 const PREFIX = 'e2e-inv-';
@@ -50,6 +51,15 @@ async function serverInvitations(sdk: PlatformClient): Promise<Inv[]> {
   return ((res.data ?? {}) as { invitations?: Inv[] }).invitations ?? [];
 }
 
+/**
+ * The server's record of email's invitation, or undefined. The page's Revoke
+ * (and sdk.invitation.revoke) send DELETE /api/v1/invitations/{id}, which
+ * removes the record: a revoked invitation is no longer listed.
+ */
+async function listedOf(sdk: PlatformClient, email: string): Promise<Inv | undefined> {
+  return (await serverInvitations(sdk)).find((i) => i.email === email);
+}
+
 /** Seeds one invitation; res.data is the CreateInvitationResponse payload ({ invitation }). */
 async function seed(sdk: PlatformClient, role = 'member'): Promise<Inv & { email: string; id: string }> {
   const email = uniqueEmail();
@@ -59,6 +69,24 @@ async function seed(sdk: PlatformClient, role = 'member'): Promise<Inv & { email
   expect(inv.email).toBe(email);
   expect(String(inv.id ?? '')).not.toBe('');
   return { ...inv, email, id: String(inv.id) };
+}
+
+// CreateInvitation checks the role against the tenant's IAM role list
+// (#1992) and answers InvalidArgument for a role it does not hold. qrdb's
+// built-in roles include admin and owner but not member, the page's default:
+// give the fresh owner's tenant a member role so the page's create succeeds.
+async function ensureMemberRole(sdk: PlatformClient, tenantId: string): Promise<void> {
+  const listed = await sdk.iam.listRoles({ tenantId });
+  expect(listed.success, `listRoles: ${JSON.stringify(listed.error)}`).toBe(true);
+  const roles = ((listed.data ?? {}) as { roles?: { name?: string }[] }).roles ?? [];
+  if (roles.some((r) => r.name === 'member')) return;
+  const created = await sdk.iam.createRole({
+    tenantId,
+    name: 'member',
+    description: 'e2e invitation role (the invitations page default)',
+    permissions: ['devices:*'],
+  });
+  expect(created.success, `createRole(member): ${JSON.stringify(created.error)}`).toBe(true);
 }
 
 type View = { kind: 'login' } | { kind: 'denied' } | { kind: 'owner'; listed: Inv[] };
@@ -189,6 +217,15 @@ async function revokeThroughPage(page: Page, inv: { email: string; id: string })
 }
 
 test.describe('Invitations management, real server', () => {
+  // The invitation routes and the page check tenant ownership, which only a
+  // registration session's JWT carries (the login ceremony's does not):
+  // each test signs in a freshly registered tenant owner (Codex round 8 P1).
+  test.use({ freshOwner: true });
+
+  test.beforeEach(async ({ sdk, tenant }) => {
+    await ensureMemberRole(sdk, tenant.id);
+  });
+
   test.afterEach(async ({ sdk }) => {
     const res = await sdk.invitation.list().catch(() => null);
     const all = ((res?.data ?? {}) as { invitations?: Inv[] }).invitations ?? [];
@@ -246,15 +283,13 @@ test.describe('Invitations management, real server', () => {
       const view = await openOwner(adminPage);
       await expectListed(adminPage, view, inv);
       const res = await revokeThroughPage(adminPage, inv);
-      const onServer = (await serverInvitations(sdk)).some((i) => i.email === inv.email);
-      if (res.ok()) {
-        await expect(adminPage.getByText('Invitation revoked successfully')).toBeVisible();
-        await expect(row(adminPage, inv.email)).toHaveCount(0);
-        expect(onServer).toBe(false);
-      } else {
-        await expect(adminPage.getByText('Failed to revoke invitation', { exact: true })).toBeVisible();
-        expect(onServer).toBe(true);
-      }
+      // A pending invitation the admin owns: the revoke must succeed (the
+      // refusal is 'should handle API error when revoking invitation').
+      expect(res.ok(), `revoke answered ${res.status()}`).toBe(true);
+      await expect(adminPage.getByText('Invitation revoked successfully')).toBeVisible();
+      await expect(row(adminPage, inv.email)).toHaveCount(0);
+      // DELETE removes the record.
+      expect(await listedOf(sdk, inv.email), `${inv.email} is gone from the server list`).toBeUndefined();
     });
 
     test('should show invitation in list after creation', async ({ adminPage, sdk }) => {
@@ -270,37 +305,40 @@ test.describe('Invitations management, real server', () => {
     // gap: should handle API error when fetching invitations: an injected 500 on GET /api/v1/invitations; the real server answers a signed-in owner's list
 
     test('should handle API error when creating invitation', async ({ adminPage, sdk }) => {
-      // A second invitation for an email that already has one pending: the
-      // server's own refusal, if it refuses it.
-      const inv = await seed(sdk);
+      // The signed-in owner's own email is already registered in the tenant:
+      // InvitationService.create refuses it (ErrEmailAlreadyRegistered), and
+      // the page must show the server's refusal and create nothing.
+      const email = String((await sessionClaims(adminPage.context())).email ?? '');
+      expect(email, 'the session JWT carries the owner email').not.toBe('');
+      const before = (await serverInvitations(sdk)).filter((i) => i.email === email);
       await openOwner(adminPage);
-      const created = await createThroughPage(adminPage, inv.email);
-      const onServer = (await serverInvitations(sdk)).filter((i) => i.email === inv.email);
-      if (!created.res.ok()) {
-        expect(created.body).not.toBeNull();
-        await expect(adminPage.getByText(createRefusal(created.body), { exact: true })).toBeVisible();
-        expect(onServer).toHaveLength(1);
-      } else {
-        // The server accepts a duplicate pending invitation: no create refusal is reachable from this form.
-        expect(onServer).toHaveLength(2);
-      }
+      const created = await createThroughPage(adminPage, email);
+      expect(created.res.ok(), 'an invitation for a registered tenant user must be refused').toBe(false);
+      expect(created.res.status()).toBeGreaterThanOrEqual(400);
+      expect(created.body).not.toBeNull();
+      await expect(adminPage.getByText(createRefusal(created.body), { exact: true })).toBeVisible();
+      const after = (await serverInvitations(sdk)).filter((i) => i.email === email);
+      expect(after).toHaveLength(before.length);
     });
 
     test('should handle API error when revoking invitation', async ({ adminPage, sdk }) => {
-      // The invitation is gone on the server before the page revokes it.
+      // The invitation is already deleted on the server (revoke sends DELETE)
+      // before the page revokes it.
       const inv = await seed(sdk);
       const view = await openOwner(adminPage);
       await expectListed(adminPage, view, inv);
       const gone = await sdk.invitation.revoke(inv.id);
       expect(gone.success, JSON.stringify(gone.error)).toBe(true);
       const res = await revokeThroughPage(adminPage, inv);
+      expect(await listedOf(sdk, inv.email), `${inv.email} is gone after the SDK's DELETE`).toBeUndefined();
       if (res.ok()) {
-        // The server answers a DELETE of a deleted invitation with success.
+        // The server answers a DELETE of an already deleted invitation with success.
         await expect(adminPage.getByText('Invitation revoked successfully')).toBeVisible();
       } else {
         await expect(adminPage.getByText('Failed to revoke invitation', { exact: true })).toBeVisible();
       }
-      expect((await serverInvitations(sdk)).some((i) => i.email === inv.email)).toBe(false);
+      // Either way the deleted record is not listed.
+      expect(await listedOf(sdk, inv.email)).toBeUndefined();
     });
 
     test('should require email input before creating invitation', async ({ adminPage, sdk }) => {
@@ -326,9 +364,9 @@ test.describe('Invitations management, real server', () => {
   });
 
   test.describe('Non-Owner Access', () => {
-    // gap: should display access denied for non-owners: needs a tenant-member session (no is_tenant_owner claim); the harness signs in only its tenant owner. openInvitations asserts the Access Denied card whenever the real session carries no owner claim
-    // gap: should not show invitation form to non-owners: needs a tenant-member session; the harness signs in only its tenant owner
-    // gap: should navigate back to dashboard from access denied page: needs a tenant-member session; the harness signs in only its tenant owner ("should navigate back to dashboard" drives the same button on the view the real session gets)
+    // covered: should display access denied for non-owners: component tests in web/src/app/admin/invitations/page.test.tsx ("invitations page for a non-owner", a jwt cookie with is_tenant_owner false); the harness signs in only its tenant owner
+    // covered: should not show invitation form to non-owners: component tests in web/src/app/admin/invitations/page.test.tsx ("invitations page for a non-owner", a jwt cookie with is_tenant_owner false); the harness signs in only its tenant owner
+    // covered: should navigate back to dashboard from access denied page: component tests in web/src/app/admin/invitations/page.test.tsx ("invitations page for a non-owner", a jwt cookie with is_tenant_owner false); the harness signs in only its tenant owner
   });
 
   test.describe('Unauthenticated Access', () => {
@@ -355,14 +393,14 @@ test.describe('Invitations management, real server', () => {
       await expectListed(adminPage, view, second);
       const res = await revokeThroughPage(adminPage, first);
       const onServer = await serverInvitations(sdk);
-      if (res.ok()) {
-        await expect(row(adminPage, first.email)).toHaveCount(0);
-        expect(onServer.some((i) => i.email === first.email)).toBe(false);
-      } else {
-        await expect(adminPage.getByText('Failed to revoke invitation', { exact: true })).toBeVisible();
-      }
+      const firstOnServer = onServer.find((i) => i.email === first.email);
+      expect(res.ok(), `revoke answered ${res.status()}`).toBe(true);
+      await expect(row(adminPage, first.email)).toHaveCount(0);
+      // DELETE removes the record.
+      expect(firstOnServer, `${first.email} is gone from the server list`).toBeUndefined();
       await expect(row(adminPage, second.email)).toBeVisible();
-      expect(onServer.some((i) => i.email === second.email)).toBe(true);
+      const secondOnServer = onServer.find((i) => i.email === second.email);
+      expect(secondOnServer).toBeDefined();
     });
   });
 
