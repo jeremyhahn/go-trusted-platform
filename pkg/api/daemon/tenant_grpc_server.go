@@ -355,14 +355,23 @@ func (s *TenantGRPCServer) CreateInitialAdminInvitation(
 // The caller is refused FailedPrecondition when no resolver is wired, no
 // IAM user matches, or the IAM user's id is not a positive decimal.
 func (s *TenantGRPCServer) resolveInviterID(ctx context.Context) (uint64, error) {
+	return resolveCallerUserID(ctx, s.inviters, s.logger)
+}
+
+// resolveCallerUserID returns the caller's numeric IAM user id: a numeric
+// subject as is, otherwise the stored IAM user found by one of the caller's
+// verified emails (a login session carries an email as its subject). The
+// initial-admin flow and the invitation server record inviters and revokers
+// through it.
+func resolveCallerUserID(ctx context.Context, resolver inviterResolver, logger *slog.Logger) (uint64, error) {
 	if id, ok := callerUserID(ctx); ok {
 		return id, nil
 	}
-	if s.inviters == nil {
+	if resolver == nil {
 		return 0, status.Error(codes.FailedPrecondition, "the caller has no user id to record as the inviter")
 	}
 	for _, email := range callerEmails(ctx) {
-		user, err := s.inviters.GetByEmail(ctx, email)
+		user, err := resolver.GetByEmail(ctx, email)
 		if err != nil {
 			var notFound platformservice.ErrUserNotFound
 			if errors.As(err, &notFound) {
@@ -372,7 +381,9 @@ func (s *TenantGRPCServer) resolveInviterID(ctx context.Context) (uint64, error)
 			if errors.As(err, &unusable) {
 				return 0, status.Error(codes.FailedPrecondition, unusable.Error())
 			}
-			s.logger.Error("failed to resolve the inviter", "error", err)
+			if logger != nil {
+				logger.Error("failed to resolve the inviter", "error", err)
+			}
 			return 0, status.Error(codes.Internal, "failed to resolve the inviter")
 		}
 		if user != nil && user.ID != 0 {
