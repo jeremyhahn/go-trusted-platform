@@ -16,15 +16,15 @@ const rows: Array<[string, string]> = [
   ],
   [
     'GetDeviceReport',
-    '| `AttestationService.GetDeviceReport` | `GET /reports/{device_id}` | `(dashboard)/devices/[id]/page.tsx` | - | `attest-cert-record.spec.ts`<br>`attestation-reports.spec.ts`<br>`devices.spec.ts` | covered |',
+    '| `AttestationService.GetDeviceReport` | `GET /reports/{device_id}` | `(dashboard)/devices/[id]/page.tsx` | - | `real-server/attest-cert-record.spec.ts`<br>`real-server/attestation-reports.spec.ts`<br>`real-server/devices-port.spec.ts` | covered |',
   ],
   [
     'ListDeviceReports',
-    '| `AttestationService.ListDeviceReports` | `GET /reports` | `(dashboard)/attestation/page.tsx`<br>`(dashboard)/devices/page.tsx` | - | `attestation-reports.spec.ts`<br>`dashboard.spec.ts`<br>`devices.spec.ts` (+1) | covered |',
+    '| `AttestationService.ListDeviceReports` | `GET /reports` | `(dashboard)/attestation/page.tsx`<br>`(dashboard)/devices/page.tsx` | - | `real-server/attestation-reports.spec.ts`<br>`real-server/dashboard.spec.ts`<br>`real-server/devices-port.spec.ts` (+1) | covered |',
   ],
   [
     'RefreshDeviceReport',
-    '| `AttestationService.RefreshDeviceReport` | `POST /reports/{device_id}/refresh` | `(dashboard)/devices/[id]/page.tsx`<br>`(dashboard)/devices/page.tsx` | - | `attest-cert-record.spec.ts`<br>`attestation-reports.spec.ts`<br>`dashboard.spec.ts` (+1) | covered |',
+    '| `AttestationService.RefreshDeviceReport` | `POST /reports/{device_id}/refresh` | `(dashboard)/devices/[id]/page.tsx`<br>`(dashboard)/devices/page.tsx` | - | `real-server/attest-cert-record.spec.ts`<br>`real-server/attestation-reports.spec.ts`<br>`real-server/dashboard.spec.ts` (+1) | covered |',
   ],
 ]
 

@@ -31,8 +31,10 @@ var webAddressFiles = []string{
 	"web/src/components/features/networking/gateway-snapshot-detail.test.tsx",
 	"web/e2e/fixtures/device-api-mock.ts",
 	"web/e2e/networking.spec.ts",
-	"web/e2e/overlay.spec.ts",
+	"web/e2e/real-server/overlay-vteps.spec.ts",
 	"web/e2e/real-server/attestation-reports.spec.ts",
+	"web/src/app/(dashboard)/networking/overlays/vteps/page.test.tsx",
+	"web/src/components/features/attestation/device-report-card.test.tsx",
 }
 
 func TestWebCarriesNoPrivateAddresses(t *testing.T) {

@@ -12,6 +12,7 @@ import type { Page, Response } from '@playwright/test';
 
 import { expect, requestFetch, test } from './fixtures';
 import { pushTestImage } from './fixtures/registry-seed';
+import { unwrapPayload } from './fixtures/wire';
 
 /** Pushes two tags with distinct labels (so distinct manifest digests) to a fresh repository. */
 async function seed(adminPage: Page, baseURL: string | undefined): Promise<string> {
@@ -192,5 +193,39 @@ test.describe('Registry with a seeded image', () => {
     expect(deletes).toEqual([]);
     expect((await serverTags(adminPage, baseURL, name)).sort()).toEqual(['v1', 'v2']);
     await expect(tagCell(adminPage, 'v2')).toBeVisible();
+  });
+
+  // Ported from the mocked web/e2e/registry.spec.ts "shows an error for an
+  // unknown repository": the real server answers 200 with an empty tag list
+  // for a repository never pushed, so the page says it has no tags. The
+  // refused-list error is covered by compute/registry/page.tags-error.test.tsx.
+  test('an unknown repository lists no tags', async ({ adminPage }) => {
+    const name = `e2e/missing-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
+    const res = await listTags(adminPage, name);
+    expect(res.ok(), `GET /v2/${name}/tags/list answered ${res.status()}`).toBe(true);
+    await expect(adminPage.getByText(`${name} has no tags.`)).toBeVisible();
+    await expect(adminPage.getByRole('button', { name: /^Delete / })).toHaveCount(0);
+  });
+
+  // Ported from the mocked "shows registry status" and "shows a status error":
+  // the status card follows the server's own status answer, or its error.
+  test('the status card shows the registry status the server answered', async ({ adminPage }) => {
+    const statusRes = adminPage.waitForResponse(
+      (r) => r.request().method() === 'GET' && new URL(r.url()).pathname.endsWith('/compute/images/status'),
+    );
+    await adminPage.goto('/compute/registry');
+    const res = await statusRes;
+    const card = adminPage.getByTestId('registry-status');
+
+    if (!res.ok()) {
+      await expect(card).toContainText(/failed to load status/i);
+      return;
+    }
+    const status = unwrapPayload<{ Health?: number; Version?: string; ReadOnly?: boolean }>(await res.json());
+    const health = ['Unknown', 'Healthy', 'Degraded', 'Unhealthy'][status.Health ?? 0] ?? 'Unknown';
+    await expect(card).toContainText(health);
+    await expect(card).toContainText(status.ReadOnly ? 'Read-only' : 'Read-write');
+    if (status.Version) await expect(card).toContainText(status.Version);
+    await expect(card).not.toContainText(/failed to load status/i);
   });
 });

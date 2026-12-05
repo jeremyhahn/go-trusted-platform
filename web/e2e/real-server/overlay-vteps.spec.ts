@@ -190,4 +190,171 @@ test.describe('Overlay VTEPs (real server)', () => {
     await adminPage.waitForLoadState('networkidle');
     expect(sent.filter((s) => s.startsWith('DELETE /api/v1/overlay/'))).toEqual([]);
   });
+
+  // Ported from the mocked web/e2e/overlay.spec.ts ListVTEPs, ListTunnels,
+  // ListRemoteMACs and "a denied list shows an error, not an empty inventory":
+  // each row the server answered is on the page, and a refused list never
+  // reads as an empty one.
+  test('the rows the server answered are listed, and a refused list is not an empty inventory', async ({
+    adminPage,
+  }) => {
+    const paths = ['/api/v1/overlay/vteps', '/api/v1/overlay/tunnels', '/api/v1/overlay/macs'] as const;
+    const [responses] = await Promise.all([Promise.all(paths.map((p) => ownGet(adminPage, p))), adminPage.goto(PAGE)]);
+    const [vtepsRes, tunnelsRes, macsRes] = responses;
+
+    if (vtepsRes.ok()) {
+      const { vteps = [] } = unwrapPayload<{ vteps?: Array<{ nodeId: string; ip?: string }> }>(await vtepsRes.json());
+      const table = adminPage.getByTestId('vteps-table');
+      for (const v of vteps) {
+        await expect(table.getByRole('cell', { name: v.nodeId, exact: true }).first(), v.nodeId).toBeVisible();
+      }
+    } else {
+      await refusalText(vtepsRes);
+      await expect(adminPage.getByTestId('vteps-list-error')).toBeVisible();
+      await expect(adminPage.getByText('No VTEPs found')).toHaveCount(0);
+    }
+
+    if (tunnelsRes.ok()) {
+      const { tunnels = [] } = unwrapPayload<{ tunnels?: Array<{ remoteVtep: string; vni: number }> }>(
+        await tunnelsRes.json(),
+      );
+      for (const t of tunnels) {
+        const name = `Stats ${t.remoteVtep} ${t.vni}`;
+        await expect(adminPage.getByRole('button', { name }), name).toBeVisible();
+      }
+    } else {
+      await refusalText(tunnelsRes);
+      await expect(adminPage.getByTestId('tunnels-list-error')).toBeVisible();
+    }
+
+    if (macsRes.ok()) {
+      const { macs = [] } = unwrapPayload<{ macs?: Array<{ mac: string }> }>(await macsRes.json());
+      const table = adminPage.getByTestId('macs-table');
+      for (const m of macs) {
+        await expect(table.getByRole('cell', { name: m.mac, exact: true }).first(), m.mac).toBeVisible();
+      }
+    } else {
+      await refusalText(macsRes);
+      await expect(adminPage.getByTestId('macs-list-error')).toBeVisible();
+    }
+  });
+
+  // Ported from the mocked GetVTEP and GetTunnelStats: the Details and Stats
+  // buttons of the first listed row open the server's answer. With no
+  // controller the lists are refused and there is no row to open.
+  test('Details and Stats open the first listed VTEP and tunnel', async ({ adminPage }) => {
+    const [vtepsRes, tunnelsRes] = await Promise.all([
+      ownGet(adminPage, '/api/v1/overlay/vteps'),
+      ownGet(adminPage, '/api/v1/overlay/tunnels'),
+      adminPage.goto(PAGE),
+    ]);
+    const vteps = vtepsRes.ok()
+      ? (unwrapPayload<{ vteps?: Array<{ nodeId: string }> }>(await vtepsRes.json()).vteps ?? [])
+      : [];
+    const tunnels = tunnelsRes.ok()
+      ? (unwrapPayload<{ tunnels?: Array<{ remoteVtep: string; vni: number }> }>(await tunnelsRes.json()).tunnels ??
+        [])
+      : [];
+
+    if (vteps.length === 0) {
+      await expect(adminPage.getByRole('button', { name: /^Details / })).toHaveCount(0);
+    } else {
+      const id = vteps[0].nodeId;
+      const one = ownGet(adminPage, `/api/v1/overlay/vteps/${id}`);
+      await adminPage.getByRole('button', { name: `Details ${id}` }).click();
+      await one;
+      const dialog = adminPage.getByRole('dialog');
+      await expect(dialog.getByText(`VTEP ${id}`)).toBeVisible();
+      await adminPage.keyboard.press('Escape');
+      await expect(dialog).toHaveCount(0);
+    }
+
+    if (tunnels.length === 0) {
+      await expect(adminPage.getByRole('button', { name: /^Stats / })).toHaveCount(0);
+    } else {
+      const t = tunnels[0];
+      const stats = adminPage.waitForResponse((r) => {
+        const u = new URL(r.url());
+        return (
+          u.pathname === '/api/v1/overlay/tunnels/stats' &&
+          u.searchParams.get('remote_vtep') === t.remoteVtep &&
+          u.searchParams.get('vni') === String(t.vni)
+        );
+      });
+      await adminPage.getByRole('button', { name: `Stats ${t.remoteVtep} ${t.vni}` }).click();
+      await stats;
+      await expect(adminPage.getByRole('dialog').getByText('Tunnel statistics')).toBeVisible();
+    }
+  });
+
+  // Ported from the mocked "DeleteVNI: cancel leaves the VNI in place": when
+  // the server lists a VNI and offers its delete, the confirm dialog asks
+  // first and Cancel sends nothing. The confirm is never clicked.
+  test('Delete VNI asks first and Cancel sends no DELETE', async ({ adminPage }) => {
+    const sent: string[] = [];
+    adminPage.on('request', (req) => {
+      if (req.method() === 'DELETE') sent.push(new URL(req.url()).pathname);
+    });
+    const [vnisRes] = await Promise.all([ownGet(adminPage, '/api/v1/overlay/vnis'), adminPage.goto(PAGE)]);
+    const vnis = vnisRes.ok()
+      ? (unwrapPayload<{ vnis?: Array<{ config: { vni: number } }> }>(await vnisRes.json()).vnis ?? [])
+      : [];
+    const del = vnis.length > 0 ? adminPage.getByRole('button', { name: `Delete VNI ${vnis[0].config.vni}` }) : null;
+
+    if (del && (await del.getAttribute('data-capability-enabled')) === 'true') {
+      const vni = vnis[0].config.vni;
+      await del.click();
+      const dialog = adminPage.getByRole('dialog');
+      await expect(dialog.getByText(`Delete VNI ${vni}?`, { exact: false })).toBeVisible();
+      await dialog.getByRole('button', { name: 'Cancel' }).click();
+      await expect(dialog).toHaveCount(0);
+      await expect(adminPage.getByRole('button', { name: `Delete VNI ${vni}` })).toBeVisible();
+    } else if (vnis.length === 0) {
+      await expect(adminPage.getByRole('button', { name: /^Delete VNI / })).toHaveCount(0);
+    }
+    await adminPage.waitForLoadState('networkidle');
+    expect(sent).toEqual([]);
+  });
+
+  // Ported from the mocked "ForgetMAC: an exponential VNI is read whole" and
+  // "a fractional VNI is refused before any request": the client reads the
+  // VNI input before any request, and only while the server offers the op.
+  test('Forget MAC reads the VNI input whole and refuses a fractional one before any request', async ({
+    adminPage,
+  }) => {
+    const sent: string[] = [];
+    adminPage.on('request', (req) => {
+      if (req.method() === 'DELETE') sent.push(new URL(req.url()).pathname);
+    });
+    // The branch follows the server's capability answer, not the button's
+    // first render: useCapabilities reports enabled=false while it loads.
+    const [capsRes] = await Promise.all([ownGet(adminPage, '/api/v1/capabilities'), adminPage.goto(PAGE)]);
+    expect(capsRes.ok(), `capabilities answered ${capsRes.status()}`).toBeTruthy();
+    const { capabilities = [] } = unwrapPayload<{
+      capabilities?: Array<{ op: string; enabled: boolean }>;
+    }>(await capsRes.json());
+    const enabled = capabilities.find((c) => c.op === 'DELETE /api/v1/overlay/macs')?.enabled === true;
+    const form = adminPage.getByTestId('overlay-forget-mac');
+    const button = form.getByRole('button', { name: 'Forget MAC', exact: true });
+    await expect(button).toHaveAttribute('data-capability-enabled', String(enabled));
+
+    if (!enabled) {
+      await expect(button).toBeDisabled();
+    } else {
+      await adminPage.getByLabel('MAC address').fill('aa:bb:cc:dd:ee:ff');
+      await adminPage.getByLabel('VNI', { exact: true }).fill('5001.9');
+      await button.click();
+      await expect(adminPage.getByText('Enter a MAC address and a whole VNI from 1 to 16777215').first()).toBeVisible();
+      await expect(adminPage.getByRole('dialog')).toHaveCount(0);
+
+      await adminPage.getByLabel('VNI', { exact: true }).fill('1e4');
+      await button.click();
+      const dialog = adminPage.getByRole('dialog');
+      await expect(dialog.getByText('Forget MAC aa:bb:cc:dd:ee:ff on VNI 10000?')).toBeVisible();
+      await dialog.getByRole('button', { name: 'Cancel' }).click();
+      await expect(dialog).toHaveCount(0);
+    }
+    await adminPage.waitForLoadState('networkidle');
+    expect(sent).toEqual([]);
+  });
 });

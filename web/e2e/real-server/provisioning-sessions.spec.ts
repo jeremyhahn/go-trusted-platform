@@ -84,6 +84,56 @@ test.describe('provisioning sessions against the real server', () => {
     }
   });
 
+  // Ported from the mocked web/e2e/provisioning.spec.ts ("the list shows the
+  // serial, MAC and timestamps the server sent" and "a session the server
+  // marks expired renders as expired"): each row carries the snake_case
+  // fields the server answered, never an invalid date, and a past expiry
+  // reads as expired. Sessions are opened by booting devices, which the SDK
+  // cannot do, so this checks whatever sessions the server holds. A fresh
+  // harness holds none, so the deleted mocked cases (snake_case fields,
+  // Pending vs Expired) are carried by the "ProvisioningSessionsPage rows"
+  // tests in src/app/(dashboard)/provisioning/sessions/page.test.tsx.
+  test('each row shows the serial, MAC and expiry state the server answered', async ({
+    adminPage,
+    sdk,
+  }) => {
+    const caps = await capabilities(sdk);
+    if (!caps.on(LIST_OP)) {
+      await adminPage.goto('/provisioning/sessions');
+      await expect(adminPage.getByTestId('sessions-not-enabled')).toBeVisible();
+      return;
+    }
+
+    const listRes = apiResponse(adminPage, 'GET', LIST_PATH);
+    await adminPage.goto('/provisioning/sessions');
+    const res = await listRes;
+    expect(res.ok(), `${res.url()} answered ${res.status()}`).toBeTruthy();
+    const data = unwrapPayload<unknown>(await res.json());
+    type Row = WireSession & {
+      ek_serial?: string;
+      mac_address?: string;
+      fulfilled?: boolean;
+      expires_at?: string;
+    };
+    const rows: Row[] = Array.isArray(data)
+      ? (data as Row[])
+      : ((data as { sessions?: Row[] } | undefined)?.sessions ?? []);
+
+    for (const s of rows) {
+      const row = adminPage.getByTestId(`provisioning-session-${s.id}`);
+      await expect(row).toBeVisible();
+      await expect(row).not.toContainText('Invalid Date');
+      if (s.ek_serial) await expect(row).toContainText(s.ek_serial);
+      if (s.mac_address) await expect(row).toContainText(s.mac_address);
+      if (!s.fulfilled && s.expires_at && new Date(s.expires_at).getTime() < Date.now()) {
+        await expect(row).toContainText(/expired/i);
+      } else if (!s.fulfilled && s.expires_at) {
+        // An unexpired, unfulfilled session must not read as expired.
+        await expect(row).toContainText('Pending');
+      }
+    }
+  });
+
   test('Refresh re-reads the list', async ({ adminPage, sdk }) => {
     const caps = await capabilities(sdk);
     const refresh = adminPage.getByRole('button', { name: /Refresh/ });

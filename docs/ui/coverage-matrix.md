@@ -31,9 +31,9 @@ Issue #1666, slice 1 of the UI epic #1665. One row per gRPC operation (`Service.
 | `AttestationService.CollectHostAttestation` | `POST /host` | `(dashboard)/attestation/collect/page.tsx` | - | `real-server/attestation-collect.spec.ts` | covered |
 | `AttestationService.CollectVMAttestation` | `POST /vm/{id}` | `(dashboard)/attestation/collect/page.tsx` | - | `real-server/attestation-collect.spec.ts` | covered |
 | `AttestationService.CollectContainerAttestation` | `POST /container/{id}` | `(dashboard)/attestation/collect/page.tsx` | - | `real-server/attestation-collect.spec.ts` | covered |
-| `AttestationService.GetDeviceReport` | `GET /reports/{device_id}` | `(dashboard)/devices/[id]/page.tsx` | - | `attest-cert-record.spec.ts`<br>`attestation-reports.spec.ts`<br>`devices.spec.ts` | covered |
-| `AttestationService.ListDeviceReports` | `GET /reports` | `(dashboard)/attestation/page.tsx`<br>`(dashboard)/devices/page.tsx` | - | `attestation-reports.spec.ts`<br>`dashboard.spec.ts`<br>`devices.spec.ts` (+1) | covered |
-| `AttestationService.RefreshDeviceReport` | `POST /reports/{device_id}/refresh` | `(dashboard)/devices/[id]/page.tsx`<br>`(dashboard)/devices/page.tsx` | - | `attest-cert-record.spec.ts`<br>`attestation-reports.spec.ts`<br>`dashboard.spec.ts` (+1) | covered |
+| `AttestationService.GetDeviceReport` | `GET /reports/{device_id}` | `(dashboard)/devices/[id]/page.tsx` | - | `real-server/attest-cert-record.spec.ts`<br>`real-server/attestation-reports.spec.ts`<br>`real-server/devices-port.spec.ts` | covered |
+| `AttestationService.ListDeviceReports` | `GET /reports` | `(dashboard)/attestation/page.tsx`<br>`(dashboard)/devices/page.tsx` | - | `real-server/attestation-reports.spec.ts`<br>`real-server/dashboard.spec.ts`<br>`real-server/devices-port.spec.ts` (+1) | covered |
+| `AttestationService.RefreshDeviceReport` | `POST /reports/{device_id}/refresh` | `(dashboard)/devices/[id]/page.tsx`<br>`(dashboard)/devices/page.tsx` | - | `real-server/attest-cert-record.spec.ts`<br>`real-server/attestation-reports.spec.ts`<br>`real-server/dashboard.spec.ts` (+1) | covered |
 | `AttestationService.DescribeCallerPolicy` | `GET /callers` | `(dashboard)/attestation/callers/page.tsx` | - | `real-server/attestation-callers.spec.ts` | covered |
 | `AttestationService.StreamDeviceVerdicts` | - | - | - | - | not-UI: streaming plumbing |
 | `AttestationService.PollDeviceVerdicts` | `GET /verdicts` | `(dashboard)/attestation/verdicts/page.tsx` | - | `real-server/attestation-verdicts.spec.ts` | covered |
@@ -84,15 +84,15 @@ Issue #1666, slice 1 of the UI epic #1665. One row per gRPC operation (`Service.
 | `CAService.InitCA` | - | - | - | - | missing |
 | `CAService.InstallCACertificates` | - | - | - | - | missing |
 | `CAService.UninstallCACertificates` | - | - | - | - | missing |
-| `CAService.IssueCertificate` | `POST /certificates` | `(dashboard)/ca/certificates/page.tsx` | - | `ca.spec.ts`<br>`dashboard.spec.ts` | covered |
+| `CAService.IssueCertificate` | `POST /certificates` | `(dashboard)/ca/certificates/page.tsx` | - | `real-server/ca-port.spec.ts`<br>`real-server/dashboard.spec.ts` | covered |
 | `CAService.SignCSR` | `POST /sign-csr` | - | - | - | missing |
-| `CAService.GetCertificate` | `GET /certificates/{serial}` | `(dashboard)/ca/certificates/[id]/page.tsx` | - | `ca.spec.ts` | covered |
-| `CAService.ListCertificates` | `GET /certificates` | `(dashboard)/ca/certificates/page.tsx`<br>`(dashboard)/dashboard/page.tsx` | - | `auth.spec.ts`<br>`ca.spec.ts`<br>`dashboard.spec.ts` (+1) | covered |
-| `CAService.RevokeCertificate` | `DELETE /certificates/{serial}` | `(dashboard)/ca/certificates/[id]/page.tsx`<br>`(dashboard)/ca/certificates/page.tsx` | - | `ca.spec.ts`<br>`dashboard.spec.ts` | covered |
-| `CAService.RenewCertificate` | `POST /certificates/{serial}/renew` | `(dashboard)/ca/certificates/page.tsx` | - | `ca.spec.ts`<br>`dashboard.spec.ts` | covered |
+| `CAService.GetCertificate` | `GET /certificates/{serial}` | `(dashboard)/ca/certificates/[id]/page.tsx` | - | `real-server/ca-port.spec.ts` | covered |
+| `CAService.ListCertificates` | `GET /certificates` | `(dashboard)/ca/certificates/page.tsx`<br>`(dashboard)/dashboard/page.tsx` | - | `real-server/auth-port.spec.ts`<br>`real-server/ca-port.spec.ts`<br>`real-server/dashboard.spec.ts` (+1) | covered |
+| `CAService.RevokeCertificate` | `DELETE /certificates/{serial}` | `(dashboard)/ca/certificates/[id]/page.tsx`<br>`(dashboard)/ca/certificates/page.tsx` | - | `real-server/ca-port.spec.ts`<br>`real-server/dashboard.spec.ts` | covered |
+| `CAService.RenewCertificate` | `POST /certificates/{serial}/renew` | `(dashboard)/ca/certificates/page.tsx` | - | `real-server/ca-port.spec.ts`<br>`real-server/dashboard.spec.ts` | covered |
 | `CAService.VerifyCertificate` | `POST /certificates/verify` | - | - | - | missing |
-| `CAService.GetCRL` | `GET /crl` | `(dashboard)/ca/crl/page.tsx` | - | `ca.spec.ts` | covered |
-| `CAService.GetCABundle` | - | `(dashboard)/ca/bundle/page.tsx` | - | `ca.spec.ts` | covered |
+| `CAService.GetCRL` | `GET /crl` | `(dashboard)/ca/crl/page.tsx` | - | `real-server/ca-port.spec.ts` | covered |
+| `CAService.GetCABundle` | - | `(dashboard)/ca/bundle/page.tsx` | - | `real-server/ca-port.spec.ts` | covered |
 
 ## CacheService (`cache.proto`)
 
@@ -129,15 +129,15 @@ Issue #1666, slice 1 of the UI epic #1665. One row per gRPC operation (`Service.
 
 | Operation | REST | Web page | platformctl | Playwright spec | Status |
 |---|---|---|---|---|---|
-| `ComputeService.CreateVM` | `POST /vms` | `(dashboard)/compute/vms/page.tsx` | - | `compute.spec.ts` | covered |
-| `ComputeService.StartVM` | `POST /vms/{id}/start` | `(dashboard)/compute/vms/[id]/page.tsx`<br>`(dashboard)/compute/vms/page.tsx` | - | `compute.spec.ts` | covered |
-| `ComputeService.StopVM` | `POST /vms/{id}/stop` | `(dashboard)/compute/vms/[id]/page.tsx`<br>`(dashboard)/compute/vms/page.tsx` | - | `compute.spec.ts` | covered |
-| `ComputeService.RebootVM` | `POST /vms/{id}/reboot` | `(dashboard)/compute/vms/[id]/page.tsx`<br>`(dashboard)/compute/vms/page.tsx` | - | `compute.spec.ts` | covered |
+| `ComputeService.CreateVM` | `POST /vms` | `(dashboard)/compute/vms/page.tsx` | - | `real-server/compute-port.spec.ts` | covered |
+| `ComputeService.StartVM` | `POST /vms/{id}/start` | `(dashboard)/compute/vms/[id]/page.tsx`<br>`(dashboard)/compute/vms/page.tsx` | - | `real-server/compute-port.spec.ts` | covered |
+| `ComputeService.StopVM` | `POST /vms/{id}/stop` | `(dashboard)/compute/vms/[id]/page.tsx`<br>`(dashboard)/compute/vms/page.tsx` | - | `real-server/compute-port.spec.ts` | covered |
+| `ComputeService.RebootVM` | `POST /vms/{id}/reboot` | `(dashboard)/compute/vms/[id]/page.tsx`<br>`(dashboard)/compute/vms/page.tsx` | - | `real-server/compute-port.spec.ts` | covered |
 | `ComputeService.SuspendVM` | `POST /vms/{id}/suspend` | `(dashboard)/compute/vms/[id]/page.tsx` | - | `real-server/compute.spec.ts` | covered |
 | `ComputeService.ResumeVM` | `POST /vms/{id}/resume` | `(dashboard)/compute/vms/[id]/page.tsx` | - | `real-server/compute.spec.ts` | covered |
-| `ComputeService.DeleteVM` | `DELETE /vms/{id}` | `(dashboard)/compute/vms/[id]/page.tsx`<br>`(dashboard)/compute/vms/page.tsx` | - | `compute.spec.ts`<br>`real-server/compute.spec.ts` | covered |
+| `ComputeService.DeleteVM` | `DELETE /vms/{id}` | `(dashboard)/compute/vms/[id]/page.tsx`<br>`(dashboard)/compute/vms/page.tsx` | - | `real-server/compute-port.spec.ts`<br>`real-server/compute.spec.ts` | covered |
 | `ComputeService.GetVM` | `GET /vms/{id}` | `(dashboard)/compute/vms/[id]/page.tsx` | - | `real-server/compute.spec.ts` | covered |
-| `ComputeService.ListVMs` | `GET /vms` | `(dashboard)/compute/snapshots/page.tsx`<br>`(dashboard)/compute/vms/page.tsx` | - | `compute.spec.ts`<br>`real-server/compute.spec.ts` | covered |
+| `ComputeService.ListVMs` | `GET /vms` | `(dashboard)/compute/snapshots/page.tsx`<br>`(dashboard)/compute/vms/page.tsx` | - | `real-server/compute-port.spec.ts`<br>`real-server/compute.spec.ts` | covered |
 | `ComputeService.AttachVMConsole` | - | - | - | - | not-UI: streaming plumbing |
 | `ComputeService.SendVMConsoleInput` | - | - | - | - | not-UI: streaming plumbing |
 | `ComputeService.GetVMLogs` | - | - | - | - | not-UI: streaming plumbing |
@@ -146,19 +146,19 @@ Issue #1666, slice 1 of the UI epic #1665. One row per gRPC operation (`Service.
 | `ComputeService.DetachDisk` | `DELETE /vms/{id}/disks/{diskId}` | `(dashboard)/compute/vms/[id]/page.tsx` | - | `real-server/compute-vm-detail.spec.ts` | covered |
 | `ComputeService.ResizeDisk` | `PATCH /vms/{id}/disks/{diskId}` | `(dashboard)/compute/vms/[id]/page.tsx` | - | `real-server/compute-vm-detail.spec.ts` | covered |
 | `ComputeService.CreateSnapshot` | `POST /vms/{id}/snapshots` | `(dashboard)/compute/snapshots/page.tsx` | - | `real-server/compute.spec.ts` | covered |
-| `ComputeService.RestoreSnapshot` | `POST /vms/{id}/snapshots/{snapshotId}/restore` | `(dashboard)/compute/snapshots/page.tsx` | - | `compute.spec.ts` | covered |
-| `ComputeService.DeleteSnapshot` | `DELETE /vms/{id}/snapshots/{snapshotId}` | `(dashboard)/compute/snapshots/page.tsx` | - | `compute.spec.ts` | covered |
-| `ComputeService.ListSnapshots` | `GET /vms/{id}/snapshots` | `(dashboard)/compute/snapshots/page.tsx`<br>`(dashboard)/compute/vms/[id]/page.tsx` | - | `compute.spec.ts`<br>`real-server/compute.spec.ts` | covered |
+| `ComputeService.RestoreSnapshot` | `POST /vms/{id}/snapshots/{snapshotId}/restore` | `(dashboard)/compute/snapshots/page.tsx` | - | `real-server/compute-port.spec.ts` | covered |
+| `ComputeService.DeleteSnapshot` | `DELETE /vms/{id}/snapshots/{snapshotId}` | `(dashboard)/compute/snapshots/page.tsx` | - | `real-server/compute-port.spec.ts` | covered |
+| `ComputeService.ListSnapshots` | `GET /vms/{id}/snapshots` | `(dashboard)/compute/snapshots/page.tsx`<br>`(dashboard)/compute/vms/[id]/page.tsx` | - | `real-server/compute-port.spec.ts`<br>`real-server/compute.spec.ts` | covered |
 | `ComputeService.GetSnapshot` | `GET /vms/{id}/snapshots/{snapshotId}` | `(dashboard)/compute/snapshots/[snapshotId]/page.tsx` | - | `real-server/compute.spec.ts` | covered |
 | `ComputeService.MigrateVM` | `POST /vms/{id}/migrate` | `(dashboard)/compute/vms/[id]/page.tsx` | - | `real-server/compute-vm-detail.spec.ts` | covered |
 | `ComputeService.PrepareMigration` | `POST /migrations/prepare` | `(dashboard)/compute/migrations/page.tsx` | - | `real-server/compute-migrations.spec.ts` | covered |
 | `ComputeService.FinalizeMigration` | `POST /migrations/{receiverId}/finalize` | `(dashboard)/compute/migrations/page.tsx` | - | `real-server/compute-migrations.spec.ts` | covered |
-| `ComputeService.CreateContainer` | `POST /containers` | `(dashboard)/compute/containers/page.tsx` | - | `compute.spec.ts` | covered |
-| `ComputeService.StartContainer` | `POST /containers/{id}/start` | `(dashboard)/compute/containers/page.tsx` | - | `compute.spec.ts` | covered |
-| `ComputeService.StopContainer` | `POST /containers/{id}/stop` | `(dashboard)/compute/containers/page.tsx` | - | `compute.spec.ts` | covered |
-| `ComputeService.DeleteContainer` | `DELETE /containers/{id}` | `(dashboard)/compute/containers/page.tsx` | - | `compute.spec.ts` | covered |
+| `ComputeService.CreateContainer` | `POST /containers` | `(dashboard)/compute/containers/page.tsx` | - | `real-server/compute-port.spec.ts` | covered |
+| `ComputeService.StartContainer` | `POST /containers/{id}/start` | `(dashboard)/compute/containers/page.tsx` | - | `real-server/compute-port.spec.ts` | covered |
+| `ComputeService.StopContainer` | `POST /containers/{id}/stop` | `(dashboard)/compute/containers/page.tsx` | - | `real-server/compute-port.spec.ts` | covered |
+| `ComputeService.DeleteContainer` | `DELETE /containers/{id}` | `(dashboard)/compute/containers/page.tsx` | - | `real-server/compute-port.spec.ts` | covered |
 | `ComputeService.GetContainer` | `GET /containers/{id}` | `(dashboard)/compute/containers/[id]/page.tsx` | - | `real-server/compute-containers.spec.ts` | covered |
-| `ComputeService.ListContainers` | `GET /containers` | `(dashboard)/compute/containers/page.tsx` | - | `compute.spec.ts` | covered |
+| `ComputeService.ListContainers` | `GET /containers` | `(dashboard)/compute/containers/page.tsx` | - | `real-server/compute-port.spec.ts` | covered |
 | `ComputeService.AttachContainer` | - | - | - | - | not-UI: streaming plumbing |
 | `ComputeService.ExecContainer` | `POST /containers/{id}/exec` | `(dashboard)/compute/containers/[id]/page.tsx` | - | `real-server/compute-containers.spec.ts` | covered |
 | `ComputeService.GetContainerLogs` | `GET /containers/{id}` | - | - | - | not-UI: streaming plumbing |
@@ -184,7 +184,7 @@ Issue #1666, slice 1 of the UI epic #1665. One row per gRPC operation (`Service.
 | Operation | REST | Web page | platformctl | Playwright spec | Status |
 |---|---|---|---|---|---|
 | `PlatformDaemon.GetStatus` | `GET /status` | `(dashboard)/platform/health/page.tsx` | `Dashboard.svelte` | `real-server/platform-daemon.spec.ts` | covered |
-| `PlatformDaemon.GetHealth` | `GET /health` | `(dashboard)/dashboard/page.tsx`<br>`(dashboard)/platform/events/page.tsx`<br>`(dashboard)/platform/health/page.tsx` (+2) | `Dashboard.svelte` | `auth.spec.ts`<br>`dashboard.spec.ts`<br>`platform.spec.ts` (+1) | covered |
+| `PlatformDaemon.GetHealth` | `GET /health` | `(dashboard)/dashboard/page.tsx`<br>`(dashboard)/platform/events/page.tsx`<br>`(dashboard)/platform/health/page.tsx` (+2) | `Dashboard.svelte` | `real-server/auth-port.spec.ts`<br>`real-server/dashboard.spec.ts`<br>`platform.spec.ts` (+1) | covered |
 | `PlatformDaemon.Liveness` | `GET /liveness` | `(dashboard)/platform/health/page.tsx` | - | `real-server/platform-daemon.spec.ts` | covered |
 | `PlatformDaemon.Readiness` | `GET /readiness` | `(dashboard)/platform/health/page.tsx` | - | `real-server/platform-daemon.spec.ts` | covered |
 | `PlatformDaemon.Shutdown` | `POST /shutdown` | `(dashboard)/platform/health/page.tsx` | - | `real-server/platform-daemon.spec.ts` | covered |
@@ -207,18 +207,18 @@ Issue #1666, slice 1 of the UI epic #1665. One row per gRPC operation (`Service.
 
 | Operation | REST | Web page | platformctl | Playwright spec | Status |
 |---|---|---|---|---|---|
-| `DeviceService.CreateDevice` | `POST /devices` | `(dashboard)/devices/page.tsx` | - | `attestation-reports.spec.ts`<br>`dashboard.spec.ts`<br>`devices.spec.ts` | covered |
-| `DeviceService.GetDevice` | `GET /devices/{id:[0-9]+}` | `(dashboard)/devices/[id]/page.tsx` | - | `attest-cert-record.spec.ts`<br>`attestation-reports.spec.ts`<br>`devices.spec.ts` | covered |
+| `DeviceService.CreateDevice` | `POST /devices` | `(dashboard)/devices/page.tsx` | - | `real-server/attestation-reports.spec.ts`<br>`real-server/dashboard.spec.ts`<br>`real-server/devices-port.spec.ts` | covered |
+| `DeviceService.GetDevice` | `GET /devices/{id:[0-9]+}` | `(dashboard)/devices/[id]/page.tsx` | - | `real-server/attest-cert-record.spec.ts`<br>`real-server/attestation-reports.spec.ts`<br>`real-server/devices-port.spec.ts` | covered |
 | `DeviceService.UpdateDevice` | `PUT /devices/{id:[0-9]+}` | `(dashboard)/devices/[id]/page.tsx` | - | `real-server/devices.spec.ts` | covered |
-| `DeviceService.DeleteDevice` | `DELETE /devices/{id:[0-9]+}` | `(dashboard)/devices/[id]/page.tsx`<br>`(dashboard)/devices/page.tsx` | - | `attest-cert-record.spec.ts`<br>`attestation-reports.spec.ts`<br>`dashboard.spec.ts` (+1) | covered |
-| `DeviceService.ListDevices` | `GET /devices` | `(dashboard)/dashboard/page.tsx`<br>`(dashboard)/devices/idevid/page.tsx`<br>`(dashboard)/devices/page.tsx` | - | `attestation-reports.spec.ts`<br>`auth.spec.ts`<br>`dashboard.spec.ts` (+2) | covered |
+| `DeviceService.DeleteDevice` | `DELETE /devices/{id:[0-9]+}` | `(dashboard)/devices/[id]/page.tsx`<br>`(dashboard)/devices/page.tsx` | - | `real-server/attest-cert-record.spec.ts`<br>`real-server/attestation-reports.spec.ts`<br>`real-server/dashboard.spec.ts` (+1) | covered |
+| `DeviceService.ListDevices` | `GET /devices` | `(dashboard)/dashboard/page.tsx`<br>`(dashboard)/devices/idevid/page.tsx`<br>`(dashboard)/devices/page.tsx` | - | `real-server/attestation-reports.spec.ts`<br>`real-server/auth-port.spec.ts`<br>`real-server/dashboard.spec.ts` (+2) | covered |
 | `DeviceService.FindDeviceBySerial` | `GET /devices/serial/{serial}` | `(dashboard)/devices/page.tsx` | - | `real-server/devices.spec.ts` | covered |
 | `DeviceService.CountDevices` | `GET /devices/count` | `(dashboard)/devices/page.tsx` | - | `real-server/devices.spec.ts` | covered |
-| `DeviceService.CreateProfile` | `POST /templates/{id:[0-9]+}/create-profile` | `(dashboard)/devices/profiles/page.tsx`<br>`(dashboard)/provisioning/sessions/[sessionId]/page.tsx` | - | `devices.spec.ts` | covered |
+| `DeviceService.CreateProfile` | `POST /templates/{id:[0-9]+}/create-profile` | `(dashboard)/devices/profiles/page.tsx`<br>`(dashboard)/provisioning/sessions/[sessionId]/page.tsx` | - | `real-server/device-profiles-port.spec.ts` | covered |
 | `DeviceService.GetProfile` | `GET /device/profile` | - | - | - | not-UI: machine-facing mTLS device route |
 | `DeviceService.UpdateProfile` | `PUT /device/profiles/{id:[0-9]+}` | `(dashboard)/devices/profiles/page.tsx` | - | `real-server/device-profiles.spec.ts` | covered |
-| `DeviceService.DeleteProfile` | `DELETE /device/profiles/{id:[0-9]+}` | `(dashboard)/devices/profiles/page.tsx` | - | `devices.spec.ts` | covered |
-| `DeviceService.ListProfiles` | `GET /device/profiles` | `(dashboard)/devices/profiles/page.tsx` | - | `devices.spec.ts` | covered |
+| `DeviceService.DeleteProfile` | `DELETE /device/profiles/{id:[0-9]+}` | `(dashboard)/devices/profiles/page.tsx` | - | `real-server/device-profiles-port.spec.ts` | covered |
+| `DeviceService.ListProfiles` | `GET /device/profiles` | `(dashboard)/devices/profiles/page.tsx` | - | `real-server/device-profiles-port.spec.ts` | covered |
 | `DeviceService.FindProfileByMACAddress` | `GET /device/profiles/mac/{mac}` | `(dashboard)/devices/profiles/page.tsx` | - | `real-server/device-profiles.spec.ts` | covered |
 | `DeviceService.FindProfileBySerial` | `GET /device/profiles/serial/{serial}` | `(dashboard)/devices/profiles/page.tsx` | - | `real-server/device-profiles.spec.ts` | covered |
 | `DeviceService.FindMatchingProfile` | `POST /device/profiles/match` | `(dashboard)/devices/profiles/page.tsx` | - | `real-server/device-profiles.spec.ts` | covered |
@@ -226,13 +226,13 @@ Issue #1666, slice 1 of the UI epic #1665. One row per gRPC operation (`Service.
 | `DeviceService.ActivateDevice` | `POST /device/activate-json` | `(dashboard)/devices/[id]/page.tsx` | - | `real-server/device-activate.spec.ts` | covered |
 | `DeviceService.AttestDevice` | `POST /devices/{id}/attest` | `(dashboard)/devices/[id]/page.tsx` | - | `real-server/device-attestation.spec.ts` | covered |
 | `DeviceService.RecordAttestationCertificate` | `POST /devices/{id:[0-9]+}/attest-cert/record` | `(dashboard)/devices/[id]/page.tsx` | - | `real-server/device-attestation.spec.ts` | covered |
-| `DeviceService.DisableDevice` | `POST /devices/{id:[0-9]+}/disable` | `(dashboard)/devices/[id]/page.tsx`<br>`(dashboard)/devices/page.tsx` | - | `attest-cert-record.spec.ts`<br>`attestation-reports.spec.ts`<br>`dashboard.spec.ts` (+1) | covered |
-| `DeviceService.EnableDevice` | `POST /devices/{id:[0-9]+}/enable` | `(dashboard)/devices/[id]/page.tsx`<br>`(dashboard)/devices/page.tsx` | - | `attest-cert-record.spec.ts`<br>`attestation-reports.spec.ts`<br>`dashboard.spec.ts` (+1) | covered |
+| `DeviceService.DisableDevice` | `POST /devices/{id:[0-9]+}/disable` | `(dashboard)/devices/[id]/page.tsx`<br>`(dashboard)/devices/page.tsx` | - | `real-server/attest-cert-record.spec.ts`<br>`real-server/attestation-reports.spec.ts`<br>`real-server/dashboard.spec.ts` (+1) | covered |
+| `DeviceService.EnableDevice` | `POST /devices/{id:[0-9]+}/enable` | `(dashboard)/devices/[id]/page.tsx`<br>`(dashboard)/devices/page.tsx` | - | `real-server/attest-cert-record.spec.ts`<br>`real-server/attestation-reports.spec.ts`<br>`real-server/dashboard.spec.ts` (+1) | covered |
 | `DeviceService.BootCertificate` | `POST /device/boot/certificate` | - | - | - | not-UI: machine-facing diskless boot route |
 | `DeviceService.BootDelivery` | `POST /device/boot` | - | - | - | not-UI: machine-facing diskless boot route (mTLS) |
 | `DeviceService.CreateTemplate` | `POST /device/templates` | `(dashboard)/devices/templates/page.tsx` | - | - | partial |
 | `DeviceService.GetTemplate` | `GET /device/templates/{id:[0-9]+}` | `(dashboard)/devices/templates/[id]/create-profile/page.tsx`<br>`(dashboard)/devices/templates/[id]/page.tsx` | - | - | partial |
-| `DeviceService.ListTemplates` | `GET /device/templates` | `(dashboard)/devices/templates/page.tsx`<br>`(dashboard)/provisioning/sessions/[sessionId]/page.tsx`<br>`(dashboard)/provisioning/sessions/page.tsx` | - | `provisioning.spec.ts` | covered |
+| `DeviceService.ListTemplates` | `GET /device/templates` | `(dashboard)/devices/templates/page.tsx`<br>`(dashboard)/provisioning/sessions/[sessionId]/page.tsx`<br>`(dashboard)/provisioning/sessions/page.tsx` | - | `web/e2e/real-server/provisioning-sessions.spec.ts` | covered |
 | `DeviceService.UpdateTemplate` | `PUT /device/templates/{id:[0-9]+}` | `(dashboard)/devices/templates/[id]/create-profile/page.tsx`<br>`(dashboard)/devices/templates/[id]/page.tsx`<br>`(dashboard)/devices/templates/page.tsx` (+2) (read-only) | - | - | partial |
 | `DeviceService.DeleteTemplate` | `DELETE /device/templates/{id:[0-9]+}` | `(dashboard)/devices/templates/[id]/page.tsx`<br>`(dashboard)/devices/templates/page.tsx` | - | - | partial |
 | `DeviceService.CreateProfileFromTemplate` | `POST /device/templates/{id:[0-9]+}/create-profile` | `(dashboard)/devices/templates/[id]/create-profile/page.tsx`<br>`(dashboard)/provisioning/sessions/[sessionId]/page.tsx` | - | - | partial |
@@ -304,23 +304,23 @@ Issue #1666, slice 1 of the UI epic #1665. One row per gRPC operation (`Service.
 
 | Operation | REST | Web page | platformctl | Playwright spec | Status |
 |---|---|---|---|---|---|
-| `PlatformIAMService.CreateUser` | `POST /users` | `(dashboard)/iam/users/page.tsx` | - | `dashboard.spec.ts`<br>`iam.spec.ts` | covered |
-| `PlatformIAMService.GetUser` | `GET /users/{id}` | `(dashboard)/iam/users/[id]/page.tsx` | - | `iam.spec.ts` | covered |
-| `PlatformIAMService.ListUsers` | `GET /users` | `(dashboard)/dashboard/page.tsx`<br>`(dashboard)/iam/users/page.tsx`<br>`(dashboard)/tenant/members/page.tsx` (+1) | - | `auth.spec.ts`<br>`dashboard.spec.ts`<br>`iam.spec.ts` (+2) | covered |
-| `PlatformIAMService.UpdateUser` | `PUT /users/{id}` | `(dashboard)/iam/users/[id]/page.tsx`<br>`(dashboard)/iam/users/page.tsx` | - | `dashboard.spec.ts`<br>`iam.spec.ts` | covered |
-| `PlatformIAMService.DeleteUser` | `DELETE /users/{id}` | `(dashboard)/iam/users/page.tsx`<br>`(dashboard)/tenant/members/page.tsx` | - | `dashboard.spec.ts`<br>`iam.spec.ts`<br>`tenant-management.spec.ts` | covered |
-| `PlatformIAMService.CreateRole` | `POST /roles` | `(dashboard)/iam/roles/new/page.tsx`<br>`(dashboard)/iam/users/[id]/page.tsx`<br>`(dashboard)/tenant/members/page.tsx` | - | `iam.spec.ts`<br>`tenant-management.spec.ts` | covered |
-| `PlatformIAMService.GetRole` | `GET /roles/{id}` | `(dashboard)/iam/roles/[id]/page.tsx` | - | `iam.spec.ts` | covered |
-| `PlatformIAMService.ListRoles` | `GET /roles` | `(dashboard)/iam/permissions/page.tsx`<br>`(dashboard)/iam/roles/page.tsx`<br>`(dashboard)/iam/users/[id]/page.tsx` (+1) | - | `dashboard.spec.ts`<br>`iam.spec.ts` | covered |
-| `PlatformIAMService.UpdateRole` | `PUT /roles/{id}` | `(dashboard)/iam/roles/[id]/page.tsx` | - | `iam.spec.ts` | covered |
-| `PlatformIAMService.DeleteRole` | `DELETE /roles/{id}` | `(dashboard)/iam/roles/page.tsx`<br>`(dashboard)/iam/users/[id]/page.tsx` | - | `iam.spec.ts` | covered |
-| `PlatformIAMService.AssignRole` | - | `(dashboard)/iam/users/[id]/page.tsx`<br>`(dashboard)/tenant/members/page.tsx` | - | `iam.spec.ts`<br>`tenant-management.spec.ts` | covered |
-| `PlatformIAMService.RevokeRole` | - | `(dashboard)/iam/users/[id]/page.tsx` | - | `iam.spec.ts` | covered |
+| `PlatformIAMService.CreateUser` | `POST /users` | `(dashboard)/iam/users/page.tsx` | - | `real-server/dashboard.spec.ts`<br>`real-server/iam-users-port.spec.ts` | covered |
+| `PlatformIAMService.GetUser` | `GET /users/{id}` | `(dashboard)/iam/users/[id]/page.tsx` | - | `real-server/iam-users-port.spec.ts` | covered |
+| `PlatformIAMService.ListUsers` | `GET /users` | `(dashboard)/dashboard/page.tsx`<br>`(dashboard)/iam/users/page.tsx`<br>`(dashboard)/tenant/members/page.tsx` (+1) | - | `real-server/auth-port.spec.ts`<br>`real-server/dashboard.spec.ts`<br>`real-server/iam-users-port.spec.ts` (+2) | covered |
+| `PlatformIAMService.UpdateUser` | `PUT /users/{id}` | `(dashboard)/iam/users/[id]/page.tsx`<br>`(dashboard)/iam/users/page.tsx` | - | `real-server/dashboard.spec.ts`<br>`real-server/iam-users-port.spec.ts` | covered |
+| `PlatformIAMService.DeleteUser` | `DELETE /users/{id}` | `(dashboard)/iam/users/page.tsx`<br>`(dashboard)/tenant/members/page.tsx` | - | `real-server/dashboard.spec.ts`<br>`real-server/iam-users-port.spec.ts`<br>`tenant-management.spec.ts` | covered |
+| `PlatformIAMService.CreateRole` | `POST /roles` | `(dashboard)/iam/roles/new/page.tsx`<br>`(dashboard)/iam/users/[id]/page.tsx`<br>`(dashboard)/tenant/members/page.tsx` | - | `real-server/iam-access-port.spec.ts`<br>`tenant-management.spec.ts` | covered |
+| `PlatformIAMService.GetRole` | `GET /roles/{id}` | `(dashboard)/iam/roles/[id]/page.tsx` | - | `real-server/iam-access-port.spec.ts` | covered |
+| `PlatformIAMService.ListRoles` | `GET /roles` | `(dashboard)/iam/permissions/page.tsx`<br>`(dashboard)/iam/roles/page.tsx`<br>`(dashboard)/iam/users/[id]/page.tsx` (+1) | - | `real-server/dashboard.spec.ts`<br>`real-server/iam-access-port.spec.ts` | covered |
+| `PlatformIAMService.UpdateRole` | `PUT /roles/{id}` | `(dashboard)/iam/roles/[id]/page.tsx` | - | `real-server/iam-access-port.spec.ts` | covered |
+| `PlatformIAMService.DeleteRole` | `DELETE /roles/{id}` | `(dashboard)/iam/roles/page.tsx`<br>`(dashboard)/iam/users/[id]/page.tsx` | - | `real-server/iam-access-port.spec.ts` | covered |
+| `PlatformIAMService.AssignRole` | - | `(dashboard)/iam/users/[id]/page.tsx`<br>`(dashboard)/tenant/members/page.tsx` | - | `real-server/iam-access-port.spec.ts`<br>`tenant-management.spec.ts` | covered |
+| `PlatformIAMService.RevokeRole` | - | `(dashboard)/iam/users/[id]/page.tsx` | - | `real-server/iam-access-port.spec.ts` | covered |
 | `PlatformIAMService.CreateGroup` | `POST /groups` | `(dashboard)/iam/groups/new/page.tsx` | - | - | partial |
 | `PlatformIAMService.GetGroup` | `GET /groups/{id}` | `(dashboard)/iam/groups/[id]/page.tsx` | - | - | partial |
-| `PlatformIAMService.ListGroups` | `GET /groups` | `(dashboard)/iam/groups/page.tsx`<br>`(dashboard)/iam/permissions/page.tsx` | - | `iam.spec.ts` | covered |
+| `PlatformIAMService.ListGroups` | `GET /groups` | `(dashboard)/iam/groups/page.tsx`<br>`(dashboard)/iam/permissions/page.tsx` | - | `real-server/iam-access-port.spec.ts` | covered |
 | `PlatformIAMService.UpdateGroup` | `PUT /groups/{id}` | `(dashboard)/iam/groups/[id]/page.tsx`<br>`(dashboard)/iam/groups/new/page.tsx`<br>`(dashboard)/iam/groups/page.tsx` (+1) (read-only) | - | - | partial |
-| `PlatformIAMService.DeleteGroup` | `DELETE /groups/{id}` | `(dashboard)/iam/groups/[id]/page.tsx`<br>`(dashboard)/iam/groups/page.tsx` | - | `iam.spec.ts` | covered |
+| `PlatformIAMService.DeleteGroup` | `DELETE /groups/{id}` | `(dashboard)/iam/groups/[id]/page.tsx`<br>`(dashboard)/iam/groups/page.tsx` | - | `real-server/iam-access-port.spec.ts` | covered |
 | `PlatformIAMService.AddGroupMember` | `POST /groups/{id}/members/{user}` | - | - | - | missing |
 | `PlatformIAMService.RemoveGroupMember` | `DELETE /groups/{id}/members/{user}` | - | - | - | missing |
 | `PlatformIAMService.CheckPermission` | `POST /permissions/check` | - | - | - | missing |
@@ -334,38 +334,38 @@ Issue #1666, slice 1 of the UI epic #1665. One row per gRPC operation (`Service.
 | `PlatformIAMService.DeleteTenant` | `DELETE /tenants/{tenant}` | - | - | - | missing |
 | `PlatformIAMService.CreatePolicy` | `POST /policies` | `(dashboard)/iam/policies/new/page.tsx` | - | - | partial |
 | `PlatformIAMService.GetPolicy` | `GET /policies/{id}` | `(dashboard)/iam/policies/[name]/page.tsx` | - | - | partial |
-| `PlatformIAMService.ListPolicies` | `GET /policies` | `(dashboard)/iam/permissions/page.tsx`<br>`(dashboard)/iam/policies/page.tsx` | - | `iam.spec.ts` | covered |
+| `PlatformIAMService.ListPolicies` | `GET /policies` | `(dashboard)/iam/permissions/page.tsx`<br>`(dashboard)/iam/policies/page.tsx` | - | `real-server/iam-access-port.spec.ts` | covered |
 | `PlatformIAMService.UpdatePolicy` | `PUT /policies/{id}` | `(dashboard)/iam/permissions/page.tsx`<br>`(dashboard)/iam/policies/[name]/page.tsx`<br>`(dashboard)/iam/policies/new/page.tsx` (+1) (read-only) | - | - | partial |
-| `PlatformIAMService.DeletePolicy` | `DELETE /policies/{id}` | `(dashboard)/iam/policies/[name]/page.tsx`<br>`(dashboard)/iam/policies/page.tsx` | - | `iam.spec.ts` | covered |
+| `PlatformIAMService.DeletePolicy` | `DELETE /policies/{id}` | `(dashboard)/iam/policies/[name]/page.tsx`<br>`(dashboard)/iam/policies/page.tsx` | - | `real-server/iam-access-port.spec.ts` | covered |
 | `PlatformIAMService.ValidatePolicy` | `POST /policies/validate` | - | - | - | missing |
 | `PlatformIAMService.TestPolicy` | `POST /policies/test` | - | - | - | missing |
-| `PlatformIAMService.RegisterApp` | `POST /apps` | `(dashboard)/iam/apps/new/page.tsx`<br>`(dashboard)/iam/tokens/page.tsx` | - | `iam.spec.ts` | covered |
+| `PlatformIAMService.RegisterApp` | `POST /apps` | `(dashboard)/iam/apps/new/page.tsx`<br>`(dashboard)/iam/tokens/page.tsx` | - | `real-server/iam-apps-port.spec.ts` | covered |
 | `PlatformIAMService.GetApp` | `GET /apps/{id}` | `(dashboard)/iam/apps/[clientId]/page.tsx` | - | - | partial |
-| `PlatformIAMService.ListApps` | `GET /apps` | `(dashboard)/iam/apps/page.tsx`<br>`(dashboard)/iam/tokens/page.tsx` | - | `iam.spec.ts` | covered |
+| `PlatformIAMService.ListApps` | `GET /apps` | `(dashboard)/iam/apps/page.tsx`<br>`(dashboard)/iam/tokens/page.tsx` | - | `real-server/iam-apps-port.spec.ts` | covered |
 | `PlatformIAMService.UpdateApp` | `PUT /apps/{id}` | `(dashboard)/iam/apps/[clientId]/page.tsx`<br>`(dashboard)/iam/apps/page.tsx`<br>`(dashboard)/iam/tokens/page.tsx` (read-only) | - | - | partial |
-| `PlatformIAMService.DeleteApp` | `DELETE /apps/{id}` | `(dashboard)/iam/apps/[clientId]/page.tsx`<br>`(dashboard)/iam/apps/page.tsx`<br>`(dashboard)/iam/tokens/page.tsx` | - | `iam.spec.ts` | covered |
-| `PlatformIAMService.RotateAppSecret` | `POST /apps/{id}/rotate` | `(dashboard)/iam/tokens/page.tsx` | - | `iam.spec.ts` | covered |
+| `PlatformIAMService.DeleteApp` | `DELETE /apps/{id}` | `(dashboard)/iam/apps/[clientId]/page.tsx`<br>`(dashboard)/iam/apps/page.tsx`<br>`(dashboard)/iam/tokens/page.tsx` | - | `real-server/iam-apps-port.spec.ts` | covered |
+| `PlatformIAMService.RotateAppSecret` | `POST /apps/{id}/rotate` | `(dashboard)/iam/tokens/page.tsx` | - | `real-server/iam-tokens-port.spec.ts` | covered |
 
 ## IDevIDService (`idevid.proto`)
 
 | Operation | REST | Web page | platformctl | Playwright spec | Status |
 |---|---|---|---|---|---|
-| `IDevIDService.GenerateIDevID` | `POST /generate` | `(dashboard)/devices/idevid/[id]/page.tsx`<br>`(dashboard)/devices/idevid/page.tsx` | - | `devices.spec.ts` | covered |
+| `IDevIDService.GenerateIDevID` | `POST /generate` | `(dashboard)/devices/idevid/[id]/page.tsx`<br>`(dashboard)/devices/idevid/page.tsx` | - | `real-server/device-idevid-port.spec.ts` | covered |
 | `IDevIDService.GetIDevIDInfo` | `GET /info` | `(dashboard)/devices/idevid/[id]/page.tsx`<br>`(dashboard)/tpm/keys/page.tsx`<br>`(dashboard)/tpm/status/page.tsx` | - | `tpm-attestation.spec.ts` | covered |
 | `IDevIDService.HasIDevID` | `GET /exists` | `(dashboard)/devices/idevid/identity/page.tsx` | - | `real-server/idevid-identity.spec.ts` | covered |
-| `IDevIDService.DeleteIDevID` | `DELETE /tpm/idevid` | `(dashboard)/devices/idevid/[id]/page.tsx`<br>`(dashboard)/devices/idevid/page.tsx` | - | `devices.spec.ts` | covered |
+| `IDevIDService.DeleteIDevID` | `DELETE /tpm/idevid` | `(dashboard)/devices/idevid/[id]/page.tsx`<br>`(dashboard)/devices/idevid/page.tsx` | - | `real-server/device-idevid-port.spec.ts` | covered |
 | `IDevIDService.GenerateIAK` | `POST /iak/generate` | `(dashboard)/devices/idevid/iak/page.tsx` | - | `real-server/idevid-iak.spec.ts` | covered |
 | `IDevIDService.GetIAKInfo` | `GET /iak` | `(dashboard)/tpm/keys/page.tsx`<br>`(dashboard)/tpm/status/page.tsx` | - | `tpm-attestation.spec.ts` | covered |
 | `IDevIDService.HasIAK` | `GET /iak/exists` | `(dashboard)/devices/idevid/iak/page.tsx` | - | `real-server/idevid-iak.spec.ts` | covered |
 | `IDevIDService.DeleteIAK` | `DELETE /iak` | `(dashboard)/devices/idevid/iak/page.tsx` | - | `real-server/idevid-iak.spec.ts` | covered |
-| `IDevIDService.CreateIDevIDCSR` | `POST /csr` | `(dashboard)/devices/idevid/page.tsx` | - | `devices.spec.ts` | covered |
+| `IDevIDService.CreateIDevIDCSR` | `POST /csr` | `(dashboard)/devices/idevid/page.tsx` | - | `real-server/device-idevid-port.spec.ts` | covered |
 | `IDevIDService.CreateIAKCSR` | `POST /iak/csr` | `(dashboard)/devices/idevid/iak/page.tsx` | - | `real-server/idevid-iak.spec.ts` | covered |
 | `IDevIDService.CreateLDevID` | `POST /ldevid` | - | - | - | missing |
 | `IDevIDService.InstallIDevIDCertificate` | `POST /certificate` | `(dashboard)/devices/idevid/identity/page.tsx` | - | `real-server/idevid-identity.spec.ts` | covered |
 | `IDevIDService.InstallIAKCertificate` | `POST /iak/certificate` | `(dashboard)/devices/idevid/iak/page.tsx` | - | `real-server/idevid-iak.spec.ts` | covered |
-| `IDevIDService.GetIDevIDCertificate` | `GET /certificate` | `(dashboard)/devices/idevid/[id]/page.tsx`<br>`(dashboard)/devices/idevid/page.tsx`<br>`(dashboard)/tpm/keys/page.tsx` | - | `devices.spec.ts`<br>`tpm-attestation.spec.ts` | covered |
+| `IDevIDService.GetIDevIDCertificate` | `GET /certificate` | `(dashboard)/devices/idevid/[id]/page.tsx`<br>`(dashboard)/devices/idevid/page.tsx`<br>`(dashboard)/tpm/keys/page.tsx` | - | `real-server/device-idevid-port.spec.ts`<br>`tpm-attestation.spec.ts` | covered |
 | `IDevIDService.GetIAKCertificate` | `GET /iak/certificate` | `(dashboard)/tpm/keys/page.tsx` | - | `tpm-attestation.spec.ts` | covered |
-| `IDevIDService.DeleteIDevIDCertificate` | `DELETE /certificate` | `(dashboard)/devices/idevid/[id]/page.tsx`<br>`(dashboard)/devices/idevid/page.tsx` | - | `devices.spec.ts` | covered |
+| `IDevIDService.DeleteIDevIDCertificate` | `DELETE /certificate` | `(dashboard)/devices/idevid/[id]/page.tsx`<br>`(dashboard)/devices/idevid/page.tsx` | - | `real-server/device-idevid-port.spec.ts` | covered |
 | `IDevIDService.DeleteIAKCertificate` | `DELETE /iak/certificate` | `(dashboard)/devices/idevid/iak/page.tsx`<br>`(dashboard)/tpm/keys/page.tsx` (read-only) | - | `real-server/idevid-iak.spec.ts` | covered |
 | `IDevIDService.GetDeviceAttributes` | `GET /attributes` | `(dashboard)/devices/idevid/identity/page.tsx` | - | `real-server/idevid-identity.spec.ts` | covered |
 | `IDevIDService.FlushTransientContexts` | `POST /flush` | `(dashboard)/devices/idevid/identity/page.tsx` | - | `real-server/idevid-identity.spec.ts` | covered |
@@ -560,10 +560,10 @@ Issue #1666, slice 1 of the UI epic #1665. One row per gRPC operation (`Service.
 |---|---|---|---|---|---|
 | `RegistryService.Push` | `POST /` | - | - | - | not-UI: streaming plumbing |
 | `RegistryService.Pull` | - | - | - | - | not-UI: streaming plumbing |
-| `RegistryService.List` | `GET /compute/images`; tags `GET /v2/{name:.+}/tags/list` | `/compute/registry` | - | `registry-seeded.spec.ts` | covered |
-| `RegistryService.Inspect` | `GET /compute/images/{repository:.+}` | `/compute/registry` | - | `registry-seeded.spec.ts` | covered |
-| `RegistryService.Delete` | `DELETE /v2/{name:.+}/manifests/{reference}` | `/compute/registry` | - | `registry-seeded.spec.ts` | covered |
-| `RegistryService.Status` | `GET /compute/images/status` | `/compute/registry` | - | `registry-seeded.spec.ts` | covered |
+| `RegistryService.List` | `GET /compute/images`; tags `GET /v2/{name:.+}/tags/list` | `/compute/registry` | - | `real-server/registry-seeded.spec.ts` | covered |
+| `RegistryService.Inspect` | `GET /compute/images/{repository:.+}` | `/compute/registry` | - | `real-server/registry-seeded.spec.ts` | covered |
+| `RegistryService.Delete` | `DELETE /v2/{name:.+}/manifests/{reference}` | `/compute/registry` | - | `real-server/registry-seeded.spec.ts` | covered |
+| `RegistryService.Status` | `GET /compute/images/status` | `/compute/registry` | - | `real-server/registry-seeded.spec.ts` | covered |
 
 ## SchedulerService (`scheduler.proto`)
 
@@ -610,10 +610,10 @@ Issue #1666, slice 1 of the UI epic #1665. One row per gRPC operation (`Service.
 | `SDNService.GetPolicy` | `GET /policies/{id}` | `(dashboard)/networking/policies/page.tsx` | - | `real-server/sdn-policies.spec.ts` | covered |
 | `SDNService.ListPolicies` | `GET /policies` | `(dashboard)/networking/policies/page.tsx` | - | `real-server/sdn-policies.spec.ts` | covered |
 | `SDNService.DeletePolicy` | `DELETE /policies/{id}` | `(dashboard)/networking/policies/page.tsx` | - | `real-server/sdn-policies.spec.ts` | covered |
-| `SDNService.CreateNetworkZone` | `POST /sdn/zones` | `(dashboard)/networking/zones/page.tsx` | - | - | partial |
-| `SDNService.UpdateNetworkZone` | `PUT /sdn/zones/{name}` | `(dashboard)/networking/zones/page.tsx` | - | - | partial |
-| `SDNService.DeleteNetworkZone` | `DELETE /sdn/zones/{name}` | `(dashboard)/networking/zones/page.tsx` | - | - | partial |
-| `SDNService.ListNetworkZones` | `GET /sdn/zones` | `(dashboard)/networking/zones/page.tsx` | - | - | partial |
+| `SDNService.CreateNetworkZone` | `POST /sdn/zones` | `(dashboard)/networking/zones/page.tsx` | - | `real-server/networking-zones.spec.ts` | covered |
+| `SDNService.UpdateNetworkZone` | `PUT /sdn/zones/{name}` | `(dashboard)/networking/zones/page.tsx` | - | `real-server/networking-zones.spec.ts` | covered |
+| `SDNService.DeleteNetworkZone` | `DELETE /sdn/zones/{name}` | `(dashboard)/networking/zones/page.tsx` | - | `real-server/networking-zones.spec.ts` | covered |
+| `SDNService.ListNetworkZones` | `GET /sdn/zones` | `(dashboard)/networking/zones/page.tsx` | - | `real-server/networking-zones.spec.ts` | covered |
 | `SDNService.StreamFlowLogs` | - | - | - | - | not-UI: streaming plumbing |
 
 ## SwitchService (`switch.proto`)
@@ -631,7 +631,7 @@ Issue #1666, slice 1 of the UI epic #1665. One row per gRPC operation (`Service.
 | Operation | REST | Web page | platformctl | Playwright spec | Status |
 |---|---|---|---|---|---|
 | `TenantService.ListTenants` | - | - | - | - | missing |
-| `TenantService.GetTenant` | `GET /{id}` | `(dashboard)/dashboard/page.tsx`<br>`(dashboard)/tenant/page.tsx` | - | `auth.spec.ts`<br>`dashboard.spec.ts`<br>`tenant.spec.ts` | covered |
+| `TenantService.GetTenant` | `GET /{id}` | `(dashboard)/dashboard/page.tsx`<br>`(dashboard)/tenant/page.tsx` | - | `real-server/auth-port.spec.ts`<br>`real-server/dashboard.spec.ts`<br>`tenant.spec.ts` | covered |
 | `TenantService.GetTenantByName` | `GET /by-name/{name}` | - | - | - | missing |
 | `TenantService.CreateTenant` | - | `(dashboard)/dashboard/page.tsx`<br>`(dashboard)/tenant/page.tsx` (read-only) | - | - | partial |
 | `TenantService.UpdateTenant` | `PUT /{id}` | `(dashboard)/dashboard/page.tsx`<br>`(dashboard)/tenant/page.tsx` (read-only) | - | - | partial |
@@ -648,7 +648,7 @@ Issue #1666, slice 1 of the UI epic #1665. One row per gRPC operation (`Service.
 | `TenantService.InitTenantBarrier` | - | - | - | - | missing |
 | `TenantService.UnsealTenantBarrier` | - | - | - | - | missing |
 | `TenantService.SealTenantBarrier` | - | - | - | - | missing |
-| `TenantService.GetTenantBarrierStatus` | `GET /{id}` | `(dashboard)/dashboard/page.tsx`<br>`(dashboard)/tenant/page.tsx` | - | `auth.spec.ts`<br>`dashboard.spec.ts`<br>`tenant.spec.ts` | covered |
+| `TenantService.GetTenantBarrierStatus` | `GET /{id}` | `(dashboard)/dashboard/page.tsx`<br>`(dashboard)/tenant/page.tsx` | - | `real-server/auth-port.spec.ts`<br>`real-server/dashboard.spec.ts`<br>`tenant.spec.ts` | covered |
 
 ## TPMService (`tpm.proto`)
 
@@ -703,10 +703,10 @@ Issue #1666, slice 1 of the UI epic #1665. One row per gRPC operation (`Service.
 
 | Operation | REST | Web page | platformctl | Playwright spec | Status |
 |---|---|---|---|---|---|
-| `VTPMService.CreateBundle` | `POST /bundles` | `(dashboard)/devices/vtpm/page.tsx` | - | `devices.spec.ts` | covered |
+| `VTPMService.CreateBundle` | `POST /bundles` | `(dashboard)/devices/vtpm/page.tsx` | - | `real-server/device-vtpm-port.spec.ts` | covered |
 | `VTPMService.GetBundle` | `GET /bundles/{id}` | `(dashboard)/devices/vtpm/[id]/page.tsx` | - | `real-server/vtpm-bundle-detail.spec.ts` | covered |
-| `VTPMService.DeleteBundle` | `DELETE /bundles/{id}` | `(dashboard)/devices/vtpm/[id]/page.tsx`<br>`(dashboard)/devices/vtpm/page.tsx` | - | `devices.spec.ts` | covered |
-| `VTPMService.ListBundles` | `GET /bundles` | `(dashboard)/devices/vtpm/page.tsx` | - | `devices.spec.ts` | covered |
+| `VTPMService.DeleteBundle` | `DELETE /bundles/{id}` | `(dashboard)/devices/vtpm/[id]/page.tsx`<br>`(dashboard)/devices/vtpm/page.tsx` | - | `real-server/device-vtpm-port.spec.ts` | covered |
+| `VTPMService.ListBundles` | `GET /bundles` | `(dashboard)/devices/vtpm/page.tsx` | - | `real-server/device-vtpm-port.spec.ts` | covered |
 | `VTPMService.CreateTemplate` | `POST /templates` | `(dashboard)/devices/vtpm/templates/page.tsx` | - | `real-server/vtpm-templates.spec.ts` | covered |
 | `VTPMService.GetTemplate` | `GET /templates/{id}` | `(dashboard)/devices/vtpm/templates/page.tsx` | - | `real-server/vtpm-templates.spec.ts` | covered |
 | `VTPMService.DeleteTemplate` | `DELETE /templates/{id}` | `(dashboard)/devices/vtpm/templates/page.tsx` | - | `real-server/vtpm-templates.spec.ts` | covered |
@@ -718,14 +718,14 @@ Issue #1666, slice 1 of the UI epic #1665. One row per gRPC operation (`Service.
 | `VTPMService.GetBundlePath` | `GET /bundles/{id}/path` | `(dashboard)/devices/vtpm/[id]/page.tsx` | - | `real-server/vtpm-bundle-detail.spec.ts` | covered |
 | `VTPMService.GetTPMSocketPath` | `GET /bundles/{id}/tpm-socket` | `(dashboard)/devices/vtpm/[id]/page.tsx` | - | `real-server/vtpm-bundle-detail.spec.ts` | covered |
 | `VTPMService.GetNVRAMPath` | `GET /bundles/{id}/nvram` | `(dashboard)/devices/vtpm/[id]/page.tsx` | - | `real-server/vtpm-bundle-detail.spec.ts` | covered |
-| `VTPMService.StartVTPM` | `POST /bundles/{id}/start` | `(dashboard)/tpm/vtpm/[id]/page.tsx` | - | `real-server/vtpm-runtime.spec.ts` (capability gate; runtime flow when the runner has swtpm)<br>`vtpm-runtime.spec.ts` (api-mock) | partial: the Web Console E2E runner has no swtpm, so the flow test records createBundle's refusal there |
-| `VTPMService.StopVTPM` | `POST /bundles/{id}/stop` | `(dashboard)/tpm/vtpm/[id]/page.tsx` | - | `real-server/vtpm-runtime.spec.ts` (capability gate; runtime flow when the runner has swtpm)<br>`vtpm-runtime.spec.ts` (api-mock) | partial: the Web Console E2E runner has no swtpm, so the flow test records createBundle's refusal there |
-| `VTPMService.IsVTPMRunning` | `GET /bundles/{id}/state` | `(dashboard)/tpm/vtpm/[id]/page.tsx` | - | `real-server/vtpm-runtime.spec.ts` (capability gate; runtime flow when the runner has swtpm)<br>`vtpm-runtime.spec.ts` (api-mock) | partial: the Web Console E2E runner has no swtpm, so the flow test records createBundle's refusal there |
-| `VTPMService.QuoteVTPM` | `POST /bundles/{id}/quote` | `(dashboard)/tpm/vtpm/[id]/page.tsx` | - | `real-server/vtpm-runtime.spec.ts` (capability gate; runtime flow when the runner has swtpm)<br>`vtpm-runtime.spec.ts` (api-mock) | partial: the Web Console E2E runner has no swtpm, so the flow test records createBundle's refusal there |
-| `VTPMService.SealVTPM` | `POST /bundles/{id}/seal` | `(dashboard)/tpm/vtpm/[id]/page.tsx` | - | `real-server/vtpm-runtime.spec.ts` (capability gate; runtime flow when the runner has swtpm)<br>`vtpm-runtime.spec.ts` (api-mock) | partial: the Web Console E2E runner has no swtpm, so the flow test records createBundle's refusal there |
-| `VTPMService.UnsealVTPM` | `POST /bundles/{id}/unseal` | `(dashboard)/tpm/vtpm/[id]/page.tsx` | - | `real-server/vtpm-runtime.spec.ts` (capability gate; runtime flow when the runner has swtpm)<br>`vtpm-runtime.spec.ts` (api-mock) | partial: the Web Console E2E runner has no swtpm, so the flow test records createBundle's refusal there |
-| `VTPMService.ExtendVTPMPCR` | `POST /bundles/{id}/pcrs/extend` | `(dashboard)/tpm/vtpm/[id]/page.tsx` | - | `real-server/vtpm-runtime.spec.ts` (capability gate; runtime flow when the runner has swtpm)<br>`vtpm-runtime.spec.ts` (api-mock) | partial: the Web Console E2E runner has no swtpm, so the flow test records createBundle's refusal there |
-| `VTPMService.ReadVTPMPCR` | `GET /bundles/{id}/pcrs` | `(dashboard)/tpm/vtpm/[id]/page.tsx` | - | `real-server/vtpm-runtime.spec.ts` (capability gate; runtime flow when the runner has swtpm)<br>`vtpm-runtime.spec.ts` (api-mock) | partial: the Web Console E2E runner has no swtpm, so the flow test records createBundle's refusal there |
+| `VTPMService.StartVTPM` | `POST /bundles/{id}/start` | `(dashboard)/tpm/vtpm/[id]/page.tsx` | - | `real-server/vtpm-runtime.spec.ts` (capability gate; runtime flow when the runner has swtpm)<br>`vtpm-runtime.spec.ts` (api-mock: runtime flow and pending-operation cases until the E2E runner has swtpm) | partial: the Web Console E2E runner has no swtpm, so the flow test records createBundle's refusal there |
+| `VTPMService.StopVTPM` | `POST /bundles/{id}/stop` | `(dashboard)/tpm/vtpm/[id]/page.tsx` | - | `real-server/vtpm-runtime.spec.ts` (capability gate; runtime flow when the runner has swtpm)<br>`vtpm-runtime.spec.ts` (api-mock: runtime flow and pending-operation cases until the E2E runner has swtpm) | partial: the Web Console E2E runner has no swtpm, so the flow test records createBundle's refusal there |
+| `VTPMService.IsVTPMRunning` | `GET /bundles/{id}/state` | `(dashboard)/tpm/vtpm/[id]/page.tsx` | - | `real-server/vtpm-runtime.spec.ts` (capability gate; runtime flow when the runner has swtpm)<br>`vtpm-runtime.spec.ts` (api-mock: runtime flow and pending-operation cases until the E2E runner has swtpm) | partial: the Web Console E2E runner has no swtpm, so the flow test records createBundle's refusal there |
+| `VTPMService.QuoteVTPM` | `POST /bundles/{id}/quote` | `(dashboard)/tpm/vtpm/[id]/page.tsx` | - | `real-server/vtpm-runtime.spec.ts` (capability gate; runtime flow when the runner has swtpm)<br>`vtpm-runtime.spec.ts` (api-mock: runtime flow and pending-operation cases until the E2E runner has swtpm) | partial: the Web Console E2E runner has no swtpm, so the flow test records createBundle's refusal there |
+| `VTPMService.SealVTPM` | `POST /bundles/{id}/seal` | `(dashboard)/tpm/vtpm/[id]/page.tsx` | - | `real-server/vtpm-runtime.spec.ts` (capability gate; runtime flow when the runner has swtpm)<br>`vtpm-runtime.spec.ts` (api-mock: runtime flow and pending-operation cases until the E2E runner has swtpm) | partial: the Web Console E2E runner has no swtpm, so the flow test records createBundle's refusal there |
+| `VTPMService.UnsealVTPM` | `POST /bundles/{id}/unseal` | `(dashboard)/tpm/vtpm/[id]/page.tsx` | - | `real-server/vtpm-runtime.spec.ts` (capability gate; runtime flow when the runner has swtpm)<br>`vtpm-runtime.spec.ts` (api-mock: runtime flow and pending-operation cases until the E2E runner has swtpm) | partial: the Web Console E2E runner has no swtpm, so the flow test records createBundle's refusal there |
+| `VTPMService.ExtendVTPMPCR` | `POST /bundles/{id}/pcrs/extend` | `(dashboard)/tpm/vtpm/[id]/page.tsx` | - | `real-server/vtpm-runtime.spec.ts` (capability gate; runtime flow when the runner has swtpm)<br>`vtpm-runtime.spec.ts` (api-mock: runtime flow and pending-operation cases until the E2E runner has swtpm) | partial: the Web Console E2E runner has no swtpm, so the flow test records createBundle's refusal there |
+| `VTPMService.ReadVTPMPCR` | `GET /bundles/{id}/pcrs` | `(dashboard)/tpm/vtpm/[id]/page.tsx` | - | `real-server/vtpm-runtime.spec.ts` (capability gate; runtime flow when the runner has swtpm)<br>`vtpm-runtime.spec.ts` (api-mock: runtime flow and pending-operation cases until the E2E runner has swtpm) | partial: the Web Console E2E runner has no swtpm, so the flow test records createBundle's refusal there |
 
 ## Status summary by area
 
@@ -761,13 +761,13 @@ Issue #1666, slice 1 of the UI epic #1665. One row per gRPC operation (`Service.
 | PXEService | 15 | 3 | 1 | 11 | 0 | 0 |
 | RegistryService | 6 | 4 | 0 | 0 | 2 | 0 |
 | SchedulerService | 11 | 0 | 0 | 0 | 0 | 11 |
-| SDNService | 30 | 22 | 4 | 3 | 1 | 0 |
+| SDNService | 30 | 26 | 0 | 3 | 1 | 0 |
 | SwitchService | 5 | 5 | 0 | 0 | 0 | 0 |
 | TenantService | 19 | 4 | 4 | 11 | 0 | 0 |
 | TPMService | 31 | 23 | 7 | 1 | 0 | 0 |
 | VPNService | 8 | 8 | 0 | 0 | 0 | 0 |
 | VTPMService | 23 | 13 | 9 | 0 | 1 | 0 |
-| **Total** | **530** | **300** | **46** | **100** | **53** | **31** |
+| **Total** | **530** | **304** | **42** | **100** | **53** | **31** |
 
 ## Proposed slices
 
@@ -800,7 +800,7 @@ Each slice builds the missing pages and the missing specs for at most 15 operati
 25. **PXEService: Device, DeviceByMAC, State, DeviceEnrolled, Authorize, Quarantine…**: 12 operations (11 missing, 1 partial): GetDevice, RemoveDevice, GetDeviceByMAC, UpdateState, SetDeviceEnrolled, Authorize, Quarantine, Retry, GetEvents, StartService, StopService, WebhookComplete.
 26. **RegistryService: List, Inspect, Delete, Status**: 0 operations left: all 4 operations are covered on `/compute/registry` (List through the Images card and the tags list, Inspect, Delete behind the confirm and the read-only check, Status), checked by `real-server/registry-seeded.spec.ts`; Push and Pull are not-UI (streaming plumbing).
 27. **SDNService (1/2): Bridge, Port, PortState, Flow, PortAuth, PortStat…**: 3 operations left (3 missing): FlushFlows, GetFlowStats, ApplyPolicy. FlushFlows and GetFlowStats have no REST route: a bridge-wide flush and per-flow counters need a service/API row with their authorization and failure contracts first. The policies page creates through CreatePolicy, which refuses a taken ID instead of replacing that policy; the bridge, port, flow and policy reads and writes of #2043 are covered.
-28. **SDNService (2/2): NetworkZone**: 4 operations (0 missing, 4 partial): CreateNetworkZone, UpdateNetworkZone, DeleteNetworkZone and ListNetworkZones are performed by (dashboard)/networking/zones/page.tsx; no spec visits that page yet.
+28. **SDNService (2/2): NetworkZone**: 0 operations left: CreateNetworkZone, UpdateNetworkZone, DeleteNetworkZone and ListNetworkZones are performed by `(dashboard)/networking/zones/page.tsx` and visited by `real-server/networking-zones.spec.ts` (#2065).
 29. **SwitchService: Port, PortStatus, PortVLAN**: 5 operations (5 missing, 0 partial): ListPorts, EnablePort, DisablePort, GetPortStatus, SetPortVLAN.
 30. **TenantService: Tenant, TenantByName, Quota, Sync, TenantDEK, TenantDEKStatus…**: 15 operations (11 missing, 4 partial): ListTenants, CreateTenant, UpdateTenant, DeleteTenant, SuspendTenant, ResumeTenant, GetTenantByName, UpdateQuotas, CheckQuota, Sync, RotateTenantDEK, GetTenantDEKStatus, InitTenantBarrier, UnsealTenantBarrier, SealTenantBarrier.
 31. **TPMService (1/2): Provision, Clear, Capability, PlatformAttribute, EK, EKCertificate…**: 15 operations (8 missing, 7 partial): Provision, Clear, GetCapabilities, GetPlatformAttributes, CreateEK, DeleteEK, ImportEKCertificate, CreateSRK, DeleteSRK, CreateAK, GetAK, DeleteAK, Quote, VerifyQuote, Certify.
@@ -815,7 +815,7 @@ Each slice builds the missing pages and the missing specs for at most 15 operati
 - REST: route registrations (`HandleFunc` / `Handle` with `Methods`) under `pkg/webservice`, matched to an operation by handler name (exact, `Get` prefix, or containment of at least six characters) within the area's router package. Routes with a differently named handler (for example the VPN router's `enrolPeer`) still match by containment; routes whose handler shares no name with the operation show `-`.
 - Web: a page performs an operation when it, or a feature component, `@/lib` module or sibling file it imports (three levels deep), calls the SDK method for that operation on a service hook (`useIAM()`, `useKMS()`, ...), on `usePlatformClient()`, or through the list hooks `useDeviceTemplates`, `useInvitationList`, `useProvisioningSessions`, `useDeviceToggle`, `useReportedGateways`. SDK methods match by name (with the area noun dropped, so `ca.getBundle` is `CAService.GetCABundle`) or by the SDK method's path ending in the matched REST route.
 - `PlatformDaemon` rows use the web SDK's `platform` service (`/platform/*` pages) and the platformctl `Dashboard.svelte` view (version, status, health, service list and start/stop/restart through the daemon binding).
-- Specs: a spec covers a page when it calls `page.goto` on the page's route (dynamic segments match any value). Specs that only mock an API route are not counted.
+- Specs: a spec covers a page when it calls `page.goto` on the page's route (dynamic segments match any value). Specs that only mock an API route are not counted. A bare spec name is under `web/e2e/`, a `real-server/` name under `web/e2e/real-server/`; every cited spec exists (`web/src/lib/coverage-matrix-specs.test.ts`). The mocked specs ported to the real-server harness (#2036) are cited by their `real-server/*-port.spec.ts` replacements; the cases those ports could not keep are listed under "Gaps for the route audit" in `docs/plans/1665-port-1.md`.
 - `not-UI` services: `ProvisioningGateway` (gatewayd to platformd), `ConfigDeliveryService` device-side calls (`GetNonce`, `FetchConfig`, `SignDigest`, `PollSession`), `BarrierService` (root unseal on the local socket), `FIDO2Service`, `PIVService` and `LUKSService` (host-local hardware and volumes), and server or bidirectional streams without a page.
 - The `/storage/*` pages call the go-quicbaas stub routes; their operations are `blocked: integration` and the pages are not listed against them.
 
