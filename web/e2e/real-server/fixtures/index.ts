@@ -1,7 +1,9 @@
 import { test as base, expect, type APIRequestContext, type BrowserContext, type Page } from '@playwright/test';
 import { PlatformClient } from 'trusted-platform-sdk';
-import { runAttestation } from '../global-setup';
+import fs from 'node:fs';
+import { e2ePort, runAttestation, stateFile, type ServerState } from '../global-setup';
 import { SoftAuthenticator } from './soft-authenticator';
+import { claimSystemSession, type SystemSession } from './system-admin';
 
 /**
  * Real-server fixtures (#2034, epic #1665).
@@ -32,6 +34,7 @@ export interface AdminAccount {
 
 interface WorkerFixtures {
   adminAccount: AdminAccount;
+  systemSession: SystemSession;
 }
 
 interface TestFixtures {
@@ -47,6 +50,17 @@ interface TestFixtures {
   adminPage: Page;
   sdk: PlatformClient;
   tenant: Tenant;
+  systemPage: Page;
+  systemRequest: APIRequestContext;
+}
+
+/** The run directory of the platformd global-setup started. */
+function runDir(): string {
+  const file = stateFile(e2ePort());
+  if (!fs.existsSync(file)) {
+    throw new Error(`[real-server] ${file} is missing: global-setup did not start platformd`);
+  }
+  return (JSON.parse(fs.readFileSync(file, 'utf8')) as ServerState).dir;
 }
 
 /** A context with the software authenticator answering every page of it. */
@@ -156,6 +170,32 @@ export const test = base.extend<TestFixtures, WorkerFixtures>({
     const res = await sdk.tenant.getTenant(id);
     if (!res.success || !res.data) throw new Error(`[real-server] getTenant(${id}): ${JSON.stringify(res.error)}`);
     await use({ id, name: res.data.tenant.name });
+  },
+
+  // The system-tenant session, claimed once through the bootstrap admin
+  // claim and reused from the run directory after that (#2053).
+  systemSession: [
+    async ({ browser }, use, workerInfo) => {
+      const baseURL = workerInfo.project.use.baseURL;
+      if (!baseURL) throw new Error('[real-server] the project sets no baseURL');
+      await use(await claimSystemSession(browser, baseURL, runDir(), new SoftAuthenticator(runAttestation())));
+    },
+    { scope: 'worker' },
+  ],
+
+  systemPage: async ({ browser, systemSession, baseURL }, provide) => {
+    if (!baseURL) throw new Error('[real-server] the project sets no baseURL');
+    const context = await browser.newContext({ baseURL, ignoreHTTPSErrors: true });
+    try {
+      await context.addCookies([{ name: 'jwt', value: systemSession.token, url: baseURL }]);
+      await provide(await context.newPage());
+    } finally {
+      await context.close();
+    }
+  },
+
+  systemRequest: async ({ systemPage }, provide) => {
+    await provide(systemPage.context().request);
   },
 });
 
