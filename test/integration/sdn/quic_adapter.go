@@ -731,7 +731,8 @@ func (q *QUICAdapter) BridgeGet(ctx context.Context, bridgeID string) (*BridgeGe
 // BridgeDelete deletes a bridge via QUIC.
 func (q *QUICAdapter) BridgeDelete(ctx context.Context, bridgeID string, opts BridgeDeleteOptions) (*BridgeDeleteResult, error) {
 	req := &platformv1.DeleteBridgeRequest{
-		Id: bridgeID,
+		Id:    bridgeID,
+		Force: opts.Force,
 	}
 
 	resp, err := q.sendRequest(ctx, OpQUICSDNBridgeDelete, req)
