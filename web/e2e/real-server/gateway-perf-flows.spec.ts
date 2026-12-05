@@ -57,52 +57,34 @@ test.describe('Gateway flow benchmark', () => {
     expect(sent.postDataJSON()).toEqual({ count: 1000, batch: true });
     const res = await answer;
 
-    // The session is server-issued, so an auth refusal is a failure, never a
-    // pass (#2179 Codex). A node without a perf backend answers with a refusal
-    // the server writes as its JSON error envelope (no bridge: 404; no gateway
-    // server: 503; 409 or 500 from the backend), and the page must show it; a
-    // missing route, a wrong method or a non-JSON answer fails. A 200 must
-    // show the benchmark result. /api/v1/sdn/gateway/perf/* admits only the
-    // system tenant (iam RequireTenant) and the E2E admin belongs to its own
-    // tenant, so a 403 passes only with the guard's "required tenant" text.
-    expect(res.status(), 'the session is server-issued').not.toBe(401);
+    // /api/v1/sdn/gateway/perf/* admits only the system tenant (iam
+    // RequireTenant) and the real-server E2E admin administers its own
+    // self-service tenant (platformd.test.yaml), so the expected answer is the
+    // guard's 403 "required tenant" refusal in the server's JSON envelope, and
+    // the page must show it (docs/ui/coverage-matrix.md: gated-off).
+    expect(res.status(), 'the system-tenant guard refuses the tenant admin').toBe(403);
+    const body: unknown = await res.json().catch(() => null);
+    expect(body, 'refusal is the server JSON envelope, not a missing route').not.toBeNull();
+    expect(typeof body).toBe('object');
+    const envelope = body as { error?: unknown; message?: unknown };
+    const nested =
+      envelope.error && typeof envelope.error === 'object' && 'message' in envelope.error
+        ? (envelope.error as { message?: unknown }).message
+        : undefined;
+    const message =
+      typeof envelope.error === 'string' && envelope.error !== ''
+        ? envelope.error
+        : typeof nested === 'string' && nested !== ''
+          ? nested
+          : envelope.message;
+    expect(typeof message, 'refusal carries the server error text').toBe('string');
+    expect(message as string, 'the 403 is the system-tenant guard').toContain('required tenant');
     const result = authenticatedPage.getByTestId('perf-flows-result');
     const error = authenticatedPage.getByTestId('perf-flows-error');
-    if (res.ok()) {
-      expect(res.status()).toBe(200);
-      await expect(result).toBeVisible();
-      await expect(error).toHaveCount(0);
-    } else {
-      // A 404 counts only with the server's JSON envelope: the perf service
-      // answers a missing bridge as NotFound, an unregistered route answers
-      // plain text.
-      const body: unknown = await res.json().catch(() => null);
-      expect(body, 'refusal is the server JSON envelope, not a missing route').not.toBeNull();
-      expect(typeof body).toBe('object');
-      const envelope = body as { error?: unknown; message?: unknown };
-      const nested =
-        envelope.error && typeof envelope.error === 'object' && 'message' in envelope.error
-          ? (envelope.error as { message?: unknown }).message
-          : undefined;
-      const message =
-        typeof envelope.error === 'string' && envelope.error !== ''
-          ? envelope.error
-          : typeof nested === 'string' && nested !== ''
-            ? nested
-            : envelope.message;
-      expect(typeof message, 'refusal carries the server error text').toBe('string');
-      expect(message).not.toBe('');
-      if (res.status() === 403) {
-        expect(message as string, 'the only 403 is the system-tenant guard').toContain('required tenant');
-      } else {
-        expect(res.status()).not.toBe(405);
-        expect([404, 409, 500, 503]).toContain(res.status());
-      }
-      await expect(authenticatedPage.getByText('Benchmark not run')).toBeVisible();
-      await expect(error).toBeVisible();
-      await expect(result).toHaveCount(0);
-      await expect(error).toContainText(message as string);
-    }
+    await expect(authenticatedPage.getByText('Benchmark not run')).toBeVisible();
+    await expect(error).toBeVisible();
+    await expect(result).toHaveCount(0);
+    await expect(error).toContainText(message as string);
     await expect(authenticatedPage.getByTestId('perf-flows-run')).toBeEnabled();
 
     // One confirmation is one run: the SDK never re-sends the POST (#2179
