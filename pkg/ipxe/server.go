@@ -105,7 +105,9 @@ func NewServer(cfg *ServerConfig, logger *logging.Logger) (*Server, error) {
 
 	// Auto-detect external URL if not set
 	if cfg.ExternalURL == "" {
-		cfg.ExternalURL = fmt.Sprintf("http://%s:%d", serverIP.String(), cfg.HTTPPort)
+		// JoinHostPort brackets an IPv6 literal, so the advertised URL
+		// stays valid for an IPv6 bind host.
+		cfg.ExternalURL = "http://" + net.JoinHostPort(serverIP.String(), fmt.Sprintf("%d", cfg.HTTPPort))
 		logger.Info("Auto-detected external URL", "url", cfg.ExternalURL)
 	}
 

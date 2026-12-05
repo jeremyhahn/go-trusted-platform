@@ -182,15 +182,17 @@ reachable by unidentified machines and is rate-limited for that reason.
 - `test/integration/authenticode/multiprotocol_test.go:67-71` has **all five
   protocol adapters commented out**: a multi-protocol conformance test that
   exercises the CLI alone.
-- The PXE suite's CLI leg asserts a declared gap, never a skip: there is no
-  `platformctl pxe` group, PXE device lifecycle is API-only
-  (`docs/daemon/cli.md:224`). `testPXEProtocol` routes the `*CLIAdapter` into
-  `assertPXECLIGap`, which runs the real binary once and requires the
-  unknown-command non-zero exit, and checks the CLI adapter methods return
-  the typed `ErrCLIPXENotImplemented` refusal. When a `platformctl pxe`
-  group is added (the department question on #975 question 2), the leg flips:
-  `assertPXECLIGap` is deleted, the CLI branch in `testPXEProtocol` drops, and
-  the adapter drives the group.
+- The PXE suite's CLI leg (`testPXECLI` in `test/integration/pxe/pxe_test.go`)
+  has no CLI to drive: `platformctl` has no `pxe` group
+  ([daemon/cli.md](../daemon/cli.md) §3.2). `CLIAdapter` still runs every
+  verb as `platformctl pxe ...` through the real binary, and each of the
+  twelve verbs (register, get, get-by-MAC, list, remove, update-state,
+  set-enrolled, authorize, quarantine, retry, events, status) asserts the
+  typed `ErrCLIPXENotImplemented` refusal carrying the binary's own
+  `unknown command "pxe"` output, never a skip. A verb that answers fails the
+  leg, which is the flip the day the group lands.
+  `TestCLIAdapter_PXEVerbsAreRefusedByTheBinary` checks the same refusal with
+  no daemon (set `PLATFORMCTL_BINARY`).
 
 All three are recorded here rather than left to be rediscovered.
 

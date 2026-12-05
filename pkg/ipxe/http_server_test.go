@@ -20,6 +20,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -27,6 +28,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -572,6 +574,7 @@ func TestHTTPServer_handleProxy(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			cfg := DefaultServerConfig()
 			cfg.ProxyCACertPool = proxyTrust
+			cfg.proxyAllowPrivateDestinations = true
 			server := newTestHTTPServer(t, cfg)
 
 			req := httptest.NewRequest("GET", tt.path, nil)
@@ -988,6 +991,509 @@ func TestHTTPServer_handleProxy_FailedFetch(t *testing.T) {
 
 	// Should return 502 Bad Gateway when upstream fails
 	assert.Equal(t, http.StatusBadGateway, resp.StatusCode)
+}
+
+func TestHTTPServer_handleProxy_RefusesRedirect(t *testing.T) {
+	var hits atomic.Int64
+	internal := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hits.Add(1)
+		w.Write([]byte("internal secret"))
+	}))
+	defer internal.Close()
+
+	upstream := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, internal.URL+"/secret", http.StatusFound)
+	}))
+	defer upstream.Close()
+
+	pool := x509.NewCertPool()
+	pool.AddCert(upstream.Certificate())
+	cfg := DefaultServerConfig()
+	cfg.ProxyCACertPool = pool
+	cfg.proxyAllowPrivateDestinations = true
+	server := newTestHTTPServer(t, cfg)
+
+	path := fmt.Sprintf("/proxy/https/%s/x", strings.TrimPrefix(upstream.URL, "https://"))
+	req := httptest.NewRequest("GET", path, nil)
+	w := httptest.NewRecorder()
+
+	server.handleProxy(w, req)
+
+	resp := w.Result()
+	defer resp.Body.Close()
+	assert.Equal(t, http.StatusBadGateway, resp.StatusCode)
+	assert.Equal(t, int64(0), hits.Load())
+}
+
+func TestHTTPServer_handleProxy_RefusesInternalDestination(t *testing.T) {
+	var hits atomic.Int64
+	upstream := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hits.Add(1)
+		w.Write([]byte("internal secret"))
+	}))
+	defer upstream.Close()
+
+	pool := x509.NewCertPool()
+	pool.AddCert(upstream.Certificate())
+	cfg := DefaultServerConfig()
+	cfg.ProxyCACertPool = pool
+	server := newTestHTTPServer(t, cfg)
+
+	path := fmt.Sprintf("/proxy/https/%s/x", strings.TrimPrefix(upstream.URL, "https://"))
+	req := httptest.NewRequest("GET", path, nil)
+	w := httptest.NewRecorder()
+
+	server.handleProxy(w, req)
+
+	resp := w.Result()
+	defer resp.Body.Close()
+	assert.Equal(t, http.StatusBadGateway, resp.StatusCode)
+	assert.Equal(t, int64(0), hits.Load())
+}
+
+// TestHTTPServer_handleProxy_ConfiguredInternalBootAsset drives the whole
+// fetch path for a BootEntry on an internal HTTPS host: the kernel URL the
+// boot script names is proxied, and another path on that host is refused.
+func TestHTTPServer_handleProxy_ConfiguredInternalBootAsset(t *testing.T) {
+	var hits atomic.Int64
+	upstream := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hits.Add(1)
+		if r.URL.Path == "/vmlinuz" {
+			w.Write([]byte("kernel-bytes"))
+			return
+		}
+		w.Write([]byte("internal secret"))
+	}))
+	defer upstream.Close()
+
+	pool := x509.NewCertPool()
+	pool.AddCert(upstream.Certificate())
+	cfg := DefaultServerConfig()
+	cfg.ProxyCACertPool = pool
+	entry := BootEntry{Name: "internal", Kernel: upstream.URL + "/vmlinuz", Initrd: upstream.URL + "/initrd"}
+	cfg.BootEntries = []BootEntry{entry}
+	server := newTestHTTPServer(t, cfg)
+
+	var kernelURL string
+	for _, line := range strings.Split(server.generateKernelScript(&entry), "\n") {
+		if fields := strings.Fields(line); len(fields) >= 2 && fields[0] == "kernel" {
+			kernelURL = fields[1]
+		}
+	}
+	path := strings.TrimPrefix(kernelURL, server.config.ExternalURL)
+	if !strings.HasPrefix(path, "/proxy/https/") {
+		t.Fatalf("kernel URL %q is not proxied", kernelURL)
+	}
+
+	w := httptest.NewRecorder()
+	server.handleProxy(w, httptest.NewRequest("GET", path, nil))
+	resp := w.Result()
+	body, _ := io.ReadAll(resp.Body)
+	resp.Body.Close()
+	assert.Equal(t, http.StatusOK, resp.StatusCode)
+	assert.Equal(t, "kernel-bytes", string(body))
+
+	before := hits.Load()
+	other := fmt.Sprintf("/proxy/https/%s/other", strings.TrimPrefix(upstream.URL, "https://"))
+	w = httptest.NewRecorder()
+	server.handleProxy(w, httptest.NewRequest("GET", other, nil))
+	resp = w.Result()
+	resp.Body.Close()
+	assert.Equal(t, http.StatusBadGateway, resp.StatusCode)
+	assert.Equal(t, before, hits.Load())
+}
+
+// A configured private boot asset whose URL carries a query (a version or
+// a signature) is authorized and fetched with that same query; a different
+// query is not the configured URL and is refused before any fetch.
+func TestHTTPServer_handleProxy_ConfiguredInternalBootAssetWithQuery(t *testing.T) {
+	var hits atomic.Int64
+	var gotQuery atomic.Value
+	upstream := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hits.Add(1)
+		gotQuery.Store(r.URL.RawQuery)
+		w.Write([]byte("kernel-bytes"))
+	}))
+	defer upstream.Close()
+
+	pool := x509.NewCertPool()
+	pool.AddCert(upstream.Certificate())
+	cfg := DefaultServerConfig()
+	cfg.ProxyCACertPool = pool
+	entry := BootEntry{Name: "internal", Kernel: upstream.URL + "/vmlinuz?v=2&sig=a%2Fb", Initrd: upstream.URL + "/initrd"}
+	cfg.BootEntries = []BootEntry{entry}
+	server := newTestHTTPServer(t, cfg)
+
+	host := strings.TrimPrefix(upstream.URL, "https://")
+	w := httptest.NewRecorder()
+	server.handleProxy(w, httptest.NewRequest("GET", "/proxy/https/"+host+"/vmlinuz?v=2&sig=a%2Fb", nil))
+	resp := w.Result()
+	body, _ := io.ReadAll(resp.Body)
+	resp.Body.Close()
+	assert.Equal(t, http.StatusOK, resp.StatusCode)
+	assert.Equal(t, "kernel-bytes", string(body))
+	assert.Equal(t, "v=2&sig=a%2Fb", gotQuery.Load())
+
+	before := hits.Load()
+	w = httptest.NewRecorder()
+	server.handleProxy(w, httptest.NewRequest("GET", "/proxy/https/"+host+"/vmlinuz?v=3", nil))
+	resp = w.Result()
+	resp.Body.Close()
+	assert.Equal(t, http.StatusBadGateway, resp.StatusCode)
+	assert.Equal(t, before, hits.Load())
+}
+
+// TestHTTPServer_handleConfig_WriteGate pins Codex round 5 P0 on PR #2590:
+// a device-facing listener serves staged per-MAC values but refuses every
+// write unless the caller presents the configured token; only a listener
+// that opts into UnauthenticatedConfigWrites (the bootstrap container)
+// keeps the open PUT.
+func TestHTTPServer_handleConfig_WriteGate(t *testing.T) {
+	const path = "/config/mac/aa-bb-cc-dd-ee-ff/hostname"
+	put := func(server *HTTPServer, auth string) int {
+		r := httptest.NewRequest(http.MethodPut, path, strings.NewReader("node-1"))
+		if auth != "" {
+			r.Header.Set("Authorization", auth)
+		}
+		w := httptest.NewRecorder()
+		server.handleConfig(w, r)
+		return w.Code
+	}
+	get := func(server *HTTPServer) (int, string) {
+		w := httptest.NewRecorder()
+		server.handleConfig(w, httptest.NewRequest(http.MethodGet, path, nil))
+		return w.Code, w.Body.String()
+	}
+
+	t.Run("no token refuses every write", func(t *testing.T) {
+		cfg := DefaultServerConfig()
+		cfg.InstallsDir = t.TempDir()
+		server := newTestHTTPServer(t, cfg)
+		assert.Equal(t, http.StatusForbidden, put(server, ""))
+		assert.Equal(t, http.StatusForbidden, put(server, "Bearer anything"))
+		code, _ := get(server)
+		assert.Equal(t, http.StatusNotFound, code, "a refused write stores nothing")
+	})
+
+	t.Run("device-facing listener refuses writes even with the bootstrap opt-in", func(t *testing.T) {
+		cfg := DefaultServerConfig()
+		cfg.InstallsDir = t.TempDir()
+		cfg.DeviceFacing = true
+		cfg.UnauthenticatedConfigWrites = true
+		server := newTestHTTPServer(t, cfg)
+		assert.Equal(t, http.StatusForbidden, put(server, ""))
+		assert.Equal(t, http.StatusForbidden, put(server, "Bearer anything"))
+	})
+
+	t.Run("bootstrap opt-in keeps the open write", func(t *testing.T) {
+		cfg := DefaultServerConfig()
+		cfg.InstallsDir = t.TempDir()
+		cfg.UnauthenticatedConfigWrites = true
+		server := newTestHTTPServer(t, cfg)
+		assert.Equal(t, http.StatusCreated, put(server, ""))
+	})
+}
+
+// A device-facing listener serves neither staged per-MAC values nor the
+// install index: one machine cannot read another node's configuration.
+func TestHTTPServer_DeviceFacing_NoBootstrapReads(t *testing.T) {
+	dir := t.TempDir()
+	staged := filepath.Join(dir, "config", "mac", "aa-bb-cc-dd-ee-ff")
+	require.NoError(t, os.MkdirAll(staged, 0o755))
+	require.NoError(t, os.WriteFile(filepath.Join(staged, "hostname"), []byte("node-1"), 0o644))
+
+	cfg := DefaultServerConfig()
+	cfg.InstallsDir = dir
+	cfg.DeviceFacing = true
+	server := newTestHTTPServer(t, cfg)
+
+	w := httptest.NewRecorder()
+	server.handleConfig(w, httptest.NewRequest(http.MethodGet, "/config/mac/aa-bb-cc-dd-ee-ff/hostname", nil))
+	assert.Equal(t, http.StatusForbidden, w.Code)
+	assert.NotContains(t, w.Body.String(), "node-1")
+
+	w = httptest.NewRecorder()
+	server.handleInstalls(w, httptest.NewRequest(http.MethodGet, "/installs/", nil))
+	assert.Equal(t, http.StatusForbidden, w.Code)
+	assert.NotContains(t, w.Body.String(), "config")
+
+	// The bootstrap listener keeps serving both.
+	cfg2 := DefaultServerConfig()
+	cfg2.InstallsDir = dir
+	open := newTestHTTPServer(t, cfg2)
+	w = httptest.NewRecorder()
+	open.handleConfig(w, httptest.NewRequest(http.MethodGet, "/config/mac/aa-bb-cc-dd-ee-ff/hostname", nil))
+	assert.Equal(t, http.StatusOK, w.Code)
+}
+
+// TestHTTPServer_DeviceFacing_RefusesInstallRoutes proves a DeviceFacing
+// listener neither accepts install-log uploads (one device could overwrite
+// another node's record, with no aggregate quota) nor serves a node's log
+// file, while the bootstrap listener still serves both (#1694).
+func TestHTTPServer_DeviceFacing_RefusesInstallRoutes(t *testing.T) {
+	dir := t.TempDir()
+	hostDir := filepath.Join(dir, "node-1")
+	require.NoError(t, os.MkdirAll(hostDir, 0o755))
+	require.NoError(t, os.WriteFile(filepath.Join(hostDir, "install.log"), []byte("secret-log"), 0o644))
+
+	cfg := DefaultServerConfig()
+	cfg.InstallsDir = dir
+	cfg.DeviceFacing = true
+	device := newTestHTTPServer(t, cfg)
+
+	for _, path := range []string{"/installs/node-1/install.log", "/installs/node-2/install.log", "/installs/mac/aa-bb-cc-dd-ee-ff/install.log"} {
+		w := httptest.NewRecorder()
+		device.handleInstalls(w, httptest.NewRequest(http.MethodPut, path, strings.NewReader("overwritten")))
+		assert.Equal(t, http.StatusForbidden, w.Code, "PUT %s", path)
+	}
+	got, err := os.ReadFile(filepath.Join(hostDir, "install.log"))
+	require.NoError(t, err)
+	assert.Equal(t, "secret-log", string(got))
+	_, err = os.Stat(filepath.Join(dir, "node-2"))
+	assert.True(t, os.IsNotExist(err), "a refused upload creates no host directory")
+	_, err = os.Stat(filepath.Join(dir, "mac"))
+	assert.True(t, os.IsNotExist(err), "a refused upload creates no MAC directory")
+
+	w := httptest.NewRecorder()
+	device.handleInstalls(w, httptest.NewRequest(http.MethodGet, "/installs/node-1/install.log", nil))
+	assert.Equal(t, http.StatusForbidden, w.Code)
+	assert.NotContains(t, w.Body.String(), "secret-log")
+
+	// The bootstrap listener keeps accepting uploads and serving logs.
+	cfg2 := DefaultServerConfig()
+	cfg2.InstallsDir = dir
+	bootstrap := newTestHTTPServer(t, cfg2)
+	w = httptest.NewRecorder()
+	bootstrap.handleInstalls(w, httptest.NewRequest(http.MethodPut, "/installs/node-2/install.log", strings.NewReader("uploaded")))
+	assert.Equal(t, http.StatusCreated, w.Code, w.Body.String())
+	got, err = os.ReadFile(filepath.Join(dir, "node-2", "install.log"))
+	require.NoError(t, err)
+	assert.Equal(t, "uploaded", string(got))
+
+	w = httptest.NewRecorder()
+	bootstrap.handleInstalls(w, httptest.NewRequest(http.MethodGet, "/installs/node-1/install.log", nil))
+	assert.Equal(t, http.StatusOK, w.Code)
+	assert.Contains(t, w.Body.String(), "secret-log")
+}
+
+// A device-facing /proxy/ fetches only configured boot assets and allowed
+// repository hosts, on the first hop and on every redirect.
+func TestHTTPServer_DeviceFacing_ProxyDestinations(t *testing.T) {
+	var hits atomic.Int64
+	upstream := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hits.Add(1)
+		if r.URL.Path == "/redirect-out" {
+			http.Redirect(w, r, "https://deploy.example.invalid/secret", http.StatusFound)
+			return
+		}
+		_, _ = w.Write([]byte("bytes"))
+	}))
+	defer upstream.Close()
+	pool := x509.NewCertPool()
+	pool.AddCert(upstream.Certificate())
+	host := strings.TrimPrefix(upstream.URL, "https://")
+
+	newServer := func(allowed []string) *HTTPServer {
+		cfg := DefaultServerConfig()
+		cfg.ProxyCACertPool = pool
+		cfg.DeviceFacing = true
+		cfg.ProxyAllowedHosts = allowed
+		cfg.proxyAllowPrivateDestinations = true
+		cfg.BootEntries = []BootEntry{{Name: "k", Kernel: upstream.URL + "/vmlinuz", Initrd: upstream.URL + "/redirect-out"}}
+		return newTestHTTPServer(t, cfg)
+	}
+	get := func(s *HTTPServer, path string) int {
+		w := httptest.NewRecorder()
+		s.handleProxy(w, httptest.NewRequest(http.MethodGet, "/proxy/https/"+path, nil))
+		return w.Code
+	}
+
+	server := newServer(nil)
+	assert.Equal(t, http.StatusOK, get(server, host+"/vmlinuz"), "a configured boot asset is fetched")
+	before := hits.Load()
+	assert.Equal(t, http.StatusForbidden, get(server, host+"/other"), "an unnamed URL is refused")
+	assert.Equal(t, http.StatusForbidden, get(server, "deploy.example.com/api"), "an arbitrary public host is refused")
+	assert.Equal(t, before, hits.Load(), "a refused destination is never fetched")
+	assert.Equal(t, http.StatusBadGateway, get(server, host+"/redirect-out"), "a redirect off the allowed set is refused")
+
+	repo := newServer([]string{strings.Split(host, ":")[0]})
+	assert.Equal(t, http.StatusOK, get(repo, host+"/other"), "an allowed repository host is fetched")
+}
+
+// Logged proxy URLs carry no query: a signed asset URL's signature stays
+// out of the daemon log, on success and on failure.
+func TestHTTPServer_handleProxy_LogOmitsQuery(t *testing.T) {
+	upstream := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte("bytes"))
+	}))
+	defer upstream.Close()
+	pool := x509.NewCertPool()
+	pool.AddCert(upstream.Certificate())
+	host := strings.TrimPrefix(upstream.URL, "https://")
+
+	var logs bytes.Buffer
+	cfg := DefaultServerConfig()
+	cfg.ProxyCACertPool = pool
+	cfg.BootEntries = []BootEntry{{Name: "k", Kernel: upstream.URL + "/vmlinuz?sig=SECRETSIG"}}
+	server := NewHTTPServer(cfg, logging.NewLogger(slog.LevelDebug, &logs))
+
+	w := httptest.NewRecorder()
+	server.handleProxy(w, httptest.NewRequest(http.MethodGet, "/proxy/https/"+host+"/vmlinuz?sig=SECRETSIG", nil))
+	assert.Equal(t, http.StatusOK, w.Code)
+	w = httptest.NewRecorder()
+	server.handleProxy(w, httptest.NewRequest(http.MethodGet, "/proxy/https/127.0.0.1:1/vmlinuz?sig=SECRETSIG", nil))
+	assert.Equal(t, http.StatusBadGateway, w.Code)
+
+	assert.Contains(t, logs.String(), "/vmlinuz")
+	assert.NotContains(t, logs.String(), "SECRETSIG")
+}
+
+// proxyPathFor turns an https URL into the proxy path handleProxy serves.
+func proxyPathFor(t *testing.T, server *HTTPServer, target string) string {
+	t.Helper()
+	path := strings.TrimPrefix(server.proxyURL(target), server.config.ExternalURL)
+	if !strings.HasPrefix(path, "/proxy/https/") {
+		t.Fatalf("URL %q is not proxied", target)
+	}
+	return path
+}
+
+func proxyGet(server *HTTPServer, path string) (int, string) {
+	w := httptest.NewRecorder()
+	server.handleProxy(w, httptest.NewRequest("GET", path, nil))
+	resp := w.Result()
+	body, _ := io.ReadAll(resp.Body)
+	resp.Body.Close()
+	return resp.StatusCode, string(body)
+}
+
+func TestHTTPServer_handleProxy_FollowsHTTPSRedirect(t *testing.T) {
+	upstream := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/moved" {
+			w.Write([]byte("kernel-bytes"))
+			return
+		}
+		http.Redirect(w, r, "/moved", http.StatusFound)
+	}))
+	defer upstream.Close()
+
+	pool := x509.NewCertPool()
+	pool.AddCert(upstream.Certificate())
+	cfg := DefaultServerConfig()
+	cfg.ProxyCACertPool = pool
+	cfg.proxyAllowPrivateDestinations = true
+	server := newTestHTTPServer(t, cfg)
+
+	status, body := proxyGet(server, proxyPathFor(t, server, upstream.URL+"/vmlinuz"))
+	assert.Equal(t, http.StatusOK, status)
+	assert.Equal(t, "kernel-bytes", body)
+}
+
+func TestHTTPServer_handleProxy_RedirectHopRecheckedForPrivate(t *testing.T) {
+	var otherHits atomic.Int64
+	upstream := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/vmlinuz":
+			http.Redirect(w, r, "/initrd", http.StatusFound)
+		case "/initrd":
+			w.Write([]byte("initrd-bytes"))
+		case "/kernel-old":
+			http.Redirect(w, r, "/other", http.StatusFound)
+		default:
+			otherHits.Add(1)
+			w.Write([]byte("internal secret"))
+		}
+	}))
+	defer upstream.Close()
+
+	pool := x509.NewCertPool()
+	pool.AddCert(upstream.Certificate())
+	cfg := DefaultServerConfig()
+	cfg.ProxyCACertPool = pool
+	cfg.BootEntries = []BootEntry{
+		{Name: "a", Kernel: upstream.URL + "/vmlinuz", Initrd: upstream.URL + "/initrd"},
+		{Name: "b", Kernel: upstream.URL + "/kernel-old", Initrd: upstream.URL + "/initrd"},
+	}
+	server := newTestHTTPServer(t, cfg)
+
+	// A hop to another configured asset on the internal server is followed.
+	status, body := proxyGet(server, proxyPathFor(t, server, upstream.URL+"/vmlinuz"))
+	assert.Equal(t, http.StatusOK, status)
+	assert.Equal(t, "initrd-bytes", body)
+
+	// A hop to an unconfigured internal URL is refused before it is fetched.
+	status, _ = proxyGet(server, proxyPathFor(t, server, upstream.URL+"/kernel-old"))
+	assert.Equal(t, http.StatusBadGateway, status)
+	assert.Equal(t, int64(0), otherHits.Load())
+}
+
+func TestHTTPServer_handleProxy_ISOURLDerivedBootAssets(t *testing.T) {
+	upstream := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/images/os/vmlinuz-lts":
+			w.Write([]byte("kernel-bytes"))
+		case "/images/os/initramfs-lts":
+			w.Write([]byte("initrd-bytes"))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer upstream.Close()
+
+	pool := x509.NewCertPool()
+	pool.AddCert(upstream.Certificate())
+	cfg := DefaultServerConfig()
+	cfg.ProxyCACertPool = pool
+	entry := BootEntry{Name: "iso", ISOURL: upstream.URL + "/images/os.iso", Args: "console=ttyS0"}
+	cfg.BootEntries = []BootEntry{entry}
+	server := newTestHTTPServer(t, cfg)
+
+	urls := map[string]string{}
+	for _, line := range strings.Split(server.generateNetbootScript(&entry), "\n") {
+		if fields := strings.Fields(line); len(fields) == 3 && fields[0] == "set" {
+			urls[fields[1]] = fields[2]
+		}
+	}
+	for name, want := range map[string]string{"kernel_url": "kernel-bytes", "initrd_url": "initrd-bytes"} {
+		path := strings.TrimPrefix(urls[name], server.config.ExternalURL)
+		if !strings.HasPrefix(path, "/proxy/https/") {
+			t.Fatalf("%s %q is not proxied", name, urls[name])
+		}
+		status, body := proxyGet(server, path)
+		assert.Equal(t, http.StatusOK, status, name)
+		assert.Equal(t, want, body, name)
+	}
+
+	// The ISO's directory is not opened up beyond the derived assets.
+	status, _ := proxyGet(server, proxyPathFor(t, server, upstream.URL+"/images/os/other"))
+	assert.Equal(t, http.StatusBadGateway, status)
+}
+
+func TestProxyDestinationBlocked(t *testing.T) {
+	tests := []struct {
+		ip      string
+		blocked bool
+	}{
+		{"127.0.0.1", true},
+		{"::1", true},
+		{"0.0.0.0", true},
+		{"::", true},
+		{"10.0.0.1", true},
+		{"169.254.169.254", true},
+		{"fe80::1", true},
+		{"fd00::1", true},
+		{"100.64.0.1", true},
+		{"224.0.0.1", true},
+		{"203.0.113.10", false},
+		{"198.51.100.10", false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.ip, func(t *testing.T) {
+			ip := net.ParseIP(tt.ip)
+			require.NotNil(t, ip)
+			assert.Equal(t, tt.blocked, proxyDestinationBlocked(ip))
+		})
+	}
 }
 
 func TestHTTPServer_handleProxy_InvalidURL(t *testing.T) {

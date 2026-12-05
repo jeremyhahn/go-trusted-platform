@@ -258,13 +258,19 @@ Six boundaries.
 4. **`DHCPRespondToAll` makes the process a general-purpose DHCP server.**
    Enabling it on a shared network hands addresses to machines that were not
    asking for anything to do with the platform. Bootstrap mode only.
-5. **`/proxy/https/…` is an unrestricted outbound HTTPS relay.** It validates
-   only that the scheme is `https`, then fetches. There is **no host
-   allowlist**, so anything that can reach TCP 8080 can make the boot server
-   fetch an arbitrary HTTPS URL and stream the result back. TLS verification is
-   mandatory (TLS 1.3 floor, `ProxyCACertPool` or the system pool), so the
-   *fetch* is authenticated — the *relay* is not authorised.
-6. **`/config/mac/*` and `/installs/*` carry no authentication at all.**
+5. **`/proxy/https/…` is an unrestricted outbound HTTPS relay on the
+   bootstrap container.** It validates only that the scheme is `https`, then
+   fetches; anything that can reach TCP 8080 can make it fetch an arbitrary
+   HTTPS URL. TLS verification is mandatory (TLS 1.3 floor, `ProxyCACertPool`
+   or the system pool), so the *fetch* is authenticated. platformd's listener
+   sets `DeviceFacing`: its relay fetches only the boot-entry asset URLs and
+   `ProxyAllowedHosts`, checked again on every redirect hop (403 otherwise),
+   so the provisioning zone's egress policy is not bypassed through it.
+   Logged proxy URLs carry no query or user information.
+6. **`/config/mac/*` and `/installs/*` carry no authentication on the bootstrap
+   container.** platformd's `DeviceFacing` listener serves neither
+   `/config/mac/*` (read or write, 403) nor the `GET /installs/` index; only the
+   bootstrap container sets `UnauthenticatedConfigWrites`.
    `PUT /config/mac/{mac}/{key}` is how the orchestrator stages a node's
    hostname and its whole merged `installer.yaml`; `GET` is how the autoinstall
    script reads it back. Anyone who can reach the port can read another node's

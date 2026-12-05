@@ -57,6 +57,29 @@ type EnrollmentEvent struct {
 
 	// PermanentIdentifier is the device permanent identifier
 	PermanentIdentifier string
+
+	// VerifiedMAC is the device profile MAC already verified against the
+	// enrolling EK. When set it names the device instead of the ARP entry
+	// for ClientIP, so every enrolment hook acts on the same device.
+	VerifiedMAC string
+
+	// VerifiedProfileID is the ID of the device profile whose bound EK the
+	// enrolling EK matched (0 when none was verified). When set, that
+	// profile's policy is applied: the port VerifiedMAC names belongs to
+	// it, so a serial or MAC match rule of another profile never applies.
+	VerifiedProfileID uint64
+}
+
+// deviceMAC answers the MAC that names the enrolling device: the verified
+// profile MAC when the event carries one, else the ARP entry for ClientIP.
+func (h *SDNEnrollmentHook) deviceMAC(event *EnrollmentEvent) string {
+	if event.VerifiedMAC != "" {
+		return event.VerifiedMAC
+	}
+	if event.ClientIP == "" {
+		return ""
+	}
+	return h.macExtractor(event.ClientIP)
 }
 
 // EnrollmentHook is the function signature for enrollment callbacks
@@ -248,8 +271,25 @@ func (h *SDNEnrollmentHook) OnEnrollmentComplete(event *EnrollmentEvent) error {
 	var profile *entities.DeviceProfile
 	var err error
 
-	// First try by serial number if available
-	if event.ProductSerial != "" {
+	// The EK-verified profile, when the binding hook named one, is the
+	// device's profile: no match rule may override it, and a verified
+	// profile that cannot be loaded fails closed.
+	if event.VerifiedProfileID != 0 {
+		lookupCtx := event.Context
+		if lookupCtx == nil {
+			lookupCtx = context.Background()
+		}
+		profile, err = h.profileDAO.Get(lookupCtx, event.VerifiedProfileID)
+		if err != nil {
+			return &WrappedError{Msg: fmt.Sprintf("load the EK-verified device profile %d", event.VerifiedProfileID), Err: err}
+		}
+		if profile == nil {
+			return &MessageError{Msg: fmt.Sprintf("EK-verified device profile %d not found", event.VerifiedProfileID)}
+		}
+	}
+
+	// Else try by serial number if available
+	if profile == nil && event.ProductSerial != "" {
 		profile, err = h.findProfileBySerial(event.ProductSerial)
 		if err != nil {
 			h.logger.Debug("profile not found by serial, trying MAC lookup",
@@ -259,8 +299,8 @@ func (h *SDNEnrollmentHook) OnEnrollmentComplete(event *EnrollmentEvent) error {
 	}
 
 	// If not found by serial, try by MAC address
-	if profile == nil && event.ClientIP != "" {
-		macAddr := h.macExtractor(event.ClientIP)
+	if profile == nil && (event.ClientIP != "" || event.VerifiedMAC != "") {
+		macAddr := h.deviceMAC(event)
 		if macAddr != "" {
 			profile, err = h.findProfileByMAC(macAddr)
 			if err != nil {
@@ -286,8 +326,8 @@ func (h *SDNEnrollmentHook) OnEnrollmentComplete(event *EnrollmentEvent) error {
 		slog.String("profile_id", fmt.Sprintf("%d", profile.ID)),
 		slog.String("role", string(profile.Role)))
 
-	// Extract MAC from IP for port lookup
-	macAddr := h.macExtractor(event.ClientIP)
+	// The verified profile MAC, else the ARP entry, names the port.
+	macAddr := h.deviceMAC(event)
 	if macAddr == "" {
 		return &MessageError{Msg: fmt.Sprintf("unable to extract MAC address from IP %s", event.ClientIP)}
 	}

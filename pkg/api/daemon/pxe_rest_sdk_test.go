@@ -17,6 +17,9 @@ package daemon
 
 import (
 	"context"
+	"crypto/sha256"
+	"crypto/x509"
+	"encoding/hex"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -49,20 +52,38 @@ type scopedPlatformToken struct {
 }
 
 func (v scopedPlatformToken) Validate(context.Context, string, string, string, string) (*platformtoken.AuthorizedContext, error) {
-	return &platformtoken.AuthorizedContext{Subject: "pxe-operator", Scopes: v.scopes}, nil
+	// The parity caller is the system tenant's operator: the PXE gRPC
+	// service refuses any other tenant, and since #2536 an unbound one.
+	return &platformtoken.AuthorizedContext{Subject: "pxe-operator", TenantID: pxeSDKSystemTenant, Scopes: v.scopes}, nil
 }
 
 // connectPXEREST serves the PXE webservice as the daemon mounts it — the
 // operator routes behind the platform-token middleware and the scope each
 // RPC takes on gRPC, the enabled install webhook beside them — over TLS, and
 // returns an SDK REST connection to it for a caller holding scopes (#975).
+//
+// pxeRESTWebhookSecret is the install-completion webhook HMAC key the
+// REST test server configures (pxe.ServiceConfig.WebhookSecret, #240).
+const pxeRESTWebhookSecret = "sdk-rest-test-webhook-secret"
+
+// connectPXEREST connects the SDK REST transport with the webhook key the
+// test server verifies, so WebhookComplete is signed by the real client.
 func connectPXEREST(t *testing.T, server platformv1.PXEServiceServer, scopes ...string) grpc.ClientConnInterface {
+	t.Helper()
+	return connectPXERESTKeyed(t, server, []byte(pxeRESTWebhookSecret), scopes...)
+}
+
+// connectPXERESTKeyed serves the PXE routes (the webhook verifying
+// pxeRESTWebhookSecret) and connects the SDK REST transport signing
+// webhook reports with key; a nil key sends them unsigned.
+func connectPXERESTKeyed(t *testing.T, server platformv1.PXEServiceServer, key []byte, scopes ...string) grpc.ClientConnInterface {
 	t.Helper()
 	url, bundle := servePXEREST(t, server, scopes...)
 	adapter, err := sdkrest.Connect(context.Background(), platform.NewOptions(
 		platform.WithRESTAddr(url),
 		platform.WithTLSConfig(bundle.ClientTLSConfig()),
 		platform.WithBearerToken("operator-token"),
+		platform.WithPXEWebhookKey(key),
 	))
 	return connection(t, adapter, err)
 }
@@ -79,6 +100,23 @@ func servePXEREST(t *testing.T, server platformv1.PXEServiceServer, scopes ...st
 
 	pxe := pxerest.NewPXERouter(logger, server, writer, true)
 	pxe.SetScopeAuthorizer(tokens)
+	// The parity fixture's caller is the operator of the system tenant, so
+	// the system-tenant guard admits it unchanged; tenant refusal is pinned
+	// by TestPXERouterREST_RefusesNonSystemTenant and
+	// TestPXERouter_RefusesNonSystemTenant.
+	pxe.SetSystemTenantGuard(func(next http.Handler) http.Handler { return next })
+	pxe.SetWebhookSecret(pxeRESTWebhookSecret)
+	bundle := testutil.GenerateTestTLSBundle(t)
+	clientLeaf, err := x509.ParseCertificate(bundle.ClientCert.Certificate[0])
+	require.NoError(t, err)
+	// The device record binds the SDK client's mTLS certificate to every
+	// MAC: the binding itself is pinned in the pxe package's webhook tests,
+	// and a lookup through the PXE service here would add a call the
+	// direct gRPC path does not make.
+	pxe.SetWebhookIdentity(pxerest.WebhookIdentityFunc(func(context.Context, string) (string, error) {
+		sum := sha256.Sum256(clientLeaf.Raw)
+		return hex.EncodeToString(sum[:]), nil
+	}))
 	operator := mux.NewRouter()
 	pxe.RegisterRoutes(operator.PathPrefix("/api/v1").Subrouter())
 	machine := mux.NewRouter()
@@ -91,7 +129,6 @@ func servePXEREST(t *testing.T, server platformv1.PXEServiceServer, scopes ...st
 	routes.Handle("POST /api/v1/pxe/webhook/complete", machine)
 	routes.Handle("/", tokens.Handler(operator))
 
-	bundle := testutil.GenerateTestTLSBundle(t)
 	srv := httptest.NewUnstartedServer(routes)
 	srv.TLS = bundle.ServerTLSConfig()
 	srv.StartTLS()
@@ -112,6 +149,24 @@ func TestSDKREST_PXEMethods(t *testing.T) {
 func TestSDKREST_PXEMethodsRefuse(t *testing.T) {
 	testSDKPXERefusesScope(t, "REST", connectPXEREST)
 	testSDKPXERefusesNotFound(t, "REST", connectPXEREST)
+}
+
+// TestSDKREST_PXEWebhookNeedsClientKey pins that the signature comes from
+// the client: a REST connection with no webhook key, or the wrong one, is
+// refused 401 (Unauthenticated) and the service never sees the report.
+func TestSDKREST_PXEWebhookNeedsClientKey(t *testing.T) {
+	const method = "/platform.v1.PXEService/WebhookComplete"
+	req := pxeSDKRequests()[method]
+	for name, key := range map[string][]byte{"no key": nil, "wrong key": []byte("not-the-secret")} {
+		t.Run(name, func(t *testing.T) {
+			via := newPXESDKFixture()
+			untouched := via.svc.recorded()
+			conn := connectPXERESTKeyed(t, via.server, key, "*:*")
+			err := conn.Invoke(context.Background(), method, req, &platformv1.PXEWebhookCompleteResponse{})
+			require.Equal(t, codes.Unauthenticated, status.Code(err), "%v", err)
+			require.Equal(t, untouched, via.svc.recorded())
+		})
+	}
 }
 
 // newRESTAuthorizeService builds a real PXE service holding one device walked
@@ -164,7 +219,9 @@ func TestSDKREST_PXEAuthorizeEnrolledDevice(t *testing.T) {
 	// so the target must be a zone of the environment-4 plan: control plane.
 	const controlPlaneVLAN = 406
 	svc, id := newRESTAuthorizeService(t)
-	conn := connectPXEREST(t, NewPXEGRPCService(logging.DefaultLogger(), svc), "pxe:write")
+	server := NewPXEGRPCService(logging.DefaultLogger(), svc)
+	server.SetSystemTenant(pxeSDKSystemTenant)
+	conn := connectPXEREST(t, server, "pxe:write")
 	ctx := context.Background()
 
 	err := conn.Invoke(ctx, platformv1.PXEService_Authorize_FullMethodName,
@@ -193,7 +250,9 @@ func TestSDKREST_PXEAuthorizeEnrolledDevice(t *testing.T) {
 // transport parity), and keeps its state.
 func TestSDKREST_PXEAuthorizeNotEnrolledDevice(t *testing.T) {
 	svc, id := newRESTPXEDevice(t, computepxe.StateBooting)
-	conn := connectPXEREST(t, NewPXEGRPCService(logging.DefaultLogger(), svc), "pxe:write")
+	server := NewPXEGRPCService(logging.DefaultLogger(), svc)
+	server.SetSystemTenant(pxeSDKSystemTenant)
+	conn := connectPXEREST(t, server, "pxe:write")
 	ctx := context.Background()
 
 	err := conn.Invoke(ctx, platformv1.PXEService_Authorize_FullMethodName,

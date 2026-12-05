@@ -167,6 +167,10 @@ func NewServer(config *ServerConfig, logger *slog.Logger) (*Server, error) {
 		TFTPDir:           config.TFTPDir,
 		FirmwareOverrides: config.FirmwareOverrides,
 		DHCPProxyOnly:     config.DHCPProxyOnly,
+		// The deploy orchestrator stages per-MAC values with an
+		// unauthenticated PUT /config/mac/... (docs/ipxe/architecture.md
+		// gap 6); platformd's PXE listener never opts in.
+		UnauthenticatedConfigWrites: true,
 	}
 	loggingLogger := logging.DefaultLogger()
 	ipxeServer, err := ipxe.NewServer(ipxeConfig, loggingLogger)

@@ -22,6 +22,7 @@ package ipxe
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"io"
 	"net"
@@ -98,7 +99,7 @@ func TestStandalone_downloadFile(t *testing.T) {
 	}))
 	defer mockServer.Close()
 
-	data, err := server.downloadFile(mockServer.URL)
+	data, err := server.downloadFile(context.Background(), mockServer.URL)
 	assert.NoError(t, err)
 	assert.Equal(t, []byte("test firmware data"), data)
 }
@@ -114,7 +115,7 @@ func TestStandalone_loadFirmwareFile(t *testing.T) {
 	err := os.WriteFile(cachePath, cacheData, 0644)
 	require.NoError(t, err)
 
-	err = server.loadFirmwareFile("test.efi", "", tmpDir)
+	err = server.loadFirmwareFile(context.Background(), "test.efi", "", tmpDir)
 	assert.NoError(t, err)
 
 	server.firmwareMu.RLock()
