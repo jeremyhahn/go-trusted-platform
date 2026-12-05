@@ -352,6 +352,43 @@ func TestIssueCert_NoCAService_Returns503(t *testing.T) {
 // as the member alice of tenant-a and refuses any other token.
 type aliceTokens struct{}
 
+// TestAuthFactorHandlers_WithCASource_FollowsTheSwap pins that the handlers
+// read their CA source on every request: 503 while it is empty, the held CA
+// signs once one is swapped in, and 503 again when it is taken away.
+// The caller is alice with an allowing PEP, so only the CA source decides.
+func TestAuthFactorHandlers_WithCASource_FollowsTheSwap(t *testing.T) {
+	var current AuthFactorCA
+	h := NewAuthFactorHandlers(nil, nil).
+		WithCASource(func() AuthFactorCA { return current }).
+		WithAuthorization(NewScopeGuard(aliceTokens{}, nil, nil), &fakeAuthFactorPEP{allowed: true})
+	router := registerRoutes(h)
+
+	issue := func() *httptest.ResponseRecorder {
+		csrPEM := generateAuthTestCSRPEM(t)
+		body, _ := json.Marshal(IssueMTLSCertRequest{CSRPEM: csrPEM})
+		req := httptest.NewRequest(http.MethodPost,
+			"/api/v1/users/alice/factors/mtls/issue-cert",
+			bytes.NewReader(body))
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("Authorization", "Bearer alice-token")
+		rr := httptest.NewRecorder()
+		router.ServeHTTP(rr, req)
+		return rr
+	}
+
+	assert.Equal(t, http.StatusServiceUnavailable, issue().Code)
+
+	current = newAuthTestCA(t)
+	rr := issue()
+	require.Equal(t, http.StatusCreated, rr.Code)
+	var resp IssueMTLSCertResponse
+	require.NoError(t, json.NewDecoder(rr.Body).Decode(&resp))
+	assert.True(t, strings.Contains(resp.CertPEM, "BEGIN CERTIFICATE"))
+
+	current = nil
+	assert.Equal(t, http.StatusServiceUnavailable, issue().Code)
+}
+
 func (aliceTokens) AuthorizeToken(_ context.Context, token, _, _, _, _ string) (*platformtoken.AuthorizedContext, error) {
 	if token != "alice-token" {
 		return nil, errors.New("unknown token")

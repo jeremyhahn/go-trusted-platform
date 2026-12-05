@@ -59,6 +59,10 @@ type bmcSDKFixture struct {
 
 // newBMCSDKFixture builds the fixture. enroll and restore are shared between
 // fixtures because the ceremony results carry their own clock readings.
+// bmcSDKSystemTenant is the fixture server's system tenant, and the tenant
+// of the token grants the token transports' connect helpers issue.
+const bmcSDKSystemTenant = "bmc-sdk-system"
+
 func newBMCSDKFixture(enroll *app.BMCEnrollResult, restore *app.BMCRestoreResult) *bmcSDKFixture {
 	f := &bmcSDKFixture{
 		bmc: &fakeBMCService{
@@ -88,6 +92,7 @@ func newBMCSDKFixture(enroll *app.BMCEnrollResult, restore *app.BMCRestoreResult
 		restorer: &fakeBMCRestorer{restoreResult: restore},
 	}
 	f.server = newTestService(f.bmc, f.baremetal)
+	f.server.SetSystemTenant(bmcSDKSystemTenant)
 	profiles := fakeDeviceProfileSvcForEnroll(bmcSDKProfile, true)
 	f.server.SetEnroller(f.enroller, profiles)
 	f.server.SetRestorer(f.restorer, profiles)
@@ -148,6 +153,8 @@ func bmcSDKRequests() map[string]proto.Message {
 		platformv1.BMCService_SetUserPassword_FullMethodName: &platformv1.BMCSetUserPasswordRequest{
 			ProfileId: bmcSDKProfile, Slot: 3, Password: "rotated-secret",
 		},
+		platformv1.BMCService_EnableUser_FullMethodName:  &platformv1.BMCEnableUserRequest{ProfileId: bmcSDKProfile, Slot: 3},
+		platformv1.BMCService_DisableUser_FullMethodName: &platformv1.BMCDisableUserRequest{ProfileId: bmcSDKProfile, Slot: 3},
 		platformv1.BMCService_SetUserPrivilege_FullMethodName: &platformv1.BMCSetUserPrivilegeRequest{
 			ProfileId: bmcSDKProfile, Slot: 3, Channel: 1, Privilege: platformv1.BMCUserPrivilege_BMC_USER_PRIVILEGE_ADMINISTRATOR,
 		},
@@ -180,6 +187,23 @@ func testSDKBMCMethods(t *testing.T, transport string, connect bmcSDKConnect) {
 			require.True(t, proto.Equal(want, got), "%s reply\n%v\nwant the gRPC reply\n%v", transport, got, want)
 			require.NotEqual(t, untouched, via.recorded(), "the BMC service saw no call")
 			require.Equal(t, direct.recorded(), via.recorded())
+		})
+	}
+}
+
+// testSDKBMCTogglesRefuseOtherTenant checks a token transport refuses
+// EnableUser and DisableUser to a bmc:admin token of a tenant other than the
+// system tenant with PermissionDenied, before the BMC service is reached.
+func testSDKBMCTogglesRefuseOtherTenant(t *testing.T, transport string, connect func(*testing.T, platformv1.BMCServiceServer, string, ...string) grpc.ClientConnInterface) {
+	requests := bmcSDKRequests()
+	for _, method := range []string{platformv1.BMCService_EnableUser_FullMethodName, platformv1.BMCService_DisableUser_FullMethodName} {
+		t.Run(path.Base(method)+" of another tenant", func(t *testing.T) {
+			f := newBMCSDKFixture(goodEnrollResult(), goodRestoreResult())
+			conn := connect(t, f.server, "tenant-b", "bmc:admin")
+			req := requests[method]
+			err := conn.Invoke(context.Background(), method, req, req.ProtoReflect().New().Interface())
+			require.Equal(t, codes.PermissionDenied, status.Code(err), "%s: %v", transport, err)
+			require.Zero(t, f.bmc.enabledCalls, "%s: the BMC service was reached", transport)
 		})
 	}
 }

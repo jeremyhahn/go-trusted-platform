@@ -353,26 +353,37 @@ def section_g(src):
         check(rc == 3 and "label the PR code-review and task:ready (ruling 589)" in out,
               f"G3 {name}: both request labels missing: names both (rc={rc})")
         same = [rv(1, OLD, "CHANGES_REQUESTED", marker(OLD, P, X, 1))]
+        # v5.16.0 (ruling 590): a change request stands across heads, so a
+        # standing rejection on an older head fails the gate before the
+        # same-patch reason is read (G4, G5, G8, G9). The same-patch reason
+        # is reached only when the same login's later verdict on another
+        # patch released it and the head is back on the rejected patch (G4b).
+        STANDS = f"requested changes on {OLD}, standing on {HEAD}: no approval releases it (ruling 590)"
         rc, out, reqs = gate(script, ready, same)
-        check(rc == 3 and f"requested changes on {OLD}" in out and "skip=same-patch" in out
-              and "push a change that addresses those findings" in out and "label the PR" not in out
+        check(rc == 3 and STANDS in out and "skip=same-patch" not in out and "label the PR" not in out
+              and not any(r.startswith("DIFF ") for r in reqs),
+              f"G4 {name}: a standing rejection of the same patch on an older head: the change request stands, no diff read (rc={rc}, {out[-400:]})")
+        OTHER = "d" * 40
+        rc, out, reqs = gate(script, ready, same + [rv(2, OTHER, "APPROVED", marker(OTHER, Po, Xo, 2))])
+        check(rc == 3 and "no approval releases it" not in out and f"requested changes on {OLD}" in out
+              and "skip=same-patch" in out and "push a change that addresses those findings" in out
               and f"DIFF /compare/{BASE}...{HEAD}" in reqs,
-              f"G4 {name}: a standing rejection of the same patch on an older head: names skip=same-patch (rc={rc}, {out[-400:]})")
+              f"G4b {name}: released by a later approval of another patch, the head back on the rejected patch: names skip=same-patch (rc={rc}, {out[-400:]})")
         rc, out, _ = gate(script, ready, [rv(1, OLD, "CHANGES_REQUESTED", marker(OLD, Po, Xo, 1))])
-        check(rc == 3 and "skip=same-patch" not in out and "no Codex review of this head has reported" in out,
-              f"G5 {name}: a rejection of another patch: not same-patch, no review reported (rc={rc})")
+        check(rc == 3 and "skip=same-patch" not in out and STANDS in out,
+              f"G5 {name}: a rejection of another patch: not same-patch, the change request stands (rc={rc})")
         rc, out, _ = gate(script, ready, same + [rv(2, OLD, "APPROVED", marker(OLD, P, X, 2))])
         check(rc == 3 and "skip=same-patch" not in out,
               f"G6 {name}: the latest verdict of the same patch is an approval (carried, not refused): not same-patch (rc={rc})")
         rc, out, _ = gate(script, ready, [rv(1, OLD, "CHANGES_REQUESTED", marker(OLD, P, X, 1), dismissed=True)])
         check(rc == 3 and "skip=same-patch" not in out, f"G7 {name}: a dismissed rejection of the same patch: not same-patch (rc={rc})")
         rc, out, _ = gate(script, ready, same, diff=(422, '{"message":"too large"}'))
-        check(rc == 3 and "skip=same-patch" not in out and "no Codex review of this head has reported" in out,
-              f"G8 {name}: no diff from the forge: no same-patch claim, the default cause (rc={rc})")
+        check(rc == 3 and "skip=same-patch" not in out and STANDS in out,
+              f"G8 {name}: no diff from the forge: no same-patch claim, the change request stands (rc={rc})")
         rc, out, reqs = gate(script, ready, same, FORGE="gitea")
-        check(rc == 3 and "skip=same-patch" not in out and "no Codex review of this head has reported" in out
+        check(rc == 3 and "skip=same-patch" not in out and STANDS in out
               and not any(r.startswith("DIFF ") for r in reqs),
-              f"G9 {name}: Gitea computes no review key: no diff read, no same-patch claim (rc={rc}, {out[-300:]})")
+              f"G9 {name}: Gitea computes no review key: no diff read, no same-patch claim, the change request stands (rc={rc}, {out[-300:]})")
         rc, out, _ = gate(script, ready, GUARD_SKIP="claimed")
         check(rc == 3 and "skip=claimed" in out and "re-apply task:ready" in out,
               f"G10 {name}: this run's guard ended skip=claimed (the label gone since): names the claim (rc={rc})")
