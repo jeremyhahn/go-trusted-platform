@@ -1654,6 +1654,10 @@ func (s *IAMGRPCService) TestPolicy(ctx context.Context, req *platformv1.TestIAM
 	if req.GetResource() == "" {
 		return nil, status.Error(codes.InvalidArgument, ErrIAMMissingParameter{Parameter: "resource"}.Error())
 	}
+	// The IAM service runs test cases against one named policy.
+	if req.GetPolicyName() == "" {
+		return nil, status.Error(codes.InvalidArgument, ErrIAMMissingParameter{Parameter: "policy_name"}.Error())
+	}
 
 	ctx, cancel := context.WithTimeout(ctx, iamRequestTimeout)
 	defer cancel()
@@ -1677,6 +1681,7 @@ func (s *IAMGRPCService) TestPolicy(ctx context.Context, req *platformv1.TestIAM
 	}
 
 	sdkReq := &sdkiam.TestPolicyRequest{
+		PolicyName: req.GetPolicyName(),
 		TestCases: []sdkiam.TestCase{
 			{
 				Name: "check",
@@ -1700,20 +1705,28 @@ func (s *IAMGRPCService) TestPolicy(ctx context.Context, req *platformv1.TestIAM
 		return nil, s.wrapError(err)
 	}
 
-	// Extract result from the first test case
-	var allowed bool
-	var matchedRule string
-	var evalTimeNs int64
-	if len(resp.Results) > 0 {
-		allowed = resp.Results[0].Passed
-		matchedRule = resp.Results[0].MatchedRule
-		evalTimeNs = resp.Results[0].EvaluationTimeNs
+	// A test answers with a decision for the submitted case or not at all:
+	// no result, an evaluation error or an unrecognised effect is an error,
+	// never a zero-valued "denied" (the REST adapter applies the same checks).
+	if resp == nil || len(resp.Results) == 0 {
+		return nil, ErrIAMPolicyTestNoDecision{Reason: "the IAM service returned no result for the test case"}
+	}
+	first := resp.Results[0]
+	if first.Error != "" {
+		return nil, ErrIAMPolicyTestNoDecision{Reason: "evaluation failed: " + first.Error}
+	}
+	switch first.ActualResult {
+	case sdkiam.EffectAllow, sdkiam.EffectDeny:
+	default:
+		return nil, ErrIAMPolicyTestNoDecision{Reason: fmt.Sprintf("unrecognised effect %v", first.ActualResult)}
 	}
 
+	// Passed only says whether the case met its expected result; the
+	// decision is the case's actual effect.
 	return &platformv1.TestIAMPolicyResponse{
-		Allowed:          allowed,
-		MatchedRule:      matchedRule,
-		EvaluationTimeNs: evalTimeNs,
+		Allowed:          first.ActualResult == sdkiam.EffectAllow,
+		MatchedRule:      first.MatchedRule,
+		EvaluationTimeNs: first.EvaluationTimeNs,
 		Timestamp:        timestamppb.Now(),
 	}, nil
 }

@@ -16,6 +16,8 @@ import {
 import { Badge } from '@/components/ui/badge';
 
 // Application record as the REST API sends it: camelCase or snake_case keys (#445).
+import { AppRenameForm } from '@/components/features/iam/app-rename-form';
+
 interface AppWire {
   name?: string;
   redirect_uris?: string[];
@@ -36,7 +38,7 @@ export default function AppDetailClient() {
   // Apps use `clientId` not `id` as the path param.
   const clientId = resolveDynamicId(params, pathname, 'apps', 'clientId');
 
-  const { data: app, isLoading, error } = useApi(
+  const { data: app, isLoading, error, mutate: setApp } = useApi(
     () => {
       if (!tenantId) return Promise.reject(new Error('No tenant ID'));
       return iam.getApp(tenantId, clientId);
@@ -57,6 +59,45 @@ export default function AppDetailClient() {
       onError: (err) => {
         toast({
           title: 'Failed to delete application',
+          description: err instanceof Error ? err.message : 'Unknown error',
+          variant: 'destructive',
+        });
+      },
+    },
+  );
+
+  const updateMutation = useMutation(
+    async (name: string) => {
+      if (!tenantId) throw new Error('No tenant ID');
+      // Rename sends the name alone: the REST UpdateApp treats absent
+      // redirect URIs and grant types as unchanged, so the page never
+      // rewrites them from a possibly stale copy of the record.
+      const response = await iam.updateApp({ tenantId, clientId, name });
+      // A PUT the server answers with an empty body is still a success:
+      // without data the mutation would fail as an empty response and the
+      // page would keep showing the old name.
+      if (response.error === undefined && response.data === undefined) {
+        return { ...response, data: {} as NonNullable<typeof response.data> };
+      }
+      return response;
+    },
+    {
+      onSuccess: (updated, name) => {
+        toast({ title: 'Application updated', variant: 'success' });
+        // Show the app UpdateApp answered (the submitted name when the answer
+        // carries none): a GetApp re-read can still return the old name.
+        const raw = updated as unknown as (AppWire & { app?: AppWire }) | null | undefined;
+        const returned: AppWire | null = raw?.app ?? raw ?? null;
+        setApp((prev) => {
+          const prevRaw = prev as unknown as (AppWire & { app?: AppWire }) | null | undefined;
+          const current: AppWire = prevRaw?.app ?? prevRaw ?? {};
+          const next: AppWire = { ...current, ...returned, name: returned?.name || name };
+          return { app: next } as unknown as NonNullable<typeof prev>;
+        });
+      },
+      onError: (err) => {
+        toast({
+          title: 'Failed to update application',
           description: err instanceof Error ? err.message : 'Unknown error',
           variant: 'destructive',
         });
@@ -149,6 +190,11 @@ export default function AppDetailClient() {
               </ul>
             )}
           </div>
+          <AppRenameForm
+            name={a?.name ?? ''}
+            saving={updateMutation.isLoading}
+            onSave={(name) => updateMutation.mutate(name)}
+          />
           {a?.created_at && (
             <div className="text-xs text-muted-foreground">
               Created {new Date(a.created_at).toLocaleString()}

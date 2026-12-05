@@ -170,6 +170,17 @@ func (e ErrInvalidPolicySpec) Error() string {
 }
 
 // ErrMissingRole is returned when role name is required but not provided
+// ErrPolicyTestNoDecision is returned when a policy test yields no
+// allow/deny decision for the submitted case: the upstream evaluation
+// failed, so the handler answers 500 whatever the reason text says.
+type ErrPolicyTestNoDecision struct {
+	Reason string
+}
+
+func (e ErrPolicyTestNoDecision) Error() string {
+	return fmt.Sprintf("policy test returned no decision: %s", e.Reason)
+}
+
 type ErrMissingRole struct{}
 
 func (e ErrMissingRole) Error() string {

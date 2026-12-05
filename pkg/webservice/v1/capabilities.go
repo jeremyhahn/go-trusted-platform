@@ -167,6 +167,8 @@ func buildCapabilities(
 			case notConfigured:
 				c.Service = missing
 				c.Enabled, c.Reason = false, CapabilityReasonNotConfigured+missing
+			case backendUnimplemented(route):
+				c.Enabled, c.Reason = false, CapabilityReasonUnimplemented
 			}
 			routes = append(routes, c)
 		}
@@ -189,6 +191,14 @@ func buildCapabilities(
 		}
 	}
 	return CapabilitiesResponse{Capabilities: caps, Total: len(caps), Enabled: enabled}
+}
+
+// backendUnimplemented reports whether a route's handler says its backend
+// does not serve the operation (e.g. an IAM verb the pinned embedded
+// transport does not dispatch), so the route is advertised as disabled.
+func backendUnimplemented(route *mux.Route) bool {
+	gate, ok := route.GetHandler().(interface{ CapabilityUnimplemented() bool })
+	return ok && gate.CapabilityUnimplemented()
 }
 
 func serviceCapability(e *ServiceEntry) Capability {

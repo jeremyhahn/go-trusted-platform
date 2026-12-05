@@ -1167,8 +1167,48 @@ export async function mockExtendedIAMApi(
 // Test Suites
 // ============================================================================
 
+/**
+ * The app and policy pages gate their list read and their controls on
+ * GET /api/v1/capabilities and fail closed (#2054): the mocked server offers
+ * every app and policy op, so the list loads and Rotate Secret is enabled.
+ */
+const IAM_APP_POLICY_OPS = [
+  'GET /api/v1/iam/tenants/{tenant}/apps',
+  'GET /api/v1/iam/tenants/{tenant}/apps/{id}',
+  'POST /api/v1/iam/tenants/{tenant}/apps',
+  'PUT /api/v1/iam/tenants/{tenant}/apps/{id}',
+  'DELETE /api/v1/iam/tenants/{tenant}/apps/{id}',
+  'POST /api/v1/iam/tenants/{tenant}/apps/{id}/rotate',
+  'GET /api/v1/iam/tenants/{tenant}/policies',
+  'GET /api/v1/iam/tenants/{tenant}/policies/{id}',
+  'POST /api/v1/iam/tenants/{tenant}/policies',
+  'PUT /api/v1/iam/tenants/{tenant}/policies/{id}',
+  'DELETE /api/v1/iam/tenants/{tenant}/policies/{id}',
+  'POST /api/v1/iam/tenants/{tenant}/policies/validate',
+  'POST /api/v1/iam/tenants/{tenant}/policies/test',
+];
+
+/**
+ * Offers the app and policy ops only. Install it in the Policies and
+ * Applications blocks alone: the users, roles and groups pages gate their
+ * controls on the same endpoint, and this list would leave them disabled.
+ */
+async function mockAppPolicyCapabilities(page: Page): Promise<void> {
+  await page.route('**/api/v1/capabilities*', (route: Route) =>
+    route.fulfill({
+      status: 200,
+      contentType: 'application/json',
+      body: JSON.stringify({
+        capabilities: IAM_APP_POLICY_OPS.map((op) => ({ op, kind: 'route', enabled: true })),
+        total: IAM_APP_POLICY_OPS.length,
+        enabled: IAM_APP_POLICY_OPS.length,
+      }),
+    }),
+  );
+}
+
 test.describe('IAM Management', () => {
-  test.beforeEach(() => {
+  test.beforeEach(async () => {
     resetIdCounters();
     resetIAMIdCounters();
   });
@@ -2493,6 +2533,7 @@ test.describe('IAM Management', () => {
   // ==========================================================================
   test.describe('Policies', () => {
     test.beforeEach(async ({ page }) => {
+      await mockAppPolicyCapabilities(page);
       await createTenantOwnerSession(page.context());
     });
 
@@ -2882,9 +2923,9 @@ test.describe('IAM Management', () => {
         },
       };
 
-      // Rotate secret: POST /api/v1/iam/tenants/{tenantId}/apps/{clientId}/rotate-secret
+      // Rotate secret: POST /api/v1/iam/tenants/{tenantId}/apps/{clientId}/rotate
       // This must be registered BEFORE the more general apps/* route
-      await page.route('**/api/v1/iam/tenants/*/apps/*/rotate-secret', async (route: Route, request: Request) => {
+      await page.route('**/api/v1/iam/tenants/*/apps/*/rotate', async (route: Route, request: Request) => {
         const method = request.method();
         const url = request.url();
 
@@ -2894,7 +2935,7 @@ test.describe('IAM Management', () => {
             return;
           }
 
-          const clientId = extractIdFromUrl(url, /\/apps\/([^/?]+)\/rotate-secret/);
+          const clientId = extractIdFromUrl(url, /\/apps\/([^/?]+)\/rotate/);
           const app = state.apps.find((a) => a.clientId === clientId);
 
           if (!app) {
@@ -2921,8 +2962,8 @@ test.describe('IAM Management', () => {
         const method = request.method();
         const url = request.url();
 
-        // Skip rotate-secret endpoint (handled above)
-        if (url.includes('/rotate-secret')) {
+        // Skip rotate endpoint (handled above)
+        if (url.includes('/rotate')) {
           await route.continue();
           return;
         }
@@ -3568,6 +3609,10 @@ test.describe('IAM Management', () => {
   // Applications (OAuth Apps) Tests
   // ==========================================================================
   test.describe('Applications', () => {
+    test.beforeEach(async ({ page }) => {
+      await mockAppPolicyCapabilities(page);
+    });
+
     // ========================================================================
     // Application Types for /iam/apps page
     // ========================================================================
@@ -3727,8 +3772,8 @@ test.describe('IAM Management', () => {
         await route.continue();
       });
 
-      // Rotate secret: POST /api/v1/iam/tenants/{tenantId}/apps/{clientId}/rotate-secret
-      await page.route('**/api/v1/iam/tenants/*/apps/*/rotate-secret', async (route: Route, request: Request) => {
+      // Rotate secret: POST /api/v1/iam/tenants/{tenantId}/apps/{clientId}/rotate
+      await page.route('**/api/v1/iam/tenants/*/apps/*/rotate', async (route: Route, request: Request) => {
         const method = request.method();
         const url = request.url();
 
@@ -3738,7 +3783,7 @@ test.describe('IAM Management', () => {
             return;
           }
 
-          const clientId = extractIdFromUrl(url, /\/apps\/([^/?]+)\/rotate-secret$/);
+          const clientId = extractIdFromUrl(url, /\/apps\/([^/?]+)\/rotate$/);
           const app = state.apps.find((a) => a.clientId === clientId);
 
           if (!app) {
@@ -3765,8 +3810,8 @@ test.describe('IAM Management', () => {
         const method = request.method();
         const url = request.url();
 
-        // Skip if this is the rotate-secret endpoint
-        if (url.includes('/rotate-secret')) {
+        // Skip if this is the rotate endpoint
+        if (url.includes('/rotate')) {
           await route.continue();
           return;
         }
@@ -4347,7 +4392,7 @@ test.describe('IAM Management', () => {
       await expect(loadingSpinner).toBeVisible({ timeout: 2000 });
     });
 
-    test('should show toast when rotate secret is clicked', async ({ page }) => {
+    test('rotates the client secret after the confirmation and shows it once', async ({ page }) => {
       const apps = [
         createMockOAuthApp({
           clientId: 'rotate-app',
@@ -4363,14 +4408,78 @@ test.describe('IAM Management', () => {
       // Wait for app to load
       await expect(page.getByText('Rotate Secret App')).toBeVisible();
 
+      // Accept the confirmation the page raises before it rotates
+      let dialogMessage = '';
+      page.once('dialog', (dialog) => {
+        dialogMessage = dialog.message();
+        void dialog.accept();
+      });
+
+      // Click on actions menu
+      await page.getByRole('row', { name: /Rotate Secret App/i }).getByRole('button').last().click();
+
+      const rotated = page.waitForResponse(
+        (r) => r.url().includes('/apps/rotate-app/rotate') && r.request().method() === 'POST'
+      );
+
+      // Click rotate secret
+      await page.getByRole('menuitem', { name: /rotate secret/i }).click();
+
+      const response = await rotated;
+      const { clientSecret } = (await response.json()) as { clientSecret: string };
+      expect(dialogMessage).toContain('Rotate Secret App');
+      expect(clientSecret).toBeTruthy();
+
+      // The new secret is shown once, with the success toast
+      await expect(page.getByText('New client secret for Rotate Secret App')).toBeVisible();
+      await expect(page.getByText(clientSecret)).toBeVisible();
+      await expect(page.getByText('Client secret rotated').first()).toBeVisible();
+
+      // Dismiss hides the secret for good
+      await page.getByRole('button', { name: 'Dismiss' }).click();
+      await expect(page.getByText(clientSecret)).toHaveCount(0);
+      await expect(page.getByText('New client secret for Rotate Secret App')).toHaveCount(0);
+    });
+
+    test('does not rotate when the confirmation is dismissed', async ({ page }) => {
+      const apps = [
+        createMockOAuthApp({
+          clientId: 'rotate-app',
+          name: 'Rotate Secret App',
+        }),
+      ];
+
+      await mockOAuthAppsApi(page, { initialApps: apps });
+      await mockTenantApi(page);
+
+      await page.goto('/iam/apps');
+
+      // Wait for app to load
+      await expect(page.getByText('Rotate Secret App')).toBeVisible();
+
+      let rotatePosts = 0;
+      page.on('request', (request) => {
+        if (request.method() === 'POST' && request.url().includes('/rotate')) {
+          rotatePosts += 1;
+        }
+      });
+
+      let dialogSeen = false;
+      page.once('dialog', (dialog) => {
+        dialogSeen = true;
+        void dialog.dismiss();
+      });
+
       // Click on actions menu
       await page.getByRole('row', { name: /Rotate Secret App/i }).getByRole('button').last().click();
 
       // Click rotate secret
       await page.getByRole('menuitem', { name: /rotate secret/i }).click();
 
-      // Should show coming soon toast (as per the page implementation)
-      await expect(page.getByText(/feature coming soon|coming soon/i).first()).toBeVisible();
+      // The confirmation was raised and dismissed; nothing was posted
+      await expect.poll(() => dialogSeen).toBe(true);
+      expect(rotatePosts).toBe(0);
+      await expect(page.getByText(/New client secret/i)).toHaveCount(0);
     });
 
     test('should display client ID truncated in table', async ({ page }) => {

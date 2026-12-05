@@ -504,6 +504,9 @@ message TestIAMPolicyRequest {
   string resource = 6;
   map<string, string> context = 7;
   map<string, string> attributes = 8;
+  // Name of the policy the case is evaluated against; the IAM service
+  // runs test cases against one named policy and requires it.
+  string policy_name = 9;
 }
 
 message TestIAMPolicyResponse {

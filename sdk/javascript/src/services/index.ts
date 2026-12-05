@@ -47,7 +47,12 @@ export type {
   BMCProvisionResult,
 } from './bmc-service.js';
 export { GatewayService } from './gateway-service.js';
-export { IAMService } from './iam-service.js';
+export {
+  IAMService,
+  MissingPolicyNameError,
+  MISSING_POLICY_DECISION,
+  MISSING_POLICY_NAME,
+} from './iam-service.js';
 export { IDevIDService } from './idevid-service.js';
 export { KMSService } from './kms-service.js';
 export { OverlayService } from './overlay-service.js';
