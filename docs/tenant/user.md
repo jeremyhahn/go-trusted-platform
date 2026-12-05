@@ -129,10 +129,10 @@ differs from the platform barrier that gates `platformd` start-up, is explained
 in [`docs/barrier/`](../barrier/user.md#tenant-barriers).
 
 ```bash
-platformctl tenant barrier init tenant-a
+platformctl tenant barrier init tenant-a      # prompts for the passphrase without echo
 platformctl tenant barrier status tenant-a
 platformctl tenant barrier seal tenant-a
-platformctl tenant barrier unseal tenant-a --key-hex <key>
+platformctl tenant barrier unseal tenant-a    # or --passphrase-file <path>
 ```
 
 Two things to get right:

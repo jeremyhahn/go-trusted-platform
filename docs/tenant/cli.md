@@ -164,21 +164,34 @@ barrier has its own verbs, `platformctl barrier`
 
 | Verb | Positional | Flags |
 |---|---|---|
-| `init` | `<tenant-name>` | `--threshold`, `--shares` — leave both `0` (deterministic init); the service refuses a non-zero value with `InvalidArgument`, since it cannot split the barrier into shares |
-| `unseal` | `<tenant-name>` | `--key-hex`, `--key-base64` |
+| `init` | `<tenant-name>` | `--passphrase-file` (a path, or `-` for stdin; without it a no-echo prompt); `--threshold`, `--shares` — leave both `0`; the service refuses a non-zero value with `InvalidArgument`, since it cannot split the barrier into shares |
+| `unseal` | `<tenant-name>` | `--passphrase-file` (a path, or `-` for stdin; without it a no-echo prompt) |
 | `seal` | `<tenant-name>` | — |
 | `status` | `<tenant-name>` | — |
 
 ```bash
-platformctl tenant barrier init tenant-a
+platformctl tenant barrier init tenant-a --passphrase-file /path/to/passphrase
 platformctl tenant barrier status tenant-a
 platformctl tenant barrier seal tenant-a
+platformctl tenant barrier unseal tenant-a --passphrase-file /path/to/passphrase
 ```
 
-**Do not type an unseal key as a command-line argument in an interactive
-shell.** `--key-hex` and `--key-base64` take the key material directly, and a
-shell with history recording will record it. Prefer a mechanism that does not
-land the key in `~/.*_history` or in the process table.
+**Pass the barrier passphrase by prompt or file, not on the command line.**
+Init and unseal read it from the no-echo prompt or from `--passphrase-file`,
+so it lands in neither the process table nor shell history. An empty
+passphrase is refused.
+
+The v1 `--key-hex` / `--key-base64` unseal flags still work, so existing
+automation is not broken: each sends its decoded bytes as the unseal key, as
+in v1, and is refused with `--passphrase-file` or with the other. They are
+deprecated (hidden from help, with a warning on use) because they put the
+secret in the process arguments. Retirement plan: move scripts to
+`--key-file` (write the same key bytes to a 0600 file, or pipe them to
+`--key-file -`). `--key-file` sends the bytes exactly as stored, where
+`--passphrase-file` trims one trailing newline, so a key ending in a `\n` or
+`\r` byte unseals unchanged; the flags are removed no earlier than the release
+after the one that deprecates them, announced in the release notes. See
+"Barrier passphrase contract, v1 to v2" in [api.md](api.md).
 
 **Per-tenant barriers may not be supported** in a given configuration — the
 error is `ErrBarrierNotSupported`, mapped to 501. That is a capability answer,

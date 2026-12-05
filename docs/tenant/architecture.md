@@ -88,7 +88,7 @@ owned abstractions rather than coding protected memory directly.
    not held here. Rotation rewraps the key and leaves the data alone.
 3. **Barrier.** When sealed, a tenant's data is inaccessible until an unseal key
    is supplied. The unseal key is the highest-value secret in the feature and
-   passes through the CLI as `--key-hex` / `--key-base64` — see
+   is read by the CLI from a no-echo prompt or `--passphrase-file` — see
    [cli.md](cli.md) §5.
 4. **Tenant administration.** Scoped on gRPC, QUIC and MCP: reads need
    `tenant:read`; lifecycle, quota, DEK and barrier init/seal/unseal need

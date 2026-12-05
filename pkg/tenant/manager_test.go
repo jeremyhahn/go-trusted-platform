@@ -27,6 +27,7 @@ import (
 	"time"
 
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/client/iam"
+	sdkerrors "github.com/jeremyhahn/go-quicbaas/sdk/go/errors"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/tenant/quota"
 )
 
@@ -41,6 +42,10 @@ type mockIAMClient struct {
 	listErr   error
 	updateErr error
 	deleteErr error
+
+	// onDelete, when set, runs inside Delete after the deleteErr check and
+	// before the tenant record is removed; its error is returned.
+	onDelete func(tenantID string) error
 
 	// Role reconcile state: the roles each tenant carries, and how many
 	// Reconcile calls wrote something.
@@ -137,7 +142,7 @@ func (m *mockIAMClient) Get(ctx context.Context, tenantID string) (*iam.Tenant, 
 
 	tenant, ok := m.tenants[tenantID]
 	if !ok {
-		return nil, errors.New("tenant not found")
+		return nil, sdkerrors.NewNotFound("tenant", "tenant not found")
 	}
 
 	return tenant, nil
@@ -201,7 +206,7 @@ func (m *mockIAMClient) Update(ctx context.Context, tenantID string, req *iam.Up
 
 	tenant, ok := m.tenants[tenantID]
 	if !ok {
-		return nil, errors.New("tenant not found")
+		return nil, sdkerrors.NewNotFound("tenant", "tenant not found")
 	}
 
 	if req.DisplayName != "" {
@@ -215,6 +220,11 @@ func (m *mockIAMClient) Update(ctx context.Context, tenantID string, req *iam.Up
 func (m *mockIAMClient) Delete(ctx context.Context, tenantID string) error {
 	if m.deleteErr != nil {
 		return m.deleteErr
+	}
+	if m.onDelete != nil {
+		if err := m.onDelete(tenantID); err != nil {
+			return err
+		}
 	}
 
 	m.mu.Lock()
@@ -2573,6 +2583,42 @@ func TestDeleteTenant_WithDEKIsolation(t *testing.T) {
 	dekClient.mu.RUnlock()
 	if exists {
 		t.Error("expected DEK to be deleted from mock client")
+	}
+}
+
+// A refused IAM delete leaves a live tenant, so its DEK must survive: the
+// key is deleted only after IAM deprovisioning succeeds.
+func TestDeleteTenant_IAMRefusalKeepsTheDEK(t *testing.T) {
+	manager, iamClient, dekClient := newTestManagerWithDEK(t)
+	ctx := context.Background()
+
+	created, err := manager.CreateTenant(ctx, &CreateTenantRequest{Name: "dek-kept"})
+	if err != nil {
+		t.Fatalf("failed to create tenant: %v", err)
+	}
+	iamClient.onDelete = func(string) error { return errors.New("deprovision refused") }
+
+	if err := manager.DeleteTenant(ctx, created.ID); err == nil {
+		t.Fatal("DeleteTenant should fail when IAM refuses the delete")
+	}
+	dekClient.mu.RLock()
+	_, exists := dekClient.deks[created.ID]
+	dekClient.mu.RUnlock()
+	if !exists {
+		t.Error("the DEK was deleted although IAM refused the tenant delete")
+	}
+}
+
+// DEK routes are a capability only with DEK isolation on: a DEK client
+// with isolation off answers every DEK request with a refusal.
+func TestDEKConfigured_NeedsDEKIsolation(t *testing.T) {
+	manager, _, _ := newTestManagerWithDEK(t)
+	if !manager.DEKConfigured() {
+		t.Fatal("DEKConfigured = false with a DEK client and isolation on")
+	}
+	manager.config.EnableDEKIsolation = false
+	if manager.DEKConfigured() {
+		t.Error("DEKConfigured = true with DEK isolation off")
 	}
 }
 

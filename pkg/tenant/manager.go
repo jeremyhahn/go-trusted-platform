@@ -15,6 +15,7 @@ package tenant
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"sort"
@@ -48,6 +49,11 @@ type TenantBarrierClient interface {
 	// TenantBarrierStatus reports the current sealed/initialized state and
 	// active strategy metadata of a per-tenant barrier.
 	TenantBarrierStatus(ctx context.Context, req *quicbaassdk.QRDBTenantBarrierStatusRequest) (*quicbaassdk.QRDBTenantBarrierStatusResponse, error)
+
+	// TenantIsolationType reports the tenant's engine isolation type. Only
+	// barrier, volume and raft tenants route their data through the
+	// per-tenant barrier.
+	TenantIsolationType(ctx context.Context, tenantID string) (string, error)
 }
 
 // TenantBarrierState describes the current state of a per-tenant barrier as
@@ -72,6 +78,12 @@ type TenantBarrierState struct {
 	// HardwareBacked is true when the active strategy uses dedicated
 	// cryptographic hardware (HSM, TPM, etc.).
 	HardwareBacked bool
+
+	// Isolation is the tenant's isolation type ("prefix", "barrier",
+	// "volume", "raft"). Only barrier, volume and raft tenants have a
+	// per-tenant barrier; for any other the barrier fields are not
+	// applicable and stay zero.
+	Isolation string
 }
 
 // DEKStatus represents the status of a tenant's DEK.
@@ -139,6 +151,9 @@ type Manager struct {
 	// Per-tenant barrier client for barrier init/unseal
 	tenantBarrierClient TenantBarrierClient
 
+	// Tenants whose DEK deletion is owed after the IAM delete
+	pendingDEK PendingDEKCleanupStore
+
 	// Platform barrier manager for global barrier awareness
 	barrierManager *barrier.Manager
 
@@ -163,8 +178,13 @@ type ManagerConfig struct {
 	BarrierManager      *barrier.Manager
 	QuotaEnforcer       *quota.Enforcer
 	UsageTracker        *quota.Tracker
-	Config              *Config
-	Logger              *slog.Logger
+	// PendingDEKCleanup records tenants whose DEK deletion is still owed
+	// after their IAM record is gone. Nil selects an in-process store; a
+	// deployment with DEK isolation passes NewFilePendingDEKCleanupStore so
+	// the record survives a restart.
+	PendingDEKCleanup PendingDEKCleanupStore
+	Config            *Config
+	Logger            *slog.Logger
 }
 
 // CreateTenantRequest contains parameters for creating a new tenant.
@@ -233,8 +253,12 @@ func NewManager(cfg *ManagerConfig) (*Manager, error) {
 		barrierManager:      cfg.BarrierManager,
 		quotaEnforcer:       cfg.QuotaEnforcer,
 		usageTracker:        cfg.UsageTracker,
+		pendingDEK:          cfg.PendingDEKCleanup,
 		config:              cfg.Config,
 		logger:              cfg.Logger,
+	}
+	if m.pendingDEK == nil {
+		m.pendingDEK = NewMemoryPendingDEKCleanupStore()
 	}
 
 	return m, nil
@@ -245,7 +269,9 @@ func NewManager(cfg *ManagerConfig) (*Manager, error) {
 // 1. Create in QuicBaaS IAM
 // 2. Initialize quotas
 // 3. Create DEK (if enabled)
-// 4. Initialize per-tenant barrier (if barrier client configured)
+//
+// The per-tenant barrier is left uninitialized; the operator initializes it
+// with InitTenantBarrier.
 func (m *Manager) CreateTenant(ctx context.Context, req *CreateTenantRequest) (*TenantEntity, error) {
 	if req == nil {
 		return nil, ErrInvalidRequest{Reason: "create request is required"}
@@ -264,6 +290,12 @@ func (m *Manager) CreateTenant(ctx context.Context, req *CreateTenantRequest) (*
 	existingTenant, err := m.GetTenantByName(ctx, req.Name)
 	if err == nil && existingTenant != nil {
 		return nil, ErrTenantExists{Name: req.Name}
+	}
+	// Create only after a completed lookup established absence: a failed
+	// uniqueness check must not fall through to the IAM create.
+	var notFound ErrTenantNotFound
+	if err != nil && !errors.As(err, &notFound) {
+		return nil, err
 	}
 
 	// Generate tenant ID
@@ -366,19 +398,9 @@ func (m *Manager) CreateTenant(ctx context.Context, req *CreateTenantRequest) (*
 		})
 	}
 
-	// Step 4: Initialize per-tenant barrier (non-fatal on failure)
-	if m.tenantBarrierClient != nil {
-		if barrierErr := m.initTenantBarrierInternal(ctx, tenantID); barrierErr != nil {
-			m.logger.Warn("failed to initialize per-tenant barrier during creation; barrier can be initialized later",
-				slog.String("tenant_id", tenantID),
-				slog.Any("error", barrierErr),
-			)
-		} else {
-			m.logger.Info("per-tenant barrier initialized",
-				slog.String("tenant_id", tenantID),
-			)
-		}
-	}
+	// The per-tenant barrier is not initialized here. Its passphrase comes
+	// only from the operator in InitTenantBarrier and is never defaulted, so
+	// creation leaves the barrier uninitialized and sends no Initialize.
 
 	// Transition to active state
 	if err := entity.SetState(StateActive); err != nil {
@@ -456,7 +478,13 @@ func (m *Manager) GetTenantByName(ctx context.Context, name string) (*TenantEnti
 	// Fetch from IAM
 	iamTenant, err := m.getFromIAMByName(ctx, name)
 	if err != nil {
-		return nil, ErrTenantNotFound{Name: name}
+		// Only a completed walk that found no match is "not found"; a
+		// failed page read keeps its storage error.
+		var nf ErrTenantNotFound
+		if errors.As(err, &nf) {
+			return nil, ErrTenantNotFound{Name: name}
+		}
+		return nil, err
 	}
 
 	entity := FromIAM(iamTenant)
@@ -571,8 +599,9 @@ func (m *Manager) UpdateTenant(ctx context.Context, id string, req *UpdateTenant
 // Steps:
 // 1. Set state to deleting
 // 2. Delete DEK
-// 3. Seal the per-tenant barrier
-// 4. Delete from QuicBaaS IAM
+// 3. Delete from QuicBaaS IAM, which deprovisions the tenant's users and
+// then destroys the per-tenant barrier. The platform does not seal the
+// barrier first: the upstream user deprovisioning refuses a sealed tenant.
 func (m *Manager) DeleteTenant(ctx context.Context, id string) error {
 	if id == "" {
 		return ErrInvalidRequest{Reason: "tenant ID is required"}
@@ -580,6 +609,24 @@ func (m *Manager) DeleteTenant(ctx context.Context, id string) error {
 
 	entity, err := m.GetTenant(ctx, id)
 	if err != nil {
+		// A tenant IAM already deleted may still owe its DEK cleanup
+		// (key-service error, or a process exit before it): a retry by
+		// tenant ID finishes it.
+		var nf ErrTenantNotFound
+		if errors.As(err, &nf) {
+			if pending, perr := m.pendingDEK.Has(ctx, id); perr == nil && pending {
+				// GetTenant reports any IAM failure as not found; only
+				// IAM's own not-found authorizes the key deletion.
+				gone, gerr := m.tenantGone(ctx, id)
+				if gerr != nil {
+					return gerr
+				}
+				if !gone {
+					return ErrStorageFailed{Operation: "DeleteTenant", Err: fmt.Errorf("tenant %s still present in IAM", id)}
+				}
+				return m.cleanupTenantDEK(ctx, id)
+			}
+		}
 		return err
 	}
 
@@ -588,63 +635,97 @@ func (m *Manager) DeleteTenant(ctx context.Context, id string) error {
 		slog.String("name", entity.Name),
 	)
 
-	// Step 1: Set state to deleting
+	// Step 1: the barrier precondition, before any destructive work. IAM
+	// deprovisions the tenant's users through its open barrier, so a sealed
+	// barrier would refuse the delete after the state change and the DEK
+	// removal; refuse it here instead, with nothing changed.
+	if err := m.requireDeletableBarrier(ctx, id); err != nil {
+		return err
+	}
+
+	// Step 2: Set state to deleting on the caller's copy; it is published
+	// only once the DEK cleanup intent is recorded, so a failed record
+	// leaves the cached tenant as it was.
 	if err := entity.SetState(StateDeleting); err != nil {
 		return err
 	}
+
+	// Step 3: record the DEK cleanup the delete will owe, before the IAM
+	// record goes: a process exit between the IAM delete and the key delete
+	// then leaves a record a retry by tenant ID acts on.
+	ownsDEK := m.config.EnableDEKIsolation && entity.DEKPath != ""
+	if ownsDEK {
+		if err := m.pendingDEK.Add(ctx, id); err != nil {
+			return ErrStorageFailed{Operation: "DeleteTenant record DEK cleanup", Err: err}
+		}
+	}
+	prior, hadPrior := m.cache.Load(id)
 	m.cache.Store(id, entity)
 
-	// Step 2: Delete DEK
-	if m.config.EnableDEKIsolation && entity.DEKPath != "" {
-		if err := m.deleteTenantDEK(ctx, id); err != nil {
-			m.logger.Error("failed to delete DEK",
-				slog.String("tenant_id", id),
-				slog.String("dek_path", entity.DEKPath),
-				slog.Any("error", err),
-			)
-			// Continue with deletion, log the error
-		} else {
-			m.logger.Info("DEK deleted for tenant",
-				slog.String("tenant_id", id),
-				slog.String("dek_path", entity.DEKPath),
-			)
-		}
-	}
-
-	// Step 3: Seal the per-tenant barrier before IAM tenant deletion so any
-	// in-flight reads/writes are refused while the metadata cleanup runs.
-	// A failed seal is logged but does not block deletion — the IAM delete
-	// below removes the underlying QRDB tenant record which implicitly
-	// tears down the barrier registry entry.
-	if m.tenantBarrierClient != nil {
-		sealReq := &quicbaassdk.QRDBTenantBarrierSealRequest{TenantID: id}
-		if err := m.tenantBarrierClient.TenantBarrierSeal(ctx, sealReq); err != nil {
-			m.logger.Warn("failed to seal per-tenant barrier before delete",
-				slog.String("tenant_id", id),
-				slog.Any("error", err),
-			)
-		} else {
-			m.logger.Info("per-tenant barrier sealed before IAM delete",
-				slog.String("tenant_id", id),
-			)
-		}
-	}
-
-	// Step 4: Delete from QuicBaaS IAM
+	// Step 4: Delete from QuicBaaS IAM. The upstream delete deprovisions the
+	// tenant's users while the barrier is still open, then destroys it.
 	if err := m.deleteFromIAM(ctx, id); err != nil {
 		m.logger.Error("failed to delete tenant from IAM",
 			slog.String("tenant_id", id),
 			slog.Any("error", err),
 		)
-		return ErrStorageFailed{Operation: "DeleteTenant", Err: err}
+		// The error alone does not say whether IAM committed the delete
+		// (a lost response): ask IAM. Only a tenant IAM still holds is a
+		// refusal; one IAM reports gone was deleted; an unanswered lookup
+		// keeps the pending record for a retry to reconcile.
+		gone, gerr := m.tenantGone(ctx, id)
+		switch {
+		case gerr != nil:
+			m.logger.Warn("IAM delete outcome unknown; DEK cleanup stays pending",
+				slog.String("tenant_id", id), slog.Any("error", gerr))
+			return ErrStorageFailed{Operation: "DeleteTenant", Err: err}
+		case !gone:
+			// The tenant is still live and still needs its key.
+			if hadPrior {
+				m.cache.CompareAndSwap(id, entity, prior)
+			} else {
+				m.cache.CompareAndDelete(id, entity)
+			}
+			if ownsDEK {
+				if rerr := m.pendingDEK.Remove(ctx, id); rerr != nil {
+					m.logger.Warn("pending DEK cleanup record not cleared after a refused IAM delete",
+						slog.String("tenant_id", id), slog.Any("error", rerr))
+				}
+			}
+			return ErrStorageFailed{Operation: "DeleteTenant", Err: err}
+		}
+		m.logger.Info("IAM confirms the tenant deleted despite the delete error",
+			slog.String("tenant_id", id))
 	}
 
-	// Remove from cache
+	// The IAM record is gone: drop the cached entry whatever the key
+	// cleanup does.
 	m.cache.Delete(id)
-
-	// Invalidate usage tracker cache
 	if m.usageTracker != nil {
 		m.usageTracker.Invalidate(id)
+	}
+	// The QRDB client bound to the tenant goes with it.
+	if f, ok := m.tenantBarrierClient.(interface{ forget(string) }); ok {
+		f.forget(id)
+	}
+
+	// Step 5: Delete the DEK only once IAM has deprovisioned the tenant: a
+	// refused IAM delete leaves a live tenant, which still needs its key. A
+	// failure keeps the pending record and is returned, so the caller can
+	// retry the delete by tenant ID.
+	if ownsDEK {
+		if err := m.cleanupTenantDEK(ctx, id); err != nil {
+			m.logger.Error("failed to delete DEK; cleanup pending",
+				slog.String("tenant_id", id),
+				slog.String("dek_path", entity.DEKPath),
+				slog.Any("error", err),
+			)
+			return err
+		}
+		m.logger.Info("DEK deleted for tenant",
+			slog.String("tenant_id", id),
+			slog.String("dek_path", entity.DEKPath),
+		)
 	}
 
 	m.logger.Info("tenant deleted successfully",
@@ -1007,9 +1088,19 @@ func (m *Manager) GetTenantDEKStatus(ctx context.Context, tenantID string) (*DEK
 // InitTenantBarrier explicitly initializes the per-tenant barrier for the
 // given tenant. This is useful when the automatic initialization during
 // CreateTenant was skipped or failed.
-func (m *Manager) InitTenantBarrier(ctx context.Context, tenantID string) error {
+//
+// The passphrase is supplied by the operator in the Initialize request. It is
+// passed straight to the barrier and never stored, logged or defaulted; an
+// empty one is refused with ErrInvalidRequest before the barrier is called
+// (go-qrdb refuses it with ErrEmptyPassphrase too).
+// A tenant whose data does not route through a per-tenant barrier (prefix
+// isolation) is refused with ErrInvalidRequest.
+func (m *Manager) InitTenantBarrier(ctx context.Context, tenantID string, passphrase []byte) error {
 	if tenantID == "" {
 		return ErrInvalidRequest{Reason: "tenant ID is required"}
+	}
+	if len(passphrase) == 0 {
+		return ErrInvalidRequest{Reason: "barrier passphrase is required"}
 	}
 
 	if m.tenantBarrierClient == nil {
@@ -1021,11 +1112,17 @@ func (m *Manager) InitTenantBarrier(ctx context.Context, tenantID string) error 
 		return err
 	}
 
-	return m.initTenantBarrierInternal(ctx, tenantID)
+	if err := m.requireBarrierIsolation(ctx, tenantID, "init"); err != nil {
+		return err
+	}
+
+	return m.initTenantBarrierInternal(ctx, tenantID, passphrase)
 }
 
 // UnsealTenantBarrier explicitly unseals a per-tenant barrier using the
 // provided key material.
+// A tenant whose data does not route through a per-tenant barrier (prefix
+// isolation) is refused with ErrInvalidRequest.
 func (m *Manager) UnsealTenantBarrier(ctx context.Context, tenantID string, key []byte) error {
 	if tenantID == "" {
 		return ErrInvalidRequest{Reason: "tenant ID is required"}
@@ -1041,6 +1138,10 @@ func (m *Manager) UnsealTenantBarrier(ctx context.Context, tenantID string, key 
 
 	// Verify tenant exists
 	if _, err := m.GetTenant(ctx, tenantID); err != nil {
+		return err
+	}
+
+	if err := m.requireBarrierIsolation(ctx, tenantID, "unseal"); err != nil {
 		return err
 	}
 
@@ -1068,12 +1169,17 @@ func (m *Manager) UnsealTenantBarrier(ctx context.Context, tenantID string, key 
 // state. Subsequent reads and writes against the tenant's namespace fail
 // until the barrier is unsealed again via UnsealTenantBarrier. The tenant
 // must exist and its barrier must have been previously initialized.
+// A tenant whose data does not route through a per-tenant barrier (prefix
+// isolation) is refused with ErrInvalidRequest.
 func (m *Manager) SealTenantBarrier(ctx context.Context, tenantID string) error {
 	if tenantID == "" {
 		return ErrInvalidRequest{Reason: "tenant ID is required"}
 	}
 	if m.tenantBarrierClient == nil {
 		return ErrBarrierNotSupported{Operation: "SealTenantBarrier"}
+	}
+	if err := m.requireBarrierIsolation(ctx, tenantID, "seal"); err != nil {
+		return err
 	}
 
 	req := &quicbaassdk.QRDBTenantBarrierSealRequest{TenantID: tenantID}
@@ -1086,17 +1192,34 @@ func (m *Manager) SealTenantBarrier(ctx context.Context, tenantID string) error 
 	return nil
 }
 
-// TenantBarrierStatus returns the current sealed/initialized state and active
-// strategy metadata of a per-tenant barrier. When the barrier has never been
-// registered the response carries Sealed=true, Initialized=false, and an
-// empty Strategy — callers can use the Initialized flag to decide whether to
-// call InitTenantBarrier first.
+// TenantBarrierStatus returns the current sealed/initialized state, active
+// strategy metadata and isolation type of a per-tenant barrier. When the
+// barrier has never been registered the response carries Sealed=true,
+// Initialized=false, and an empty Strategy — callers can use the Initialized
+// flag to decide whether to call InitTenantBarrier first.
+//
+// A tenant whose isolation type has no per-tenant barrier (prefix isolation
+// reports "prefix") gets a state carrying only TenantID and Isolation, and
+// the barrier backend is not asked. A failed isolation lookup fails closed.
 func (m *Manager) TenantBarrierStatus(ctx context.Context, tenantID string) (*TenantBarrierState, error) {
 	if tenantID == "" {
 		return nil, ErrInvalidRequest{Reason: "tenant ID is required"}
 	}
 	if m.tenantBarrierClient == nil {
 		return nil, ErrBarrierNotSupported{Operation: "TenantBarrierStatus"}
+	}
+
+	iso, err := m.tenantBarrierClient.TenantIsolationType(ctx, tenantID)
+	if err != nil {
+		return nil, ErrStorageFailed{Operation: "TenantIsolationType", Err: err}
+	}
+	switch iso {
+	case string(quicbaassdk.TenantIsolationBarrier), string(quicbaassdk.TenantIsolationVolume), string(quicbaassdk.TenantIsolationRaft):
+	default:
+		if iso == "" {
+			iso = "prefix"
+		}
+		return &TenantBarrierState{TenantID: tenantID, Isolation: iso}, nil
 	}
 
 	req := &quicbaassdk.QRDBTenantBarrierStatusRequest{TenantID: tenantID}
@@ -1114,12 +1237,30 @@ func (m *Manager) TenantBarrierStatus(ctx context.Context, tenantID string) (*Te
 		Initialized:    resp.Initialized,
 		Strategy:       resp.Strategy,
 		HardwareBacked: resp.HardwareBacked,
+		Isolation:      iso,
 	}, nil
 }
 
 // BarrierManager returns the platform barrier manager, or nil if not configured.
 func (m *Manager) BarrierManager() *barrier.Manager {
 	return m.barrierManager
+}
+
+// BarrierConfigured reports whether the manager has a per-tenant barrier
+// backend. Without one, every barrier operation fails (GetStatus and Seal
+// with ErrBarrierNotSupported, Init and Unseal on the missing client), so a
+// transport mounts those operations as not configured instead.
+func (m *Manager) BarrierConfigured() bool {
+	return m != nil && m.tenantBarrierClient != nil
+}
+
+// DEKConfigured reports whether the manager has a per-tenant DEK backend.
+// Without one, RotateTenantDEK and GetTenantDEKStatus cannot answer.
+func (m *Manager) DEKConfigured() bool {
+	// A DEK client with isolation off serves no DEK route: GetTenantDEKStatus
+	// and RotateTenantDEKWithOptions refuse every request, so the capability
+	// is off too.
+	return m != nil && m.dekClient != nil && m.config.EnableDEKIsolation
 }
 
 // ---------------------------------------------------------------------------
@@ -1265,15 +1406,12 @@ func (m *Manager) getFromIAMByName(ctx context.Context, name string) (*iam.Tenan
 // visit with each tenant and the number of tenants read. The walk stops
 // when visit returns false.
 func (m *Manager) walkIAMTenants(ctx context.Context, visit func(t *iam.Tenant, total int) bool) error {
-	// The pinned embedded SDK ignores PageToken and returns no Pagination,
-	// so the walk reads the whole list once (PageSize 0) and the total is
-	// its length, as QuicBaaSIAMAdapter.ListTenants does.
-	resp, err := m.iamTenantClient.List(ctx, &iam.ListTenantsRequest{})
+	// The walk shares listAllIAMTenants with the directory, so a cold-cache
+	// lookup reaches tenants on every IAM page, not only the first.
+	all, err := m.listAllIAMTenants(ctx)
 	if err != nil {
 		return err
 	}
-	all := resp.Tenants
-	sort.SliceStable(all, func(i, j int) bool { return all[i].ID < all[j].ID })
 	for i := range all {
 		if !visit(&all[i], len(all)) {
 			return nil
@@ -1282,30 +1420,69 @@ func (m *Manager) walkIAMTenants(ctx context.Context, visit func(t *iam.Tenant, 
 	return nil
 }
 
+// listAllIAMTenants reads every IAM page, following NextPageToken, and
+// returns the tenants sorted by ID. A backend that hands back a token it
+// already gave is a pagination error: the rows read so far are not
+// published as a complete list. The pinned embedded SDK ignores PageToken
+// and returns no NextPageToken, so it is read in one request.
+func (m *Manager) listAllIAMTenants(ctx context.Context) ([]iam.Tenant, error) {
+	var all []iam.Tenant
+	seen := make(map[string]struct{})
+	token := ""
+	for {
+		resp, err := m.iamTenantClient.List(ctx, &iam.ListTenantsRequest{
+			PageSize:  0,
+			PageToken: token,
+		})
+		if err != nil {
+			return nil, err
+		}
+		next := resp.Pagination.NextPageToken
+		if next != "" {
+			if _, dup := seen[next]; dup || next == token {
+				return nil, ErrStorageFailed{
+					Operation: "list IAM tenants",
+					Err:       fmt.Errorf("%w %q", ErrIAMPageTokenRepeated, next),
+				}
+			}
+		}
+		all = append(all, resp.Tenants...)
+		// An empty page with a fresh token is not the end: IAM may filter
+		// a page down to nothing and still have rows on later pages.
+		if next == "" {
+			break
+		}
+		seen[next] = struct{}{}
+		token = next
+	}
+	sort.SliceStable(all, func(i, j int) bool { return all[i].ID < all[j].ID })
+	return all, nil
+}
+
+// listFromIAM reads the whole IAM tenant list and returns its limit/offset
+// window. It asks for page size 0: the embedded IAM list handler ignores page
+// tokens and returns no pagination, but answers page size 0 with every
+// tenant; a token-paging backend answers it with its default page and a
+// NextPageToken, which the walk follows. The total is the number of tenants
+// collected rather than Pagination.TotalCount, which the embedded handler
+// reports as 0, and the limit/offset window is cut after the walk.
 func (m *Manager) listFromIAM(ctx context.Context, limit, offset int) ([]iam.Tenant, int, error) {
-	// IAM pages by token, so skip the first offset tenants across pages
-	// and collect up to limit.
-	var (
-		tenants []iam.Tenant
-		total   int
-		skipped int
-	)
-	err := m.walkIAMTenants(ctx, func(t *iam.Tenant, pageTotal int) bool {
-		total = pageTotal
-		if limit <= 0 {
-			return false
-		}
-		if skipped < offset {
-			skipped++
-			return true
-		}
-		tenants = append(tenants, *t)
-		return len(tenants) < limit
-	})
+	all, err := m.listAllIAMTenants(ctx)
 	if err != nil {
 		return nil, 0, err
 	}
-	return tenants, total, nil
+
+	total := len(all)
+	if limit <= 0 || offset >= total {
+		return nil, total, nil
+	}
+	// Compare limit with what is left before adding it to offset: a huge
+	// limit (math.MaxInt) would wrap offset+limit negative.
+	end := total
+	if limit < total-offset {
+		end = offset + limit
+	}
+	return all[offset:end], total, nil
 }
 
 func (m *Manager) updateInIAM(ctx context.Context, entity *TenantEntity) error {
@@ -1362,10 +1539,12 @@ func (m *Manager) deleteTenantDEK(ctx context.Context, tenantID string) error {
 // Per-tenant barrier internal methods
 // ---------------------------------------------------------------------------
 
-// initTenantBarrierInternal calls the SDK to initialize the per-tenant barrier.
-func (m *Manager) initTenantBarrierInternal(ctx context.Context, tenantID string) error {
+// initTenantBarrierInternal calls the SDK to initialize the per-tenant barrier
+// with the operator's passphrase. The passphrase is never stored or logged.
+func (m *Manager) initTenantBarrierInternal(ctx context.Context, tenantID string, passphrase []byte) error {
 	req := &quicbaassdk.QRDBTenantBarrierInitRequest{
-		TenantID: tenantID,
+		TenantID:   tenantID,
+		Passphrase: passphrase,
 	}
 
 	if err := m.tenantBarrierClient.TenantBarrierInit(ctx, req); err != nil {
@@ -1376,5 +1555,50 @@ func (m *Manager) initTenantBarrierInternal(ctx context.Context, tenantID string
 		}
 	}
 
+	return nil
+}
+
+// requireBarrierIsolation refuses a barrier operation on a tenant whose data
+// does not route through a per-tenant barrier. Only barrier, volume and raft
+// tenants do; an empty type is the engine default, prefix. A failed lookup
+// fails closed.
+func (m *Manager) requireBarrierIsolation(ctx context.Context, tenantID, op string) error {
+	iso, err := m.tenantBarrierClient.TenantIsolationType(ctx, tenantID)
+	if err != nil {
+		return ErrStorageFailed{Operation: "TenantIsolationType", Err: err}
+	}
+	switch iso {
+	case string(quicbaassdk.TenantIsolationBarrier), string(quicbaassdk.TenantIsolationVolume), string(quicbaassdk.TenantIsolationRaft):
+		return nil
+	}
+	if iso == "" {
+		iso = "prefix"
+	}
+	return ErrInvalidRequest{Reason: fmt.Sprintf("tenant %s uses %s isolation: its data does not route through a per-tenant barrier, so barrier %s is refused", tenantID, iso, op)}
+}
+
+// requireDeletableBarrier refuses to delete a tenant whose per-tenant
+// barrier is initialized and sealed: IAM deprovisions the tenant's users
+// through the open barrier, so the delete would fail part-way. A manager
+// with no barrier backend, and a tenant with no per-tenant barrier (prefix
+// isolation) or an uninitialized one, pass. A failed status read fails
+// closed.
+func (m *Manager) requireDeletableBarrier(ctx context.Context, tenantID string) error {
+	if m.tenantBarrierClient == nil {
+		return nil
+	}
+	state, err := m.TenantBarrierStatus(ctx, tenantID)
+	if errors.Is(err, ErrBarrierClientUnavailable) {
+		// No tenant client resolves (barrier backend unreachable): the
+		// barrier cannot be read or unsealed here, so it does not block
+		// the delete.
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if state.Initialized && state.Sealed {
+		return ErrInvalidRequest{Reason: fmt.Sprintf("tenant %s has a sealed barrier: unseal it before deleting the tenant", tenantID)}
+	}
 	return nil
 }

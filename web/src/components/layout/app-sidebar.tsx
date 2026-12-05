@@ -74,6 +74,8 @@ const navigation = [
       { title: "Members", href: "/tenant/members" },
       { title: "Invitations", href: "/tenant/invitations" },
       { title: "Quotas", href: "/tenant/quotas" },
+      { title: "Barrier", href: "/tenant/barrier" },
+      { title: "Directory", href: "/tenant/directory" },
     ],
   },
   {

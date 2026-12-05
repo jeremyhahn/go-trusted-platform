@@ -27,3 +27,16 @@ type ErrAuthorizationRequired struct {
 func (e ErrAuthorizationRequired) Error() string {
 	return "tenant router: missing authorization guard: " + e.Guard
 }
+
+// ErrBarrierSecretBody is the 400 reason for a barrier init or unseal body
+// that does not decode. protojson names the offending value in its error,
+// and for these bodies that value is the passphrase or key, so the decode
+// error is never passed on.
+type ErrBarrierSecretBody struct {
+	Field string
+}
+
+// Error implements error without the decoded value.
+func (e ErrBarrierSecretBody) Error() string {
+	return "invalid request body: " + e.Field + " must be a JSON string (unseal key: base64); the value is not echoed"
+}

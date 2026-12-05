@@ -341,7 +341,7 @@ func (h *Handlers) InitBarrier(w http.ResponseWriter, r *http.Request) {
 	}
 	req := &platformv1.InitTenantBarrierRequest{}
 	if err := protorest.DecodeRequest(r, req); err != nil {
-		h.respWriter.Error400(w, r, err)
+		h.respWriter.Error400(w, r, ErrBarrierSecretBody{Field: "passphrase"})
 		return
 	}
 	req.TenantId = mux.Vars(r)["id"]
@@ -360,7 +360,7 @@ func (h *Handlers) UnsealBarrier(w http.ResponseWriter, r *http.Request) {
 	}
 	req := &platformv1.UnsealTenantBarrierRequest{}
 	if err := protorest.DecodeRequest(r, req); err != nil {
-		h.respWriter.Error400(w, r, err)
+		h.respWriter.Error400(w, r, ErrBarrierSecretBody{Field: "key"})
 		return
 	}
 	req.TenantId = mux.Vars(r)["id"]

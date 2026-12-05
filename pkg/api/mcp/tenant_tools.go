@@ -467,6 +467,10 @@ func (r *ToolRegistry) registerTenantTools() {
 					"type":        "string",
 					"description": "Tenant ID (required)",
 				},
+				"passphrase": map[string]interface{}{
+					"type":        "string",
+					"description": "Operator-supplied barrier passphrase (required); never stored or defaulted",
+				},
 				"threshold": map[string]interface{}{
 					"type":        "integer",
 					"description": "Shamir share threshold; must be 0: the per-tenant barrier initializes deterministically and a Shamir request is refused",
@@ -476,7 +480,7 @@ func (r *ToolRegistry) registerTenantTools() {
 					"description": "Shamir share count; must be 0: the per-tenant barrier initializes deterministically and a Shamir request is refused",
 				},
 			},
-			"required": []string{"tenant_id"},
+			"required": []string{"tenant_id", "passphrase"},
 		},
 	})
 
@@ -519,7 +523,7 @@ func (r *ToolRegistry) registerTenantTools() {
 	// platform_tenant_barrier_status - Report per-tenant barrier status
 	r.addTool(mcpwire.ToolDefinition{
 		Name:        "platform_tenant_barrier_status",
-		Description: "Return the current sealed/initialized state and active strategy metadata of a per-tenant barrier.",
+		Description: "Return the current sealed/initialized state, isolation (\"prefix\" means no real barrier) and active strategy metadata of a per-tenant barrier.",
 		InputSchema: map[string]interface{}{
 			"type": "object",
 			"properties": map[string]interface{}{
@@ -933,9 +937,10 @@ func (r *ToolRegistry) executeTenantBarrierInit(ctx context.Context, args map[st
 
 	tenantID := getString(args, "tenant_id")
 	resp, err := server.InitTenantBarrier(ctx, &platformv1.InitTenantBarrierRequest{
-		TenantId:  tenantID,
-		Threshold: int32(getInt(args, "threshold")),
-		Shares:    int32(getInt(args, "shares")),
+		TenantId:   tenantID,
+		Threshold:  int32(getInt(args, "threshold")),
+		Shares:     int32(getInt(args, "shares")),
+		Passphrase: getString(args, "passphrase"),
 	})
 	if err != nil {
 		return nil, err
@@ -1008,6 +1013,7 @@ func (r *ToolRegistry) executeTenantBarrierStatus(ctx context.Context, args map[
 		"initialized":     barrier.GetInitialized(),
 		"strategy":        barrier.GetStrategy(),
 		"hardware_backed": barrier.GetHardwareBacked(),
+		"isolation":       barrier.GetIsolation(),
 	}, nil
 }
 

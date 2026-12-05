@@ -72,6 +72,11 @@ func (e ErrInvalidTransition) Error() string {
 	return fmt.Sprintf("invalid state transition: %s -> %s", e.From, e.To)
 }
 
+// ErrIAMPageTokenRepeated is the cause when the IAM backend hands back a
+// page token it already gave: the tenant list is incomplete, so it is an
+// error, never a short successful list.
+var ErrIAMPageTokenRepeated = errors.New("IAM tenant list repeated page token")
+
 // ErrStorageFailed is returned when a storage operation fails.
 type ErrStorageFailed struct {
 	Operation string
@@ -233,6 +238,19 @@ func (ErrNilBarrierStatusType) Error() string {
 // ErrNilBarrierStatus is the sentinel returned from TenantBarrierStatus when
 // the underlying SDK returns nil with no error.
 var ErrNilBarrierStatus = ErrNilBarrierStatusType{}
+
+// ErrNilTenantInfoType is returned when the QRDB GetTenant RPC returns nil
+// without an error. It is a sentinel for an inconsistent SDK state and
+// callers should treat it as a hard failure rather than retry.
+type ErrNilTenantInfoType struct{}
+
+func (ErrNilTenantInfoType) Error() string {
+	return "tenant: nil tenant info response from SDK"
+}
+
+// ErrNilTenantInfo is the sentinel returned from TenantIsolationType when the
+// underlying SDK returns nil with no error.
+var ErrNilTenantInfo = ErrNilTenantInfoType{}
 
 // MessageError is a typed error carrying a fully formatted message with no
 // underlying cause. It replaces inline formatted-error constructions that do not wrap

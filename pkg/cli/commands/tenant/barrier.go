@@ -18,11 +18,15 @@ import (
 	"encoding/base64"
 	"encoding/hex"
 	"fmt"
+	"io"
+	"os"
 	"strings"
 
 	"github.com/spf13/cobra"
+	"golang.org/x/term"
 
 	"github.com/jeremyhahn/go-trusted-platform/pkg/cli"
+	platformv1 "github.com/jeremyhahn/go-trusted-platform/sdk/go/gen"
 	sdktenant "github.com/jeremyhahn/go-trusted-platform/sdk/go/services/tenant"
 )
 
@@ -45,16 +49,20 @@ func NewBarrierCommand(getFlags func() *cli.CommonFlags) *cobra.Command {
 		Short: "Per-tenant cryptographic barrier lifecycle",
 		Long: `Manage the per-tenant cryptographic barrier.
 
-Each tenant has an independent barrier that is auto-initialized when the tenant
-is created and auto-sealed when it is deleted. These subcommands provide
-explicit lifecycle control:
+A tenant with barrier, volume or raft isolation has its own barrier. Creating
+the tenant does not initialize it: an operator runs init once, with a
+passphrase, before the tenant's data can be read or written. Deleting the tenant
+does not seal it either: the barrier must be unsealed when the tenant is
+deleted, since IAM removes the tenant's users through it, and a tenant with a
+sealed barrier is refused. A prefix-isolated tenant has no per-tenant barrier:
+init, unseal and seal are refused for it, and status reports isolation "prefix".
 
-  - init     Explicitly initialize a tenant barrier (idempotent if already
-             initialized; required only when DEK isolation is enabled but
-             auto-init was skipped). The barrier initializes with its
-             deterministic credential; Shamir sharing is refused.
-  - unseal   Unseal a sealed barrier with the supplied key bytes. Empty key
-             falls back to the deterministic init credential.
+  - init     Initialize a tenant barrier with the operator passphrase (required
+             once for every barrier-isolated tenant). The barrier initializes with the
+             operator passphrase (prompted, or --passphrase-file); Shamir
+             sharing is refused.
+  - unseal   Unseal a sealed barrier with the operator passphrase (prompted,
+             or --passphrase-file); an empty one is refused.
   - seal     Seal a previously initialized barrier. Subsequent reads/writes
              against the tenant namespace fail until unsealed again.
   - status   Report sealed/initialized state and active strategy metadata.
@@ -62,9 +70,10 @@ explicit lifecycle control:
 Examples:
   # Initialize a tenant barrier (deterministic init)
   platformctl tenant barrier init my-tenant
+  platformctl tenant barrier init my-tenant --passphrase-file /path/to/passphrase
 
-  # Unseal a sealed tenant barrier with a hex-encoded key
-  platformctl tenant barrier unseal my-tenant --key-hex deadbeef...
+  # Unseal a sealed tenant barrier with the operator passphrase
+  platformctl tenant barrier unseal my-tenant --passphrase-file /path/to/passphrase
 
   # Seal a tenant barrier
   platformctl tenant barrier seal my-tenant
@@ -87,29 +96,41 @@ Examples:
 
 func newBarrierInitCommand(getFlags func() *cli.CommonFlags) *cobra.Command {
 	var threshold, shares int32
+	var passphraseFile string
 
 	cmd := &cobra.Command{
 		Use:   "init <tenant-name>",
 		Short: "Initialize a per-tenant barrier",
 		Long: `Initialize a per-tenant cryptographic barrier.
 
-The barrier initializes with a deterministic credential derived from the
-tenant ID, and the init returns no shares. Shamir sharing is not supported:
+The barrier initializes with the operator passphrase. It is prompted for
+without echo, or read from --passphrase-file (a path, or - for stdin); it is
+never accepted on the command line. The daemon refuses an empty one and never
+stores it, and the init returns no shares. Shamir sharing is not supported:
 --threshold and --shares must stay 0 (the default), and the daemon refuses any
 other value with InvalidArgument.`,
 		Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			return runBarrierInit(getFlags(), args[0], threshold, shares)
+			pp, err := barrierPassphrase(cmd, passphraseFile)
+			if err != nil {
+				return err
+			}
+			return runBarrierInit(getFlags(), args[0], pp, threshold, shares)
 		},
 	}
 
+	cmd.Flags().StringVar(&passphraseFile, "passphrase-file", "", "read the operator barrier passphrase from this file, or from stdin when \"-\"; without it the passphrase is prompted for without echo")
 	cmd.Flags().Int32Var(&threshold, "threshold", 0, "Shamir threshold; must be 0, any other value is refused")
 	cmd.Flags().Int32Var(&shares, "shares", 0, "Shamir total shares; must be 0, any other value is refused")
 
 	return cmd
 }
 
-func runBarrierInit(flags *cli.CommonFlags, tenantName string, threshold, shares int32) error {
+func runBarrierInit(flags *cli.CommonFlags, tenantName, passphrase string, threshold, shares int32) error {
+	if passphrase == "" {
+		return ErrInvalidArguments{Reason: "a barrier passphrase is required"}
+	}
+
 	base, err := cli.NewBaseCommand(flags)
 	if err != nil {
 		return err
@@ -124,7 +145,7 @@ func runBarrierInit(flags *cli.CommonFlags, tenantName string, threshold, shares
 		return ErrTenantNotFound{Name: tenantName}
 	}
 
-	if err := tenantClient.InitTenantBarrier(ctx, t.ID, threshold, shares); err != nil {
+	if err := tenantClient.InitTenantBarrierWithPassphrase(ctx, t.ID, passphrase, threshold, shares); err != nil {
 		return ErrOperationFailed{Operation: "barrier init", TenantID: t.ID, Err: err}
 	}
 
@@ -156,52 +177,158 @@ type BarrierInitResponse struct {
 	Success    bool   `json:"success" yaml:"success"`
 }
 
+// readBarrierPassphrase reads a line from the terminal without echo. Tests replace it to answer the prompt.
+var readBarrierPassphrase = term.ReadPassword
+
+// barrierPassphrase returns the operator barrier passphrase from
+// passphraseFile (a path, or "-" for stdin) or, when passphraseFile is
+// empty, from a no-echo terminal prompt. One trailing "\n" and then one
+// trailing "\r" are trimmed. An empty passphrase is refused. Errors name the
+// source and the OS error, never the content.
+func barrierPassphrase(cmd *cobra.Command, passphraseFile string) (string, error) {
+	raw, err := readBarrierSecret(cmd, passphraseFile, "barrier passphrase")
+	if err != nil {
+		return "", err
+	}
+	pp := strings.TrimSuffix(strings.TrimSuffix(string(raw), "\n"), "\r")
+	if pp == "" {
+		return "", ErrInvalidArguments{Reason: "the barrier passphrase is empty"}
+	}
+	return pp, nil
+}
+
+// barrierKeyFile returns the unseal key bytes from keyFile (a path, or "-"
+// for stdin) exactly as stored: no trailing "\n" or "\r" is trimmed, so a
+// legacy --key-hex / --key-base64 key whose bytes end in 0x0a or 0x0d
+// unseals unchanged. An empty key is refused.
+func barrierKeyFile(cmd *cobra.Command, keyFile string) ([]byte, error) {
+	raw, err := readBarrierSecret(cmd, keyFile, "barrier unseal key")
+	if err != nil {
+		return nil, err
+	}
+	if len(raw) == 0 {
+		return nil, ErrInvalidArguments{Reason: "the barrier unseal key is empty"}
+	}
+	return raw, nil
+}
+
+// readBarrierSecret reads a barrier secret from source (a path, or "-" for
+// stdin) or, when source is empty, from a no-echo terminal prompt. Errors
+// name the source and the OS error, never the content.
+func readBarrierSecret(cmd *cobra.Command, source, label string) ([]byte, error) {
+	switch source {
+	case "":
+		fmt.Fprintf(cmd.ErrOrStderr(), "%s%s: ", strings.ToUpper(label[:1]), label[1:])
+		raw, err := readBarrierPassphrase(int(os.Stdin.Fd()))
+		fmt.Fprintln(cmd.ErrOrStderr())
+		if err != nil {
+			return nil, ErrInvalidArguments{Reason: fmt.Sprintf("cannot read the %s from the terminal (use --passphrase-file for a non-interactive run): %v", label, err)}
+		}
+		return raw, nil
+	case "-":
+		raw, err := io.ReadAll(cmd.InOrStdin())
+		if err != nil {
+			return nil, ErrInvalidArguments{Reason: fmt.Sprintf("cannot read the %s from stdin: %v", label, err)}
+		}
+		return raw, nil
+	default:
+		raw, err := os.ReadFile(source)
+		if err != nil {
+			return nil, ErrInvalidArguments{Reason: fmt.Sprintf("cannot read the %s file %q: %v", label, source, err)}
+		}
+		return raw, nil
+	}
+}
+
 // ---------------------------------------------------------------------------
 // unseal
 // ---------------------------------------------------------------------------
 
 func newBarrierUnsealCommand(getFlags func() *cli.CommonFlags) *cobra.Command {
-	var keyHex, keyB64 string
+	var passphraseFile, keyFile, keyHex, keyB64 string
 
 	cmd := &cobra.Command{
 		Use:   "unseal <tenant-name>",
 		Short: "Unseal a per-tenant barrier",
-		Long: `Unseal a per-tenant barrier with the supplied key material.
+		Long: `Unseal a per-tenant barrier with the operator passphrase it was
+initialized with.
 
-Provide the key in either hex (--key-hex) or base64 (--key-base64). When
-both are empty the server falls back to its deterministic init credential
-(used only when the barrier was initialized via deterministic init).`,
+The passphrase is read the same way as for init: prompted for on the terminal
+without echo, or read from --passphrase-file (a path, or - for stdin). One
+trailing newline is trimmed from it. An empty one is refused.
+
+--key-file (a path, or - for stdin) sends the file's bytes exactly, with no
+newline trimmed: use it for a key that --key-hex or --key-base64 sent.
+
+--key-hex and --key-base64 are deprecated: they still send the decoded key
+bytes, so existing automation keeps working, but they put the secret on the
+command line and print a deprecation warning. Move scripts to --key-file;
+the two flags are retired in a later release, announced in
+docs/tenant/cli.md.`,
 		Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			return runBarrierUnseal(getFlags(), args[0], keyHex, keyB64)
+			key, legacy, err := legacyUnsealKey(keyHex, keyB64, passphraseFile)
+			if err != nil {
+				return err
+			}
+			switch {
+			case keyFile != "" && (legacy || passphraseFile != ""):
+				return ErrInvalidArguments{Reason: "--key-file cannot be combined with --passphrase-file, --key-hex or --key-base64"}
+			case keyFile != "":
+				if key, err = barrierKeyFile(cmd, keyFile); err != nil {
+					return err
+				}
+			case !legacy:
+				passphrase, err := barrierPassphrase(cmd, passphraseFile)
+				if err != nil {
+					return err
+				}
+				key = []byte(passphrase)
+			}
+			return runBarrierUnseal(getFlags(), args[0], key)
 		},
 	}
 
-	cmd.Flags().StringVar(&keyHex, "key-hex", "", "Unseal key as hex-encoded bytes")
-	cmd.Flags().StringVar(&keyB64, "key-base64", "", "Unseal key as base64-encoded bytes")
+	cmd.Flags().StringVar(&passphraseFile, "passphrase-file", "", "read the operator barrier passphrase from this file, or from stdin when \"-\"; without it the passphrase is prompted for without echo")
+	cmd.Flags().StringVar(&keyFile, "key-file", "", "read the unseal key bytes exactly (no newline trimmed) from this file, or from stdin when \"-\"")
+	cmd.Flags().StringVar(&keyHex, "key-hex", "", "Unseal key as hex-encoded bytes (deprecated: use --key-file)")
+	cmd.Flags().StringVar(&keyB64, "key-base64", "", "Unseal key as base64-encoded bytes (deprecated: use --key-file)")
+	_ = cmd.Flags().MarkDeprecated("key-hex", "write the key bytes to a file and use --key-file; --key-hex is retired in a later release")
+	_ = cmd.Flags().MarkDeprecated("key-base64", "write the key bytes to a file and use --key-file; --key-base64 is retired in a later release")
 
 	return cmd
 }
 
-func runBarrierUnseal(flags *cli.CommonFlags, tenantName, keyHex, keyB64 string) error {
-	if keyHex != "" && keyB64 != "" {
-		return ErrInvalidArguments{Reason: "specify only one of --key-hex or --key-base64"}
+// legacyUnsealKey decodes the deprecated --key-hex or --key-base64 flag.
+// legacy is false when neither is set, and the passphrase is read as for
+// init. Setting both, or either with --passphrase-file, is refused.
+func legacyUnsealKey(keyHex, keyB64, passphraseFile string) (key []byte, legacy bool, err error) {
+	if keyHex == "" && keyB64 == "" {
+		return nil, false, nil
 	}
+	if keyHex != "" && keyB64 != "" {
+		return nil, false, ErrInvalidArguments{Reason: "specify only one of --key-hex or --key-base64"}
+	}
+	if passphraseFile != "" {
+		return nil, false, ErrInvalidArguments{Reason: "--passphrase-file cannot be combined with the deprecated --key-hex or --key-base64"}
+	}
+	if keyHex != "" {
+		decoded, derr := hex.DecodeString(strings.TrimPrefix(keyHex, "0x"))
+		if derr != nil {
+			return nil, false, ErrInvalidArguments{Reason: "invalid --key-hex: not hex-encoded bytes"}
+		}
+		return decoded, true, nil
+	}
+	decoded, derr := base64.StdEncoding.DecodeString(keyB64)
+	if derr != nil {
+		return nil, false, ErrInvalidArguments{Reason: "invalid --key-base64: not base64-encoded bytes"}
+	}
+	return decoded, true, nil
+}
 
-	var key []byte
-	switch {
-	case keyHex != "":
-		decoded, err := hex.DecodeString(strings.TrimPrefix(keyHex, "0x"))
-		if err != nil {
-			return ErrInvalidArguments{Reason: fmt.Sprintf("invalid --key-hex: %v", err)}
-		}
-		key = decoded
-	case keyB64 != "":
-		decoded, err := base64.StdEncoding.DecodeString(keyB64)
-		if err != nil {
-			return ErrInvalidArguments{Reason: fmt.Sprintf("invalid --key-base64: %v", err)}
-		}
-		key = decoded
+func runBarrierUnseal(flags *cli.CommonFlags, tenantName string, key []byte) error {
+	if len(key) == 0 {
+		return ErrInvalidArguments{Reason: "the barrier passphrase is empty"}
 	}
 
 	base, err := cli.NewBaseCommand(flags)
@@ -315,7 +442,8 @@ func newBarrierStatusCommand(getFlags func() *cli.CommonFlags) *cobra.Command {
 		Short: "Report per-tenant barrier status",
 		Long: `Report the current sealed/initialized state and active strategy
 metadata for a per-tenant barrier. Uninitialized barriers report sealed=true
-and initialized=false rather than erroring.`,
+and initialized=false rather than erroring. The tenant's isolation is reported
+too; a prefix-isolated tenant has no barrier, so its barrier fields do not apply.`,
 		Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			return runBarrierStatus(getFlags(), args[0])
@@ -344,14 +472,7 @@ func runBarrierStatus(flags *cli.CommonFlags, tenantName string) error {
 		return ErrOperationFailed{Operation: "barrier status", TenantID: t.ID, Err: err}
 	}
 
-	resp := &BarrierStatusResponse{
-		TenantID:       t.ID,
-		TenantName:     tenantName,
-		Sealed:         st.GetSealed(),
-		Initialized:    st.GetInitialized(),
-		Strategy:       st.GetStrategy(),
-		HardwareBacked: st.GetHardwareBacked(),
-	}
+	resp := barrierStatusResponse(t.ID, tenantName, st)
 
 	printer := base.Printer()
 	switch flags.OutputFormat {
@@ -359,6 +480,13 @@ func runBarrierStatus(flags *cli.CommonFlags, tenantName string) error {
 		return printer.Print(resp)
 	case cli.OutputFormatTable:
 		printer.PrintInfo(fmt.Sprintf("Tenant:          %s (%s)", tenantName, t.ID))
+		if resp.Isolation != "" {
+			printer.PrintInfo(fmt.Sprintf("Isolation:       %s", resp.Isolation))
+		}
+		if resp.Isolation == "prefix" {
+			printer.PrintInfo("Barrier:         not applicable (prefix isolation)")
+			return nil
+		}
 		printer.PrintInfo(fmt.Sprintf("Sealed:          %t", resp.Sealed))
 		printer.PrintInfo(fmt.Sprintf("Initialized:     %t", resp.Initialized))
 		printer.PrintInfo(fmt.Sprintf("Strategy:        %s", resp.Strategy))
@@ -373,8 +501,23 @@ func runBarrierStatus(flags *cli.CommonFlags, tenantName string) error {
 type BarrierStatusResponse struct {
 	TenantID       string `json:"tenant_id" yaml:"tenant_id"`
 	TenantName     string `json:"tenant_name" yaml:"tenant_name"`
+	Isolation      string `json:"isolation,omitempty" yaml:"isolation,omitempty"`
 	Sealed         bool   `json:"sealed" yaml:"sealed"`
 	Initialized    bool   `json:"initialized" yaml:"initialized"`
 	Strategy       string `json:"strategy" yaml:"strategy"`
 	HardwareBacked bool   `json:"hardware_backed" yaml:"hardware_backed"`
+}
+
+// barrierStatusResponse builds the CLI answer from the server's barrier status,
+// carrying the tenant's isolation ("prefix" for a tenant with no barrier).
+func barrierStatusResponse(tenantID, name string, st *platformv1.TenantBarrierStatus) *BarrierStatusResponse {
+	return &BarrierStatusResponse{
+		TenantID:       tenantID,
+		TenantName:     name,
+		Isolation:      st.GetIsolation(),
+		Sealed:         st.GetSealed(),
+		Initialized:    st.GetInitialized(),
+		Strategy:       st.GetStrategy(),
+		HardwareBacked: st.GetHardwareBacked(),
+	}
 }

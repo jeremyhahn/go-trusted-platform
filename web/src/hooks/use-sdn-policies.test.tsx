@@ -154,7 +154,7 @@ describe('useSDNPolicies', () => {
     await waitFor(() => expect(result.current.isLoading).toBe(false));
 
     await result.current.remove('pol-1');
-    expect(sent).toContainEqual({ method: 'DELETE', path: ONE, body: undefined });
+    expect(sent).toContainEqual({ method: 'DELETE', path: ONE, body: undefined, query: '?match=id' });
     expect(sent.filter((r) => r.method === 'GET' && r.path === LIST)).toHaveLength(2);
   });
 

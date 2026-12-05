@@ -218,6 +218,26 @@ func TestHandlers_InvalidBody(t *testing.T) {
 	}
 }
 
+// A barrier body that does not decode never echoes the secret it carried:
+// protojson names the bad value in its error, so init and unseal answer a
+// fixed reason instead.
+func TestHandlers_BarrierDecodeErrorHidesTheSecret(t *testing.T) {
+	const secret = "correct horse battery staple!"
+	cases := []struct{ path, body string }{
+		{"/api/v1/tenants/t1/barrier/unseal", `{"key":"` + secret + `"}`},
+		{"/api/v1/tenants/t1/barrier/init", `{"passphrase":7, "x":"` + secret + `"}`},
+	}
+	for _, tc := range cases {
+		t.Run(tc.path, func(t *testing.T) {
+			srv := &fakeTenantServer{}
+			rec := serve(newRouterWithServer(t, srv), http.MethodPost, tc.path, tc.body)
+			assert.Equal(t, http.StatusBadRequest, rec.Code, rec.Body.String())
+			assert.NotContains(t, rec.Body.String(), "horse", "the 400 body must not echo the barrier secret")
+			assert.Nil(t, srv.last)
+		})
+	}
+}
+
 // TestHandlers_CreateIgnoresRetiredVLANRange posts the retired VLAN range
 // fields: they are no longer part of CreateTenantRequest and are discarded.
 func TestHandlers_CreateIgnoresRetiredVLANRange(t *testing.T) {
@@ -253,6 +273,45 @@ func TestHandlers_RotateDEKCarriesBackground(t *testing.T) {
 			require.True(t, ok, "server received %T", srv.last)
 			assert.Equal(t, "t1", req.GetTenantId())
 			assert.Equal(t, tc.want, req.GetBackground())
+		})
+	}
+}
+
+// TestListTenants_PassesLimitAndOffset: the directory pages through every
+// tenant, so GET /api/v1/tenants forwards limit and offset to the server;
+// with no query both stay zero (the server's default page).
+func TestListTenants_PassesLimitAndOffset(t *testing.T) {
+	srv := &fakeTenantServer{}
+	rec := serve(newRouterWithServer(t, srv), http.MethodGet, "/api/v1/tenants?limit=2&offset=4", "")
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	got, ok := srv.last.(*platformv1.ListTenantsRequest)
+	require.True(t, ok, "the server got %T", srv.last)
+	assert.Equal(t, int32(2), got.GetLimit())
+	assert.Equal(t, int32(4), got.GetOffset())
+
+	srv = &fakeTenantServer{}
+	rec = serve(newRouterWithServer(t, srv), http.MethodGet, "/api/v1/tenants", "")
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	got, ok = srv.last.(*platformv1.ListTenantsRequest)
+	require.True(t, ok, "the server got %T", srv.last)
+	assert.Zero(t, got.GetLimit())
+	assert.Zero(t, got.GetOffset())
+}
+
+// TestListTenants_RefusesABadPageBound: a negative, non-numeric or
+// out-of-range bound answers 400 naming the parameter and reaches no server.
+func TestListTenants_RefusesABadPageBound(t *testing.T) {
+	for _, tc := range []struct{ query, parameter string }{
+		{"limit=-1", "limit"},
+		{"offset=x", "offset"},
+		{"limit=99999999999", "limit"},
+	} {
+		t.Run(tc.query, func(t *testing.T) {
+			srv := &fakeTenantServer{}
+			rec := serve(newRouterWithServer(t, srv), http.MethodGet, "/api/v1/tenants?"+tc.query, "")
+			assert.Equal(t, http.StatusBadRequest, rec.Code, rec.Body.String())
+			assert.Contains(t, rec.Body.String(), tc.parameter)
+			assert.Nil(t, srv.last, "a bad page bound must not reach the server")
 		})
 	}
 }

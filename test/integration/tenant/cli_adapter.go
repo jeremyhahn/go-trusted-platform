@@ -19,7 +19,6 @@ package tenant
 
 import (
 	"context"
-	"encoding/base64"
 	"fmt"
 	"os/exec"
 	"strconv"
@@ -331,14 +330,15 @@ func (a *CLIAdapter) SyncTenants(ctx context.Context) (*SyncTenantsResult, error
 // =============================================================================
 
 // InitTenantBarrier initializes a per-tenant barrier via
-// `platformctl tenant barrier init <name>`.
+// `platformctl tenant barrier init <name> --passphrase-file -`. The
+// passphrase goes on stdin, never in argv.
 func (a *CLIAdapter) InitTenantBarrier(ctx context.Context, opts InitTenantBarrierOptions) (*InitTenantBarrierResult, error) {
 	name, err := a.nameForID(ctx, opts.TenantID)
 	if err != nil {
 		return nil, err
 	}
 
-	args := []string{"tenant", "barrier", "init", name}
+	args := []string{"tenant", "barrier", "init", name, "--passphrase-file", "-"}
 	if opts.Threshold > 0 {
 		args = append(args, "--threshold", fmt.Sprintf("%d", opts.Threshold))
 	}
@@ -350,7 +350,7 @@ func (a *CLIAdapter) InitTenantBarrier(ctx context.Context, opts InitTenantBarri
 		TenantName string `json:"tenant_name"`
 		Success    bool   `json:"success"`
 	}
-	if err := a.runJSON(ctx, "InitTenantBarrier", &resp, args...); err != nil {
+	if err := a.runJSONInput(ctx, "InitTenantBarrier", opts.Passphrase, &resp, args...); err != nil {
 		return nil, err
 	}
 	return &InitTenantBarrierResult{
@@ -367,16 +367,13 @@ func (a *CLIAdapter) UnsealTenantBarrier(ctx context.Context, opts UnsealTenantB
 		return nil, err
 	}
 
-	args := []string{"tenant", "barrier", "unseal", name}
-	if len(opts.Key) > 0 {
-		args = append(args, "--key-base64", base64.StdEncoding.EncodeToString(opts.Key))
-	}
+	args := []string{"tenant", "barrier", "unseal", name, "--passphrase-file", "-"}
 
 	var resp struct {
 		TenantName string `json:"tenant_name"`
 		Success    bool   `json:"success"`
 	}
-	if err := a.runJSON(ctx, "UnsealTenantBarrier", &resp, args...); err != nil {
+	if err := a.runJSONInput(ctx, "UnsealTenantBarrier", string(opts.Key), &resp, args...); err != nil {
 		return nil, err
 	}
 	return &UnsealTenantBarrierResult{

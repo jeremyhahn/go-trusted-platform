@@ -260,9 +260,30 @@ is served. The check runs after `tenant_id` is validated and before the manager
 is called, so a refused request touches no DEK and no barrier.
 
 `InitTenantBarrier` refuses a non-zero `threshold` or `shares` with
-`InvalidArgument` (`ErrTenantBarrierShamirUnsupported`). The barrier is
-initialized with the deterministic init credential and returns no shares, so a
-Shamir request was previously ignored while the call reported success.
+`InvalidArgument` (`ErrTenantBarrierShamirUnsupported`). The barrier returns no
+shares, so a Shamir request was previously ignored while the call reported
+success.
+
+### Barrier passphrase contract, v1 to v2 (#2067)
+
+The tenant barrier is opened with an operator passphrase; the server never
+stores, derives or defaults one.
+
+| | v1 | v2 |
+| --- | --- | --- |
+| Wire (`InitTenantBarrierRequest`) | `tenant_id`, `threshold`, `shares` | adds `passphrase` (field 4); an empty one is refused with `InvalidArgument` ("barrier passphrase is required") |
+| REST | `POST /{id}/barrier/init` with no body | the same route with `{"passphrase": "..."}` |
+| Go SDK | `Client.InitTenantBarrier(ctx, id, threshold, shares)` | `Client.InitTenantBarrierWithPassphrase(ctx, id, passphrase, threshold, shares)` |
+| CLI | `tenant barrier init <id>` | adds `--passphrase-file`, or a no-echo prompt on a terminal |
+
+Field 4 is additive, so a v1 wire client still decodes every response. Its
+init request carries no passphrase and is refused with `InvalidArgument` and
+no barrier change: a barrier that the server opens with a credential nobody
+holds is the defect v2 removes. The v1 Go method still compiles; it is
+deprecated and sends the v1 request, so it gets the same refusal. Callers
+migrate by passing the passphrase through the v2 method. Unseal takes the same
+passphrase bytes (`UnsealTenantBarrier.key`), and the CLI reads it the same
+way as init (`--passphrase-file` or the no-echo prompt).
 
 ### QUIC requires the tenant scopes (#767)
 
