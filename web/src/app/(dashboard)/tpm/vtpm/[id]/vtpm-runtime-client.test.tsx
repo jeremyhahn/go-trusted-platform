@@ -1,5 +1,5 @@
 import * as React from "react";
-import { act, cleanup, render, screen } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import VTPMRuntimeClient from "./vtpm-runtime-client";
@@ -29,6 +29,8 @@ const runtime = {
   extendPCR: mutation(),
 };
 
+const toastMock = vi.fn();
+
 vi.mock("@/hooks", async (importActual) => {
   const actual = await importActual<typeof import("@/hooks")>();
   return {
@@ -38,7 +40,7 @@ vi.mock("@/hooks", async (importActual) => {
     hexToBase64: actual.hexToBase64,
     base64ToHex: actual.base64ToHex,
     useVTPMRuntime: () => runtime,
-    useToast: () => ({ toast: vi.fn() }),
+    useToast: () => ({ toast: toastMock }),
   };
 });
 
@@ -128,5 +130,64 @@ describe("vTPM runtime socket", () => {
     });
     await renderPage();
     expect(screen.getByTestId("vtpm-socket").textContent).toBe("/run/vtpm/start.sock");
+  });
+});
+
+describe("vTPM runtime PCR index validation", () => {
+  const indexError = "Enter exactly one PCR index (0-23)";
+
+  beforeEach(() => {
+    disabledOps = [];
+    toastMock.mockClear();
+    runtime.readPCR = mutation();
+    runtime.extendPCR = mutation();
+  });
+
+  afterEach(() => {
+    cleanup();
+  });
+
+  async function readPCR(index: string) {
+    await renderPage();
+    fireEvent.change(screen.getByLabelText("Read PCR index"), { target: { value: index } });
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "Read PCR" }));
+    });
+  }
+
+  for (const index of ["", "1,2"]) {
+    it(`Read PCR refuses the index "${index}" with its own error and sends nothing`, async () => {
+      await readPCR(index);
+      expect(toastMock).toHaveBeenCalledTimes(1);
+      expect(toastMock).toHaveBeenCalledWith({
+        title: "Error reading PCR",
+        description: indexError,
+        variant: "destructive",
+      });
+      expect(runtime.readPCR.mutateAsync).not.toHaveBeenCalled();
+    });
+  }
+
+  it("Read PCR sends a single valid index and shows no error", async () => {
+    await readPCR("7");
+    expect(runtime.readPCR.mutateAsync).toHaveBeenCalledWith(7);
+    expect(toastMock).not.toHaveBeenCalled();
+  });
+
+  it('Extend PCR refuses the index "1,2" with its own error, no dialog, and sends nothing', async () => {
+    await renderPage();
+    fireEvent.change(screen.getByLabelText("Extend PCR index"), { target: { value: "1,2" } });
+    fireEvent.change(screen.getByLabelText("Data to extend (hex)"), { target: { value: "00ff" } });
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "Extend PCR" }));
+    });
+    expect(toastMock).toHaveBeenCalledTimes(1);
+    expect(toastMock).toHaveBeenCalledWith({
+      title: "Error extending PCR",
+      description: indexError,
+      variant: "destructive",
+    });
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(runtime.extendPCR.mutateAsync).not.toHaveBeenCalled();
   });
 });

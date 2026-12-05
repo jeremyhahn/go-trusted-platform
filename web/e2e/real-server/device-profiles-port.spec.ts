@@ -243,13 +243,42 @@ test.describe('Device profiles, real server', () => {
       await expect(adminPage).toHaveURL(new RegExp(`/devices/profiles/${p.id}/?$`));
     });
 
-    // gap: should navigate to edit profile: the branch has no web/src/app/(dashboard)/devices/profiles/[id]/edit page; the case asserts the URL the row menu pushes, nothing the missing page would show
-    test('should navigate to edit profile', async ({ adminPage, sdk }) => {
+    // Ported from 'should navigate to edit profile' (Codex round 8 P1):
+    // Edit Profile opens DeviceProfileEditDialog on the list page (no route
+    // change); Save sends PUT /api/v1/device/profiles/{id} and the list and
+    // the server then carry the new name.
+    test('should edit a profile in the edit dialog', async ({ adminPage, sdk }) => {
+      const p = await seed(sdk, { name: uniqueName(), role: 'server' });
+      await openProfiles(adminPage, p.name);
+      const listUrl = adminPage.url();
+      await openRowMenu(adminPage, p.name);
+      await adminPage.getByRole('menuitem', { name: /edit profile/i }).click();
+      const dialog = adminPage.getByRole('dialog');
+      await expect(dialog.getByRole('heading', { name: 'Edit Profile' })).toBeVisible();
+      expect(adminPage.url()).toBe(listUrl);
+      const nameInput = dialog.getByLabel('Profile name');
+      await expect(nameInput).toHaveValue(p.name);
+
+      const renamed = `${p.name}-ed`;
+      await nameInput.fill(renamed);
+      await dialog.getByRole('button', { name: 'Save' }).click();
+      await expect(dialog).toBeHidden();
+      await expect(adminPage.getByText(renamed, { exact: true }).first()).toBeVisible();
+      await expect
+        .poll(async () => (await listed(sdk)).find((x) => String(x.id) === p.id)?.name)
+        .toBe(renamed);
+    });
+
+    test('should cancel the edit dialog without saving', async ({ adminPage, sdk }) => {
       const p = await seed(sdk, { name: uniqueName(), role: 'server' });
       await openProfiles(adminPage, p.name);
       await openRowMenu(adminPage, p.name);
       await adminPage.getByRole('menuitem', { name: /edit profile/i }).click();
-      await expect(adminPage).toHaveURL(new RegExp(`/devices/profiles/${p.id}/edit/?$`));
+      const dialog = adminPage.getByRole('dialog');
+      await dialog.getByLabel('Profile name').fill(`${p.name}-unsaved`);
+      await dialog.getByRole('button', { name: 'Cancel' }).click();
+      await expect(dialog).toBeHidden();
+      expect((await listed(sdk)).find((x) => String(x.id) === p.id)?.name).toBe(p.name);
     });
 
     test('should cancel delete when dialog is dismissed', async ({ adminPage, sdk }) => {
@@ -267,23 +296,30 @@ test.describe('Device profiles, real server', () => {
       const p = await seed(sdk, {
         name: uniqueName(),
         role: 'server',
-        networks: { provisioning: { vlan: 100 }, trusted: { vlan: 200 }, quarantine: { vlan: 300 } },
+        networks: { provisioning: { vlan: 100 }, admitted: { vlan: 200 }, quarantine: { vlan: 300 } },
       });
       const stored = (await listed(sdk)).find((x) => String(x.id) === p.id);
       expect(Object.keys((stored?.networks as Record<string, unknown> | undefined) ?? {}).sort()).toEqual([
+        'admitted',
         'provisioning',
         'quarantine',
-        'trusted',
       ]);
       await openProfiles(adminPage, p.name);
       const r = row(adminPage, p.name);
       const provisioning = r.getByText('provisioning (VLAN 100)');
-      const trusted = r.getByText('trusted (VLAN 200)');
+      const admitted = r.getByText('admitted (VLAN 200)');
       await expect(provisioning).toBeVisible();
-      await expect(trusted).toBeVisible();
+      await expect(admitted).toBeVisible();
       await expect(r.getByText('quarantine (VLAN 300)')).toBeVisible();
       await expect(provisioning.locator('..')).toContainText('enrollment');
-      await expect(trusted.locator('..')).toContainText('post-enrollment');
+      // The post-enrollment selector defaults to 'trusted'
+      // (DEFAULT_POST_ENROLLMENT_NETWORK), not 'admitted': the admitted phase
+      // carries the role only when the server answers it as the selector.
+      if ((stored?.post_enrollment_network ?? 'trusted') === 'admitted') {
+        await expect(admitted.locator('..')).toContainText('post-enrollment');
+      } else {
+        await expect(admitted.locator('..')).not.toContainText('post-enrollment');
+      }
     });
 
     test('should render a phase key outside the three defaults', async ({ adminPage, sdk }) => {
@@ -298,7 +334,7 @@ test.describe('Device profiles, real server', () => {
       const p = await seed(sdk, {
         name: uniqueName(),
         role: 'server',
-        networks: { trusted: { vlan: 200 }, backup: { vlan: 201 } },
+        networks: { admitted: { vlan: 200 }, backup: { vlan: 201 } },
         post_enrollment_network: 'backup',
       });
       const stored = (await listed(sdk)).find((x) => String(x.id) === p.id);
@@ -306,10 +342,10 @@ test.describe('Device profiles, real server', () => {
       await openProfiles(adminPage, p.name);
       const r = row(adminPage, p.name);
       const backup = r.getByText('backup (VLAN 201)');
-      const trusted = r.getByText('trusted (VLAN 200)');
+      const admitted = r.getByText('admitted (VLAN 200)');
       await expect(backup).toBeVisible();
       await expect(backup.locator('..')).toContainText('post-enrollment');
-      await expect(trusted.locator('..')).not.toContainText('post-enrollment');
+      await expect(admitted.locator('..')).not.toContainText('post-enrollment');
     });
 
     test('should show no networks message when profile has no networks', async ({ adminPage, sdk }) => {

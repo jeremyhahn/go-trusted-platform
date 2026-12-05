@@ -71,4 +71,22 @@ assert.ok(port.includes('unwrapPayload('), 'iam-users-port.spec.ts unwraps raw a
 assert.ok(port.includes("from './fixtures/wire'"), "iam-users-port.spec.ts imports unwrapPayload from './fixtures/wire'");
 assert.ok(!port.includes('userOf(await res.json())'), 'iam-users-port.spec.ts reads no user from the raw envelope');
 
+// Codex round 10 P1 on #2509: the create, edit, delete and disable happy paths
+// require a successful answer; the refusals are the Error States cases.
+for (const verb of ['create', 'update', 'delete']) {
+  assert.ok(
+    port.includes(`expect(res.ok(), \`${verb} user answered \${res.status()}\`).toBe(true);`),
+    `iam-users-port.spec.ts: the ${verb} happy path requires a successful answer`,
+  );
+}
+assert.ok(!port.includes("'Error updating user'"), 'iam-users-port.spec.ts: no happy path accepts the update refusal');
+// Codex round 13 P1 on #2509: the server cannot disable an account, so the
+// disable case proves the action is refused up front, never a "User disabled"
+// success over an account that stays Active.
+assert.ok(
+  port.includes("await expect(disable).toHaveAttribute('aria-disabled', 'true');") &&
+    port.includes("expect(updates, 'Disable sent no update').toBe(0);"),
+  'iam-users-port.spec.ts: the disable case requires the action disabled and no update sent',
+);
+
 console.log('iam-users-port.check: ok');

@@ -69,4 +69,9 @@ assert.ok(port.includes('unwrapPayload('), 'device-profiles-port.spec.ts unwraps
 assert.ok(port.includes("from './fixtures/wire'"), "device-profiles-port.spec.ts imports unwrapPayload from './fixtures/wire'");
 assert.ok(!port.includes('isRecord(body) && body.name'), 'device-profiles-port.spec.ts reads no profile from the raw envelope');
 
+// Codex round 8 P1: Edit Profile opens a dialog on the list page; no /edit route.
+assert.ok(!port.includes('/edit/?$'), 'device-profiles-port.spec.ts expects no /edit route');
+assert.ok(port.includes("getByRole('heading', { name: 'Edit Profile' })"), 'device-profiles-port.spec.ts asserts the edit dialog');
+assert.ok(port.includes("getByLabel('Profile name')"), 'device-profiles-port.spec.ts edits the name in the dialog');
+
 console.log('device-profiles-port.check: ok');

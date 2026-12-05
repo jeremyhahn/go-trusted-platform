@@ -9,7 +9,7 @@ import { test, expect } from './fixtures';
 test.describe('Dashboard, extra cases', () => {
   test('shows the dashboard sections once the server has answered', async ({ adminPage }) => {
     await adminPage.goto('/dashboard');
-    await expect(adminPage.getByText('Tenant Information')).toBeVisible();
+    await expect(adminPage.getByRole('heading', { name: 'Tenant Information', exact: true })).toBeVisible();
     await expect(adminPage.getByText('Quick Actions')).toBeVisible();
     await expect(adminPage.getByText('System Health')).toBeVisible();
   });

@@ -153,7 +153,10 @@ test.describe('IAM API credentials, real server', () => {
       await expect(dialog).toBeHidden();
     });
 
-    test('should register a new application and show secret', async ({ adminPage, sdk, tenant }) => {
+    // gap (UPSTREAM go-quicbaas v0.12.0-alpha, transport/embedded): sdkAppFromInternal
+    // drops ClientSecret, so RegisterApp answers no secret and the page opens no
+    // credentials dialog (see QuicBaaSIAMAdapter.RegisterApp). Runs again once the pin copies it.
+    test.fixme('should register a new application and show secret', async ({ adminPage, sdk, tenant }) => {
       const name = `${prefix}-new`;
       await openTokens(adminPage, tenant);
       await adminPage.getByRole('button', { name: 'Register Application' }).click();
@@ -167,13 +170,16 @@ test.describe('IAM API credentials, real server', () => {
       const secret = str(app.client_secret);
       expect(secret).not.toBe('');
       await expect(toast(adminPage, 'Application registered')).toBeVisible();
-      await expect(rowOf(adminPage, name)).toBeVisible();
       expect((await listApps(sdk, tenant)).some((a) => a.name === name)).toBe(true);
       // The page shows that secret, once, in the credentials dialog.
       const credentials = adminPage.getByRole('dialog').filter({ hasText: 'Application Credentials' });
       await expect(credentials).toBeVisible();
       await expect(credentials.getByText(secret, { exact: true })).toBeVisible();
       await expect(credentials.getByText(str(app.client_id), { exact: true })).toBeVisible();
+      // The open modal hides the table from role queries: close it, then find the row.
+      await credentials.getByRole('button', { name: 'Close', exact: true }).first().click();
+      await expect(credentials).toBeHidden();
+      await expect(rowOf(adminPage, name)).toBeVisible();
     });
 
     test('should validate application name is required', async ({ adminPage, sdk, tenant }) => {
@@ -188,12 +194,15 @@ test.describe('IAM API credentials, real server', () => {
       expect(refusalOf(res)).toContain('app name is required');
     });
 
-    test('should rotate application secret', async ({ adminPage, sdk, tenant }) => {
+    // gap (UPSTREAM go-quicbaas v0.12.0-alpha, transport/embedded): no
+    // quicbaas.IAM.App/RotateSecret route, so the rotate answers 501
+    // (ErrAppOperationUnsupported). Runs again once the pin offers it.
+    test.fixme('should rotate application secret', async ({ adminPage, sdk, tenant }) => {
       const name = `${prefix}-rot`;
       const clientId = await seedApp(sdk, tenant, name);
       await openTokens(adminPage, tenant);
       adminPage.once('dialog', (d) => void d.accept());
-      const rotated = adminPage.waitForResponse((r) => isAppsCall(r, tenant, 'POST', `/${clientId}/rotate-secret`));
+      const rotated = adminPage.waitForResponse((r) => isAppsCall(r, tenant, 'POST', `/${clientId}/rotate`));
       await rowAction(adminPage, name, 'Rotate Secret');
       const answer = await rotated;
       expect(answer.ok()).toBe(true);
@@ -322,7 +331,10 @@ test.describe('IAM API credentials, real server', () => {
       await expect(adminPage.getByText('No results.')).toBeVisible();
     });
 
-    test('should display grant types badges', async ({ adminPage, sdk, tenant }) => {
+    // gap (UPSTREAM go-quicbaas v0.12.0-alpha, transport/embedded): sdkAppFromInternal
+    // drops GrantTypes, so the listing answers none and the row shows no badge.
+    // Runs again once the pin copies them.
+    test.fixme('should display grant types badges', async ({ adminPage, sdk, tenant }) => {
       const name = `${prefix}-grants`;
       const clientId = await seedApp(sdk, tenant, name);
       await openTokens(adminPage, tenant);
@@ -336,7 +348,9 @@ test.describe('IAM API credentials, real server', () => {
 
     // gap: should show loading state: the mock delays the listing to catch the spinner; the real server answers at once and the harness has no way to hold an answer.
 
-    test('should copy secret to clipboard', async ({ adminPage, tenant }) => {
+    // gap: the same dropped register ClientSecret as 'should register a new
+    // application and show secret' (UPSTREAM go-quicbaas v0.12.0-alpha).
+    test.fixme('should copy secret to clipboard', async ({ adminPage, tenant }) => {
       await adminPage.context().grantPermissions(['clipboard-read', 'clipboard-write']);
       const name = `${prefix}-copy`;
       await openTokens(adminPage, tenant);

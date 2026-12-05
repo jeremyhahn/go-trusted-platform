@@ -98,8 +98,14 @@ export default function VTPMPage() {
       result = result.filter((v) => v.vmId?.includes(filters.vmId!));
     }
 
+    // Apply client-side state filter: the list route takes no state, so the
+    // page keeps only the rows in the chosen state.
+    if (filters.state) {
+      result = result.filter((v) => v.state === filters.state);
+    }
+
     return result;
-  }, [bundlesData, filters.search, filters.vmId]);
+  }, [bundlesData, filters.search, filters.vmId, filters.state]);
 
   const handleSuccess = () => {
     setIsDialogOpen(false);

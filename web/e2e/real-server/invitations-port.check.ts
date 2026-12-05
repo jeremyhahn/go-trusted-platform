@@ -62,4 +62,28 @@ assert.ok(!port.includes('if (!(await expectListed('), 'the owner cases do not r
 assert.ok(port.includes("from './fixtures/wire'"), 'the port reads the unwrapped payload of the answers');
 assert.ok(port.includes("toBe('owner')"), 'the owner cases require the owner view');
 
+// Codex round 5 on #2509: the page's Revoke (and sdk.invitation.revoke) send
+// DELETE /api/v1/invitations/{id}, which removes the record; no case expects
+// a retained revoked record.
+assert.ok(
+  !port.includes('INVITATION_STATUS_REVOKED'),
+  "the page's Revoke sends DELETE, which removes the record: no case expects a REVOKED status",
+);
+assert.ok(
+  !port.includes('statusOf('),
+  "the page's Revoke sends DELETE, which removes the record: no case reads a retained record's status",
+);
+
+// Codex round 8 P1: only a registration session carries is_tenant_owner.
+assert.ok(port.includes('test.use({ freshOwner: true })'), 'invitations-port.spec.ts signs in a freshly registered tenant owner');
+
+// Codex round 10 P1 on #2509: a successful revoke is required, not one of two
+// accepted answers; the refusal is its own case.
+assert.ok(!port.includes('is still listed after a refusal'), 'the revoke happy paths accept no refusal branch');
+assert.equal(
+  port.match(/expect\(res\.ok\(\), `revoke answered \$\{res\.status\(\)\}`\)\.toBe\(true\)/g)?.length,
+  2,
+  'both revoke happy paths require a successful DELETE',
+);
+
 console.log('invitations-port.check: ok');
