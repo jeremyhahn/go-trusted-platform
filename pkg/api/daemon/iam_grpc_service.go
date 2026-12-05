@@ -794,10 +794,37 @@ func (s *IAMGRPCService) GetGroup(ctx context.Context, req *platformv1.GetIAMGro
 		return nil, s.wrapError(err)
 	}
 
+	// The group record carries no members: groupWithMembers answers them,
+	// or why they could not be listed.
+	group := s.groupWithMembers(ctx, resp, req.GetTenantId(), req.GetGroupId())
+
 	return &platformv1.IAMGroupResponse{
-		Group:     restiam.GroupToProto(resp),
+		Group:     group,
 		Timestamp: timestamppb.Now(),
 	}, nil
+}
+
+// IAMGroupListMembersNotListed is members_unavailable on every group a
+// ListGroups reply carries: a listing looks up no members, so an empty
+// member list there never reads as a group with no members. GetGroup and
+// UpdateGroup answer the members.
+const IAMGroupListMembersNotListed = "members are not listed by ListGroups; GetGroup answers them"
+
+// groupWithMembers converts g and answers its members from the same lookup
+// REST GetGroup uses, so both transports agree. A backend that cannot list
+// them keeps the group readable and says why in members_unavailable.
+func (s *IAMGRPCService) groupWithMembers(ctx context.Context, g *sdkiam.Group, tenantID, groupID string) *platformv1.IAMGroup {
+	group := restiam.GroupToProto(g)
+	if group == nil {
+		return nil
+	}
+	members, unavailable := restiam.GroupMemberIDs(ctx, s.iamClient.Group().ListMembers, tenantID, groupID)
+	if unavailable != "" {
+		s.logger.Warn("group members unavailable", "reason", unavailable, "tenant_id", tenantID, "group_id", groupID)
+	}
+	group.Members = members
+	group.MembersUnavailable = unavailable
+	return group
 }
 
 // ListGroups returns a paginated list of groups.
@@ -833,7 +860,11 @@ func (s *IAMGRPCService) ListGroups(ctx context.Context, req *platformv1.ListIAM
 
 	groups := make([]*platformv1.IAMGroup, 0, len(resp.Groups))
 	for i := range resp.Groups {
-		groups = append(groups, restiam.GroupToProto(&resp.Groups[i]))
+		g := restiam.GroupToProto(&resp.Groups[i])
+		// A listing looks up no members: say so, so an empty member list
+		// is never read as a group with no members.
+		g.MembersUnavailable = IAMGroupListMembersNotListed
+		groups = append(groups, g)
 	}
 
 	totalCount := int64(resp.Pagination.TotalCount)
@@ -880,7 +911,7 @@ func (s *IAMGRPCService) UpdateGroup(ctx context.Context, req *platformv1.Update
 	}
 
 	return &platformv1.IAMGroupResponse{
-		Group:     restiam.GroupToProto(resp),
+		Group:     s.groupWithMembers(ctx, resp, req.GetTenantId(), req.GetGroupId()),
 		Timestamp: timestamppb.Now(),
 	}, nil
 }

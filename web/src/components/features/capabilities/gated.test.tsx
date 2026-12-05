@@ -25,7 +25,7 @@ const capabilities = {
 describe("Gated", () => {
   const fetchMock = vi.fn<typeof fetch>();
 
-  function renderGated(op: string) {
+  function renderGated(op: string, unavailableReason?: string) {
     const client = new PlatformClient({
       baseUrl: "https://platform.test/api",
       fetch: fetchMock,
@@ -33,7 +33,7 @@ describe("Gated", () => {
     });
     return render(
       <PlatformProvider client={client}>
-        <Gated op={op}>
+        <Gated op={op} unavailableReason={unavailableReason}>
           <button type="button">Act</button>
         </Gated>
       </PlatformProvider>
@@ -73,5 +73,18 @@ describe("Gated", () => {
 
     expect(button().getAttribute("data-capability-op")).toBe("POST /api/v1/ntp/step");
     await waitFor(() => expect(button().getAttribute("data-capability-enabled")).toBe("true"));
+  });
+
+  it("unavailableReason disables an enabled op with that reason and marks the gap", async () => {
+    renderGated("POST /api/v1/ntp/step", "gap");
+
+    await waitFor(() => expect(fetchMock).toHaveBeenCalled());
+    // Let the capability answer (enabled) land; the override still wins.
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(button().disabled).toBe(true);
+    expect(button().title).toBe("gap");
+    expect(button().getAttribute("data-capability-enabled")).toBe("false");
+    expect(button().getAttribute("data-integration-gap")).toBe("true");
+    expect(button().getAttribute("data-capability-op")).toBe("POST /api/v1/ntp/step");
   });
 });
