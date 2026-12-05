@@ -170,3 +170,91 @@ func TestCeremonyQUICInitReturnsAdminBundle(t *testing.T) {
 		t.Errorf("admin bundle not returned: %+v", out)
 	}
 }
+
+func TestCeremonyQUICInitForwardsOfficers(t *testing.T) {
+	var got *CeremonyInitRequest
+	backend := &fakeCeremonyBackend{initFn: func(_ context.Context, req *CeremonyInitRequest) (*CeremonyInitResult, error) {
+		got = req
+		return &CeremonyInitResult{CeremonyID: "cid", State: CeremonyStateInProgress}, nil
+	}}
+	h := &ceremonyQUICHandlers{service: NewCeremonyService(logging.DefaultLogger(), backend)}
+	body, err := quicwire.EncodePayload(&quicwire.CeremonyInitReq{
+		SOPIN: "so", Threshold: "2-of-2",
+		Officers: []quicwire.CeremonyInitOfficerReq{
+			{Username: "alice", CSRPEM: "CSR-A"},
+			{Username: "bob", CSRPEM: "CSR-B"},
+		},
+	})
+	if err != nil {
+		t.Fatalf("EncodePayload: %v", err)
+	}
+	resp := h.Handle(scopedQUICContext("ceremony:write"), &quicwire.Request{
+		Opcode:  quicwire.OpCeremonyCategory,
+		Payload: append([]byte{quicwire.CeremonySubInit}, body...),
+	})
+	if resp.Status != quicwire.StatusOK {
+		t.Fatalf("status = %d, want OK", resp.Status)
+	}
+	if got == nil {
+		t.Fatal("the init request did not reach the backend")
+	}
+	want := []CeremonyOfficer{{Username: "alice", CSRPEM: "CSR-A"}, {Username: "bob", CSRPEM: "CSR-B"}}
+	if len(got.Officers) != len(want) {
+		t.Fatalf("backend officers = %+v, want %+v", got.Officers, want)
+	}
+	for i := range want {
+		if got.Officers[i] != want[i] {
+			t.Errorf("officer %d = %+v, want %+v", i, got.Officers[i], want[i])
+		}
+	}
+}
+
+// TestCeremonyQUICInitInvalidInitIsInvalidArgument pins that a backend error
+// matching ErrCeremonyInvalidInit (a malformed threshold or an officer count
+// that does not match it) reaches a QUIC client as StatusInvalidArgument, as
+// REST and gRPC already answer, not as StatusInternalError.
+func TestCeremonyQUICInitInvalidInitIsInvalidArgument(t *testing.T) {
+	cases := []struct {
+		name      string
+		threshold string
+		officers  []quicwire.CeremonyInitOfficerReq
+		backend   error
+	}{
+		{
+			name:      "malformed threshold",
+			threshold: "two-of-x",
+			officers:  []quicwire.CeremonyInitOfficerReq{{Username: "alice", CSRPEM: "CSR-A"}},
+			backend:   fmt.Errorf("threshold %q: %w", "two-of-x", ErrCeremonyInvalidInit),
+		},
+		{
+			name:      "officer count mismatch",
+			threshold: "2-of-3",
+			officers: []quicwire.CeremonyInitOfficerReq{
+				{Username: "alice", CSRPEM: "CSR-A"},
+				{Username: "bob", CSRPEM: "CSR-B"},
+			},
+			backend: fmt.Errorf("threshold %q wants 3 officers, got 2: %w", "2-of-3", ErrCeremonyInvalidInit),
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			backend := &fakeCeremonyBackend{initFn: func(context.Context, *CeremonyInitRequest) (*CeremonyInitResult, error) {
+				return nil, tc.backend
+			}}
+			h := &ceremonyQUICHandlers{service: NewCeremonyService(logging.DefaultLogger(), backend)}
+			body, err := quicwire.EncodePayload(&quicwire.CeremonyInitReq{
+				SOPIN: "so", Threshold: tc.threshold, Officers: tc.officers,
+			})
+			if err != nil {
+				t.Fatalf("EncodePayload: %v", err)
+			}
+			resp := h.Handle(scopedQUICContext("ceremony:write"), &quicwire.Request{
+				Opcode:  quicwire.OpCeremonyCategory,
+				Payload: append([]byte{quicwire.CeremonySubInit}, body...),
+			})
+			if resp.Status != quicwire.StatusInvalidArgument {
+				t.Fatalf("status = %d, want StatusInvalidArgument (%d)", resp.Status, quicwire.StatusInvalidArgument)
+			}
+		})
+	}
+}

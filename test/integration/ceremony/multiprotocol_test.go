@@ -124,13 +124,24 @@ type ceremonyFixture struct {
 
 func ceremonyLifecycleFixture(t *testing.T) ceremonyFixture {
 	t.Helper()
+	// The backend refuses a quorum of one: an "M-of-N" init needs
+	// 2 <= M <= N and exactly N officers, one per Shamir share.
+	officers := []string{"alice", "bob", "carol"}
+	initOfficers := make([]ceremonysdk.InitOfficer, 0, len(officers))
+	for _, name := range officers {
+		initOfficers = append(initOfficers, ceremonysdk.InitOfficer{
+			Username: name,
+			CSRPEM:   newCSRFixture(t, name),
+		})
+	}
 	return ceremonyFixture{
 		Init: &ceremonysdk.InitRequest{
 			SOPIN:     "so-pin-000000",
 			UserPIN:   "user-pin-111111",
-			Threshold: "1-of-1",
+			Threshold: "2-of-3",
 			Hostname:  "ceremony-mp-test",
 			SANs:      []string{"ceremony-mp-test.local"},
+			Officers:  initOfficers,
 		},
 		Officer: "alice",
 		CSRPEM:  newCSRFixture(t, "alice"),

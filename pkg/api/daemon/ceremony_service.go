@@ -38,6 +38,12 @@ var ErrCeremonyChallengeRequired = errors.New("ceremony: nonce and signature are
 // ErrCeremonyCSRRequired indicates the CSR payload was missing.
 var ErrCeremonyCSRRequired = errors.New("ceremony: csr_pem is required")
 
+// ErrCeremonyInvalidInit is matched (errors.Is) by every backend error that
+// rejects an Initialize request as malformed, such as a bad M-of-N threshold
+// or an officer list that does not hold N officers. The transports map it to
+// InvalidArgument / HTTP 400.
+var ErrCeremonyInvalidInit = errors.New("ceremony: invalid initialize request")
+
 // ErrCeremonySignatureInvalid indicates the supplied challenge signature
 // could not be decoded.
 var ErrCeremonySignatureInvalid = errors.New("ceremony: signature is not valid base64")
@@ -264,6 +270,16 @@ func (s *CeremonyService) SetBackend(b CeremonyBackend) {
 func (s *CeremonyService) Init(ctx context.Context, req *CeremonyInitRequest) (*CeremonyInitResult, error) {
 	if req == nil {
 		req = &CeremonyInitRequest{}
+	}
+	// Each officer of an M-of-N init receives a custodian certificate signed
+	// from its CSR: both the username and the CSR are required.
+	for _, o := range req.Officers {
+		if o.Username == "" {
+			return nil, ErrCeremonyOfficerRequired
+		}
+		if o.CSRPEM == "" {
+			return nil, ErrCeremonyCSRRequired
+		}
 	}
 	b := s.Backend()
 	if b == nil {

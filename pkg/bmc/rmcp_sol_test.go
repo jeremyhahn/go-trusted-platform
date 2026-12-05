@@ -307,6 +307,40 @@ func TestSOLSession_Close(t *testing.T) {
 	})
 }
 
+// TestSOLSession_WriteRejectsOversizedPayload feeds Write a buffer whose
+// SOL packet would not fit the 16-bit IPMI payload length field: Write must
+// refuse it before allocating or sending anything.
+func TestSOLSession_WriteRejectsOversizedPayload(t *testing.T) {
+	sol := &SOLSession{
+		session: newTestSOLSession(t),
+		logger:  slog.Default(),
+		output:  make(chan []byte, 16),
+		done:    make(chan struct{}),
+	}
+	sol.active.Store(true)
+
+	n, err := sol.Write(make([]byte, maxSOLWriteSize+1))
+	if n != 0 {
+		t.Fatalf("Write returned n=%d for an oversized payload, want 0", n)
+	}
+	tooLarge, ok := err.(ErrSOLWriteTooLarge)
+	if !ok {
+		t.Fatalf("Write error = %v (%T), want ErrSOLWriteTooLarge", err, err)
+	}
+	if tooLarge.Size != maxSOLWriteSize+1 || tooLarge.Max != maxSOLWriteSize {
+		t.Fatalf("ErrSOLWriteTooLarge = %+v, want Size=%d Max=%d", tooLarge, maxSOLWriteSize+1, maxSOLWriteSize)
+	}
+	if tooLarge.Error() == "" {
+		t.Fatal("ErrSOLWriteTooLarge.Error() is empty")
+	}
+	if got := sol.seqNum.Load(); got != 0 {
+		t.Fatalf("seqNum advanced to %d on a refused write, want 0", got)
+	}
+	if maxSOLWriteSize+solHeaderSize != 0xFFFF {
+		t.Fatalf("maxSOLWriteSize+solHeaderSize = %d, want 0xFFFF", maxSOLWriteSize+solHeaderSize)
+	}
+}
+
 func TestSOLSession_ActivatePayload(t *testing.T) {
 	t.Run("activate_fails_on_closed_session", func(t *testing.T) {
 		session := newTestSOLSession(t)
