@@ -289,16 +289,16 @@ Issue #1666, slice 1 of the UI epic #1665. One row per gRPC operation (`Service.
 | `GatewayService.AllocateIP` | `POST /ipam/allocations` | `(dashboard)/networking/gateway/page.tsx` | - | `real-server/gateway.spec.ts` | covered |
 | `GatewayService.ReleaseIP` | `DELETE /ipam/allocations` | `(dashboard)/networking/gateway/page.tsx` | - | `real-server/gateway.spec.ts` | covered |
 | `GatewayService.ListAllocations` | `GET /ipam/allocations` | `(dashboard)/networking/gateway/page.tsx` | - | `real-server/gateway.spec.ts` | covered |
-| `GatewayService.AddVIP` | `POST /lb/vips` | `(dashboard)/networking/gateway/page.tsx` | - | `real-server/gateway-vips.spec.ts` | covered |
-| `GatewayService.RemoveVIP` | `DELETE /lb/vips/{protocol}/{address}/{port}` | `(dashboard)/networking/gateway/page.tsx` | - | `real-server/gateway-vips.spec.ts` | covered |
-| `GatewayService.GetVIP` | `GET /lb/vips/{protocol}/{address}/{port}` | `(dashboard)/networking/gateway/page.tsx` | - | `real-server/gateway-vips.spec.ts` | covered |
-| `GatewayService.ListVIPs` | `GET /lb/vips` | `(dashboard)/networking/gateway/page.tsx` | - | `real-server/gateway-vips.spec.ts` | covered |
-| `GatewayService.SetVIPBackends` | `PUT /lb/vips/{protocol}/{address}/{port}/backends` | `(dashboard)/networking/gateway/page.tsx` | - | `real-server/gateway-vips.spec.ts` | covered |
-| `GatewayService.GetLBStatus` | `GET /lb/status` | `(dashboard)/networking/gateway/page.tsx` | - | `real-server/gateway-vips.spec.ts` | covered |
-| `GatewayService.GetNAT64Status` | `GET /nat64/status` | `(dashboard)/networking/gateway/page.tsx` | - | `real-server/gateway-vips.spec.ts` | covered |
-| `GatewayService.GetPerfFlows` | `POST /perf/flows` | `(dashboard)/networking/gateway/page.tsx` | - | `real-server/gateway-perf-flows.spec.ts` | covered |
-| `GatewayService.GetPerfDatapath` | `GET /perf/datapath` | `(dashboard)/networking/gateway/page.tsx` | - | `real-server/gateway-vips.spec.ts` | covered |
-| `GatewayService.GetPerfConntrack` | `GET /perf/conntrack` | `(dashboard)/networking/gateway/page.tsx` | - | `real-server/gateway-vips.spec.ts` | covered |
+| `GatewayService.AddVIP` | `POST /lb/vips` | `(dashboard)/networking/gateway/page.tsx` | - | `real-server/gateway-vips.spec.ts` | gated-off: e2e admin is not a system-tenant admin |
+| `GatewayService.RemoveVIP` | `DELETE /lb/vips/{protocol}/{address}/{port}` | `(dashboard)/networking/gateway/page.tsx` | - | `real-server/gateway-vips.spec.ts` | gated-off: e2e admin is not a system-tenant admin |
+| `GatewayService.GetVIP` | `GET /lb/vips/{protocol}/{address}/{port}` | `(dashboard)/networking/gateway/page.tsx` | - | `real-server/gateway-vips.spec.ts` | gated-off: e2e admin is not a system-tenant admin |
+| `GatewayService.ListVIPs` | `GET /lb/vips` | `(dashboard)/networking/gateway/page.tsx` | - | `real-server/gateway-vips.spec.ts` | gated-off: e2e admin is not a system-tenant admin |
+| `GatewayService.SetVIPBackends` | `PUT /lb/vips/{protocol}/{address}/{port}/backends` | `(dashboard)/networking/gateway/page.tsx` | - | `real-server/gateway-vips.spec.ts` | gated-off: e2e admin is not a system-tenant admin |
+| `GatewayService.GetLBStatus` | `GET /lb/status` | `(dashboard)/networking/gateway/page.tsx` | - | `real-server/gateway-vips.spec.ts` | gated-off: e2e admin is not a system-tenant admin |
+| `GatewayService.GetNAT64Status` | `GET /nat64/status` | `(dashboard)/networking/gateway/page.tsx` | - | `real-server/gateway-vips.spec.ts` | gated-off: e2e admin is not a system-tenant admin |
+| `GatewayService.GetPerfFlows` | `POST /perf/flows` | `(dashboard)/networking/gateway/page.tsx` | - | `real-server/gateway-perf-flows.spec.ts` | gated-off: e2e admin is not a system-tenant admin |
+| `GatewayService.GetPerfDatapath` | `GET /perf/datapath` | `(dashboard)/networking/gateway/page.tsx` | - | `real-server/gateway-vips.spec.ts` | gated-off: e2e admin is not a system-tenant admin |
+| `GatewayService.GetPerfConntrack` | `GET /perf/conntrack` | `(dashboard)/networking/gateway/page.tsx` | - | `real-server/gateway-vips.spec.ts` | gated-off: e2e admin is not a system-tenant admin |
 
 ## PlatformIAMService (`iam.proto`)
 
@@ -744,7 +744,7 @@ Issue #1666, slice 1 of the UI epic #1665. One row per gRPC operation (`Service.
 | DeviceService | 32 | 21 | 5 | 3 | 3 | 0 |
 | EABService | 11 | 11 | 0 | 0 | 0 | 0 |
 | FIDO2Service | 5 | 0 | 0 | 0 | 5 | 0 |
-| GatewayService | 29 | 17 | 6 | 6 | 0 | 0 |
+| GatewayService | 29 | 7 | 16 | 6 | 0 | 0 |
 | PlatformIAMService | 41 | 23 | 8 | 7 | 0 | 3 |
 | IDevIDService | 20 | 19 | 0 | 1 | 0 | 0 |
 | InvitationService | 7 | 4 | 0 | 3 | 0 | 0 |
@@ -767,7 +767,7 @@ Issue #1666, slice 1 of the UI epic #1665. One row per gRPC operation (`Service.
 | TPMService | 31 | 23 | 7 | 1 | 0 | 0 |
 | VPNService | 8 | 8 | 0 | 0 | 0 | 0 |
 | VTPMService | 23 | 13 | 9 | 0 | 1 | 0 |
-| **Total** | **530** | **317** | **42** | **84** | **53** | **34** |
+| **Total** | **530** | **307** | **52** | **84** | **53** | **34** |
 
 ## Proposed slices
 
@@ -787,7 +787,7 @@ Each slice builds the missing pages and the missing specs for at most 15 operati
 12. **DeviceService (2/2): Template, ProfileFromTemplate, ConfigForDevice, ProfileToDevice, ProfileFromDevice**: 8 operations (3 missing, 5 partial): CreateTemplate, GetTemplate, UpdateTemplate, DeleteTemplate, CreateProfileFromTemplate, FindConfigForDevice, AssignProfileToDevice, UnassignProfileFromDevice.
 13. **EABService: Credential, CredentialByKeyID, CredentialQRCode, EnrollmentURL, CredentialUsed, ExpiredCredential**: 0 operations left: #2050 slice 1 covered CreateCredential, GetCredential, ListCredentials, RevokeCredential and DeleteCredential, slice 2 covered GetCredentialByKeyID, ValidateCredential, GetCredentialQRCode and GetEnrollmentURL (`(dashboard)/ca/eab/page.tsx`, `real-server/eab.spec.ts`), and slice 3 covered MarkCredentialUsed and CleanupExpiredCredentials (`(dashboard)/ca/eab/page.tsx`, `real-server/eab.spec.ts`).
 14. **GatewayService (1/2): GatewayMode, GatewaySnapshot, GatewayAdmittedVTEP, BGPPeer, Prefix, IPAMPool…**: 15 operations (12 missing, 3 partial): SetGatewayMode, GetGatewaySnapshot, ListGatewaySnapshots, GetGatewayAdmittedVTEP, ListGatewayAdmittedVTEPs, ListBGPPeers, AnnouncePrefix, WithdrawPrefix, CreateIPAMPool, GetIPAMPool, UpdateIPAMPool, DeleteIPAMPool, AllocateIP, ReleaseIP, ListAllocations.
-15. **GatewayService (2/2): VIP, VIPBackend, LBStatus, NAT64Status, PerfFlow, PerfDatapath…**: 0 operations left: all 10 operations of #2052 are covered (AddVIP, RemoveVIP, GetVIP, ListVIPs, SetVIPBackends, GetLBStatus, GetNAT64Status, GetPerfFlows, GetPerfDatapath, GetPerfConntrack) by (dashboard)/networking/gateway/page.tsx, visited by real-server/gateway-vips.spec.ts and real-server/gateway-perf-flows.spec.ts.
+15. **GatewayService (2/2): VIP, VIPBackend, LBStatus, NAT64Status, PerfFlow, PerfDatapath…**: 10 operations (0 missing, 10 partial): #2052 added the controls for AddVIP, RemoveVIP, GetVIP, ListVIPs, SetVIPBackends, GetLBStatus, GetNAT64Status, GetPerfFlows, GetPerfDatapath and GetPerfConntrack to (dashboard)/networking/gateway/page.tsx, but all ten are gated-off: the real-server e2e admin is the admin of a self-service tenant, not a system-tenant admin, so real-server/gateway-vips.spec.ts and real-server/gateway-perf-flows.spec.ts assert the 403 refusal; a system-tenant e2e admin is still needed to cover them.
 16. **PlatformIAMService (1/2): Group, GroupMember, Permission, Token, Tenant**: 8 operations (5 missing, 3 partial): CreateGroup, GetGroup, UpdateGroup, CreateToken, RevokeToken, VerifyToken, GetTenant, UpdateTenant. Reclassified by #2053 (6 operations): CreateTenant, ListTenants and DeleteTenant are covered by (dashboard)/iam/tenants/page.tsx; AddGroupMember, RemoveGroupMember and CheckPermission have their controls in (dashboard)/iam/groups/[id]/group-detail-client.tsx and (dashboard)/iam/permissions/page.tsx but are blocked: integration on the embedded backend; all six are visited by real-server/iam-groups-members.spec.ts.
 17. **PlatformIAMService (2/2): Policy, App**: 7 operations (2 missing, 5 partial): CreatePolicy, GetPolicy, UpdatePolicy, ValidatePolicy, TestPolicy, GetApp, UpdateApp.
 18. **IDevIDService: IDevID, IAK, IAKCSR, LDevID, IDevIDCertificate, IAKCertificate…**: 1 operation left (1 missing): CreateLDevID (no SDK method yet). Covered by #2055: GenerateIAK, HasIAK, DeleteIAK, CreateIAKCSR, InstallIAKCertificate, DeleteIAKCertificate (`devices/idevid/iak`); HasIDevID, InstallIDevIDCertificate, GetDeviceAttributes, FlushTransientContexts, ActivateCredential (`devices/idevid/identity`).
