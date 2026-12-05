@@ -810,6 +810,15 @@ func (s *SDNService) FlushFlows(ctx context.Context, req *platformv1.FlushFlowsR
 	}
 	deletedCount := uint32(len(flows))
 
+	// s.policies is empty after a daemon restart, so the check above alone
+	// would let a flush remove a live policy's flows: refuse on the policy
+	// cookie the flows themselves carry (F3).
+	for _, f := range flows {
+		if c, ok := parseFlowCookie(f.Cookie); ok && c&(0xFFFF<<48) == policyFlowCookieOwner {
+			return nil, status.Errorf(codes.FailedPrecondition, "bridge %s carries flows a policy still owns (cookie %s): remove it with DeletePolicy", bridgeName, f.Cookie)
+		}
+	}
+
 	// Delete all flows via OVS
 	if err := client.DeleteAllFlows(ctx, bridgeName); err != nil {
 		return nil, status.Error(codes.Internal, fmt.Sprintf("failed to flush flows: %v", err))
