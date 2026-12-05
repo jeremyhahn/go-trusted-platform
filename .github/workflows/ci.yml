@@ -3942,7 +3942,7 @@ jobs:
       - name: Code review suites (python3 required)
         run: |
           set -eu
-          for v in 5130 5142 5144 5145 5147 5150 5152 5160 51210 51211 51213 51218; do
+          for v in 5130 5142 5144 5145 5147 5150 5152 5160 5161 51210 51211 51213 51218; do
             echo "== code-review-v$v-tests.py"
             if [ "$v" = 51218 ]; then
               # v5.12.18 takes no argument: it reads ../code-review.yml
