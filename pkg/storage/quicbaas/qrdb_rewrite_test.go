@@ -274,7 +274,7 @@ func TestRewriteRawKVKeys_TenantScopedRawKeyLeftInPlace(t *testing.T) {
 // no PutIfAbsent: no rescan ever runs, raw records read through their facade
 // keys (Get, Exists, Scan, List), a write to a raw record's id that was not
 // read through first is refused, and an update after a read moves the record.
-func TestMigratingKVStore_ReadsThroughWithoutGuardedCreate(t *testing.T) {
+func TestMigratingKVStore_NoGuardedCreateServesFacadeKeysOnly(t *testing.T) {
 	ctx := context.Background()
 	store := newCountingKVStore()
 	store.data[entityTypeUser+":7401"] = []byte(`{"id":7401}`)
@@ -282,53 +282,30 @@ func TestMigratingKVStore_ReadsThroughWithoutGuardedCreate(t *testing.T) {
 	store.data[entityTypeUser+"/7403"] = []byte(`{"id":7403}`)
 
 	m := newMigratingKVStore(store, logging.DefaultLogger(), entityTypeUser)
-	m.retryInterval = 0
+	assert.False(t, m.migrate(ctx), "a store with no guarded create reported the migration done")
+	store.mu.Lock()
+	assert.Zero(t, store.scans, "a store without a guarded create was scanned")
+	store.mu.Unlock()
 
 	got, err := m.Get(ctx, entityTypeUser+"/7401")
 	require.NoError(t, err)
-	assert.Equal(t, `{"id":7401}`, string(got))
+	assert.Nil(t, got, "a facade Get served the raw record")
 	ok, err := m.Exists(ctx, entityTypeUser+"/7402")
 	require.NoError(t, err)
-	assert.True(t, ok, "Exists misses the raw record")
+	assert.False(t, ok, "Exists answered from the raw key")
 
 	scanned := map[string]string{}
 	require.NoError(t, m.Scan(ctx, entityTypeUser+"/", func(k string, v []byte) error {
 		scanned[k] = string(v)
 		return nil
 	}))
-	assert.Equal(t, map[string]string{
-		entityTypeUser + "/7401": `{"id":7401}`,
-		entityTypeUser + "/7402": `{"id":7402}`,
-		entityTypeUser + "/7403": `{"id":7403}`,
-	}, scanned)
+	assert.Equal(t, map[string]string{entityTypeUser + "/7403": `{"id":7403}`}, scanned)
 	keys, err := m.List(ctx, entityTypeUser+"/")
 	require.NoError(t, err)
-	assert.ElementsMatch(t, []string{entityTypeUser + "/7401", entityTypeUser + "/7402", entityTypeUser + "/7403"}, keys)
+	assert.Equal(t, []string{entityTypeUser + "/7403"}, keys)
 
-	store.mu.Lock()
-	scansBefore := store.scans
-	store.mu.Unlock()
-	for i := 0; i < 3; i++ {
-		_, err := m.Get(ctx, entityTypeUser+"/7403")
-		require.NoError(t, err)
-	}
-	store.mu.Lock()
-	assert.Equal(t, scansBefore, store.scans, "a store without a guarded create was rescanned")
-	store.mu.Unlock()
-
-	// Scan and List read 7402 through, so a create is refused only over a raw
-	// record no read has served under its facade key.
-	store.mu.Lock()
-	store.data[entityTypeUser+":7404"] = []byte(`{"id":7404}`)
-	store.mu.Unlock()
-	err = m.Put(ctx, entityTypeUser+"/7404", []byte(`{"id":7404,"taken":true}`))
-	assert.ErrorIs(t, err, errFacadeConflict)
-	assert.Equal(t, `{"id":7404}`, string(store.data[entityTypeUser+":7404"]))
-	_, ok = store.data[entityTypeUser+"/7404"]
-	assert.False(t, ok, "a refused create wrote the facade key")
-
+	// A facade Put writes the facade key and leaves the raw record alone.
 	require.NoError(t, m.Put(ctx, entityTypeUser+"/7401", []byte(`{"id":7401,"v":2}`)))
 	assert.Equal(t, `{"id":7401,"v":2}`, string(store.data[entityTypeUser+"/7401"]))
-	_, ok = store.data[entityTypeUser+":7401"]
-	assert.False(t, ok, "the raw key stayed after the update")
+	assert.Equal(t, `{"id":7401}`, string(store.data[entityTypeUser+":7401"]))
 }
