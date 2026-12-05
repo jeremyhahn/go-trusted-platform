@@ -135,9 +135,9 @@ func assertProfileNotFound(t *testing.T, err error, id uint64) {
 func TestService_ProfileMethods_UnknownProfile(t *testing.T) {
 	ctx := context.Background()
 	stores := map[string]ProfileStore{
-		"empty store": &mockProfileStore{configs: map[uint64]*Config{}},
-		"store error": &mockProfileStore{err: ErrInvalidConfig{Field: "store"}},
-		"no store":    nil,
+		"empty store":     &mockProfileStore{configs: map[uint64]*Config{}},
+		"store not found": &mockProfileStore{err: ErrProfileNotFound{ProfileID: 42}},
+		"no store":        nil,
 	}
 	for storeName, store := range stores {
 		svc := newServiceWith(t, &MockClientFactory{Client: NewMockClient()}, store)
@@ -146,6 +146,26 @@ func TestService_ProfileMethods_UnknownProfile(t *testing.T) {
 				assertProfileNotFound(t, tc.call(ctx, svc, 42), 42)
 			})
 		}
+	}
+}
+
+// A store fault is not a missing profile: every profile method returns the
+// store's own error, so a storage outage never reads as 404 NotFound.
+func TestService_ProfileMethods_StoreFaultPassesThrough(t *testing.T) {
+	ctx := context.Background()
+	fault := ErrInvalidConfig{Field: "store"}
+	svc := newServiceWith(t, &MockClientFactory{Client: NewMockClient()}, &mockProfileStore{err: fault})
+	for _, tc := range allProfileCalls() {
+		t.Run(tc.name, func(t *testing.T) {
+			err := tc.call(ctx, svc, 42)
+			var notFound ErrProfileNotFound
+			if errors.As(err, &notFound) {
+				t.Fatalf("err = %v, a store fault reported as ErrProfileNotFound", err)
+			}
+			if !errors.Is(err, fault) {
+				t.Fatalf("err = %v (%T), want the store's error", err, err)
+			}
+		})
 	}
 }
 

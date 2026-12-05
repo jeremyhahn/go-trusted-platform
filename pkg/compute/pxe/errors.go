@@ -476,3 +476,51 @@ type ErrVLANNotInPlan struct {
 func (e ErrVLANNotInPlan) Error() string {
 	return fmt.Sprintf("pxe: VLAN %d is not a zone of the network plan", e.VLAN)
 }
+
+// ErrNetworkEnforcementRequired is returned when a device would be moved
+// to a state that is a network isolation (quarantined, failed, authorized)
+// on a service with no operational VLAN integration to enforce it (none,
+// or one that cannot reach the switch): the state is not recorded, so no
+// caller is told the port is isolated when it is not.
+type ErrNetworkEnforcementRequired struct {
+	DeviceID string
+	State    string
+	Cause    error
+}
+
+// Error implements the error interface.
+func (e ErrNetworkEnforcementRequired) Error() string {
+	msg := fmt.Sprintf("pxe: device %s cannot be %s: no operational VLAN integration enforces it", e.DeviceID, e.State)
+	if e.Cause != nil {
+		msg += ": " + e.Cause.Error()
+	}
+	return msg
+}
+
+// Unwrap returns the reason enforcement is unavailable.
+func (e ErrNetworkEnforcementRequired) Unwrap() error {
+	return e.Cause
+}
+
+// ErrPortInUse is returned when a device is registered on a switch port
+// another registered device already holds: the switch applies policy per
+// port, so two records on one port would each change the other's network.
+// The holder must be removed first.
+type ErrPortInUse struct {
+	PortID   string
+	DeviceID string
+}
+
+// Error implements the error interface.
+func (e ErrPortInUse) Error() string {
+	return fmt.Sprintf("pxe: port %s is held by device %s: remove it before registering another device on the port", e.PortID, e.DeviceID)
+}
+
+// ErrNoVLANIntegration is the cause of ErrNetworkEnforcementRequired on a
+// service built without a VLAN integration.
+type ErrNoVLANIntegration struct{}
+
+// Error implements the error interface.
+func (ErrNoVLANIntegration) Error() string {
+	return "pxe: no VLAN integration is configured"
+}

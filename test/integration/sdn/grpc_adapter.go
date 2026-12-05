@@ -120,6 +120,30 @@ var portTypeFromString = map[string]platformv1.PortType{
 	"gre":      platformv1.PortType_PORT_TYPE_GRE,
 }
 
+// portConfigFromOptions builds the wire PortConfig for opts. The gRPC and
+// QUIC adapters both send it, so every transport creates the same port.
+func portConfigFromOptions(opts PortAddOptions) *platformv1.PortConfig {
+	portType, ok := portTypeFromString[strings.ToLower(opts.Type)]
+	if !ok {
+		portType = platformv1.PortType_PORT_TYPE_UNSPECIFIED
+	}
+
+	trunks := make([]uint32, len(opts.Trunks))
+	for i, t := range opts.Trunks {
+		trunks[i] = uint32(t)
+	}
+
+	return &platformv1.PortConfig{
+		Name:       opts.Name,
+		Type:       portType,
+		Vlan:       uint32(opts.Tag),
+		TrunkVlans: trunks,
+		MacAddress: opts.MAC,
+		Mtu:        uint32(opts.MTU),
+		Options:    opts.Options,
+	}
+}
+
 // portTypeToString maps protobuf PortType enum values to lowercase strings.
 var portTypeToString = map[platformv1.PortType]string{
 	platformv1.PortType_PORT_TYPE_UNSPECIFIED: "unspecified",
@@ -431,27 +455,9 @@ func (g *GRPCAdapter) BridgeList(ctx context.Context, opts BridgeListOptions) (*
 
 // PortAdd adds a port to a bridge via gRPC.
 func (g *GRPCAdapter) PortAdd(ctx context.Context, opts PortAddOptions) (*PortAddResult, error) {
-	portType, ok := portTypeFromString[strings.ToLower(opts.Type)]
-	if !ok {
-		portType = platformv1.PortType_PORT_TYPE_UNSPECIFIED
-	}
-
-	trunks := make([]uint32, len(opts.Trunks))
-	for i, t := range opts.Trunks {
-		trunks[i] = uint32(t)
-	}
-
 	req := &platformv1.AddPortRequest{
 		BridgeId: opts.BridgeID,
-		Config: &platformv1.PortConfig{
-			Name:       opts.Name,
-			Type:       portType,
-			Vlan:       uint32(opts.Tag),
-			TrunkVlans: trunks,
-			MacAddress: opts.MAC,
-			Mtu:        uint32(opts.MTU),
-			Options:    opts.Options,
-		},
+		Config:   portConfigFromOptions(opts),
 	}
 
 	resp, err := g.sdn.AddPort(ctx, req)
