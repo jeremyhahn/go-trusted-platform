@@ -420,6 +420,22 @@ func isNotFoundByIndex(err error) bool {
 	return errors.As(err, &notFound) || errors.Is(err, datastore.ErrRecordNotFound)
 }
 
+// IsProfileNotFound reports whether a ProfileService.Get error means the
+// profile does not exist (or the ID can name none), as opposed to a storage
+// fault. Callers map only these to "not found"; any other error is
+// operational and must reach the caller as such.
+func IsProfileNotFound(err error) bool {
+	if err == nil {
+		return false
+	}
+	var invalid ErrInvalidProfileID
+	if errors.As(err, &invalid) {
+		return true
+	}
+	var byID quicbaas.ErrNotFound
+	return errors.As(err, &byID) || isNotFoundByIndex(err)
+}
+
 // FindConfigForDevice finds a profile for a device using resolution priority:
 // EK serial -> exact MAC -> prefix match rules. ErrNoMatchingConfig means
 // no profile matched; a storage failure is never reported as one, it is

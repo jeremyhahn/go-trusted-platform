@@ -318,6 +318,28 @@ func TestService_RegisterDevice_PortClaimIsAtomic(t *testing.T) {
 	assert.Equal(t, int32(1), ok.Load())
 }
 
+// A registration whose quarantine flows the network never applied is
+// refused and not stored: the device must not be reported as isolated.
+func TestService_RegisterDevice_QuarantineFailureRefusesRegistration(t *testing.T) {
+	svc, _ := initializeTestService(t)
+	ctx := context.Background()
+
+	impl, ok := svc.(*service)
+	require.True(t, ok)
+	vi := NewNoopVLANIntegration(testNetPlan)
+	require.NoError(t, vi.Close())
+	impl.vlanManager = vi
+
+	device, err := svc.RegisterDevice(ctx, "00:11:22:33:44:55", "port-1")
+	var vlanErr ErrVLANTransitionFailed
+	require.True(t, errors.As(err, &vlanErr), "err = %v, want ErrVLANTransitionFailed", err)
+	assert.Nil(t, device)
+
+	_, err = svc.GetDeviceByMAC(ctx, "00:11:22:33:44:55")
+	var notFound ErrDeviceNotFound
+	assert.True(t, errors.As(err, &notFound), "err = %v, want ErrDeviceNotFound", err)
+}
+
 func TestService_GetDevice_NotInitialized(t *testing.T) {
 	svc := NewService()
 	ctx := context.Background()
@@ -587,6 +609,64 @@ func TestService_UpdateDeviceState_Valid(t *testing.T) {
 	assert.Equal(t, StateBooting, retrieved.State)
 }
 
+// A state whose VLAN policy cannot be applied must not be recorded: the
+// device keeps its old state and the caller gets ErrVLANTransitionFailed.
+func TestService_UpdateDeviceState_VLANFailureRefusesTransition(t *testing.T) {
+	iface, _ := initializeTestService(t)
+	svc, ok := iface.(*service)
+	require.True(t, ok)
+	ctx := context.Background()
+
+	device, err := svc.RegisterDevice(ctx, "00:11:22:33:44:55", "port-1")
+	require.NoError(t, err)
+
+	vlans := NewNoopVLANIntegration(testNetPlan)
+	require.NoError(t, vlans.Close())
+	svc.vlanManager = vlans
+
+	err = svc.UpdateDeviceState(ctx, device.ID, StateQuarantined, "test")
+	var vlanErr ErrVLANTransitionFailed
+	assert.True(t, errors.As(err, &vlanErr), "err = %v, want ErrVLANTransitionFailed", err)
+
+	retrieved, err := svc.GetDevice(ctx, device.ID)
+	require.NoError(t, err)
+	assert.Equal(t, StateDiscovered, retrieved.State)
+}
+
+// A state change that moves the port into the provisioning or quarantine
+// flows must record that VLAN, so get and list --vlan report where the
+// device really is.
+func TestService_UpdateDeviceState_RecordsCurrentVLAN(t *testing.T) {
+	iface, _ := initializeTestService(t)
+	svc, ok := iface.(*service)
+	require.True(t, ok)
+	svc.vlanManager = NewNoopVLANIntegration(testNetPlan)
+	ctx := context.Background()
+
+	device, err := svc.RegisterDevice(ctx, "00:11:22:33:44:55", "port-1")
+	require.NoError(t, err)
+	require.Equal(t, testQuarantineVLAN, device.CurrentVLAN)
+
+	require.NoError(t, svc.UpdateDeviceState(ctx, device.ID, StateBooting, "test"))
+	got, err := svc.GetDevice(ctx, device.ID)
+	require.NoError(t, err)
+	assert.Equal(t, testProvisioningVLAN, got.CurrentVLAN)
+
+	devices, err := svc.ListDevices(ctx, &DeviceFilter{VLAN: testProvisioningVLAN})
+	require.NoError(t, err)
+	require.Len(t, devices, 1)
+	assert.Equal(t, device.ID, devices[0].ID)
+
+	require.NoError(t, svc.UpdateDeviceState(ctx, device.ID, StateQuarantined, "test"))
+	got, err = svc.GetDevice(ctx, device.ID)
+	require.NoError(t, err)
+	assert.Equal(t, testQuarantineVLAN, got.CurrentVLAN)
+
+	devices, err = svc.ListDevices(ctx, &DeviceFilter{VLAN: testProvisioningVLAN})
+	require.NoError(t, err)
+	assert.Len(t, devices, 0)
+}
+
 func TestService_UpdateDeviceState_InvalidState(t *testing.T) {
 	svc, _ := initializeTestService(t)
 	ctx := context.Background()
@@ -616,36 +696,82 @@ func TestService_UpdateDeviceState_InvalidTransition(t *testing.T) {
 	assert.True(t, errors.As(err, &transitionErr))
 }
 
-// TestService_UpdateDeviceState_RefusesAuthorized checks the generic state
-// path cannot authorize a device without a target VLAN.
-func TestService_UpdateDeviceState_RefusesAuthorized(t *testing.T) {
+// Authorized needs a target VLAN and the authorized flows, which only
+// AuthorizeDevice applies: UpdateDeviceState must not record it.
+func TestService_UpdateDeviceState_AuthorizedNeedsAuthorizeDevice(t *testing.T) {
 	svc, _ := initializeTestService(t)
 	ctx := context.Background()
 
 	device, err := svc.RegisterDevice(ctx, "00:11:22:33:44:55", "port-1")
 	require.NoError(t, err)
-	for _, state := range []ProvisioningState{
+	advanceToAuthorizing(t, svc, device.ID)
+
+	err = svc.UpdateDeviceState(ctx, device.ID, StateAuthorized, "test")
+	var transitionErr ErrInvalidStateTransition
+	require.True(t, errors.As(err, &transitionErr), "err = %v, want ErrInvalidStateTransition", err)
+
+	got, err := svc.GetDevice(ctx, device.ID)
+	require.NoError(t, err)
+	assert.Equal(t, StateAuthorizing, got.State)
+	assert.Equal(t, uint16(0), got.TargetVLAN)
+
+	require.NoError(t, svc.AuthorizeDevice(ctx, device.ID, testControlPlaneVLAN))
+	got, err = svc.GetDevice(ctx, device.ID)
+	require.NoError(t, err)
+	assert.Equal(t, StateAuthorized, got.State)
+}
+
+// moveTo takes a device to state through the call that owns it: enrolled is
+// reached only through SetDeviceEnrolled, every other forward state through
+// UpdateDeviceState.
+func moveTo(ctx context.Context, svc Service, deviceID string, state ProvisioningState, reason string) error {
+	if state == StateEnrolled {
+		return svc.SetDeviceEnrolled(ctx, deviceID, "serial-123")
+	}
+	return svc.UpdateDeviceState(ctx, deviceID, state, reason)
+}
+
+// advanceToAuthorizing walks a discovered device to authorizing.
+func advanceToAuthorizing(t *testing.T, svc Service, deviceID string) {
+	t.Helper()
+	ctx := context.Background()
+	for _, s := range []ProvisioningState{
 		StateBooting, StateInstalling, StateInstallComplete,
 		StateEnrolling, StateEnrolled, StateAuthorizing,
 	} {
-		require.NoError(t, svc.UpdateDeviceState(ctx, device.ID, state, "transition"))
+		require.NoError(t, moveTo(ctx, svc, deviceID, s, "test"), "to %s", s)
+	}
+}
+
+// Codex r12: enrolled and discovered are reserved for SetDeviceEnrolled and
+// RetryDevice; UpdateDeviceState refuses both and leaves the device as it was.
+func TestService_UpdateDeviceState_RefusesReservedStates(t *testing.T) {
+	svc, _ := initializeTestService(t)
+	ctx := context.Background()
+
+	device, err := svc.RegisterDevice(ctx, "00:11:22:33:44:55", "port-1")
+	require.NoError(t, err)
+	for _, s := range []ProvisioningState{StateBooting, StateInstalling, StateInstallComplete, StateEnrolling} {
+		require.NoError(t, svc.UpdateDeviceState(ctx, device.ID, s, "test"))
 	}
 
-	err = svc.UpdateDeviceState(ctx, device.ID, StateAuthorized, "x")
 	var transitionErr ErrInvalidStateTransition
-	require.True(t, errors.As(err, &transitionErr), "want ErrInvalidStateTransition, got %v", err)
-	assert.Contains(t, transitionErr.Reason, "AuthorizeDevice")
+	err = svc.UpdateDeviceState(ctx, device.ID, StateEnrolled, "test")
+	require.True(t, errors.As(err, &transitionErr), "enrolled: err = %v", err)
 
-	retrieved, err := svc.GetDevice(ctx, device.ID)
-	require.NoError(t, err)
-	assert.Equal(t, StateAuthorizing, retrieved.State)
-	assert.Zero(t, retrieved.TargetVLAN)
+	require.NoError(t, svc.UpdateDeviceState(ctx, device.ID, StateFailed, "test"))
+	err = svc.UpdateDeviceState(ctx, device.ID, StateDiscovered, "test")
+	require.True(t, errors.As(err, &transitionErr), "discovered: err = %v", err)
 
-	require.NoError(t, svc.AuthorizeDevice(ctx, device.ID, testControlPlaneVLAN))
-	retrieved, err = svc.GetDevice(ctx, device.ID)
+	got, err := svc.GetDevice(ctx, device.ID)
 	require.NoError(t, err)
-	assert.Equal(t, StateAuthorized, retrieved.State)
-	assert.Equal(t, uint16(testControlPlaneVLAN), retrieved.TargetVLAN)
+	assert.Equal(t, StateFailed, got.State)
+	assert.Equal(t, 0, got.RetryCount)
+
+	require.NoError(t, svc.RetryDevice(ctx, device.ID))
+	got, err = svc.GetDevice(ctx, device.ID)
+	require.NoError(t, err)
+	assert.Equal(t, StateDiscovered, got.State)
 }
 
 func TestService_UpdateDeviceState_NotFound(t *testing.T) {
@@ -929,7 +1055,7 @@ func TestService_AuthorizeDevice_Valid(t *testing.T) {
 	require.NoError(t, err)
 	err = svc.UpdateDeviceState(ctx, device.ID, StateEnrolling, "enrolling")
 	require.NoError(t, err)
-	err = svc.UpdateDeviceState(ctx, device.ID, StateEnrolled, "enrolled")
+	err = svc.SetDeviceEnrolled(ctx, device.ID, "serial-123")
 	require.NoError(t, err)
 	err = svc.UpdateDeviceState(ctx, device.ID, StateAuthorizing, "authorizing")
 	require.NoError(t, err)
@@ -1176,6 +1302,26 @@ func TestService_GetEvents_Valid(t *testing.T) {
 	events, err := svc.GetEvents(ctx, device.ID)
 	assert.NoError(t, err)
 	assert.NotEmpty(t, events) // Should have at least the registration event
+}
+
+// TestService_GetEvents_AfterQuarantineShowsTheTransition checks that
+// quarantine is recorded in the device's events, after the discovery event.
+func TestService_GetEvents_AfterQuarantineShowsTheTransition(t *testing.T) {
+	svc, _ := initializeTestService(t)
+	ctx := context.Background()
+
+	device, err := svc.RegisterDevice(ctx, "00:11:22:33:44:55", "port-1")
+	require.NoError(t, err)
+
+	require.NoError(t, svc.QuarantineDevice(ctx, device.ID, "security violation"))
+
+	events, err := svc.GetEvents(ctx, device.ID)
+	require.NoError(t, err)
+	require.GreaterOrEqual(t, len(events), 2)
+	last := events[len(events)-1]
+	require.NotNil(t, last)
+	assert.Equal(t, StateQuarantined, last.ToState)
+	assert.Equal(t, "security violation", last.Details["reason"])
 }
 
 func TestService_GetEvents_NotFound(t *testing.T) {
@@ -1521,14 +1667,21 @@ func TestService_AuthorizeDevice_NoVLANManager(t *testing.T) {
 	require.NoError(t, err)
 	err = svc.UpdateDeviceState(ctx, device.ID, StateEnrolling, "enrolling")
 	require.NoError(t, err)
-	err = svc.UpdateDeviceState(ctx, device.ID, StateEnrolled, "enrolled")
+	err = svc.SetDeviceEnrolled(ctx, device.ID, "serial-123")
 	require.NoError(t, err)
 	err = svc.UpdateDeviceState(ctx, device.ID, StateAuthorizing, "authorizing")
 	require.NoError(t, err)
 
-	// Should succeed even without VLAN manager
+	// Authorized moves the port; with no VLAN integration to enforce it the
+	// call is refused and the device stays authorizing.
 	err = svc.AuthorizeDevice(ctx, device.ID, testControlPlaneVLAN)
-	assert.NoError(t, err)
+	var enforceErr ErrNetworkEnforcementRequired
+	require.True(t, errors.As(err, &enforceErr), "err = %v, want ErrNetworkEnforcementRequired", err)
+
+	got, err := svc.GetDevice(ctx, device.ID)
+	require.NoError(t, err)
+	assert.Equal(t, StateAuthorizing, got.State)
+	assert.Equal(t, uint16(0), got.TargetVLAN)
 }
 
 func TestService_QuarantineDevice_NoVLANManager(t *testing.T) {
@@ -1549,9 +1702,208 @@ func TestService_QuarantineDevice_NoVLANManager(t *testing.T) {
 	device, err := svc.RegisterDevice(ctx, "00:11:22:33:44:55", "port-1")
 	require.NoError(t, err)
 
-	// Should succeed even without VLAN manager
+	// Codex r12: a quarantine nothing enforces must not report success.
 	err = svc.QuarantineDevice(ctx, device.ID, "test quarantine")
-	assert.NoError(t, err)
+	var enforceErr ErrNetworkEnforcementRequired
+	require.True(t, errors.As(err, &enforceErr), "err = %v, want ErrNetworkEnforcementRequired", err)
+
+	got, err := svc.GetDevice(ctx, device.ID)
+	require.NoError(t, err)
+	assert.Equal(t, StateDiscovered, got.State)
+}
+
+// Codex r14 P1: neither configuration without a working enforcement
+// backend (no VLAN integration, or a wrapper with no flow manager) may
+// publish a VLAN assignment or report an isolation the switch never made.
+func TestService_NoEnforcementBackend_PublishesNoVLANOrIsolation(t *testing.T) {
+	backends := map[string]VLANIntegration{
+		"no integration":                 nil,
+		"wrapper without a flow manager": NewVLANIntegrationWrapper(),
+	}
+	for name, vi := range backends {
+		t.Run(name, func(t *testing.T) {
+			svc := &service{
+				logger:       logging.DefaultLogger(),
+				stateManager: NewStateManager(),
+				config:       createTestConfig(),
+				vlanManager:  vi,
+			}
+			svc.initialized.Store(true)
+			ctx := context.Background()
+
+			device, err := svc.RegisterDevice(ctx, "00:11:22:33:44:55", "port-1")
+			require.NoError(t, err)
+			assert.Zero(t, device.CurrentVLAN, "registration publishes no VLAN assignment")
+
+			var enforceErr ErrNetworkEnforcementRequired
+			err = svc.QuarantineDevice(ctx, device.ID, "test quarantine")
+			require.True(t, errors.As(err, &enforceErr), "quarantine: err = %v", err)
+			err = svc.requireEnforcement(device.ID, StateAuthorized)
+			require.True(t, errors.As(err, &enforceErr), "authorize: err = %v", err)
+
+			require.NoError(t, svc.UpdateDeviceState(ctx, device.ID, StateBooting, "pxe boot"))
+			got, err := svc.GetDevice(ctx, device.ID)
+			require.NoError(t, err)
+			assert.Equal(t, StateBooting, got.State)
+			assert.Zero(t, got.CurrentVLAN, "a provisioning state publishes no VLAN either")
+
+			err = svc.UpdateDeviceState(ctx, device.ID, StateFailed, "boot failed")
+			require.True(t, errors.As(err, &enforceErr), "failed: err = %v", err)
+		})
+	}
+}
+
+// A wrapper reports enforcement ready only with a flow manager.
+func TestVLANIntegrationWrapper_EnforcementReady(t *testing.T) {
+	vi := NewVLANIntegrationWrapper()
+	checker, ok := vi.(enforcementChecker)
+	require.True(t, ok, "the package's wrapper reports its readiness")
+	var noFM ErrNoFlowManager
+	require.True(t, errors.As(checker.EnforcementReady(), &noFM))
+}
+
+// TestVLANIntegrationWrapper_MethodSetUnchanged: an implementation written
+// against the exported interface, without the private readiness check,
+// still satisfies it, and the service treats it as ready.
+func TestVLANIntegrationWrapper_MethodSetUnchanged(t *testing.T) {
+	var external VLANIntegrationWrapper = externalVLANIntegration{NewNoopVLANIntegration(testNetPlan)}
+	_, hasCheck := external.(enforcementChecker)
+	assert.False(t, hasCheck)
+
+	svc, _ := initializeTestService(t)
+	impl, ok := svc.(*service)
+	require.True(t, ok)
+	impl.vlanManager = external
+	dev, err := svc.RegisterDevice(context.Background(), "aa:bb:cc:00:00:31", "31")
+	require.NoError(t, err)
+	assert.NotZero(t, dev.CurrentVLAN, "registered in quarantine")
+}
+
+// TestService_RegisterDevice_ClosedVLANControllerRefuses: the production
+// wrapper, once closed, reports itself not running; registration is
+// refused and nothing is published, rather than a device published with
+// no quarantine.
+func TestService_RegisterDevice_ClosedVLANControllerRefuses(t *testing.T) {
+	svc, _ := initializeTestService(t)
+	impl, ok := svc.(*service)
+	require.True(t, ok)
+	vi := NewVLANIntegrationWrapper()
+	require.NoError(t, vi.Close())
+	impl.vlanManager = vi
+
+	device, err := svc.RegisterDevice(context.Background(), "00:11:22:33:44:56", "port-2")
+	var enfErr ErrNetworkEnforcementRequired
+	require.True(t, errors.As(err, &enfErr), "err = %v, want ErrNetworkEnforcementRequired", err)
+	var notRunning ErrServiceNotRunning
+	assert.True(t, errors.As(err, &notRunning))
+	assert.Nil(t, device)
+	_, err = svc.GetDeviceByMAC(context.Background(), "00:11:22:33:44:56")
+	assert.Error(t, err, "nothing is published")
+}
+
+// TestService_RegisterDevice_UnconfiguredWrapperRegistersWithoutVLAN: a
+// wrapper built without a flow manager is an intentionally absent
+// integration: the device is registered with no VLAN assignment.
+func TestService_RegisterDevice_UnconfiguredWrapperRegistersWithoutVLAN(t *testing.T) {
+	svc, _ := initializeTestService(t)
+	impl, ok := svc.(*service)
+	require.True(t, ok)
+	impl.vlanManager = NewVLANIntegrationWrapper()
+
+	device, err := svc.RegisterDevice(context.Background(), "00:11:22:33:44:57", "port-3")
+	require.NoError(t, err)
+	assert.Zero(t, device.CurrentVLAN)
+}
+
+// externalVLANIntegration hides every method but the exported interface's.
+type externalVLANIntegration struct{ VLANIntegrationWrapper }
+
+// Codex r14 P1: a switch port is owned by one device record. A second
+// registration on the port is refused without touching the holder, and
+// the port is free again once the holder is removed.
+func TestService_RegisterDevice_PortOwnedByOneDevice(t *testing.T) {
+	svc, _ := initializeTestService(t)
+	ctx := context.Background()
+
+	first, err := svc.RegisterDevice(ctx, "00:11:22:33:44:55", "port-1")
+	require.NoError(t, err)
+
+	_, err = svc.RegisterDevice(ctx, "00:11:22:33:44:66", "port-1")
+	var inUse ErrPortInUse
+	require.True(t, errors.As(err, &inUse), "err = %v, want ErrPortInUse", err)
+	assert.Equal(t, first.ID, inUse.DeviceID)
+
+	_, err = svc.GetDeviceByMAC(ctx, "00:11:22:33:44:66")
+	require.Error(t, err, "the refused device is not registered")
+	got, err := svc.GetDevice(ctx, first.ID)
+	require.NoError(t, err)
+	assert.Equal(t, StateDiscovered, got.State)
+
+	require.NoError(t, svc.RemoveDevice(ctx, first.ID))
+	second, err := svc.RegisterDevice(ctx, "00:11:22:33:44:66", "port-1")
+	require.NoError(t, err, "the port is free after its holder is removed")
+	assert.Equal(t, "port-1", second.PortID)
+}
+
+// Concurrent registrations of different NICs on one port: exactly one
+// record holds the port.
+func TestService_RegisterDevice_ConcurrentSamePort(t *testing.T) {
+	svc, _ := initializeTestService(t)
+	ctx := context.Background()
+
+	const n = 16
+	var wg sync.WaitGroup
+	var ok, inUse atomic.Int32
+	for i := 0; i < n; i++ {
+		wg.Add(1)
+		go func(i int) {
+			defer wg.Done()
+			_, err := svc.RegisterDevice(ctx, fmt.Sprintf("00:11:22:33:55:%02x", i), "port-shared")
+			var e ErrPortInUse
+			switch {
+			case err == nil:
+				ok.Add(1)
+			case errors.As(err, &e):
+				inUse.Add(1)
+			default:
+				t.Errorf("unexpected error: %v", err)
+			}
+		}(i)
+	}
+	wg.Wait()
+	assert.Equal(t, int32(1), ok.Load())
+	assert.Equal(t, int32(n-1), inUse.Load())
+
+	devices, err := svc.ListDevices(ctx, nil)
+	require.NoError(t, err)
+	assert.Len(t, devices, 1)
+}
+
+// A retry is recorded as a RETRY event, not as a second discovery.
+func TestService_RetryDevice_RecordsRetryEvent(t *testing.T) {
+	svc, _ := initializeTestService(t)
+	ctx := context.Background()
+
+	device, err := svc.RegisterDevice(ctx, "02:00:00:0a:00:01", "port-retry")
+	require.NoError(t, err)
+	require.NoError(t, svc.UpdateDeviceState(ctx, device.ID, StateFailed, "boot timeout"))
+	require.NoError(t, svc.RetryDevice(ctx, device.ID))
+
+	events, err := svc.GetEvents(ctx, device.ID)
+	require.NoError(t, err)
+	require.NotEmpty(t, events)
+	last := events[len(events)-1]
+	require.Equal(t, EventRetry, last.EventType)
+	require.Equal(t, StateFailed, last.FromState)
+	require.Equal(t, StateDiscovered, last.ToState)
+
+	discovered := 0
+	for _, e := range events {
+		if e.EventType == EventDeviceDiscovered {
+			discovered++
+		}
+	}
+	require.Equal(t, 1, discovered, "only registration records a discovery")
 }
 
 func TestService_ApplyVLANForState_AllStates(t *testing.T) {
@@ -1577,13 +1929,11 @@ func TestService_ApplyVLANForState_AllStates(t *testing.T) {
 
 			// Progress through prerequisite states
 			for _, state := range tt.prevStates {
-				err = svc.UpdateDeviceState(ctx, device.ID, state, "transition")
-				require.NoError(t, err)
+				require.NoError(t, moveTo(ctx, svc, device.ID, state, "transition"))
 			}
 
 			// Apply the target state
-			err = svc.UpdateDeviceState(ctx, device.ID, tt.state, "test")
-			assert.NoError(t, err)
+			assert.NoError(t, moveTo(ctx, svc, device.ID, tt.state, "test"))
 
 			retrieved, err := svc.GetDevice(ctx, device.ID)
 			assert.NoError(t, err)
@@ -1608,7 +1958,7 @@ func TestService_QuarantineDevice_FromAuthorized(t *testing.T) {
 	require.NoError(t, err)
 	err = svc.UpdateDeviceState(ctx, device.ID, StateEnrolling, "enrolling")
 	require.NoError(t, err)
-	err = svc.UpdateDeviceState(ctx, device.ID, StateEnrolled, "enrolled")
+	err = svc.SetDeviceEnrolled(ctx, device.ID, "serial-123")
 	require.NoError(t, err)
 	err = svc.UpdateDeviceState(ctx, device.ID, StateAuthorizing, "authorizing")
 	require.NoError(t, err)

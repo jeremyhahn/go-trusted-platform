@@ -96,13 +96,8 @@ func testPXEProtocol(t *testing.T, ctx context.Context, cmd PXECommands) {
 	// Generate unique test prefix for this protocol run
 	prefix := fmt.Sprintf("%s-%d", cmd.Name(), time.Now().Unix())
 
-	// platformctl pxe covers six verbs; registration and state writes stay
-	// API-only, so the CLI leg seeds through gRPC and drives those six. On
-	// every other transport the assertions below are unchanged.
-	if cliAdapter, ok := cmd.(*CLIAdapter); ok {
-		testPXECLI(t, ctx, cliAdapter, prefix)
-		return
-	}
+	// The CLI adapter drives platformctl pxe, so every transport, the CLI
+	// included, runs the same assertions below.
 
 	t.Run("DeviceManagement", func(t *testing.T) {
 		testDeviceRegister(t, ctx, cmd, prefix)
@@ -134,64 +129,6 @@ func testPXEProtocol(t *testing.T, ctx context.Context, cmd PXECommands) {
 		testInvalidStateTransition(t, ctx, cmd, prefix)
 		testDuplicateRegistration(t, ctx, cmd, prefix)
 	})
-}
-
-// =============================================================================
-// CLI Declared Gap: the PXE device lifecycle is API-only
-// =============================================================================
-
-// testPXECLI is the CLI leg of TestPXEMultiProtocol. platformctl has no
-// `pxe` group (docs/daemon/cli.md §3.2): the PXE device lifecycle is
-// API-only. CLIAdapter runs every verb as `platformctl pxe ...` through the
-// real binary and maps the binary's own `unknown command "pxe"` refusal to
-// ErrCLIPXENotImplemented, never a faked success (#975). This leg asserts
-// that refusal on every verb, against a real registered device, so it fails
-// the day the binary grows a pxe group without the adapter driving it.
-func testPXECLI(t *testing.T, ctx context.Context, cli *CLIAdapter, prefix string) {
-	t.Helper()
-	testCtx, cancel := context.WithTimeout(ctx, 3*time.Minute)
-	defer cancel()
-
-	seed := NewGRPCAdapter()
-	require.NoError(t, seed.Setup(testCtx), "Setup: gRPC seed adapter")
-	defer func() { _ = seed.Teardown() }()
-
-	opts := RegisterOptionsOnBridge(t, prefix+"-cli-gap")
-	dev, err := seed.RegisterDevice(testCtx, opts)
-	require.NoError(t, err, "Setup: RegisterDevice")
-	t.Cleanup(func() { _ = CleanupDevice(testCtx, seed, dev.ID) })
-
-	verbs := map[string]func() error{
-		"RegisterDevice": func() error { _, err := cli.RegisterDevice(testCtx, opts); return err },
-		"GetDevice":      func() error { _, err := cli.GetDevice(testCtx, dev.ID); return err },
-		"GetDeviceByMAC": func() error { _, err := cli.GetDeviceByMAC(testCtx, opts.MACAddress); return err },
-		"ListDevices":    func() error { _, err := cli.ListDevices(testCtx, ListDevicesOptions{}); return err },
-		"RemoveDevice":   func() error { _, err := cli.RemoveDevice(testCtx, dev.ID); return err },
-		"UpdateDeviceState": func() error {
-			_, err := cli.UpdateDeviceState(testCtx, UpdateStateOptions{DeviceID: dev.ID, State: StateBooting})
-			return err
-		},
-		"SetDeviceEnrolled": func() error { _, err := cli.SetDeviceEnrolled(testCtx, dev.ID, "0a1b"); return err },
-		"AuthorizeDevice":   func() error { _, err := cli.AuthorizeDevice(testCtx, dev.ID, 100); return err },
-		"QuarantineDevice":  func() error { _, err := cli.QuarantineDevice(testCtx, dev.ID, "gap"); return err },
-		"RetryDevice":       func() error { _, err := cli.RetryDevice(testCtx, dev.ID); return err },
-		"GetEvents":         func() error { _, err := cli.GetEvents(testCtx, dev.ID); return err },
-		"GetStatus":         func() error { _, err := cli.GetStatus(testCtx); return err },
-	}
-	for name, call := range verbs {
-		t.Run(name, func(t *testing.T) {
-			var gap ErrCLIPXENotImplemented
-			require.ErrorAs(t, call(), &gap, "platformctl has no pxe %s; the leg asserts the declared gap", name)
-			assert.Equal(t, name, gap.Method)
-			// The refusal comes from the real binary, not from the adapter.
-			assert.NotEmpty(t, gap.Command, "the adapter ran platformctl for %s", name)
-			assert.Contains(t, gap.Output, `unknown command "pxe"`, "platformctl itself refused %s", name)
-		})
-	}
-
-	got, err := seed.GetDevice(testCtx, dev.ID)
-	require.NoError(t, err, "a refused CLI verb leaves the device in place")
-	assert.Equal(t, StateDiscovered, got.State, "a refused CLI verb leaves the state")
 }
 
 // =============================================================================
