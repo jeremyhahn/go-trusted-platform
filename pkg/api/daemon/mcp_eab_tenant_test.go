@@ -4,6 +4,7 @@ import (
 	"context"
 	"testing"
 
+	"github.com/jeremyhahn/go-quicbaas/sdk/go/platformtoken"
 	"google.golang.org/grpc/codes"
 
 	"github.com/jeremyhahn/go-trusted-platform/pkg/api/mcp"
@@ -37,7 +38,7 @@ func newMCPEABTenantFixture(t *testing.T) (*MCPServiceProvider, *eab.Credential,
 // per-credential read, and its HMAC key, QR code or URL is never returned.
 func TestMCPEAB_PerCredentialToolsRefuseAnotherTenant(t *testing.T) {
 	p, credA, credB := newMCPEABTenantFixture(t)
-	ctx := tokenCallerContext("tenant-a")
+	ctx := mcpCallerContext("tenant-a")
 
 	res, err := p.EABGetCredentialQRCode(ctx, credB.ID, 0)
 	requireEABCode(t, "qr tenant-b", err, codes.PermissionDenied)
@@ -76,7 +77,7 @@ func TestMCPEAB_PerCredentialToolsRefuseAnotherTenant(t *testing.T) {
 func TestMCPEAB_DispatchRefusesAnotherTenant(t *testing.T) {
 	p, credA, credB := newMCPEABTenantFixture(t)
 	registry := mcp.NewToolRegistry(p, logging.DefaultLogger())
-	ctx := tokenCallerContext("tenant-a")
+	ctx := mcpCallerContext("tenant-a")
 
 	for _, tool := range []string{"platform_eab_get_credential_qr_code", "platform_eab_get_enrollment_url"} {
 		res, err := registry.ExecuteTool(ctx, tool, map[string]interface{}{"credential_id": float64(credB.ID)})
@@ -116,4 +117,104 @@ func TestMCPEAB_SystemTenantAndOperatorReadEveryTenant(t *testing.T) {
 	requireEABCode(t, "unbound qr", err, codes.PermissionDenied)
 	_, err = p.EABGetEnrollmentURL(context.Background(), credB.ID, "")
 	requireEABCode(t, "unbound url", err, codes.PermissionDenied)
+}
+
+// mcpCallerContext is an MCP caller whose platform token is bound to
+// tenantID, as the MCP transport binds it after AuthorizeToken.
+func mcpCallerContext(tenantID string) context.Context {
+	return mcp.ContextWithAuthorizedContext(context.Background(), &platformtoken.AuthorizedContext{TenantID: tenantID})
+}
+
+// mcpEABMutationTools are the per-credential MCP mutations (#2708).
+var mcpEABMutationTools = []string{
+	"platform_eab_revoke_credential",
+	"platform_eab_delete_credential",
+	"platform_eab_mark_credential_used",
+}
+
+// TestMCPEAB_MutationsRefuseAnotherTenant: a caller bound to tenant-a gets
+// PermissionDenied when it revokes, deletes or marks used tenant-b's
+// credential through MCP dispatch, and the credential is unchanged.
+func TestMCPEAB_MutationsRefuseAnotherTenant(t *testing.T) {
+	for _, tool := range mcpEABMutationTools {
+		p, _, credB := newMCPEABTenantFixture(t)
+		registry := mcp.NewToolRegistry(p, logging.DefaultLogger())
+		before := *credB
+
+		_, err := registry.ExecuteTool(mcpCallerContext("tenant-a"), tool, map[string]interface{}{"credential_id": float64(credB.ID)})
+		requireEABCode(t, tool+" tenant-a on tenant-b", err, codes.PermissionDenied)
+
+		stored, err := p.eabService.Get(context.Background(), credB.ID)
+		if err != nil {
+			t.Fatalf("%s: tenant-b credential gone after refused call: %v", tool, err)
+		}
+		if stored.Status != before.Status || !stored.UsedAt.Equal(before.UsedAt) {
+			t.Fatalf("%s: tenant-b credential changed: status %v used %v, want %v %v",
+				tool, stored.Status, stored.UsedAt, before.Status, before.UsedAt)
+		}
+	}
+}
+
+// TestMCPEAB_MutationsAdmitOwnerSystemAndOperator: the owning tenant, the
+// system tenant and a local operator with peer credentials may revoke,
+// delete and mark used tenant-b's credential.
+func TestMCPEAB_MutationsAdmitOwnerSystemAndOperator(t *testing.T) {
+	callers := map[string]func() context.Context{
+		"owner":    func() context.Context { return mcpCallerContext("tenant-b") },
+		"system":   func() context.Context { return mcpCallerContext("system") },
+		"operator": operatorContext,
+	}
+	for name, caller := range callers {
+		for _, tool := range mcpEABMutationTools {
+			p, _, credB := newMCPEABTenantFixture(t)
+			registry := mcp.NewToolRegistry(p, logging.DefaultLogger())
+			if _, err := registry.ExecuteTool(caller(), tool, map[string]interface{}{"credential_id": float64(credB.ID)}); err != nil {
+				t.Fatalf("%s %s: %v", name, tool, err)
+			}
+			stored, err := p.eabService.Get(context.Background(), credB.ID)
+			switch tool {
+			case "platform_eab_delete_credential":
+				if err == nil {
+					t.Fatalf("%s %s: credential still stored", name, tool)
+				}
+			case "platform_eab_revoke_credential":
+				if err != nil || stored.Status != eab.StatusRevoked {
+					t.Fatalf("%s %s: stored %v err %v, want revoked", name, tool, stored, err)
+				}
+			default:
+				if err != nil || stored.Status != eab.StatusUsed {
+					t.Fatalf("%s %s: stored %v err %v, want used", name, tool, stored, err)
+				}
+			}
+		}
+	}
+}
+
+// TestMCPEAB_UnboundCallerNoExistenceOracle: an unbound caller without peer
+// credentials gets the same code for a known and an unknown credential from
+// every per-credential tool, so the answer reveals nothing about the store.
+func TestMCPEAB_UnboundCallerNoExistenceOracle(t *testing.T) {
+	p, _, credB := newMCPEABTenantFixture(t)
+	registry := mcp.NewToolRegistry(p, logging.DefaultLogger())
+	const unknownID = float64(987654)
+	tools := append([]string{
+		"platform_eab_get_credential",
+		"platform_eab_get_credential_qr_code",
+		"platform_eab_get_enrollment_url",
+	}, mcpEABMutationTools...)
+	for _, tool := range tools {
+		_, errKnown := registry.ExecuteTool(context.Background(), tool, map[string]interface{}{"credential_id": float64(credB.ID)})
+		requireEABCode(t, tool+" unbound known", errKnown, codes.PermissionDenied)
+		_, errUnknown := registry.ExecuteTool(context.Background(), tool, map[string]interface{}{"credential_id": unknownID})
+		requireEABCode(t, tool+" unbound unknown", errUnknown, codes.PermissionDenied)
+	}
+	tool := "platform_eab_get_credential_by_key_id"
+	_, errKnown := registry.ExecuteTool(context.Background(), tool, map[string]interface{}{"key_id": credB.KeyID})
+	requireEABCode(t, tool+" unbound known", errKnown, codes.PermissionDenied)
+	_, errUnknown := registry.ExecuteTool(context.Background(), tool, map[string]interface{}{"key_id": "no-such-key"})
+	requireEABCode(t, tool+" unbound unknown", errUnknown, codes.PermissionDenied)
+
+	if _, err := p.eabService.Get(context.Background(), credB.ID); err != nil {
+		t.Fatalf("credential gone after unbound calls: %v", err)
+	}
 }
