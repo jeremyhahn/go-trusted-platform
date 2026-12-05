@@ -340,6 +340,50 @@ describe('TenantBarrierCard', () => {
     expect(status.textContent).toMatch(/^Unsealed/);
   });
 
+
+  it('drops a status read started before a mutation that answers while the mutation is in flight', async () => {
+    stubControlPlane({
+      'GET /api/v1/capabilities': caps(),
+      'POST /api/v1/tenants/t1/barrier/unseal': ok({ status: { code: 0 } }),
+    });
+    const held = holdStatusReads();
+    // Hold the unseal POST as well, so the first read answers during it.
+    let releasePost: () => void = () => {};
+    const passOn = globalThis.fetch;
+    vi.stubGlobal(
+      'fetch',
+      vi.fn((input: RequestInfo | URL, init?: RequestInit) => {
+        const url = new URL(input instanceof Request ? input.url : String(input));
+        if ((init?.method ?? 'GET').toUpperCase() === 'POST' && url.pathname === '/api/v1/tenants/t1/barrier/unseal') {
+          return new Promise<Response>((resolve) => {
+            releasePost = () => resolve(passOn(input, init));
+          });
+        }
+        return passOn(input, init);
+      })
+    );
+    renderCard();
+
+    await waitFor(() => expect(held).toHaveLength(1));
+    fireEvent.change(screen.getByLabelText('Unseal passphrase'), { target: { value: 'a2V5' } });
+    fireEvent.click(await enabledButton('Unseal'));
+    await waitFor(() => expect(screen.getByTestId('tenant-barrier-status-unknown')).toBeTruthy());
+
+    const status = screen.getByTestId('tenant-barrier-status');
+    await answerAndSettle(held[0], barrier({ sealed: true, initialized: true }));
+    expect(screen.getByTestId('tenant-barrier-status-unknown')).toBeTruthy();
+    expect(status.textContent).not.toMatch(/Sealed/);
+
+    await act(async () => {
+      releasePost();
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    });
+    await waitFor(() => expect(held).toHaveLength(2));
+    await answerAndSettle(held[1], barrier({ sealed: false, initialized: true }));
+    expect(status.textContent).toMatch(/^Unsealed/);
+    expect(screen.queryByTestId('tenant-barrier-status-unknown')).toBeNull();
+  });
+
   it('keeps Initialize, Unseal and Seal disabled until the refresh after a mutation answers', async () => {
     stubControlPlane({
       'GET /api/v1/capabilities': caps(),

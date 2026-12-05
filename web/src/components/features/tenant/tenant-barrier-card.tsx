@@ -88,6 +88,10 @@ function TenantBarrierCardFor({ tenantId }: { tenantId: string }) {
   const noBarrier = !!status?.isolation && !['barrier', 'volume', 'raft'].includes(status.isolation);
 
   const run = async (action: () => Promise<ActionResult>, onSuccess?: () => void) => {
+    // A mutation takes a new generation: a status read started before it
+    // (the first load, a retry) answers with the old state and is dropped,
+    // so it cannot restore that state or clear "Status unknown".
+    loadGeneration.current += 1;
     setBusy(true);
     setError(null);
     setStatus(null);
