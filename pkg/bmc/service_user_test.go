@@ -17,6 +17,7 @@ import (
 	"context"
 	"errors"
 	"testing"
+	"time"
 
 	"github.com/jeremyhahn/go-trusted-platform/pkg/memguard"
 )
@@ -32,8 +33,13 @@ func (f *listOnlyUserManager) ListUsers(context.Context) ([]User, error) {
 	return f.users, nil
 }
 
-func (f *listOnlyUserManager) CreateUser(context.Context, User, *memguard.MemoryEnclave) error {
+func (f *listOnlyUserManager) CreateUser(_ context.Context, u User, _ *memguard.MemoryEnclave) error {
 	f.writes = append(f.writes, "create")
+	return nil
+}
+
+func (f *listOnlyUserManager) SetUserEnabled(context.Context, uint8, bool) error {
+	f.writes = append(f.writes, "enable")
 	return nil
 }
 
@@ -101,6 +107,26 @@ func TestRefuseLoginAccount_NamedProfile(t *testing.T) {
 	for _, slot := range []uint8{1, 3} {
 		if err := refuseLoginAccount(ctx, mgr, cfg, slot, "r"); err != nil {
 			t.Errorf("slot %d: err = %v, want nil", slot, err)
+		}
+	}
+}
+
+// An IPMI toggle on a slot IPMI cannot name is refused before any session is
+// opened: the BMC here (TEST-NET-1) is unreachable, so a toggle that dialled
+// first would fail with a connection error after its deadline instead.
+func TestService_SetUserEnabled_IPMISlotCheckedBeforeSession(t *testing.T) {
+	cfg := &Config{Address: "192.0.2.1", Port: 623, Username: "admin", Password: "secret"}
+	svc := newServiceWith(t, &MockClientFactory{}, &mockProfileStore{configs: map[uint64]*Config{1: cfg}})
+	for _, slot := range []uint8{0, 64} {
+		for _, enabled := range []bool{true, false} {
+			ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+			start := time.Now()
+			err := svc.SetUserEnabled(ctx, 1, slot, enabled)
+			cancel()
+			wantSlotRefusal(t, err, slot)
+			if d := time.Since(start); d > time.Second {
+				t.Errorf("slot %d enabled=%v: refusal took %v, want no BMC contact", slot, enabled, d)
+			}
 		}
 	}
 }

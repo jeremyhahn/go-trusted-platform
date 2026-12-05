@@ -192,6 +192,18 @@ var bmcTools = map[string]bmcTool{
 		description: "Set the password of the BMC user account in a slot",
 		binding:     grpcToolMethod(platformv1.BMCServiceServer.SetUserPassword, "profile_id", "slot", "password"),
 	},
+	"platform_bmc_enable_user": {
+		method:      platformv1.BMCService_EnableUser_FullMethodName,
+		scope:       "bmc:admin",
+		description: "Enable the BMC user account in a slot",
+		binding:     grpcToolMethod(platformv1.BMCServiceServer.EnableUser, "profile_id", "slot"),
+	},
+	"platform_bmc_disable_user": {
+		method:      platformv1.BMCService_DisableUser_FullMethodName,
+		scope:       "bmc:admin",
+		description: "Disable the BMC user account in a slot; the profile's own connection account is refused",
+		binding:     grpcToolMethod(platformv1.BMCServiceServer.DisableUser, "profile_id", "slot"),
+	},
 	"platform_bmc_set_user_privilege": {
 		method:      platformv1.BMCService_SetUserPrivilege_FullMethodName,
 		scope:       "bmc:admin",
