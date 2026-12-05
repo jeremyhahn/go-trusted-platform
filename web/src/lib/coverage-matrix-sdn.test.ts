@@ -59,7 +59,7 @@ describe('coverage matrix: SDNService bridge and port rows (#2064)', () => {
     expect(lines.filter((l) => l === '| `SDNService.ApplyPolicy` | `POST /policies` | - | - | - | missing |')).toHaveLength(1);
   });
 
-  it('lists the zone operations on the zones page', () => {
+  it('lists the zone operations on the zones page, covered by its real-server spec (#2065)', () => {
     for (const op of ['CreateNetworkZone', 'UpdateNetworkZone', 'DeleteNetworkZone', 'ListNetworkZones']) {
       const row = lines.filter((l) => l.startsWith(`| \`SDNService.${op}\` |`));
       expect(row, op).toHaveLength(1);

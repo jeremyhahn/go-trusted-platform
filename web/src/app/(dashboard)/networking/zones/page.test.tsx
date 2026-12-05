@@ -1,328 +1,311 @@
-import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { PlatformClient, PlatformProvider } from "trusted-platform-sdk";
+// #2065 (epic #1665 slice 28): the Network Zones page performs the four
+// SDNService NetworkZone operations (list, create, update, delete) through
+// the SDK SDN client (useSDN, the network boundary, mocked here; #2043), and
+// never through a hand-built fetch(). The capability gate is all-on here;
+// page.capability-gate.test.tsx covers the gate.
+import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import type { ReactNode } from 'react';
+import { afterEach, beforeEach, describe, expect, it, vi, type MockInstance } from 'vitest';
 
-import { ToastProbe } from "@/test/control-plane-fetch";
-import { useToast } from "@/hooks/use-toast";
+type Reply = { error?: string; body?: unknown };
 
-import ZonesPage from "./page";
+const { sdn, toast, replies } = vi.hoisted(() => {
+  const replies: { reply: (op: string) => Reply } = { reply: () => ({}) };
+  const answer = (op: string) => {
+    const r = replies.reply(op);
+    return r.error !== undefined
+      ? { success: false, error: { code: 'ERROR', message: r.error } }
+      : { success: true, data: r.body };
+  };
+  return {
+    replies,
+    toast: vi.fn(),
+    sdn: {
+      listNetworkZones: vi.fn(async () => answer('list')),
+      createNetworkZone: vi.fn(async (_req: unknown) => answer('create')),
+      updateNetworkZone: vi.fn(async (_name: string, _spec: unknown) => answer('update')),
+      deleteNetworkZone: vi.fn(async (_name: string) => answer('delete')),
+    },
+  };
+});
 
-// In jsdom, closing the Radix row menu while the page opens a dialog from
-// its item spends close to a minute settling focus, so the row actions render
-// as plain buttons. Each one still calls the page's own action for the row.
-vi.mock("@/components/ui/data-table-row-actions", () => ({
-  DataTableRowActions: ({
-    row,
-    actions = [],
-  }: {
-    row: unknown;
-    actions?: { label: string; onClick: (row: unknown) => void }[];
-  }) => (
-    <div onClick={(e) => e.stopPropagation()}>
-      {actions.map((action) => (
-        <button key={action.label} type="button" onClick={() => action.onClick(row)}>
-          {action.label}
+vi.mock('@/hooks', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@/hooks')>()),
+  useSDN: () => sdn,
+}));
+
+vi.mock('@/hooks/use-toast', () => ({ useToast: () => ({ toast }) }));
+
+vi.mock('@/hooks/use-capabilities', () => ({
+  useCapabilities: () => ({
+    loading: false,
+    error: undefined,
+    capability: () => ({ enabled: true }),
+    reload: () => {},
+  }),
+}));
+
+type Row = Record<string, unknown> & { name: string };
+type Column = {
+  id?: string;
+  cell?: (ctx: { row: { getValue: (k: string) => unknown; original: Row } }) => ReactNode;
+};
+
+vi.mock('@/components/ui/data-table', () => ({
+  createSelectColumn: () => ({ id: 'select' }),
+  DataTable: ({ columns, data }: { columns: Column[]; data: Row[] }) => (
+    <div>
+      {data.map((r) => (
+        <div key={r.name} data-testid={`row-${r.name}`}>
+          {columns
+            .filter((c) => c.id !== 'select' && c.cell)
+            .map((c, i) => (
+              <div key={i}>{c.cell!({ row: { getValue: (k) => r[k], original: r } })}</div>
+            ))}
+        </div>
+      ))}
+    </div>
+  ),
+}));
+
+interface MockAction {
+  label: string;
+  disabled?: boolean;
+  title?: string;
+  onClick: (r: Row) => void;
+}
+vi.mock('@/components/ui/data-table-row-actions', () => ({
+  DataTableRowActions: ({ row, actions }: { row: Row; actions: MockAction[] }) => (
+    <div>
+      {actions.map((a) => (
+        <button key={a.label} disabled={a.disabled} title={a.title} onClick={() => a.onClick(row)}>
+          {a.label}
         </button>
       ))}
     </div>
   ),
 }));
 
-// #2065: the page gates its controls on the server's capabilities; these cases have every op offered.
-vi.mock("@/hooks/use-capabilities", () => ({ useCapabilities: () => ({ loading: false, error: undefined, capability: () => ({ enabled: true }) }) }));
+import ZonesPage from './page';
 
-// #2065: the page drives the network zones through client.sdn on the REST
-// zone shape (pkg/webservice/v1/rest/sdn/zones.go). These tests stub the
-// client's fetch with the {code,error,success,payload} envelopes the
-// webservice writes; the global fetch refuses, so a hand-written call fails.
-
-function jsonResponse(status: number, body: unknown): Response {
-  return new Response(JSON.stringify(body), {
-    status,
-    headers: { "Content-Type": "application/json" },
-  });
+function zone(name: string, extra: Record<string, unknown> = {}) {
+  return {
+    name,
+    offset: 12,
+    port_classes: ['hypervisor'],
+    internet_ingress: false,
+    isolate_from: [],
+    allow_to: [],
+    services: [],
+    isolate: true,
+    oob: false,
+    lifecycle_role: '',
+    restart_required: false,
+    created_at: '',
+    updated_at: '',
+    ...extra,
+  };
 }
 
-function ok(payload: unknown): Response {
-  return jsonResponse(200, { code: 200, error: "", success: true, payload });
-}
+const transit = zone('transit', { offset: 0, port_classes: ['gateway'], isolate: false });
+const provisioning = zone('provisioning', {
+  offset: 5,
+  port_classes: ['hypervisor', 'gateway'],
+  lifecycle_role: 'provisioning',
+});
+const lab = zone('lab');
 
-function failure(status: number, error: string): Response {
-  return jsonResponse(status, { code: status, error, success: false });
-}
-
-/** The GET /api/v1/sdn/zones answer: one built-in zone and one custom zone. */
-function twoZones(): Response {
-  return ok({
-    zones: [
-      {
-        name: "management",
-        offset: 2,
-        isolate: true,
-        created_at: "2026-11-01T00:00:00Z",
-        updated_at: "2026-11-01T00:00:00Z",
-      },
-      {
-        name: "lab",
-        offset: 9,
-        port_classes: ["hypervisor"],
-        created_at: "2026-11-01T00:00:00Z",
-        updated_at: "2026-11-01T00:00:00Z",
-      },
-    ],
-    count: 2,
-    timestamp: "2026-11-01T00:00:00Z",
-  });
-}
-
-// The toast store outlives a render; ToastDismiss hands the tests its
-// dismiss so each test starts with no toast left from the one before.
-let dismissToasts: (() => void) | undefined;
-
-function ToastDismiss() {
-  const { dismiss, toasts } = useToast();
-  dismissToasts = () => toasts.forEach((t) => dismiss(t.id));
-  return null;
-}
-
-describe("ZonesPage", () => {
-  const fetchMock = vi.fn<typeof fetch>();
-  const globalFetch = vi.fn(() => Promise.reject(new Error("global fetch")));
-
-  function renderPage() {
-    const client = new PlatformClient({
-      baseUrl: "https://platform.test/api",
-      fetch: fetchMock,
-      retry: { maxRetries: 0 },
-    });
-    return render(
-      <PlatformProvider client={client}>
-        <ZonesPage />
-        <ToastProbe />
-        <ToastDismiss />
-      </PlatformProvider>
-    );
-  }
-
-  /** The calls fetch saw for one method and path. */
-  function callsTo(method: string, path: string) {
-    return fetchMock.mock.calls.filter(([input, init]) => {
-      return (init?.method ?? "GET") === method && new URL(String(input)).pathname === path;
-    });
-  }
+describe('ZonesPage', () => {
+  let fetchSpy: MockInstance<typeof fetch>;
 
   beforeEach(() => {
-    fetchMock.mockReset();
-    globalFetch.mockClear();
-    vi.stubGlobal("fetch", globalFetch);
+    vi.clearAllMocks();
+    replies.reply = () => ({ body: { zones: [transit, provisioning, lab] } });
+    fetchSpy = vi.spyOn(globalThis, 'fetch');
   });
 
   afterEach(() => {
-    act(() => dismissToasts?.());
-    vi.unstubAllGlobals();
+    fetchSpy.mockRestore();
     cleanup();
   });
 
-  it("lists the zones through client.sdn", async () => {
-    fetchMock.mockImplementation((input, init) => {
-      const url = new URL(String(input));
-      if ((init?.method ?? "GET") === "GET" && url.pathname === "/api/v1/sdn/zones") {
-        return Promise.resolve(twoZones());
-      }
-      return Promise.resolve(failure(404, `no route ${url.pathname}`));
-    });
+  it('lists zones with the built-in badge on built-in zones only, through the SDK', async () => {
+    render(<ZonesPage />);
 
-    renderPage();
-
-    expect(await screen.findByText("lab")).toBeTruthy();
-    expect(screen.getByText("management")).toBeTruthy();
-    expect(screen.getByTestId("zone-name-lab").textContent).toBe("lab");
-    expect(screen.getByTestId("zone-name-management").textContent).toBe("management");
-    expect(callsTo("GET", "/api/v1/sdn/zones")).toHaveLength(1);
-    expect(globalFetch).not.toHaveBeenCalled();
+    const builtin = await screen.findByTestId('row-transit');
+    expect(within(builtin).getByText('built-in')).toBeTruthy();
+    expect(within(screen.getByTestId('row-lab')).queryByText('built-in')).toBeNull();
+    expect(sdn.listNetworkZones).toHaveBeenCalled();
+    expect(fetchSpy).not.toHaveBeenCalled();
   });
 
-  it("shows the server error when the list fails", async () => {
-    fetchMock.mockImplementation(() => Promise.resolve(failure(500, "list zones: boom")));
+  it("shows the SDK's load error and Retry refetches", async () => {
+    replies.reply = () => ({ error: 'sdn service unavailable' });
+    render(<ZonesPage />);
 
-    renderPage();
-
-    expect(await screen.findByText("Error Loading Zones")).toBeTruthy();
-    expect(screen.getByText(/list zones: boom/)).toBeTruthy();
-    expect(globalFetch).not.toHaveBeenCalled();
+    expect(await screen.findByText('Error Loading Zones')).toBeTruthy();
+    expect(screen.getByText(/sdn service unavailable/)).toBeTruthy();
+    replies.reply = () => ({ body: { zones: [lab] } });
+    fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
+    expect(await screen.findByTestId('row-lab')).toBeTruthy();
+    expect(sdn.listNetworkZones).toHaveBeenCalledTimes(2);
   });
 
-  describe("ZonesPage mutations", () => {
-    /** Answers "METHOD /path" keys; the zone list by default, 404 otherwise. */
-    function routes(answers: Record<string, () => Response>) {
-      const table: Record<string, () => Response> = {
-        "GET /api/v1/sdn/zones": twoZones,
-        ...answers,
-      };
-      fetchMock.mockImplementation((input, init) => {
-        const url = new URL(String(input));
-        const answer = table[`${init?.method ?? "GET"} ${url.pathname}`];
-        return Promise.resolve(answer ? answer() : failure(404, `no route ${url.pathname}`));
-      });
-    }
+  it('creates a zone with the form body, no privileged_access when empty', async () => {
+    render(<ZonesPage />);
+    await screen.findByTestId('row-lab');
 
-    /** The JSON body of the single call to method and path. */
-    function bodyOf(method: string, path: string): Record<string, unknown> {
-      const calls = callsTo(method, path);
-      expect(calls).toHaveLength(1);
-      return JSON.parse(String(calls[0][1]?.body));
-    }
+    fireEvent.click(screen.getByTestId('zone-create'));
+    const dialog = await screen.findByRole('dialog');
+    fireEvent.change(within(dialog).getByTestId('zone-name'), { target: { value: 'iot' } });
+    fireEvent.click(within(dialog).getByTestId('zone-submit'));
 
-    // A role query over the whole page walks its accessibility tree for
-    // seconds per retry, so the dialog, its buttons and the menu items are
-    // found through the DOM.
-    async function findDialog(): Promise<HTMLElement> {
-      return waitFor(() => {
-        const dialog = document.querySelector('[role="dialog"]');
-        expect(dialog).toBeTruthy();
-        return dialog as HTMLElement;
-      });
-    }
-
-    function buttonIn(container: HTMLElement, label: string): HTMLElement {
-      const button = Array.from(container.querySelectorAll("button")).find(
-        (el) => el.textContent?.trim() === label
-      );
-      expect(button).toBeTruthy();
-      return button as HTMLElement;
-    }
-
-    /** Picks action from the row actions of zone name. */
-    async function pickRowAction(name: string, action: string) {
-      const row = (await screen.findByText(name)).closest("tr");
-      expect(row).toBeTruthy();
-      fireEvent.click(buttonIn(row as HTMLElement, action));
-    }
-
-    async function openCreateDialog(): Promise<HTMLElement> {
-      await screen.findByText("lab");
-      fireEvent.click(buttonIn(document.body, "Create Zone"));
-      const dialog = await findDialog();
-      fireEvent.change(within(dialog).getByLabelText("Name *"), { target: { value: "edge" } });
-      return dialog;
-    }
-
-    const newZoneBody = {
+    await waitFor(() =>
+      expect(toast).toHaveBeenCalledWith(expect.objectContaining({ title: 'Zone created' })),
+    );
+    expect(sdn.createNetworkZone).toHaveBeenCalledTimes(1);
+    expect(sdn.createNetworkZone.mock.calls[0][0]).toEqual({
+      name: 'iot',
       offset: 9,
-      port_classes: ["hypervisor"],
+      port_classes: ['hypervisor'],
       internet_ingress: false,
       isolate_from: [],
       allow_to: [],
       services: [],
       isolate: true,
       oob: false,
-      lifecycle_role: "",
-      name: "edge",
-    };
-
-    it("creates a zone from the dialog and refreshes the list", async () => {
-      routes({ "POST /api/v1/sdn/zones": () => ok({ name: "edge", offset: 9 }) });
-      renderPage();
-
-      const dialog = await openCreateDialog();
-      await act(async () => {
-        fireEvent.click(buttonIn(dialog, "Create Zone"));
-      });
-
-      expect(await screen.findByText(/^Zone created/)).toBeTruthy();
-      expect(bodyOf("POST", "/api/v1/sdn/zones")).toEqual(newZoneBody);
-      await waitFor(() => expect(callsTo("GET", "/api/v1/sdn/zones")).toHaveLength(2));
-      expect(globalFetch).not.toHaveBeenCalled();
+      lifecycle_role: '',
     });
+    await waitFor(() => expect(sdn.listNetworkZones).toHaveBeenCalledTimes(2));
+  });
 
-    it("shows the refusal and keeps the dialog open when create fails", async () => {
-      routes({ "POST /api/v1/sdn/zones": () => failure(400, "zone edge: offset 9 in use") });
-      renderPage();
+  it('refuses a create with no name', async () => {
+    render(<ZonesPage />);
+    await screen.findByTestId('row-lab');
 
-      const dialog = await openCreateDialog();
-      await act(async () => {
-        fireEvent.click(buttonIn(dialog, "Create Zone"));
-      });
+    fireEvent.click(screen.getByTestId('zone-create'));
+    const dialog = await screen.findByRole('dialog');
+    const submit = within(dialog).getByTestId('zone-submit') as HTMLButtonElement;
+    expect(submit.disabled).toBe(true);
+    fireEvent.click(submit);
+    expect(sdn.createNetworkZone).not.toHaveBeenCalled();
+  });
 
-      const toast = await screen.findByText("Failed to create zone: zone edge: offset 9 in use");
-      expect(toast.getAttribute("data-variant")).toBe("destructive");
-      expect(screen.queryByText(/^Zone created/)).toBeNull();
-      expect(document.querySelector('[role="dialog"]')).toBeTruthy();
-      expect(callsTo("POST", "/api/v1/sdn/zones")).toHaveLength(1);
-      expect(callsTo("GET", "/api/v1/sdn/zones")).toHaveLength(1);
-      expect(globalFetch).not.toHaveBeenCalled();
-    });
+  it('edits an owner zone by its name', async () => {
+    render(<ZonesPage />);
+    const row = await screen.findByTestId('row-lab');
 
-    async function editLabOffset() {
-      await pickRowAction("lab", "Edit");
-      const dialog = await findDialog();
-      fireEvent.change(within(dialog).getByLabelText("Offset (9-99)"), { target: { value: "12" } });
-      await act(async () => {
-        fireEvent.click(buttonIn(dialog, "Save Changes"));
-      });
-    }
+    fireEvent.click(within(row).getByRole('button', { name: 'Edit' }));
+    const dialog = await screen.findByRole('dialog');
+    expect(within(dialog).getByText('Edit Zone: lab')).toBeTruthy();
+    fireEvent.change(within(dialog).getByLabelText('Offset (9-99)'), { target: { value: '20' } });
+    fireEvent.click(within(dialog).getByTestId('zone-submit'));
 
-    it("updates a zone from the dialog without a body name and refreshes the list", async () => {
-      routes({ "PUT /api/v1/sdn/zones/lab": () => ok({ name: "lab", offset: 12 }) });
-      renderPage();
+    await waitFor(() =>
+      expect(toast).toHaveBeenCalledWith(expect.objectContaining({ title: 'Zone updated' })),
+    );
+    const [name, body] = sdn.updateNetworkZone.mock.calls[0] as [string, Record<string, unknown>];
+    expect(name).toBe('lab');
+    expect(body.offset).toBe(20);
+    expect(body).not.toHaveProperty('name');
+  });
 
-      await editLabOffset();
+  it("overrides a built-in zone's policy only", async () => {
+    render(<ZonesPage />);
+    const row = await screen.findByTestId('row-provisioning');
 
-      expect(await screen.findByText(/^Zone updated/)).toBeTruthy();
-      const body = bodyOf("PUT", "/api/v1/sdn/zones/lab");
-      expect(body.offset).toBe(12);
-      expect(body.port_classes).toEqual(["hypervisor"]);
-      expect(body).not.toHaveProperty("name");
-      await waitFor(() => expect(callsTo("GET", "/api/v1/sdn/zones")).toHaveLength(2));
-      expect(globalFetch).not.toHaveBeenCalled();
-    });
+    fireEvent.click(within(row).getByRole('button', { name: 'Override (Edit)' }));
+    const dialog = await screen.findByRole('dialog');
+    expect(within(dialog).getByText('Override Built-in Zone: provisioning')).toBeTruthy();
+    expect(within(dialog).queryByLabelText('Offset (9-99)')).toBeNull();
+    expect(within(dialog).queryByText('Port Classes')).toBeNull();
+    fireEvent.click(within(dialog).getByRole('switch', { name: /Internet Ingress/ }));
+    fireEvent.click(within(dialog).getByTestId('zone-submit'));
 
-    it("shows the refusal when update fails", async () => {
-      routes({ "PUT /api/v1/sdn/zones/lab": () => failure(400, "zone lab: offset 12 in use") });
-      renderPage();
+    await waitFor(() => expect(sdn.updateNetworkZone).toHaveBeenCalledTimes(1));
+    const [name, body] = sdn.updateNetworkZone.mock.calls[0] as [string, Record<string, unknown>];
+    expect(name).toBe('provisioning');
+    expect(body.internet_ingress).toBe(true);
+    expect(body.offset).toBe(5);
+    expect(body.port_classes).toEqual(['hypervisor', 'gateway']);
+    expect(body.lifecycle_role).toBe('provisioning');
+  });
 
-      await editLabOffset();
+  it('a required built-in zone offers no Delete', async () => {
+    render(<ZonesPage />);
+    // The server refuses to omit a required built-in (ErrOmitRequired).
+    const row = await screen.findByTestId('row-provisioning');
 
-      const toast = await screen.findByText("Failed to update zone: zone lab: offset 12 in use");
-      expect(toast.getAttribute("data-variant")).toBe("destructive");
-      expect(screen.queryByText(/^Zone updated/)).toBeNull();
-      expect(callsTo("PUT", "/api/v1/sdn/zones/lab")).toHaveLength(1);
-      expect(callsTo("GET", "/api/v1/sdn/zones")).toHaveLength(1);
-      expect(globalFetch).not.toHaveBeenCalled();
-    });
+    expect(within(row).getByRole('button', { name: 'Override (Edit)' })).toBeTruthy();
+    expect(within(row).queryByRole('button', { name: 'Delete' })).toBeNull();
+    expect(
+      within(screen.getByTestId('row-lab')).getByRole('button', { name: 'Delete' }),
+    ).toBeTruthy();
+  });
 
-    async function deleteLab() {
-      await pickRowAction("lab", "Delete");
-      const dialog = await findDialog();
-      await act(async () => {
-        fireEvent.click(buttonIn(dialog, "Delete"));
-      });
-    }
+  it('deletes an owner zone after the confirm dialog', async () => {
+    render(<ZonesPage />);
+    const row = await screen.findByTestId('row-lab');
 
-    it("deletes a zone from the confirm dialog and refreshes the list", async () => {
-      routes({ "DELETE /api/v1/sdn/zones/lab": () => ok({ name: "lab" }) });
-      renderPage();
+    fireEvent.click(within(row).getByRole('button', { name: 'Delete' }));
+    const dialog = await screen.findByRole('dialog');
+    expect(within(dialog).getByText('Delete Zone: lab')).toBeTruthy();
+    expect(sdn.deleteNetworkZone).not.toHaveBeenCalled();
+    fireEvent.click(within(dialog).getByTestId('zone-delete-confirm'));
 
-      await deleteLab();
+    await waitFor(() =>
+      expect(toast).toHaveBeenCalledWith(expect.objectContaining({ title: 'Zone deleted' })),
+    );
+    expect(sdn.deleteNetworkZone).toHaveBeenCalledWith('lab');
+    await waitFor(() => expect(sdn.listNetworkZones).toHaveBeenCalledTimes(2));
+  });
 
-      expect(await screen.findByText(/^Zone deleted/)).toBeTruthy();
-      expect(callsTo("DELETE", "/api/v1/sdn/zones/lab")).toHaveLength(1);
-      await waitFor(() => expect(callsTo("GET", "/api/v1/sdn/zones")).toHaveLength(2));
-      expect(globalFetch).not.toHaveBeenCalled();
-    });
+  it("toasts a failed create with the SDK's error", async () => {
+    render(<ZonesPage />);
+    await screen.findByTestId('row-lab');
+    replies.reply = (op) =>
+      op === 'create' ? { error: 'offset 9 taken' } : { body: { zones: [lab] } };
 
-    it("shows Delete Failed with no toast when delete fails", async () => {
-      routes({ "DELETE /api/v1/sdn/zones/lab": () => failure(409, "zone lab: in use") });
-      renderPage();
+    fireEvent.click(screen.getByTestId('zone-create'));
+    const dialog = await screen.findByRole('dialog');
+    fireEvent.change(within(dialog).getByTestId('zone-name'), { target: { value: 'iot' } });
+    fireEvent.click(within(dialog).getByTestId('zone-submit'));
 
-      await deleteLab();
+    await waitFor(() =>
+      expect(toast).toHaveBeenCalledWith(
+        expect.objectContaining({ title: 'Failed to create zone', description: 'offset 9 taken' }),
+      ),
+    );
+  });
 
-      expect(await screen.findByText("Delete Failed")).toBeTruthy();
-      expect(screen.getByText("zone lab: in use")).toBeTruthy();
-      expect(screen.queryAllByTestId("toast")).toHaveLength(0);
-      expect(callsTo("DELETE", "/api/v1/sdn/zones/lab")).toHaveLength(1);
-      expect(callsTo("GET", "/api/v1/sdn/zones")).toHaveLength(1);
-      expect(globalFetch).not.toHaveBeenCalled();
-    });
+  it("toasts a failed update with the SDK's error", async () => {
+    render(<ZonesPage />);
+    const row = await screen.findByTestId('row-lab');
+    replies.reply = (op) =>
+      op === 'update' ? { error: 'bad allow_to' } : { body: { zones: [lab] } };
+
+    fireEvent.click(within(row).getByRole('button', { name: 'Edit' }));
+    const dialog = await screen.findByRole('dialog');
+    fireEvent.click(within(dialog).getByTestId('zone-submit'));
+
+    await waitFor(() =>
+      expect(toast).toHaveBeenCalledWith(
+        expect.objectContaining({ title: 'Failed to update zone', description: 'bad allow_to' }),
+      ),
+    );
+  });
+
+  it("shows a failed delete's SDK error in the confirm dialog", async () => {
+    render(<ZonesPage />);
+    const row = await screen.findByTestId('row-lab');
+    replies.reply = (op) =>
+      op === 'delete' ? { error: 'zone in use' } : { body: { zones: [lab] } };
+
+    fireEvent.click(within(row).getByRole('button', { name: 'Delete' }));
+    const dialog = await screen.findByRole('dialog');
+    fireEvent.click(within(dialog).getByTestId('zone-delete-confirm'));
+
+    expect(await within(dialog).findByText('Delete Failed')).toBeTruthy();
+    expect(within(dialog).getByText('zone in use')).toBeTruthy();
   });
 });
