@@ -7,6 +7,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
+	"strings"
 	"sync"
 
 	quicbaassdk "github.com/jeremyhahn/go-quicbaas/sdk/go"
@@ -22,9 +24,10 @@ var ErrBarrierTenantMismatch = errors.New("tenant barrier client is bound to ano
 
 // ErrBarrierInitShares is returned when a tenant barrier init answers with
 // a share (Shamir) strategy: this client drives passphrase barriers only and
-// has no share-claim flow, so it reports the init instead of dropping the
-// share outcome and leaving the operator unable to unseal.
-var ErrBarrierInitShares = errors.New("tenant barrier was initialized with a share strategy this client cannot unseal")
+// has no share-claim flow. A share-strategy request is refused before any
+// server call; a share outcome the server reports anyway is answered with
+// this error rather than dropped silently.
+var ErrBarrierInitShares = errors.New("tenant barrier share strategy is not supported by this client")
 
 // perTenantBarrierClient resolves one QRDB tenant client per tenant ID and
 // binds it to that tenant, so no two tenants share a barrier client
@@ -53,10 +56,13 @@ func (p *perTenantBarrierClient) clientFor(ctx context.Context, tenantID string)
 		return nil, ErrInvalidRequest{Reason: "tenant ID is required"}
 	}
 	p.mu.Lock()
-	defer p.mu.Unlock()
-	if c, ok := p.clients[tenantID]; ok {
+	c, ok := p.clients[tenantID]
+	p.mu.Unlock()
+	if ok {
 		return c, nil
 	}
+	// The factory and the GetTenant round trip run outside p.mu, so a slow
+	// lookup for one tenant does not block barrier calls for any other.
 	tc, err := p.factory()
 	if err != nil {
 		return nil, fmt.Errorf("resolve tenant barrier client for %s: %w", tenantID, err)
@@ -68,14 +74,32 @@ func (p *perTenantBarrierClient) clientFor(ctx context.Context, tenantID string)
 	// tenant IDs cannot grow the map (it is pruned on DeleteTenant).
 	resp, err := tc.GetTenant(ctx, tenantID)
 	if err != nil {
+		closeTenantClient(tc)
 		return nil, fmt.Errorf("resolve tenant barrier client for %s: %w", tenantID, err)
 	}
 	if resp == nil {
+		closeTenantClient(tc)
 		return nil, fmt.Errorf("resolve tenant barrier client for %s: %w", tenantID, ErrNilTenantInfo)
 	}
-	c := &boundTenantBarrierClient{tenantID: tenantID, inner: &sdkTenantBarrierClient{c: tc}}
+	p.mu.Lock()
+	if c, ok := p.clients[tenantID]; ok {
+		// Another caller cached a client first: use it, close ours.
+		p.mu.Unlock()
+		closeTenantClient(tc)
+		return c, nil
+	}
+	c = &boundTenantBarrierClient{tenantID: tenantID, inner: &sdkTenantBarrierClient{c: tc}}
 	p.clients[tenantID] = c
+	p.mu.Unlock()
 	return c, nil
+}
+
+// closeTenantClient closes a tenant client that is not cached, when it holds
+// a connection (implements io.Closer).
+func closeTenantClient(tc quicbaassdk.QRDBTenantClient) {
+	if cl, ok := tc.(io.Closer); ok {
+		_ = cl.Close()
+	}
 }
 
 // forget drops the client bound to tenantID (after its tenant is deleted).
@@ -210,12 +234,18 @@ func NewTenantBarrierClient(c quicbaassdk.QRDBTenantClient) TenantBarrierClient 
 
 // TenantBarrierInit initializes the tenant's barrier through the SDK.
 func (s *sdkTenantBarrierClient) TenantBarrierInit(ctx context.Context, req *quicbaassdk.QRDBTenantBarrierInitRequest) error {
+	// Refuse a share strategy before the server initializes the barrier:
+	// after init the shares would be lost and the barrier left unsealable.
+	if req != nil && (strings.EqualFold(req.Strategy, "shamir") || req.Threshold > 0 || req.Shares > 0) {
+		return fmt.Errorf("%w: requested strategy %q, %d of %d shares", ErrBarrierInitShares, req.Strategy, req.Threshold, req.Shares)
+	}
 	resp, err := s.c.TenantBarrierInit(ctx, req)
 	if err != nil {
 		return err
 	}
+	// Fallback: the server chose a share strategy the request did not name.
 	if resp != nil && (resp.Threshold > 0 || resp.TotalShares > 0 || resp.ShareCount > 0) {
-		return fmt.Errorf("%w: strategy %q, %d of %d shares", ErrBarrierInitShares, resp.Strategy, resp.Threshold, resp.TotalShares)
+		return fmt.Errorf("%w: tenant barrier initialized with strategy %q, %d of %d shares", ErrBarrierInitShares, resp.Strategy, resp.Threshold, resp.TotalShares)
 	}
 	return nil
 }
