@@ -425,8 +425,10 @@ def main():
               "\n|| github.event.pull_request.head.repo.full_name != github.repository)") if v5130 else ""
     # v5.14.0: never on merge_group, ahead of the draft clause.
     mg = "github.event_name != 'merge_group'\n&& " if re.search(r"^# code-review-template: v5\.(1[4-9]|[2-9]\d)\.\d+\b", src, re.M) is not None else ""
-    # v5.14.7: an `unlabeled` event runs the gate only when needs-owner comes off.
-    unl = "\n&& (github.event.action != 'unlabeled' || github.event.label.name == 'needs-owner')" if re.search(r"^# code-review-template: v5\.(14\.([7-9]|\d\d)|(1[5-9]|[2-9]\d)\.\d+)\b", src, re.M) is not None else ""
+    # v5.14.7 to v5.15.1: an `unlabeled` event ran the gate only when
+    # needs-owner came off. v5.15.2 (go-xkms PR #2518) dropped that clause:
+    # every removal keeps the gate.
+    unl = "\n&& (github.event.action != 'unlabeled' || github.event.label.name == 'needs-owner')" if re.search(r"^# code-review-template: v5\.(14\.([7-9]|\d\d)|15\.[01])\b", src, re.M) is not None else ""
     check(block(texts["gate"], "if") == "always() && " + mg + DRAFT + unl + hosted, "S3 the gate's if is always() && the draft clause"
           + (" && (Gitea or a fork head)" if v5130 else ""))
     check(block(texts["gate"], "name") == "${{ " + mg + DRAFT + unl + hosted + "\n&& 'Code Review (codex)' || 'Code Review (not requested)' }}",
@@ -475,25 +477,32 @@ def main():
 
     # P. The P1 scenario.
     r1 = context("opened", False, ("code-review", "task:ready"))
-    r2 = context("labeled", False, ("code-review", "task:ready", "dept:software"), "dept:software")
-    ran1, ran2 = simulate(jobs, r1), simulate(jobs, r2)
+    ran1 = simulate(jobs, r1)
     check(ran1["review"] and ran1["gate"], "P1 R1 (opened) reviews and gates")
-    # R2's gate, if it runs, fails at once: R1's review of the head is in flight (v5.12.6).
-    # v5.13.0: on a folded file the suites' required context is the codex job.
-    suites = {1: suite_jobs(ids, ran1, job_name(gate_name, r1) if folded(r1) else gate_label(gate_name, r1), "success", folded(r1)),
-              2: suite_jobs(ids, ran2, job_name(gate_name, r2) if folded(r2) else gate_label(gate_name, r2), "failure", folded(r2))}
-    # R1's gate passes after the approval; its handoff runs the file's selector on every newer suite.
-    rerun = {s: jq(sel, suites[s]) for s in suites if s > 1}
-    for s, gid in rerun.items():
-        if gid:
-            for jb in suites[s]["jobs"]:
-                if str(jb["id"]) == gid:
-                    jb["conclusion"] = "success"  # the re-run reads the approval
-    newest = suites[max(suites)]["jobs"]
-    ctxs = [jb for jb in newest if jb["name"] == REQUIRED]
-    check(bool(rerun.get(2)), f"P2 R1's handoff selector picks R2's gate (picked {rerun.get(2)!r})")
-    check(len(ctxs) == 1 and ctxs[0]["conclusion"] == "success",
-          f"P3 the newest suite carries a green {REQUIRED}: the approved head may merge ({ctxs})")
+    # v5.15.2 (go-xkms PR #2518, Codex round 4 P1): R2 again as the removal of a
+    # label other than needs-owner; the newest suite still carries the
+    # required check, as for an unrelated `labeled` event.
+    for r2, how in ((context("labeled", False, ("code-review", "task:ready", "dept:software"), "dept:software"), ""),
+                    (context("unlabeled", False, ("code-review", "task:ready"), "dept:software"), " (R2 unlabeled dept:software)"),
+                    (context("unlabeled", False, ("code-review", "task:ready", "dept:software"), "owner-resume"),
+                     " (R2 unlabeled owner-resume)")):
+        ran2 = simulate(jobs, r2)
+        # R2's gate, if it runs, fails at once: R1's review of the head is in flight (v5.12.6).
+        # v5.13.0: on a folded file the suites' required context is the codex job.
+        suites = {1: suite_jobs(ids, ran1, job_name(gate_name, r1) if folded(r1) else gate_label(gate_name, r1), "success", folded(r1)),
+                  2: suite_jobs(ids, ran2, job_name(gate_name, r2) if folded(r2) else gate_label(gate_name, r2), "failure", folded(r2))}
+        # R1's gate passes after the approval; its handoff runs the file's selector on every newer suite.
+        rerun = {s: jq(sel, suites[s]) for s in suites if s > 1}
+        for s, gid in rerun.items():
+            if gid:
+                for jb in suites[s]["jobs"]:
+                    if str(jb["id"]) == gid:
+                        jb["conclusion"] = "success"  # the re-run reads the approval
+        newest = suites[max(suites)]["jobs"]
+        ctxs = [jb for jb in newest if jb["name"] == REQUIRED]
+        check(bool(rerun.get(2)), f"P2 R1's handoff selector picks R2's gate{how} (picked {rerun.get(2)!r})")
+        check(len(ctxs) == 1 and ctxs[0]["conclusion"] == "success",
+              f"P3 the newest suite carries a green {REQUIRED}{how}: the approved head may merge ({ctxs})")
 
     # N. The evaluator is not vacuous.
     check(evaluate("a.b == 'X' && !contains(a.l.*.n, 'y')", {"a": {"b": "x", "l": [{"n": "Y"}]}})[0] is False,

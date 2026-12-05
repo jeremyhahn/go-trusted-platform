@@ -13,8 +13,8 @@
 # part (at its start or after a /) is a candidate, whatever the syntax around
 # it. It accepts, each complete on one line with any whitespace between tokens:
 #   path.resolve(process.cwd(), '..', 'seg', 'seg', ...)   listed: seg/seg
-#   path.resolve(process.cwd(), 'seg')
-#     a read inside web/, not listed; the literal must be a canonical
+#   path.resolve(process.cwd(), 'seg', 'seg', ...)
+#     a read inside web/, not listed; each literal must be a canonical
 #     relative path (no empty, . or .. part, no leading, trailing or doubled
 #     /, no backslash), or it could resolve outside web/
 # Any other candidate (a call split over lines, a join, a variable path or
@@ -41,9 +41,10 @@ lit="${q}[^'\"\`\$\\\\]+${q}"
 head="path${s}\\.${s}resolve${s}\\(${s}process\\.cwd\\(\\)${s},${s}"
 # The one form we list: literal segments after '..', closed on the same line.
 call_re="${head}${q}\\.\\.${q}(${s},${s}${lit})+${s},?${s}\\)"
-# A read inside web/: one literal not starting with . or /. A name is not
-# accepted: the scanner cannot confine it (tests read through webPath()).
-in_re="${head}(${q}[^./'\"\`\$\\\\][^'\"\`\$\\\\]*${q})${s},?${s}\\)"
+# A read inside web/: literal segments, the first not starting with . or /
+# (issue #2683). A name is not accepted: the scanner cannot confine it (tests
+# read through webPath()).
+in_re="${head}(${q}[^./'\"\`\$\\\\][^'\"\`\$\\\\]*${q})(${s},${s}${lit})*${s},?${s}\\)"
 
 # True when $1 is a canonical relative path: not empty, no leading, trailing
 # or doubled /, no backslash, no . or .. part.
@@ -74,17 +75,18 @@ while IFS= read -r hit; do
     bad=1
     continue
   fi
-  # A read inside web/ is exempted, not listed: its literal must be canonical
-  # too, or a .. part could resolve outside web/ and go unlisted.
+  # A read inside web/ is exempted, not listed: each of its literals must be
+  # canonical too, or a .. part could resolve outside web/ and go unlisted.
   if [ "$inweb" -ne 0 ]; then
     while IFS= read -r m; do
-      p=$(printf '%s\n' "${m#*cwd()}" | grep -oE "$lit" || true)
-      [ -n "$p" ] || continue
-      p="${p:1:${#p}-2}"
-      if ! canonical "$p"; then
-        echo "web-test-read-paths: $file:$lineno: inside-web literal '$p' is not a canonical web/-relative path (no empty, . or .. part, no leading, trailing or doubled /, no backslash)" >&2
-        bad=1
-      fi
+      while IFS= read -r p; do
+        [ -n "$p" ] || continue
+        p="${p:1:${#p}-2}"
+        if ! canonical "$p"; then
+          echo "web-test-read-paths: $file:$lineno: inside-web literal '$p' is not a canonical web/-relative path (no empty, . or .. part, no leading, trailing or doubled /, no backslash)" >&2
+          bad=1
+        fi
+      done < <(printf '%s\n' "${m#*cwd()}" | grep -oE "$lit" || true)
     done < <(printf '%s\n' "$text" | grep -oE "$in_re")
   fi
   while IFS= read -r call; do
