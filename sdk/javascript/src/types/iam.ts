@@ -535,8 +535,10 @@ export interface GetIAMTenantRequest {
 export interface ListIAMTenantsRequest {
   /** Page number */
   page?: number;
-  /** Page size */
+  /** Page size (sent as the server's limit) */
   pageSize?: number;
+  /** Number of tenants to skip (the server's offset) */
+  offset?: number;
 }
 
 /**

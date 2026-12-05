@@ -66,6 +66,52 @@ for (const call of calls) {
   assert.match(call[1], /\bbaseURL\b/, `newContext call names baseURL: ${call[0]}`);
 }
 
+// The tenant routes are system-only (#2053): the tenants test runs as the
+// system admin, creates a disposable tenant, cancels then confirms its delete,
+// and never passes on the tenant admin's refusal.
+const groups = fs.readFileSync(path.join(import.meta.dirname, 'iam-groups-members.spec.ts'), 'utf8');
+assert.ok(groups.includes('systemPage'), 'iam-groups-members.spec.ts uses the systemPage fixture');
+assert.ok(groups.includes('systemRequest'), 'iam-groups-members.spec.ts uses the systemRequest fixture');
+assert.match(
+  groups,
+  /#tenant-new-id|getByLabel\('Tenant ID'/,
+  'iam-groups-members.spec.ts fills the Tenant ID field',
+);
+assert.match(
+  groups,
+  /getByRole\('button', \{ name: 'Cancel'/,
+  'iam-groups-members.spec.ts clicks Cancel in the delete dialog',
+);
+assert.match(
+  groups,
+  /getByRole\('button', \{ name: 'Delete', exact: true \}\)/,
+  'iam-groups-members.spec.ts clicks Delete in the delete dialog',
+);
+assert.doesNotMatch(
+  groups,
+  /if \(!res\.success\) \{\s*await expect\([^;]*'Error Loading Tenants'/,
+  'iam-groups-members.spec.ts does not pass the tenants test on a list refusal',
+);
+
+// The Network Zones page has an h1 and a card title with the same text, so a
+// heading locator must name its level; and the create form already selects
+// the hypervisor port class, so clicking it would leave none (Create Zone off).
+const zones = fs.readFileSync(path.join(import.meta.dirname, 'networking-zones.spec.ts'), 'utf8');
+const headings = [...zones.matchAll(/getByRole\('heading',\s*\{[^}]*name:\s*'Network Zones'[^}]*\}/g)];
+assert.ok(headings.length > 0, 'networking-zones.spec.ts locates the Network Zones heading');
+for (const h of headings) {
+  assert.match(h[0], /\blevel:\s*1\b/, `Network Zones heading locator names level 1: ${h[0]}`);
+}
+assert.ok(
+  !zones.includes("#port-class-hypervisor').click()"),
+  'networking-zones.spec.ts does not click the default hypervisor port class',
+);
+assert.match(
+  zones,
+  /#port-class-hypervisor'\)\)\.toHaveAttribute\('data-state', 'checked'\)/,
+  'networking-zones.spec.ts asserts the hypervisor port class is checked',
+);
+
 // The seeded registry spec (#2063) runs against the real platformd: it seeds
 // its images with the /v2 push fixture and the real-server fixtures, never a
 // page.route mock or api-mock, and every context it opens names baseURL.
@@ -90,6 +136,20 @@ assert.doesNotMatch(registry, /api-mock/, 'registry-seeded.spec.ts does not use 
 for (const call of registry.matchAll(/browser\.newContext\(([^)]*)\)/g)) {
   assert.match(call[1], /\bbaseURL\b/, `registry-seeded.spec.ts newContext call names baseURL: ${call[0]}`);
 }
+
+// CreateUser answers the bare user inside the envelope the SDK unwraps
+// (#2053, Codex round 12): the members test reads the created user's ID
+// through createdUserId, which takes the bare and the wrapped shapes.
+const userIdPath = path.join(import.meta.dirname, 'fixtures', 'iam-user-id.ts');
+const uid: typeof import('./fixtures/iam-user-id') = await import(userIdPath);
+assert.equal(uid.createdUserId({ id: 'u1' }), 'u1', 'createdUserId reads the bare resource');
+assert.equal(uid.createdUserId({ user: { id: 'u2' } }), 'u2', 'createdUserId reads the wrapped shape');
+assert.equal(uid.createdUserId({ payload: { id: 'u3' } }), 'u3', 'createdUserId reads the bare resource under payload');
+assert.equal(uid.createdUserId({ payload: { user: { id: 'u4' } } }), 'u4', 'createdUserId reads the wrapped shape under payload');
+assert.equal(uid.createdUserId({ id: '' }), undefined, 'createdUserId refuses an empty ID');
+assert.equal(uid.createdUserId(null), undefined, 'createdUserId answers undefined for no body');
+assert.ok(groups.includes('createdUserId('), 'iam-groups-members.spec.ts reads the user ID with createdUserId');
+assert.ok(!groups.includes('?.user?.id'), 'iam-groups-members.spec.ts reads no ?.user?.id');
 
 // The device lookup spec (#2049) must not pass on server errors: an enabled
 // lookup answers exactly 200 or 404, and a seeded device and profile are found.
