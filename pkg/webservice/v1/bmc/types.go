@@ -99,6 +99,15 @@ type RestHandler interface {
 	// PUT /api/v1/bmc/{profileID}/users/{slot}/password
 	SetUserPassword(w http.ResponseWriter, r *http.Request)
 
+	// EnableUser turns on the BMC user in the given slot.
+	// POST /api/v1/bmc/{profileID}/users/{slot}/enable
+	EnableUser(w http.ResponseWriter, r *http.Request)
+
+	// DisableUser turns off the BMC user in the given slot; the
+	// profile's own connection account is refused.
+	// POST /api/v1/bmc/{profileID}/users/{slot}/disable
+	DisableUser(w http.ResponseWriter, r *http.Request)
+
 	// SetUserPrivilege updates the channel privilege level for an
 	// existing BMC user slot.
 	// PUT /api/v1/bmc/{profileID}/users/{slot}/privilege
@@ -150,6 +159,7 @@ type BMCServicer interface {
 	CreateUser(ctx context.Context, profileID uint64, user bmcpkg.User, password string) error
 	DeleteUser(ctx context.Context, profileID uint64, slot uint8) error
 	SetUserPassword(ctx context.Context, profileID uint64, slot uint8, password string) error
+	SetUserEnabled(ctx context.Context, profileID uint64, slot uint8, enabled bool) error
 	SetUserPrivilege(ctx context.Context, profileID uint64, slot, channel uint8, privilege bmcpkg.Privilege) error
 }
 

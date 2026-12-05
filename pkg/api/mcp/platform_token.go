@@ -58,6 +58,24 @@ func AuthorizedContextFromContext(ctx context.Context) (*platformtoken.Authorize
 	return authCtx, ok
 }
 
+// pepTenantKey carries the tenant the IAM PEP decided a legacy-path token
+// caller's tool permission in.
+type pepTenantKey struct{}
+
+// ContextWithPEPTenant records the tenant in which the IAM PEP admitted a
+// legacy (bool-only) token caller, so a tool bound to a tenant rule can
+// apply it: the legacy path stores no AuthorizedContext.
+func ContextWithPEPTenant(ctx context.Context, tenantID string) context.Context {
+	return context.WithValue(ctx, pepTenantKey{}, tenantID)
+}
+
+// PEPTenantFromContext returns the tenant ContextWithPEPTenant recorded; ok
+// is false when none was, or it is blank.
+func PEPTenantFromContext(ctx context.Context) (string, bool) {
+	tenantID, ok := ctx.Value(pepTenantKey{}).(string)
+	return tenantID, ok && tenantID != ""
+}
+
 // scopeForToolPermission maps an MCP tool-permission string to the platform
 // token scope. MCP tool permissions are already in the qrdb-canonical colon
 // "<svc>:<verb>" form (e.g. "dns:write"), which is now the platform scope
