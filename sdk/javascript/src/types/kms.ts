@@ -59,7 +59,10 @@ export type KeyStatus =
   | 'DISABLED'
   | 'PENDING_DELETION'
   | 'DESTROYED'
-  | 'PENDING_IMPORT';
+  | 'PENDING_IMPORT'
+  | 'DELETED'
+  | 'ROTATING'
+  | 'COMPROMISED';
 
 /**
  * Key export format
@@ -417,7 +420,10 @@ export interface GenerateDataKeyRequest {
   algorithm?: KMSKeyAlgorithm;
   /** Key size in bits */
   keySize?: number;
-  /** Additional context (base64) */
+  /**
+   * Additional context (base64). A nonempty context is refused with
+   * UNSUPPORTED_CONTEXT until the server binds a data key to it.
+   */
   context?: string;
 }
 
@@ -433,7 +439,10 @@ export interface GenerateWrappedDataKeyRequest {
   keyAlgorithm?: KMSKeyAlgorithm;
   /** Key size in bits */
   keySize?: number;
-  /** Additional context (base64) */
+  /**
+   * Additional context (base64). A nonempty context is refused with
+   * UNSUPPORTED_CONTEXT until the server binds a data key to it.
+   */
   context?: string;
 }
 
@@ -753,8 +762,8 @@ export interface GenerateWrappedDataKeyResponse {
   wrappedKey: string;
   /** Wrapping key ID */
   wrappingKeyId: string;
-  /** Wrapping algorithm */
-  wrappingAlgorithm: WrappingAlgorithm;
+  /** Wrapping algorithm, when the server reports one (the REST route reports none) */
+  wrappingAlgorithm?: WrappingAlgorithm;
   /** Timestamp (unix epoch) */
   timestamp: number;
 }
