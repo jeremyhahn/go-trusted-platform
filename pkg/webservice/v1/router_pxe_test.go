@@ -100,7 +100,7 @@ func (s *recordingPXEServer) WebhookCompleteForIDevID(
 	return s.WebhookComplete(ctx, req)
 }
 
-const pxeTestWebhookSecret = "router-test-webhook-secret"
+const pxeTestWebhookSecret = "router-test-webhook-secret-of-32b"
 
 const pxeWebhookBody = `{"mac_address":"52:54:00:12:34:56","success":true}`
 
@@ -173,7 +173,7 @@ func TestPXEWebhook_SignedReportReachesTheHandler(t *testing.T) {
 func TestPXEWebhook_UnsignedReportIsRefused(t *testing.T) {
 	for name, signature := range map[string]string{
 		"no signature":    "",
-		"wrong secret":    restpxe.SignWebhookBody([]byte("guessed"), []byte(pxeWebhookBody)),
+		"wrong secret":    restpxe.SignWebhookBody([]byte("guessed-router-webhook-secret-32b"), []byte(pxeWebhookBody)),
 		"other body":      restpxe.SignWebhookBody([]byte(pxeTestWebhookSecret), []byte(`{}`)),
 		"malformed value": "sha256=zz",
 	} {

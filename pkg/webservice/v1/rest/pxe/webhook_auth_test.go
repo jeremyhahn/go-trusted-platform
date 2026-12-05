@@ -48,6 +48,10 @@ const webhookPath = "/api/v1/pxe/webhook/complete"
 
 const webhookBody = `{"macAddress":"aa:bb:cc:dd:ee:ff","hostname":"node-1","success":true}`
 
+// testWebhookSecret is 32 bytes or more: FIPS 140-only mode refuses an HMAC
+// key shorter than 112 bits (14 bytes).
+const testWebhookSecret = "rest-pxe-test-webhook-secret-32b"
+
 // webhookRoot mounts only the machine-facing webhook, with secret as its key
 // (none when empty).
 func webhookRoot(server platformv1.PXEServiceServer, secret string) *mux.Router {
@@ -76,9 +80,9 @@ func postWebhook(root *mux.Router, body, signature string) *httptest.ResponseRec
 func TestWebhook_SignedReportReachesTheService(t *testing.T) {
 	cert := deviceCert(t, 1001)
 	server := newWebhookPXE("aa:bb:cc:dd:ee:ff", fingerprintOf(cert))
-	sig := SignWebhookBody([]byte("s3cret"), []byte(webhookBody))
+	sig := SignWebhookBody([]byte(testWebhookSecret), []byte(webhookBody))
 
-	rec := postWebhookAs(webhookRoot(server, "s3cret"), webhookBody, sig, verifiedTLS(cert))
+	rec := postWebhookAs(webhookRoot(server, testWebhookSecret), webhookBody, sig, verifiedTLS(cert))
 
 	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
 	require.NotNil(t, server.report, "the service saw no report")
@@ -154,7 +158,7 @@ func (s *webhookPXE) recordIDevIDFingerprint(mac, fingerprint string) {
 // enrolment records B before the transition; the completion is refused.
 func TestWebhook_FingerprintIsComparedWithTheTransition(t *testing.T) {
 	const mac = "aa:bb:cc:dd:ee:ff"
-	sig := SignWebhookBody([]byte("s3cret"), []byte(webhookBody))
+	sig := SignWebhookBody([]byte(testWebhookSecret), []byte(webhookBody))
 	certA := deviceCert(t, 1001)
 	certB := deviceCert(t, 2002)
 	server := newWebhookPXE(mac, fingerprintOf(certA))
@@ -162,7 +166,7 @@ func TestWebhook_FingerprintIsComparedWithTheTransition(t *testing.T) {
 		server.recordIDevIDFingerprint(m, fingerprintOf(certB))
 	}
 
-	rec := postWebhookAs(webhookRoot(server, "s3cret"), webhookBody, sig, verifiedTLS(certA))
+	rec := postWebhookAs(webhookRoot(server, testWebhookSecret), webhookBody, sig, verifiedTLS(certA))
 	assert.Equal(t, http.StatusForbidden, rec.Code, rec.Body.String())
 	server.mu.Lock()
 	defer server.mu.Unlock()
@@ -222,7 +226,7 @@ func postWebhookAs(root *mux.Router, body, signature string, state *tls.Connecti
 // whose certificate the listener did not verify, answers 401.
 func TestWebhook_RefusesWithoutAVerifiedClientCertificate(t *testing.T) {
 	cert := deviceCert(t, 1001)
-	sig := SignWebhookBody([]byte("s3cret"), []byte(webhookBody))
+	sig := SignWebhookBody([]byte(testWebhookSecret), []byte(webhookBody))
 	for name, state := range map[string]*tls.ConnectionState{
 		"no TLS":            nil,
 		"no client cert":    {},
@@ -230,7 +234,7 @@ func TestWebhook_RefusesWithoutAVerifiedClientCertificate(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			server := newWebhookPXE("aa:bb:cc:dd:ee:ff", fingerprintOf(cert))
-			rec := postWebhookAs(webhookRoot(server, "s3cret"), webhookBody, sig, state)
+			rec := postWebhookAs(webhookRoot(server, testWebhookSecret), webhookBody, sig, state)
 			assert.Equal(t, http.StatusUnauthorized, rec.Code, rec.Body.String())
 			assert.Nil(t, server.report, "the service was reached")
 		})
@@ -241,7 +245,7 @@ func TestWebhook_RefusesWithoutAVerifiedClientCertificate(t *testing.T) {
 // client may report only for the device whose IDevID fingerprint was
 // recorded at enrolment (ruling 673).
 func TestWebhook_RefusesAnotherDevicesIdentity(t *testing.T) {
-	sig := SignWebhookBody([]byte("s3cret"), []byte(webhookBody))
+	sig := SignWebhookBody([]byte(testWebhookSecret), []byte(webhookBody))
 	recorded := deviceCert(t, 1001)
 	caller := deviceCert(t, 2002)
 	for name, server := range map[string]*webhookPXE{
@@ -250,7 +254,7 @@ func TestWebhook_RefusesAnotherDevicesIdentity(t *testing.T) {
 		"unknown MAC":             newWebhookPXE("11:22:33:44:55:66", fingerprintOf(caller)),
 	} {
 		t.Run(name, func(t *testing.T) {
-			rec := postWebhookAs(webhookRoot(server, "s3cret"), webhookBody, sig, verifiedTLS(caller))
+			rec := postWebhookAs(webhookRoot(server, testWebhookSecret), webhookBody, sig, verifiedTLS(caller))
 			assert.Equal(t, http.StatusForbidden, rec.Code, rec.Body.String())
 			assert.Nil(t, server.report, "the service was reached")
 		})
@@ -265,9 +269,9 @@ func TestWebhook_SameSerialOtherKeyIsRefused(t *testing.T) {
 	impostor := deviceCert(t, 1001)
 	require.Equal(t, recorded.SerialNumber, impostor.SerialNumber)
 	server := newWebhookPXE("aa:bb:cc:dd:ee:ff", fingerprintOf(recorded))
-	sig := SignWebhookBody([]byte("s3cret"), []byte(webhookBody))
+	sig := SignWebhookBody([]byte(testWebhookSecret), []byte(webhookBody))
 
-	rec := postWebhookAs(webhookRoot(server, "s3cret"), webhookBody, sig, verifiedTLS(impostor))
+	rec := postWebhookAs(webhookRoot(server, testWebhookSecret), webhookBody, sig, verifiedTLS(impostor))
 
 	assert.Equal(t, http.StatusForbidden, rec.Code, rec.Body.String())
 	assert.Nil(t, server.report, "the service was reached")
@@ -278,7 +282,7 @@ func TestWebhook_SameSerialOtherKeyIsRefused(t *testing.T) {
 func TestWebhook_BoundIdentityStillNeedsTheSignature(t *testing.T) {
 	cert := deviceCert(t, 1001)
 	server := newWebhookPXE("aa:bb:cc:dd:ee:ff", fingerprintOf(cert))
-	rec := postWebhookAs(webhookRoot(server, "s3cret"), webhookBody, "", verifiedTLS(cert))
+	rec := postWebhookAs(webhookRoot(server, testWebhookSecret), webhookBody, "", verifiedTLS(cert))
 	assert.Equal(t, http.StatusUnauthorized, rec.Code, rec.Body.String())
 	assert.Nil(t, server.report, "the service was reached")
 }
@@ -291,16 +295,16 @@ func TestWebhook_RefusesWithoutAValidSignature(t *testing.T) {
 		wantMissing bool
 	}{
 		"missing":      {signature: "", wantMissing: true},
-		"wrong secret": {signature: SignWebhookBody([]byte("guess"), []byte(webhookBody))},
-		"other body":   {signature: SignWebhookBody([]byte("s3cret"), []byte(`{"macAddress":"aa:bb:cc:dd:ee:00"}`))},
-		"no prefix":    {signature: strings.TrimPrefix(SignWebhookBody([]byte("s3cret"), []byte(webhookBody)), webhookSignaturePrefix)},
-		"upper case":   {signature: strings.ToUpper(SignWebhookBody([]byte("s3cret"), []byte(webhookBody)))},
+		"wrong secret": {signature: SignWebhookBody([]byte("guessed-webhook-secret-of-32-bytes"), []byte(webhookBody))},
+		"other body":   {signature: SignWebhookBody([]byte(testWebhookSecret), []byte(`{"macAddress":"aa:bb:cc:dd:ee:00"}`))},
+		"no prefix":    {signature: strings.TrimPrefix(SignWebhookBody([]byte(testWebhookSecret), []byte(webhookBody)), webhookSignaturePrefix)},
+		"upper case":   {signature: strings.ToUpper(SignWebhookBody([]byte(testWebhookSecret), []byte(webhookBody)))},
 	}
 	for name, c := range cases {
 		t.Run(name, func(t *testing.T) {
 			server := &operatorPXE{resp: &platformv1.PXEWebhookCompleteResponse{Status: handlerOK}}
 
-			rec := postWebhook(webhookRoot(server, "s3cret"), webhookBody, c.signature)
+			rec := postWebhook(webhookRoot(server, testWebhookSecret), webhookBody, c.signature)
 
 			assert.Equal(t, http.StatusUnauthorized, rec.Code)
 			assert.Empty(t, server.rpc, "an unsigned report reached the service")
@@ -321,13 +325,28 @@ func TestWebhook_NoSecretRefusesEveryReport(t *testing.T) {
 	assert.Contains(t, rec.Body.String(), ErrWebhookSecretUnset{}.Error())
 }
 
+// TestWebhook_ShortSecretRefusesEveryReport: a secret under 112 bits is never
+// used as an HMAC key (FIPS 140-only mode panics in crypto/hmac on one), so
+// the router answers 401 instead of panicking the handler.
+func TestWebhook_ShortSecretRefusesEveryReport(t *testing.T) {
+	server := &operatorPXE{resp: &platformv1.PXEWebhookCompleteResponse{Status: handlerOK}}
+
+	rec := postWebhook(webhookRoot(server, "s3cret"), webhookBody, "sha256=00")
+
+	assert.Equal(t, http.StatusUnauthorized, rec.Code)
+	assert.Empty(t, server.rpc)
+	assert.Contains(t, rec.Body.String(), "112 bits")
+	assert.Empty(t, SignWebhookBody([]byte("s3cret"), []byte(webhookBody)),
+		"a short key signs nothing")
+}
+
 // TestWebhook_OversizedBodyIsRefused: the body is read with a bound before
 // it is authenticated.
 func TestWebhook_OversizedBodyIsRefused(t *testing.T) {
 	server := &operatorPXE{resp: &platformv1.PXEWebhookCompleteResponse{Status: handlerOK}}
 	body := strings.Repeat("x", maxWebhookBody+1)
 
-	rec := postWebhook(webhookRoot(server, "s3cret"), body, SignWebhookBody([]byte("s3cret"), []byte(body)))
+	rec := postWebhook(webhookRoot(server, testWebhookSecret), body, SignWebhookBody([]byte(testWebhookSecret), []byte(body)))
 
 	assert.Equal(t, http.StatusBadRequest, rec.Code)
 	assert.Empty(t, server.rpc)

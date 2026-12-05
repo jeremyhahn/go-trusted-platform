@@ -155,7 +155,7 @@ var handlerDeviceCert = &x509.Certificate{SerialNumber: big.NewInt(4242)}
 // handlerWebhookSecret is the webhook key handlerRoot configures; every
 // request serveHandler sends is signed with it, as a booting node signs
 // (the operator routes ignore the header).
-const handlerWebhookSecret = "handler-test-webhook-secret"
+const handlerWebhookSecret = "handler-test-webhook-secret-32b"
 
 func serveHandler(router *mux.Router, method, path, body string) *httptest.ResponseRecorder {
 	var reader io.Reader

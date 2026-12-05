@@ -53,7 +53,7 @@ import (
 
 const (
 	webhookIdentityMAC    = "aa:bb:cc:dd:ee:01"
-	webhookIdentitySecret = "s3cret"
+	webhookIdentitySecret = "daemon-identity-webhook-secret-32b"
 )
 
 // webhookIdentityFixture is a real PXE service (initialized, not started)

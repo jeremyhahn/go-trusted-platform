@@ -172,7 +172,7 @@ func TestServiceConfig_Validate_WebhookEnabledWithSecret(t *testing.T) {
 	cfg := testServiceConfig()
 	cfg.BridgeName = "br-int"
 	cfg.WebhookEnabled = true
-	cfg.WebhookSecret = "supersecret"
+	cfg.WebhookSecret = "validate-enabled-webhook-secret-32b"
 
 	err := cfg.Validate()
 	assert.NoError(t, err)
@@ -349,11 +349,40 @@ func TestServiceConfig_WithAllFieldsSet(t *testing.T) {
 		MaxRetries:           5,
 		EnableAutoQuarantine: false,
 		WebhookEnabled:       true,
-		WebhookSecret:        "secret123",
+		WebhookSecret:        "service-config-webhook-secret-32b",
 	}
 
 	err := cfg.Validate()
 	assert.NoError(t, err)
+}
+
+// TestServiceConfig_WebhookSecretMeetsTheFIPSFloor: the webhook secret is an
+// HMAC-SHA256 key, and FIPS 140-only mode panics in crypto/hmac on a key
+// shorter than 112 bits (14 bytes). Validate refuses a 13-byte secret and
+// admits a 14-byte one.
+func TestServiceConfig_WebhookSecretMeetsTheFIPSFloor(t *testing.T) {
+	for name, c := range map[string]struct {
+		secret  string
+		wantErr bool
+	}{
+		"13 bytes": {secret: "0123456789abc", wantErr: true},
+		"14 bytes": {secret: "0123456789abcd"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			cfg := testServiceConfig()
+			cfg.BridgeName = "br-int"
+			cfg.WebhookEnabled = true
+			cfg.WebhookSecret = c.secret
+			err := cfg.Validate()
+			if !c.wantErr {
+				assert.NoError(t, err)
+				return
+			}
+			require.Error(t, err)
+			assert.ErrorIs(t, err, ErrInvalidConfig)
+			assert.Contains(t, err.Error(), "112 bits")
+		})
+	}
 }
 
 // TestServiceConfig_WebhookSecretMessageNamesTheHMAC: the secret is now the
@@ -402,7 +431,7 @@ func TestDaemonPXEConfigDefaultsOff(t *testing.T) {
 			BridgeName:      "br-pxe",
 			MaxRetries:      func() *int { n := 5; return &n }(),
 			WebhookEnabled:  true,
-			WebhookSecret:   "s3cret",
+			WebhookSecret:   "pxe-daemon-section-webhook-secret-32b",
 			LocalFilesDir:   "/srv/pxe/files",
 			InstallsDir:     "/srv/pxe/installs",
 			FirmwareDir:     "/srv/pxe/firmware",
@@ -419,7 +448,7 @@ func TestDaemonPXEConfigDefaultsOff(t *testing.T) {
 		assert.Equal(t, "br-pxe", cfg.BridgeName)
 		assert.Equal(t, 5, cfg.MaxRetries)
 		assert.True(t, cfg.WebhookEnabled)
-		assert.Equal(t, "s3cret", cfg.WebhookSecret)
+		assert.Equal(t, "pxe-daemon-section-webhook-secret-32b", cfg.WebhookSecret)
 		assert.Equal(t, "/srv/pxe/files", cfg.IPXEConfig.LocalFilesDir)
 		assert.Equal(t, "/srv/pxe/installs", cfg.IPXEConfig.InstallsDir)
 		assert.Equal(t, "/srv/pxe/firmware", cfg.IPXEConfig.FirmwareDir)
