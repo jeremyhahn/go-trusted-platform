@@ -4,6 +4,7 @@ import { useState } from 'react';
 import { useParams, usePathname } from 'next/navigation';
 
 import { Gated } from '@/components/features/capabilities/gated';
+import { PXE_OPS, PXEConfirm } from '@/components/features/pxe';
 import { PageHeader } from '@/components/layout';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
@@ -29,6 +30,8 @@ const STATES = [
 
 type WriteResult = { success: boolean; error?: { message?: string } };
 type Pending = 'state' | 'enrolled' | 'start' | 'stop' | null;
+/** A write waiting on the operator's confirm click. */
+type Confirming = { message: string; run: () => Promise<void> };
 
 /**
  * PXE device detail page (#2062): reads one device by MAC (GetDeviceByMAC)
@@ -51,6 +54,7 @@ export default function PXEDeviceClient() {
   const [reason, setReason] = useState('');
   const [serial, setSerial] = useState('');
   const [pending, setPending] = useState<Pending>(null);
+  const [confirming, setConfirming] = useState<Confirming | null>(null);
 
   const refresh = () => {
     void device.refetch();
@@ -81,6 +85,15 @@ export default function PXEDeviceClient() {
     }
   };
 
+  const onConfirm = async () => {
+    if (confirming === null) return;
+    try {
+      await confirming.run();
+    } finally {
+      setConfirming(null);
+    }
+  };
+
   const sortedEvents = [...(events.data?.events ?? [])].sort(
     (a, b) => new Date(b.timestamp).getTime() - new Date(a.timestamp).getTime()
   );
@@ -95,7 +108,7 @@ export default function PXEDeviceClient() {
             <Button variant="outline" onClick={refresh}>
               Refresh
             </Button>
-            <Gated op="POST /api/v1/pxe/start">
+            <Gated op={PXE_OPS.start}>
               <Button
                 disabled={pending === 'start'}
                 onClick={() => write('start', () => detail.startService(), 'PXE service started', false)}
@@ -103,11 +116,16 @@ export default function PXEDeviceClient() {
                 Start PXE service
               </Button>
             </Gated>
-            <Gated op="POST /api/v1/pxe/stop">
+            <Gated op={PXE_OPS.stop}>
               <Button
                 variant="outline"
                 disabled={pending === 'stop'}
-                onClick={() => write('stop', () => detail.stopService(), 'PXE service stopped', false)}
+                onClick={() =>
+                  setConfirming({
+                    message: 'Stop the PXE service? Devices cannot network-boot until it is started again.',
+                    run: () => write('stop', () => detail.stopService(), 'PXE service stopped', false),
+                  })
+                }
               >
                 Stop PXE service
               </Button>
@@ -115,6 +133,15 @@ export default function PXEDeviceClient() {
           </>
         }
       />
+
+      {confirming && (
+        <PXEConfirm
+          message={confirming.message}
+          busy={pending !== null}
+          onCancel={() => setConfirming(null)}
+          onConfirm={() => void onConfirm()}
+        />
+      )}
 
       {device.isError && <p role="alert">{device.error?.message}</p>}
 
@@ -172,17 +199,17 @@ export default function PXEDeviceClient() {
                 onChange={(e) => setReason(e.target.value)}
                 className="max-w-xs"
               />
-              <Gated op="PUT /api/v1/pxe/devices/{id}/state">
+              <Gated op={PXE_OPS.updateState}>
                 <Button
                   disabled={pending === 'state'}
-                  onClick={() =>
-                    write(
-                      'state',
-                      () => detail.updateState(id, selected, reason.trim() || undefined),
-                      'State updated',
-                      true
-                    )
-                  }
+                  onClick={() => {
+                    const state = selected;
+                    const why = reason.trim() || undefined;
+                    setConfirming({
+                      message: `Set device ${id} to ${state}? The server records the change as a provisioning event.`,
+                      run: () => write('state', () => detail.updateState(id, state, why), 'State updated', true),
+                    });
+                  }}
                 >
                   Set state
                 </Button>
@@ -203,12 +230,16 @@ export default function PXEDeviceClient() {
                 onChange={(e) => setSerial(e.target.value)}
                 className="max-w-xs"
               />
-              <Gated op="POST /api/v1/pxe/devices/{id}/enrolled">
+              <Gated op={PXE_OPS.setEnrolled}>
                 <Button
                   disabled={serial.trim() === '' || pending === 'enrolled'}
-                  onClick={() =>
-                    write('enrolled', () => detail.setEnrolled(id, serial.trim()), 'Device enrolled', true)
-                  }
+                  onClick={() => {
+                    const cert = serial.trim();
+                    setConfirming({
+                      message: `Mark device ${id} enrolled with certificate ${cert}?`,
+                      run: () => write('enrolled', () => detail.setEnrolled(id, cert), 'Device enrolled', true),
+                    });
+                  }}
                 >
                   Mark enrolled
                 </Button>
