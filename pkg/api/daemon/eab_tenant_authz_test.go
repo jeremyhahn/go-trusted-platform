@@ -3,10 +3,12 @@ package daemon
 import (
 	"context"
 	"encoding/base64"
+	"os"
 	"testing"
 
 	sdkiam "github.com/jeremyhahn/go-quicbaas/sdk/go/client/iam"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/eab"
+	"github.com/jeremyhahn/go-trusted-platform/pkg/util/peercred"
 	iammw "github.com/jeremyhahn/go-trusted-platform/pkg/webservice/v1/middleware/iam"
 	platformv1 "github.com/jeremyhahn/go-trusted-platform/sdk/go/gen"
 	"google.golang.org/grpc/codes"
@@ -261,4 +263,88 @@ func errorAsIAMTenantForbidden(err error, target *ErrIAMTenantForbidden) bool {
 		*target = forbidden
 	}
 	return ok
+}
+
+// requireEABCreateListCleanupRefused calls create, list and cleanup on
+// service with ctx, each naming tenant, and requires every call to answer
+// codes.PermissionDenied with the store untouched.
+func requireEABCreateListCleanupRefused(t *testing.T, service *EABGRPCService, svc *fakeEABService, ctx context.Context, tenant string, keep uint64) {
+	t.Helper()
+	svc.lastGenerate = eab.GenerateParams{}
+	svc.cleanupCount = 99
+	before := len(svc.byID)
+
+	_, err := service.CreateCredential(ctx, &platformv1.CreateEABCredentialRequest{ProfileId: 1, TenantId: tenant})
+	requireEABCode(t, "create "+tenant, err, codes.PermissionDenied)
+	_, err = service.ListCredentials(ctx, &platformv1.ListEABCredentialsRequest{TenantId: tenant})
+	requireEABCode(t, "list "+tenant, err, codes.PermissionDenied)
+	_, err = service.CleanupExpiredCredentials(ctx, &platformv1.CleanupExpiredEABCredentialsRequest{TenantId: tenant})
+	requireEABCode(t, "cleanup "+tenant, err, codes.PermissionDenied)
+
+	if svc.lastGenerate.TenantID != "" || svc.lastGenerate.ProfileID != 0 {
+		t.Fatalf("refused create reached Generate: %+v", svc.lastGenerate)
+	}
+	if len(svc.byID) != before {
+		t.Fatalf("store size = %d after refused calls, want %d", len(svc.byID), before)
+	}
+	requireEABUntouched(t, svc, keep)
+}
+
+func TestEABGRPCService_CreateListCleanup_OtherTenantPermissionDenied(t *testing.T) {
+	service, svc, _, credB := newEABTwoTenantFixture(t)
+	requireEABCreateListCleanupRefused(t, service, svc, tokenCallerContext("tenant-a"), "tenant-b", credB.ID)
+}
+
+func TestEABGRPCService_CreateListCleanup_EmptyCallerTenantPermissionDenied(t *testing.T) {
+	service, svc, _, credB := newEABTwoTenantFixture(t)
+	ctx := tokenCallerContext("")
+	requireEABCreateListCleanupRefused(t, service, svc, ctx, "tenant-b", credB.ID)
+	requireEABCreateListCleanupRefused(t, service, svc, ctx, "", credB.ID)
+}
+
+func TestEABGRPCService_CreateListCleanup_UnixPeerOtherUIDPermissionDenied(t *testing.T) {
+	uid := uint32(4242424)
+	if int(uid) == os.Getuid() {
+		uid++
+	}
+	service, svc, _, credB := newEABTwoTenantFixture(t)
+	ctx := peercred.ContextWithUnixCredentials(context.Background(), peercred.UnixCredentials{UID: uid})
+	requireEABCreateListCleanupRefused(t, service, svc, ctx, "tenant-b", credB.ID)
+	requireEABCreateListCleanupRefused(t, service, svc, ctx, "", credB.ID)
+}
+
+// TestScopeEABTenant_MatchesMethod compares the shared decision function with
+// the gRPC service's method for the rows of TestEABCallerTenantScope; it states
+// no expected standing of its own.
+func TestScopeEABTenant_MatchesMethod(t *testing.T) {
+	cases := []struct {
+		system, caller, requested string
+		bound                     bool
+	}{
+		{system: "system", requested: "tenant-b"},
+		{system: "system"},
+		{system: "system", bound: true, requested: "tenant-a"},
+		{system: "system", bound: true},
+		{bound: true},
+		{system: "system", caller: "system", bound: true, requested: "tenant-b"},
+		{system: "system", caller: "system", bound: true},
+		{caller: "tenant-a", bound: true, requested: "tenant-b"},
+		{system: "system", caller: "tenant-a", bound: true},
+		{system: "system", caller: "tenant-a", bound: true, requested: "tenant-a"},
+		{system: "system", caller: "tenant-a", bound: true, requested: "tenant-b"},
+	}
+	for _, tc := range cases {
+		ctx := operatorContext()
+		if tc.bound {
+			ctx = tokenCallerContext(tc.caller)
+		}
+		service, _, _ := newEABGRPCFixture()
+		service.SetSystemTenant(tc.system)
+		fromFunc, funcErr := scopeEABTenant(ctx, tc.system, tc.requested)
+		fromMethod, methodErr := service.scopeTenant(ctx, tc.requested)
+		if fromFunc != fromMethod || status.Code(funcErr) != status.Code(methodErr) {
+			t.Fatalf("%+v: scopeEABTenant = (%q, %v), scopeTenant = (%q, %v)",
+				tc, fromFunc, funcErr, fromMethod, methodErr)
+		}
+	}
 }
