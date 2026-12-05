@@ -28,9 +28,9 @@ MCP: ten `ca_*` tools.
 | Capability | REST | gRPC / Unix | QUIC | MCP | Embedded |
 |---|---|---|---|---|---|
 | CA info | `GET /api/v1/ca/info` | `GetCAInfo` | `OpCAInfo` (`0xA0`) | `ca_info` | ✅ |
-| Initialise the CA | `MISSING — docs/13 G7` | `InitCA` | `MISSING — docs/13 G7` | `MISSING — docs/13 G7` | ✅ |
-| Install CA certificates | `MISSING — docs/13 G7` | `InstallCACertificates` | `MISSING — docs/13 G7` | `MISSING — docs/13 G7` | ✅ |
-| Uninstall CA certificates | `MISSING — docs/13 G7` | `UninstallCACertificates` | `MISSING — docs/13 G7` | `MISSING — docs/13 G7` | ✅ |
+| Initialise the CA | `POST /api/v1/ca/init` (`ca:create`) | `InitCA` | `MISSING — docs/13 G7` | `MISSING — docs/13 G7` | ✅ |
+| Install CA certificates | `POST /api/v1/ca/trust/install` (`trust:write`) | `InstallCACertificates` | `MISSING — docs/13 G7` | `MISSING — docs/13 G7` | ✅ |
+| Uninstall CA certificates | `POST /api/v1/ca/trust/uninstall` (`trust:write`) | `UninstallCACertificates` | `MISSING — docs/13 G7` | `MISSING — docs/13 G7` | ✅ |
 | Issue certificate | `POST /api/v1/ca/certificates` | `IssueCertificate` | `OpCAIssue` (`0xA1`) | `ca_issue` | ✅ |
 | Sign CSR (certify a KMS key for code signing) | `POST /api/v1/ca/sign-csr` | `SignCSR` | `OpKMSExtendedCategory` (`0xCD`) sub `KMSSubSignCSR` (`0x07`) | `ca_sign_csr` | ✅ |
 | List certificates | `GET /api/v1/ca/certificates` | `ListCertificates` | `OpCAList` (`0xA5`) | `ca_list` | ✅ |
@@ -46,10 +46,13 @@ MCP: ten `ca_*` tools.
 
 Two shapes:
 
-- **The CA administration set is missing from REST, QUIC and MCP**:
-  `InitCA`, `InstallCACertificates` and `UninstallCACertificates` are gRPC
-  and embedded only. Renew and verify reached REST in #452: the web service
-  serves them through the same `CAService` implementation gRPC serves.
+- **The CA administration set is missing from QUIC and MCP only**:
+  `InitCA`, `InstallCACertificates` and `UninstallCACertificates` are served
+  by gRPC, the embedded host and REST (`POST /api/v1/ca/init` with scope
+  `ca:create`; `POST /api/v1/ca/trust/install` and
+  `POST /api/v1/ca/trust/uninstall` with scope `trust:write`). Renew and
+  verify reached REST in #452: the web service serves them through the same
+  `CAService` implementation gRPC serves.
 - **Three REST routes have no counterpart anywhere else**: `/ca/root`,
   `/ca/intermediate`, `/ca/bootstrap`. They serve raw trust material to clients
   that have none yet, which is why they are HTTP-only — a client that cannot
@@ -287,6 +290,15 @@ included, answers `FailedPrecondition` with `ErrCANotInitialized`
 ("certificate authority not initialized"), not an unregistered method.
 Authorization runs first, so a non-root caller is still refused sign-csr with
 `PermissionDenied`.
+
+`InitCA` hands the CA it brings up to the embedded QuicBaaS, as start-up does.
+When the embedded QuicBaaS refuses that CA, `InitCA` fails with `Internal`
+(`embedded QuicBaaS refused the CA: ...`) and nothing stays published.
+`App.ActivateCA` restores `App.CA` and the embedded ceremony CA to what they
+held before the call, and the daemon's CA holder is not set. Every CA reader
+then agrees that there is no new CA: heartbeat, NTS, the ceremony, gRPC, REST,
+QUIC, attestation and boot delivery. A retried `InitCA` loads the stored CA
+and hands it to the embedded QuicBaaS again.
 
 ### REST is split, and the privileged half is gated on `admin` (#165)
 

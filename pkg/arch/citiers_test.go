@@ -390,6 +390,9 @@ type ciJob struct {
 	If     string
 	RunsOn string
 	Needs  []string
+	// Uses is the reusable workflow a caller job runs (ci-template v1.81's
+	// failure-issue job), empty for a job with steps.
+	Uses string
 	// Env is the job-level env, which every step inherits.
 	Env   map[string]string
 	Steps []ciStep
@@ -472,6 +475,7 @@ func parseCIJob(file string, key, value *yaml.Node) (ciJob, error) {
 		If     string            `yaml:"if"`
 		RunsOn yaml.Node         `yaml:"runs-on"`
 		Needs  yaml.Node         `yaml:"needs"`
+		Uses   string            `yaml:"uses"`
 		Env    map[string]string `yaml:"env"`
 		Steps  []struct {
 			Env map[string]string `yaml:"env"`
@@ -482,7 +486,7 @@ func parseCIJob(file string, key, value *yaml.Node) (ciJob, error) {
 		return ciJob{}, TestReachLoadError{File: file, Line: key.Line, Detail: "job " + key.Value + " does not decode", Err: err}
 	}
 
-	job := ciJob{ID: key.Value, Line: key.Line, If: raw.If, RunsOn: raw.RunsOn.Value, Env: raw.Env}
+	job := ciJob{ID: key.Value, Line: key.Line, If: raw.If, RunsOn: raw.RunsOn.Value, Uses: raw.Uses, Env: raw.Env}
 	// A label list: every label, so a bigdisk label in it is seen.
 	for _, label := range raw.RunsOn.Content {
 		job.RunsOn += " " + label.Value
@@ -669,11 +673,17 @@ func ciTierFindings(wf ciWorkflow) []error {
 	}
 	checked, gateErrs := gateFindings(wf, gate, jobs)
 	findings = append(findings, gateErrs...)
+	// ci-template v1.81: the failure-issue caller is outside the tiers and
+	// the gate (it needs ci-gate); wherever it is defined, it is held to its
+	// own rules instead.
+	if _, ok := jobs[failureIssueJob]; ok {
+		findings = append(findings, failureIssueFindings(wf)...)
+	}
 
 	tiers := make(map[string]string, len(wf.Jobs))
 	docsTier := false
 	for _, j := range wf.Jobs {
-		if j.ID == ciGateJobID {
+		if j.ID == ciGateJobID || failureIssueExempt(j) {
 			continue
 		}
 		tier, known := tierByIf[jobTierIf(j, jobs)]
@@ -695,7 +705,7 @@ func ciTierFindings(wf ciWorkflow) []error {
 	}
 
 	for _, j := range wf.Jobs {
-		if j.ID == ciGateJobID {
+		if j.ID == ciGateJobID || failureIssueExempt(j) {
 			continue
 		}
 		fail := func(line int, reason string) {
@@ -768,7 +778,10 @@ func workflowTriggers(doc *yaml.Node) []string {
 
 // concurrencyFindings reports a pull_request-triggered workflow that does not
 // cancel its superseded PR runs, or that lets a push to main cancel the main
-// run in progress. pull_request_target is deliberately not held to
+// run in progress. ci.yml's cancel-in-progress is ci-template v1.81's
+// ciCancelInProgress exactly, so no push, merge_group or schedule run is
+// ever cancelled; every other pull_request workflow keeps the literal true.
+// pull_request_target is deliberately not held to
 // this: its github.ref is the BASE branch, so a ref-keyed group would put every
 // PR in one group and let each cancel the others; those workflows key by PR.
 func concurrencyFindings(wf ciWorkflow) []error {
@@ -787,7 +800,11 @@ func concurrencyFindings(wf ciWorkflow) []error {
 		findings = append(findings, fail(block.Line, "group must be "+supersededGroup+": one group per workflow and ref, so a PR push supersedes only its own run, and one per commit on main, so no push cancels a main run")...)
 	}
 	cancel := mappingValue(block, "cancel-in-progress")
-	if cancel == nil || cancel.ShortTag() != "!!bool" || cancel.Value != "true" {
+	if filepath.Base(wf.File) == "ci.yml" {
+		if cancel == nil || cancel.ShortTag() != "!!str" || cancel.Value != ciCancelInProgress {
+			findings = append(findings, fail(block.Line, "cancel-in-progress must be ci-template v1.81's "+ciCancelInProgress+": a superseded pull request run is cancelled, a push, merge_group or schedule run never is")...)
+		}
+	} else if cancel == nil || cancel.ShortTag() != "!!bool" || cancel.Value != "true" {
 		findings = append(findings, fail(block.Line, "cancel-in-progress must be the literal true: Gitea 1.27.1 does not evaluate an expression there")...)
 	}
 	for _, label := range labelTypes {
@@ -1251,7 +1268,7 @@ const fixtureTieredCI = `on:
     types: [opened, synchronize, reopened, ready_for_review]
 concurrency:
   group: ` + supersededGroup + `
-  cancel-in-progress: true
+  cancel-in-progress: ` + ciCancelInProgress + `
 env:
   CI_FULL_TIER: ` + ciFullTierEnvValue + `
 jobs:
@@ -1475,6 +1492,12 @@ func TestCITierFindingsPointAtTheMisTaggedLine(t *testing.T) {
 	require.Equal(t, strings.Count(fixtureTieredCI, "\n")-2, tierErr.Line)
 }
 
+// fixtureCancel is the fixture's (ci.yml's) v1.81 cancel-in-progress line.
+const (
+	fixtureCancel   = "cancel-in-progress: " + ciCancelInProgress
+	wantCIYMLCancel = "cancel-in-progress must be ci-template v1.81's"
+)
+
 func TestConcurrencyFindingsRejectAnUncancellableGroup(t *testing.T) {
 	cases := []struct {
 		name string
@@ -1482,9 +1505,16 @@ func TestConcurrencyFindingsRejectAnUncancellableGroup(t *testing.T) {
 		new  string
 		want string
 	}{
-		{"an expression for cancel-in-progress", `cancel-in-progress: true`, `cancel-in-progress: ${{ true }}`, "must be the literal true"},
-		{"a main-only expression for cancel-in-progress", `cancel-in-progress: true`, `cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}`, "must be the literal true"},
-		{"cancel-in-progress false", `cancel-in-progress: true`, `cancel-in-progress: false`, "must be the literal true"},
+		// ci-template v1.81: the fixture is ci.yml, so only ciCancelInProgress
+		// passes; every other value, v1.80's literal true included, is refused.
+		{"an expression for cancel-in-progress", fixtureCancel, `cancel-in-progress: ${{ true }}`, wantCIYMLCancel},
+		{"a main-only expression for cancel-in-progress", fixtureCancel, `cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}`, wantCIYMLCancel},
+		{"cancel-in-progress false", fixtureCancel, `cancel-in-progress: false`, wantCIYMLCancel},
+		{"v1.80's literal true in ci.yml", fixtureCancel, `cancel-in-progress: true`, wantCIYMLCancel},
+		{"the v1.81 cancel without the schedule clause", fixtureCancel, `cancel-in-progress: ${{ github.event_name != 'push' && github.event_name != 'merge_group' }}`, wantCIYMLCancel},
+		{"the v1.81 cancel without the merge_group clause", fixtureCancel, `cancel-in-progress: ${{ github.event_name != 'push' && github.event_name != 'schedule' }}`, wantCIYMLCancel},
+		{"the v1.81 cancel quoted as a string true", fixtureCancel, `cancel-in-progress: 'true'`, wantCIYMLCancel},
+		{"no cancel-in-progress", "  cancel-in-progress: " + ciCancelInProgress + "\n", "", wantCIYMLCancel},
 		{"a group with no ref", supersededGroup, `${{ github.workflow }}`, "group must be"},
 		{"a ref-only group lets a main push cancel main", supersededGroup, `${{ github.workflow }}-${{ github.ref }}`, "group must be"},
 		{"a sha-only group never supersedes a PR run", supersededGroup, `${{ github.workflow }}-${{ github.sha }}`, "group must be"},
@@ -1496,7 +1526,7 @@ func TestConcurrencyFindingsRejectAnUncancellableGroup(t *testing.T) {
 		{"a schedule run that takes a main or ref group", supersededGroup, `${{ github.workflow }}-${{ github.ref == 'refs/heads/main' && format('main-{0}', github.event_name) || github.ref }}`, "group must be"},
 		{"a schedule group keyed by commit", "format('schedule-{0}', github.repository)", "format('schedule-{0}-{1}', github.repository, github.sha)", "group must be"},
 		{"a schedule group tested after the main group", supersededGroup, `${{ github.workflow }}-${{ github.ref == 'refs/heads/main' && format('main-{0}', github.event_name) || github.event_name == 'schedule' && format('schedule-{0}', github.repository) || github.ref }}`, "group must be"},
-		{"no concurrency block", "concurrency:\n  group: " + supersededGroup + "\n  cancel-in-progress: true\n", "", "has no concurrency block"},
+		{"no concurrency block", "concurrency:\n  group: " + supersededGroup + "\n  cancel-in-progress: " + ciCancelInProgress + "\n", "", "has no concurrency block"},
 		{"a labeled trigger", `ready_for_review]`, `ready_for_review, labeled]`, "types include labeled"},
 		{"an unlabeled trigger", `ready_for_review]`, `ready_for_review, unlabeled]`, "types include unlabeled"},
 	}
@@ -1508,6 +1538,25 @@ func TestConcurrencyFindingsRejectAnUncancellableGroup(t *testing.T) {
 			require.Len(t, findings, 1)
 			require.Contains(t, findings[0].Error(), tc.want)
 		})
+	}
+}
+
+// A pull_request workflow other than ci.yml keeps the literal true: v1.81's
+// expression is ci.yml's alone, and no other value passes there.
+func TestConcurrencyFindingsHoldOtherWorkflowsToTheLiteralTrue(t *testing.T) {
+	other := "on:\n  pull_request:\n    types: [opened, synchronize, reopened, ready_for_review]\nconcurrency:\n  group: " + supersededGroup + "\n  cancel-in-progress: true\njobs:\n  a:\n    runs-on: x\n"
+	parse := func(data string) ciWorkflow {
+		wf, err := parseCIWorkflow(".github/workflows/x.yml", []byte(data))
+		require.NoError(t, err)
+		return wf
+	}
+	require.Empty(t, concurrencyFindings(parse(other)))
+	for _, cancel := range []string{ciCancelInProgress, "${{ true }}", "false", "'true'"} {
+		mutated := strings.Replace(other, "cancel-in-progress: true", "cancel-in-progress: "+cancel, 1)
+		require.NotEqual(t, other, mutated, "the mutation did not apply")
+		findings := concurrencyFindings(parse(mutated))
+		require.Len(t, findings, 1, cancel)
+		require.Contains(t, findings[0].Error(), "must be the literal true", cancel)
 	}
 }
 

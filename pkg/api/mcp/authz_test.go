@@ -526,8 +526,17 @@ func TestAuthorizeTool_UnscopedPathDecidedByPEP(t *testing.T) {
 
 	t.Run("allow", func(t *testing.T) {
 		pep := &recordingPEP{allowed: true}
-		if _, err := newChecker(pep).AuthorizeTool(context.Background(), tool, "tok"); err != nil {
+		ctx, err := newChecker(pep).AuthorizeTool(context.Background(), tool, "tok")
+		if err != nil {
 			t.Fatalf("PEP allow: want nil error, got %v", err)
+		}
+		// The handler sees the token and the tenant the PEP decided in, so
+		// a tenant-bound tool can apply its rule to a legacy token caller.
+		if got := TokenFromContext(ctx); got != "tok" {
+			t.Errorf("token on ctx = %q, want tok", got)
+		}
+		if got, ok := PEPTenantFromContext(ctx); !ok || got != "tenant-1" {
+			t.Errorf("PEP tenant on ctx = %q/%v, want tenant-1", got, ok)
 		}
 		if pep.calls != 1 || pep.last == nil {
 			t.Fatalf("PEP calls = %d, want 1", pep.calls)

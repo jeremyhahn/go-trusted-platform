@@ -149,4 +149,8 @@ const (
 	BMCSubSetUserPassword byte = 0x16
 	// BMCSubSetUserPrivilege sets a BMC user's privilege level.
 	BMCSubSetUserPrivilege byte = 0x17
+	// BMCSubEnableUser enables a BMC user account.
+	BMCSubEnableUser byte = 0x18
+	// BMCSubDisableUser disables a BMC user account.
+	BMCSubDisableUser byte = 0x19
 )

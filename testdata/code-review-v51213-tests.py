@@ -338,8 +338,9 @@ SITES = (
      'if [ "$(jq -r \'.base.ref // empty\' <<<"$pr")" != "$BASE_REF" ]', None),
     ("review-opencode", 'echo "skip=closed" >> "$GITHUB_OUTPUT"; exit 0\n          fi\n',
      'if [ "$head" != "$EVENT_SHA" ]', "skip=draft"),
+    # v5.15.0: the post step branches on MODE right after its draft check.
     ("review-opencode", 'posting nothing."; touch "$WORK/verdict"; exit 0\n          fi\n',
-     'jq -n --rawfile b "$WORK/body.md"', None),
+     'if [ "$MODE" = prereview ]; then', None),
 )
 
 
