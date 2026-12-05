@@ -63,7 +63,7 @@ func (e *embeddedKMSTransport) Healthy() bool     { return true }
 // embeddedKeyAdmin is the KMS client the webservice gets over the embedded
 // transport.
 func embeddedKeyAdmin(tr transport.Transport) kmsclient.Client {
-	return kmsclient.NewClient(tr)
+	return WithServiceKeyAdmin(kmsclient.NewClient(tr), tr)
 }
 
 // TestSDKREST_EmbeddedImportKey: an SDK ImportKey reaches the embedded

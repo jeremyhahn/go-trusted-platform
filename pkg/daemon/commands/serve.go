@@ -36,6 +36,7 @@ import (
 	dekclient "github.com/jeremyhahn/go-quicbaas/sdk/go/client/dek"
 	kmsclient "github.com/jeremyhahn/go-quicbaas/sdk/go/client/kms"
 	secretsclient "github.com/jeremyhahn/go-quicbaas/sdk/go/client/secrets"
+	"github.com/jeremyhahn/go-quicbaas/sdk/go/transport/embedded"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/api/daemon"
 	noiseapi "github.com/jeremyhahn/go-trusted-platform/pkg/api/noise"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/api/quic"
@@ -53,6 +54,7 @@ import (
 	"github.com/jeremyhahn/go-trusted-platform/pkg/webservice/v1/jwt"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/webservice/v1/response"
 	restiam "github.com/jeremyhahn/go-trusted-platform/pkg/webservice/v1/rest/iam"
+	restkms "github.com/jeremyhahn/go-trusted-platform/pkg/webservice/v1/rest/kms"
 	platformrest "github.com/jeremyhahn/go-trusted-platform/pkg/webservice/v1/rest/platform"
 	platformv1 "github.com/jeremyhahn/go-trusted-platform/sdk/go/gen"
 	"github.com/spf13/cobra"
@@ -1205,6 +1207,11 @@ func runWithWebservices(cmd *cobra.Command, ctx context.Context, sigChan chan os
 		if App != nil {
 			if sdkClient := App.QuicBaaSSDKClient(); sdkClient != nil {
 				kmsSDK = sdkClient.Security().KMS()
+				// The embedded transport dispatches key-admin calls only for
+				// pkg/service request types; the remote one serves the SDK's.
+				if tr, ok := sdkClient.Transport().(*embedded.Transport); ok {
+					kmsSDK = restkms.WithServiceKeyAdmin(kmsSDK, tr)
+				}
 				cryptoSDK = sdkClient.Security().Crypto()
 				dekSDK = sdkClient.Security().DEK()
 				secretsSDK = sdkClient.Security().Secrets()
