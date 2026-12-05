@@ -291,6 +291,26 @@ func createSuiteBridge(t *testing.T, ctx context.Context, adapter SDNCommands, p
 	return bridge.BridgeID
 }
 
+// addSuitePort adds a port and deletes it when the subtest ends. The port
+// names are the same for every adapter and OVS port names are unique on the
+// host, so a port left behind makes the next adapter's PortAdd fail. Since
+// #2553 an occupied bridge is deleted only with force, which the MCP tool
+// cannot send, so the suite bridge's cleanup alone does not remove them.
+func addSuitePort(t *testing.T, ctx context.Context, adapter SDNCommands, opts PortAddOptions) *PortAddResult {
+	t.Helper()
+	port, err := adapter.PortAdd(ctx, opts)
+	if err != nil {
+		surface.RequireImplemented(t, err)
+		t.Fatalf("PortAdd failed: %v", err)
+	}
+	t.Cleanup(func() {
+		if _, err := adapter.PortDelete(ctx, opts.BridgeID, port.PortID); err != nil {
+			t.Errorf("PortDelete %s on %s failed: %v", port.PortID, opts.BridgeID, err)
+		}
+	})
+	return port
+}
+
 // testPortOperations tests all port operations.
 func testPortOperations(t *testing.T, ctx context.Context, adapter SDNCommands) {
 	bridgeID := createSuiteBridge(t, ctx, adapter, "port-test")
@@ -319,11 +339,7 @@ func testPortOperations(t *testing.T, ctx context.Context, adapter SDNCommands) 
 func testPortAdd(t *testing.T, ctx context.Context, adapter SDNCommands, bridgeID string) {
 	// Add a port
 	portOpts := DefaultPortOptions(bridgeID, "port1")
-	result, err := adapter.PortAdd(ctx, portOpts)
-	if err != nil {
-		surface.RequireImplemented(t, err)
-		t.Fatalf("PortAdd failed: %v", err)
-	}
+	result := addSuitePort(t, ctx, adapter, portOpts)
 
 	if result.PortID == "" {
 		t.Error("Expected non-empty PortID")
@@ -352,11 +368,7 @@ func testPortDelete(t *testing.T, ctx context.Context, adapter SDNCommands, brid
 
 func testPortGetState(t *testing.T, ctx context.Context, adapter SDNCommands, bridgeID string) {
 	portOpts := DefaultPortOptions(bridgeID, "state-port")
-	port, err := adapter.PortAdd(ctx, portOpts)
-	if err != nil {
-		surface.RequireImplemented(t, err)
-		t.Fatalf("PortAdd failed: %v", err)
-	}
+	port := addSuitePort(t, ctx, adapter, portOpts)
 
 	// Get port state
 	result, err := adapter.PortGetState(ctx, bridgeID, port.PortID)
@@ -376,10 +388,13 @@ func testPortGetState(t *testing.T, ctx context.Context, adapter SDNCommands, br
 
 func testPortSetState(t *testing.T, ctx context.Context, adapter SDNCommands, bridgeID string) {
 	portOpts := DefaultPortOptions(bridgeID, "setstate-port")
-	port, err := adapter.PortAdd(ctx, portOpts)
-	if err != nil {
-		surface.RequireImplemented(t, err)
-		t.Fatalf("PortAdd failed: %v", err)
+	port := addSuitePort(t, ctx, adapter, portOpts)
+
+	// SetPortState takes the port down with an OpenFlow PORT_MOD, which
+	// needs the OpenFlow number ovs-vswitchd assigns the internal port
+	// asynchronously after the add: wait for it before setting the state.
+	if ofport := waitForOFPort(ctx, t, portOpts.Name); ofport <= 0 {
+		t.Fatalf("ovs-vswitchd assigned %s no OpenFlow port", portOpts.Name)
 	}
 
 	// Set port state, ingress policing (10 Mbps, 1 Mbit burst) and egress
@@ -432,11 +447,7 @@ func testPortSetState(t *testing.T, ctx context.Context, adapter SDNCommands, br
 
 func testPortGetStats(t *testing.T, ctx context.Context, adapter SDNCommands, bridgeID string) {
 	portOpts := DefaultPortOptions(bridgeID, "stats-port")
-	port, err := adapter.PortAdd(ctx, portOpts)
-	if err != nil {
-		surface.RequireImplemented(t, err)
-		t.Fatalf("PortAdd failed: %v", err)
-	}
+	port := addSuitePort(t, ctx, adapter, portOpts)
 
 	// Get port stats
 	result, err := adapter.PortGetStats(ctx, bridgeID, port.PortID)

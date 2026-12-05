@@ -1,0 +1,176 @@
+# failure-issue-template: v1 — ONE issue per failed workflow per repository,
+# closed by the workflow's next green run. Copy to
+# .github/workflows/failure-issue.yml.
+# v1 (2026-12-04, ci-template v1.81, Tenant Agent order 12:40Z; reworked on
+# review of the template to the ruling "one failure issue per failed
+# workflow per repository, not one per job"): a failed nightly or scheduled
+# run is never silent. The template workflows that run on a schedule or on
+# main without a person watching (ci.yml's nightly schedule run, nightly.yml
+# with the scans.yml it calls (the deps bump and the security scan),
+# fuzz.yml, codeql.yml's weekly run, toolchain-image.yml's publish) end with
+# a last job that needs every other job and calls this file on every run
+# that finishes, green or red:
+#
+#   failure-issue:
+#     needs: [<every job of the workflow>]
+#     if: ${{ always() && github.server_url == 'https://github.com' && <the workflow's own event and ref guard> }}
+#     permissions:
+#       issues: write
+#     uses: ./.github/workflows/failure-issue.yml
+#     with:
+#       needs: ${{ toJSON(needs) }}
+#
+# The workflow has ONE issue, found among the open issues by its stable
+# title `[failure-issue] <workflow> failed on <ref>`:
+#
+#   - A run with a failed job opens it, labelled `main-fix` and `task:ready`,
+#     on the milestone "Dev complete" (when the repository has no open
+#     milestone of that title it opens without one and its body says so).
+#     The body lists the failed jobs. A later failing run replaces the body
+#     with that run's failed jobs and adds a comment, so the issue is
+#     updated each failing night; it never opens a second one.
+#   - A green run (no needed job failed or was cancelled) closes the open
+#     issue with a comment naming the run. A run with a cancelled job and
+#     no failed one is not green and writes nothing.
+#   - A failed job that opened its own issue (a fuzz crash issue, the
+#     `security` issue or the scan issue) sets the job output `issue` to its
+#     number(s). The failure issue links that issue for the job instead of
+#     opening a second one about it: when every failed job has its own
+#     issue no failure issue is opened (an open one gets the night's
+#     comment and body, with the links), and the run's summary links them.
+#   - GATE_JOB names a gate job (ci.yml's ci-gate) listed only when no other
+#     needed job failed.
+#
+# The job's concurrency group is the repository and the calling workflow,
+# with cancel-in-progress false, so two overlapping runs of one workflow
+# never both open the issue: the second waits for the first.
+#
+# It runs on github.com only, with the caller's GITHUB_TOKEN (`issues:
+# write`, granted by the calling job; nothing else), and never on a
+# pull_request, pull_request_target or merge_group run: the job's `if:` and
+# the step both refuse those events. It checks out nothing.
+# testdata/ci-v181-tests.py part F runs the step against a fake `gh`.
+name: Failure issue
+
+on:
+  workflow_call:
+    inputs:
+      needs:
+        description: 'toJSON(needs) of the calling job'
+        type: string
+        required: true
+      gate-job:
+        description: 'a gate job listed only when no other needed job failed'
+        type: string
+        default: ''
+
+permissions: {}
+
+jobs:
+  issue:
+    name: Open, update or close the failure issue
+    if: ${{ github.server_url == 'https://github.com' && github.event_name != 'pull_request' && github.event_name != 'pull_request_target' && github.event_name != 'merge_group' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    # One writer per workflow and repository at a time; never cancelled.
+    concurrency:
+      group: failure-issue-${{ github.repository }}-${{ github.workflow }}
+      cancel-in-progress: false
+    permissions:
+      issues: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      REPO: ${{ github.repository }}
+      WORKFLOW: ${{ github.workflow }}
+      EVENT: ${{ github.event_name }}
+      REF_NAME: ${{ github.ref_name }}
+      SHA: ${{ github.sha }}
+      NEEDS_JSON: ${{ inputs.needs }}
+      GATE_JOB: ${{ inputs.gate-job }}
+      MILESTONE_TITLE: Dev complete
+      ISSUE_LABELS: main-fix task:ready
+      RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+    steps:
+      - name: Open, update or close the workflow's one failure issue
+        run: |
+          set -euo pipefail
+          case "$EVENT" in
+            pull_request|pull_request_target|merge_group)
+              echo "refused: a $EVENT run never writes a failure issue"; exit 0 ;;
+          esac
+          summary=${GITHUB_STEP_SUMMARY:-/dev/null}
+          title="[failure-issue] $WORKFLOW failed on $REF_NAME"
+          failed=$(jq -r 'to_entries[] | select(.value.result == "failure") | .key' <<<"$NEEDS_JSON" | sort)
+          unfinished=$(jq -r 'to_entries[] | select(.value.result == "cancelled") | .key' <<<"$NEEDS_JSON" | sort)
+          if [ -n "$GATE_JOB" ] && [ -n "$(grep -vxF -- "$GATE_JOB" <<<"$failed" || true)" ]; then
+            failed=$(grep -vxF -- "$GATE_JOB" <<<"$failed")
+          fi
+          open_issues=$(gh api --paginate "repos/$REPO/issues?state=open&per_page=100" | jq -cs 'add // []')
+          issue=$(jq -r --arg t "$title" '[.[] | select(.pull_request == null and .title == $t) | .number][0] // empty' <<<"$open_issues")
+
+          if [ -z "$failed" ]; then
+            if [ -n "$unfinished" ]; then
+              echo "not green (cancelled: $(paste -sd' ' <<<"$unfinished")): the failure issue is left as it is"
+              exit 0
+            fi
+            if [ -z "$issue" ]; then
+              echo "green: no open failure issue"
+              exit 0
+            fi
+            body=$(printf 'Green: the %s run of %s on %s at %s passed. Closing.\n\nRun: %s\n' \
+              "$EVENT" "$WORKFLOW" "$REF_NAME" "$SHA" "$RUN_URL")
+            jq -n --arg b "$body" '{body: $b}' | gh api "repos/$REPO/issues/$issue/comments" --input - >/dev/null
+            gh api -X PATCH "repos/$REPO/issues/$issue" -f state=closed -f state_reason=completed >/dev/null
+            echo "closed #$issue: $title"
+            exit 0
+          fi
+
+          # The failed jobs, each linked to its own issue when it opened one.
+          lines=
+          uncovered=
+          linked=
+          while IFS= read -r job; do
+            own=$(jq -r --arg j "$job" '.[$j].outputs.issue // ""' <<<"$NEEDS_JSON" \
+              | grep -oE '[0-9]+' | sed 's/^/#/' | paste -sd' ' - || true)
+            if [ -n "$own" ]; then
+              lines+="- \`$job\`: tracked in $own"$'\n'
+              linked+="$own "
+            else
+              lines+="- \`$job\`"$'\n'
+              uncovered+="$job "
+            fi
+          done <<<"$failed"
+          { echo "### $title"; echo; printf '%s' "$lines"; } >> "$summary"
+          if [ -z "$uncovered" ] && [ -z "$issue" ]; then
+            echo "every failed job has its own issue (${linked% }): no failure issue opened"
+            exit 0
+          fi
+
+          body=$(printf 'The %s run of %s on %s at %s failed. Failed jobs:\n\n%s\nRun: %s\n\nThis is the ONE failure issue of %s on %s: each failing run updates it and the next green run closes it.\n' \
+            "$EVENT" "$WORKFLOW" "$REF_NAME" "$SHA" "$lines" "$RUN_URL" "$WORKFLOW" "$REF_NAME")
+          for l in $ISSUE_LABELS; do
+            gh api "repos/$REPO/labels/$l" >/dev/null 2>&1 \
+              || gh api "repos/$REPO/labels" -f name="$l" -f color=b60205 >/dev/null 2>&1 || true
+          done
+          if [ -z "$issue" ]; then
+            milestone=$(gh api --paginate "repos/$REPO/milestones?state=open&per_page=100" \
+              | jq -rs --arg t "$MILESTONE_TITLE" '[.[][] | select(.title == $t) | .number][0] // empty')
+            if [ -z "$milestone" ]; then
+              body=$(printf '%s\nThis repository has no open milestone "%s", so this issue has no milestone; set it when the milestone exists.\n' "$body" "$MILESTONE_TITLE")
+            fi
+            labels_json=$(jq -nc --arg l "$ISSUE_LABELS" '$l | split(" ")')
+            issue=$(jq -n --arg t "$title" --arg b "$body" --argjson l "$labels_json" --arg m "$milestone" \
+              '{title: $t, body: $b, labels: $l} + (if $m == "" then {} else {milestone: ($m | tonumber)} end)' \
+              | gh api "repos/$REPO/issues" --input - --jq .number)
+            echo "opened #$issue: $title"
+          else
+            jq -n --arg b "$body" '{body: $b}' | gh api -X PATCH "repos/$REPO/issues/$issue" --input - >/dev/null
+            jq -n --arg b "$body" '{body: $b}' | gh api "repos/$REPO/issues/$issue/comments" --input - >/dev/null
+            echo "updated #$issue: $title"
+          fi
+          # A token without label rights has labels dropped silently: read
+          # them back and add any that did not stick.
+          have=$(gh api "repos/$REPO/issues/$issue/labels" --jq '.[].name')
+          for l in $ISSUE_LABELS; do
+            grep -qxF -- "$l" <<<"$have" || gh api "repos/$REPO/issues/$issue/labels" -f "labels[]=$l" >/dev/null
+          done
