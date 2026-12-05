@@ -211,6 +211,8 @@ func iamGroupsScript(ctx context.Context, t *testing.T, c *platformiam.Client) [
 	require.Equal(t, []string{"ops"}, member.GetGroups(), "the membership reached the IAM client")
 	withMember, err := c.GetGroup(ctx, "acme", "ops")
 	require.NoError(t, err)
+	require.Equal(t, []string{alice.GetId()}, withMember.GetMembers(),
+		"GetGroup answers the group's members, as REST GetGroup does")
 	require.NoError(t, c.RemoveGroupMember(ctx, "acme", "ops", alice.GetId()))
 	removed, err := c.GetUser(ctx, "acme", alice.GetId())
 	require.NoError(t, err)

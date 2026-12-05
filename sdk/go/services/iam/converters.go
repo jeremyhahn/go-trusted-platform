@@ -60,6 +60,8 @@ func GroupFromProto(p *platformv1.IAMGroup) *Group {
 		Description: p.Description,
 		Members:     p.Members,
 		CreatedAt:   timestampToTime(p.CreatedAt),
+		// Kept so an empty Members is never read as a group with none.
+		MembersUnavailable: p.MembersUnavailable,
 	}
 	if p.UpdatedAt != nil {
 		t := p.UpdatedAt.AsTime()
