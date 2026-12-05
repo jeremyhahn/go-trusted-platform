@@ -25,7 +25,8 @@ import (
 
 // RouteGuard wraps a BMC route's handler with the check its scope names.
 // The web console passes the platform token's scope check; the daemon REST
-// listener, which authenticates by mTLS only, passes PassThroughGuard.
+// listener passes its REST ScopeGuard, which checks a bearer token's scopes
+// or the verified operator client certificate.
 type RouteGuard interface {
 	Require(scope string, next http.HandlerFunc) http.HandlerFunc
 }
@@ -39,16 +40,7 @@ const (
 	ScopeAdmin = "bmc:admin"
 )
 
-// PassThroughGuard checks no scope. The daemon REST listener uses it: its
-// callers are authenticated by the mTLS handshake, which carries no scopes.
-type PassThroughGuard struct{}
-
-// Require returns next unchanged.
-func (PassThroughGuard) Require(_ string, next http.HandlerFunc) http.HandlerFunc {
-	return next
-}
-
-// RegisterRoutes mounts the twenty BMC routes on api (a router whose paths
+// RegisterRoutes mounts the twenty-two BMC routes on api (a router whose paths
 // are relative to /api/v1), each behind guard with its scope: reads under
 // bmc:read, power on under bmc:write and the other power actions under
 // bmc:power, the boot device under bmc:write,
@@ -83,6 +75,10 @@ func RegisterRoutes(api *mux.Router, h RestHandler, guard RouteGuard) (provision
 	route(profile+"/users", http.MethodPost, ScopeAdmin, h.CreateUser)
 	route(profile+"/users/{slot:[0-9]+}", http.MethodDelete, ScopeAdmin, h.DeleteUser)
 	route(profile+"/users/{slot:[0-9]+}/password", http.MethodPut, ScopeAdmin, h.SetUserPassword)
+	// The toggles match any slot text, so a malformed slot reaches the
+	// handler behind the scope guard and is answered 400, not 404.
+	route(profile+"/users/{slot}/enable", http.MethodPost, ScopeAdmin, h.EnableUser)
+	route(profile+"/users/{slot}/disable", http.MethodPost, ScopeAdmin, h.DisableUser)
 	route(profile+"/users/{slot:[0-9]+}/privilege", http.MethodPut, ScopeAdmin, h.SetUserPrivilege)
 	return provisionRoutes
 }

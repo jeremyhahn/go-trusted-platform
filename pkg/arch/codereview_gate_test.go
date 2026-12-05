@@ -30,9 +30,10 @@ import (
 const (
 	codeReviewWorkflowFile = ".github/workflows/code-review.yml"
 
-	// codeReviewVerdictRead marks the approval gate's run script: the
-	// reviewer's standing verdict on the head.
-	codeReviewVerdictRead = `verdict=$(get_all "/pulls/$PR_NUM/reviews?"`
+	// codeReviewVerdictRead marks the approval gate's run script: its read
+	// of the head's reviews, which approval_of turns into the allowlisted
+	// verdict on the head (code-review v5.16.0, ruling 590).
+	codeReviewVerdictRead = `reviews=$(get_all "/pulls/$PR_NUM/reviews?")`
 	codeReviewVerdictCase = `case "$verdict"`
 	codeReviewLabelsRead  = `.labels | if type == "array" then .[].name`
 	codeReviewOwnerHold   = `needs-owner`
