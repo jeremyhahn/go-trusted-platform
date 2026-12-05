@@ -186,28 +186,9 @@ var readBarrierPassphrase = term.ReadPassword
 // trailing "\r" are trimmed. An empty passphrase is refused. Errors name the
 // source and the OS error, never the content.
 func barrierPassphrase(cmd *cobra.Command, passphraseFile string) (string, error) {
-	var (
-		raw []byte
-		err error
-	)
-	switch passphraseFile {
-	case "":
-		fmt.Fprint(cmd.ErrOrStderr(), "Barrier passphrase: ")
-		raw, err = readBarrierPassphrase(int(os.Stdin.Fd()))
-		fmt.Fprintln(cmd.ErrOrStderr())
-		if err != nil {
-			return "", ErrInvalidArguments{Reason: fmt.Sprintf("cannot read the barrier passphrase from the terminal (use --passphrase-file for a non-interactive run): %v", err)}
-		}
-	case "-":
-		raw, err = io.ReadAll(cmd.InOrStdin())
-		if err != nil {
-			return "", ErrInvalidArguments{Reason: fmt.Sprintf("cannot read the barrier passphrase from stdin: %v", err)}
-		}
-	default:
-		raw, err = os.ReadFile(passphraseFile)
-		if err != nil {
-			return "", ErrInvalidArguments{Reason: fmt.Sprintf("cannot read the barrier passphrase file %q: %v", passphraseFile, err)}
-		}
+	raw, err := readBarrierSecret(cmd, passphraseFile, "barrier passphrase")
+	if err != nil {
+		return "", err
 	}
 	pp := strings.TrimSuffix(strings.TrimSuffix(string(raw), "\n"), "\r")
 	if pp == "" {
@@ -216,12 +197,55 @@ func barrierPassphrase(cmd *cobra.Command, passphraseFile string) (string, error
 	return pp, nil
 }
 
+// barrierKeyFile returns the unseal key bytes from keyFile (a path, or "-"
+// for stdin) exactly as stored: no trailing "\n" or "\r" is trimmed, so a
+// legacy --key-hex / --key-base64 key whose bytes end in 0x0a or 0x0d
+// unseals unchanged. An empty key is refused.
+func barrierKeyFile(cmd *cobra.Command, keyFile string) ([]byte, error) {
+	raw, err := readBarrierSecret(cmd, keyFile, "barrier unseal key")
+	if err != nil {
+		return nil, err
+	}
+	if len(raw) == 0 {
+		return nil, ErrInvalidArguments{Reason: "the barrier unseal key is empty"}
+	}
+	return raw, nil
+}
+
+// readBarrierSecret reads a barrier secret from source (a path, or "-" for
+// stdin) or, when source is empty, from a no-echo terminal prompt. Errors
+// name the source and the OS error, never the content.
+func readBarrierSecret(cmd *cobra.Command, source, label string) ([]byte, error) {
+	switch source {
+	case "":
+		fmt.Fprintf(cmd.ErrOrStderr(), "%s%s: ", strings.ToUpper(label[:1]), label[1:])
+		raw, err := readBarrierPassphrase(int(os.Stdin.Fd()))
+		fmt.Fprintln(cmd.ErrOrStderr())
+		if err != nil {
+			return nil, ErrInvalidArguments{Reason: fmt.Sprintf("cannot read the %s from the terminal (use --passphrase-file for a non-interactive run): %v", label, err)}
+		}
+		return raw, nil
+	case "-":
+		raw, err := io.ReadAll(cmd.InOrStdin())
+		if err != nil {
+			return nil, ErrInvalidArguments{Reason: fmt.Sprintf("cannot read the %s from stdin: %v", label, err)}
+		}
+		return raw, nil
+	default:
+		raw, err := os.ReadFile(source)
+		if err != nil {
+			return nil, ErrInvalidArguments{Reason: fmt.Sprintf("cannot read the %s file %q: %v", label, source, err)}
+		}
+		return raw, nil
+	}
+}
+
 // ---------------------------------------------------------------------------
 // unseal
 // ---------------------------------------------------------------------------
 
 func newBarrierUnsealCommand(getFlags func() *cli.CommonFlags) *cobra.Command {
-	var passphraseFile, keyHex, keyB64 string
+	var passphraseFile, keyFile, keyHex, keyB64 string
 
 	cmd := &cobra.Command{
 		Use:   "unseal <tenant-name>",
@@ -230,13 +254,16 @@ func newBarrierUnsealCommand(getFlags func() *cli.CommonFlags) *cobra.Command {
 initialized with.
 
 The passphrase is read the same way as for init: prompted for on the terminal
-without echo, or read from --passphrase-file (a path, or - for stdin). An
-empty one is refused.
+without echo, or read from --passphrase-file (a path, or - for stdin). One
+trailing newline is trimmed from it. An empty one is refused.
+
+--key-file (a path, or - for stdin) sends the file's bytes exactly, with no
+newline trimmed: use it for a key that --key-hex or --key-base64 sent.
 
 --key-hex and --key-base64 are deprecated: they still send the decoded key
 bytes, so existing automation keeps working, but they put the secret on the
-command line and print a deprecation warning. Move scripts to
---passphrase-file; the two flags are retired in a later release, announced in
+command line and print a deprecation warning. Move scripts to --key-file;
+the two flags are retired in a later release, announced in
 docs/tenant/cli.md.`,
 		Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
@@ -244,7 +271,14 @@ docs/tenant/cli.md.`,
 			if err != nil {
 				return err
 			}
-			if !legacy {
+			switch {
+			case keyFile != "" && (legacy || passphraseFile != ""):
+				return ErrInvalidArguments{Reason: "--key-file cannot be combined with --passphrase-file, --key-hex or --key-base64"}
+			case keyFile != "":
+				if key, err = barrierKeyFile(cmd, keyFile); err != nil {
+					return err
+				}
+			case !legacy:
 				passphrase, err := barrierPassphrase(cmd, passphraseFile)
 				if err != nil {
 					return err
@@ -256,10 +290,11 @@ docs/tenant/cli.md.`,
 	}
 
 	cmd.Flags().StringVar(&passphraseFile, "passphrase-file", "", "read the operator barrier passphrase from this file, or from stdin when \"-\"; without it the passphrase is prompted for without echo")
-	cmd.Flags().StringVar(&keyHex, "key-hex", "", "Unseal key as hex-encoded bytes (deprecated: use --passphrase-file)")
-	cmd.Flags().StringVar(&keyB64, "key-base64", "", "Unseal key as base64-encoded bytes (deprecated: use --passphrase-file)")
-	_ = cmd.Flags().MarkDeprecated("key-hex", "put the key in a file and use --passphrase-file; --key-hex is retired in a later release")
-	_ = cmd.Flags().MarkDeprecated("key-base64", "put the key in a file and use --passphrase-file; --key-base64 is retired in a later release")
+	cmd.Flags().StringVar(&keyFile, "key-file", "", "read the unseal key bytes exactly (no newline trimmed) from this file, or from stdin when \"-\"")
+	cmd.Flags().StringVar(&keyHex, "key-hex", "", "Unseal key as hex-encoded bytes (deprecated: use --key-file)")
+	cmd.Flags().StringVar(&keyB64, "key-base64", "", "Unseal key as base64-encoded bytes (deprecated: use --key-file)")
+	_ = cmd.Flags().MarkDeprecated("key-hex", "write the key bytes to a file and use --key-file; --key-hex is retired in a later release")
+	_ = cmd.Flags().MarkDeprecated("key-base64", "write the key bytes to a file and use --key-file; --key-base64 is retired in a later release")
 
 	return cmd
 }

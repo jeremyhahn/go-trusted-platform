@@ -187,6 +187,38 @@ func TestBarrierUnsealPassphrase_ProtectedInput(t *testing.T) {
 	}
 }
 
+// TestBarrierUnsealKeyFile_ExactBytes covers F15: a legacy unseal key whose
+// bytes end in LF or CR reaches the unseal RPC unchanged through --key-file.
+func TestBarrierUnsealKeyFile_ExactBytes(t *testing.T) {
+	srv, flags := startUnsealRecordingServer(t)
+	f := flags(cli.OutputFormatJSON)
+	require.NoError(t, runTenantCreate(f, &createTenantOptions{Name: "acme"}))
+
+	cmd := newBarrierUnsealCommand(func() *cli.CommonFlags { return f })
+	fl := cmd.Flags().Lookup("key-file")
+	require.NotNil(t, fl, "--key-file carries legacy key bytes exactly")
+	assert.Empty(t, fl.Deprecated)
+
+	file := filepath.Join(t.TempDir(), "key")
+	require.NoError(t, os.WriteFile(file, []byte{0x01, 0x02, '\r', '\n'}, 0o600))
+	_, err := execUnseal(t, f, nil, "acme", "--key-file", file)
+	require.NoError(t, err)
+	_, err = execUnseal(t, f, bytes.NewReader([]byte{0x7f, '\n'}), "acme", "--key-file", "-")
+	require.NoError(t, err)
+
+	_, err = execUnseal(t, f, bytes.NewReader(nil), "acme", "--key-file", "-")
+	require.ErrorAs(t, err, new(ErrInvalidArguments), "an empty key is refused")
+	_, err = execUnseal(t, f, nil, "acme", "--key-file", file, "--passphrase-file", file)
+	require.ErrorAs(t, err, new(ErrInvalidArguments))
+	_, err = execUnseal(t, f, nil, "acme", "--key-file", file, "--key-hex", "00")
+	require.ErrorAs(t, err, new(ErrInvalidArguments))
+
+	reqs := srv.unsealRequests()
+	require.Len(t, reqs, 2)
+	assert.Equal(t, []byte{0x01, 0x02, '\r', '\n'}, reqs[0].GetKey())
+	assert.Equal(t, []byte{0x7f, '\n'}, reqs[1].GetKey())
+}
+
 // unsealRecordingServer is the in-process tenant server with every
 // UnsealTenantBarrier request recorded, so a test can assert what the CLI
 // actually sent.
