@@ -65,8 +65,9 @@ var ErrEABTenantIDRequired = errors.New("eab: tenant_id is required")
 // platform_eab_list_credentials tool, mirroring the gRPC
 // ListEABCredentialsRequest so both surfaces expose identical filtering.
 type EABListParams struct {
-	// TenantID scopes the listing to a tenant. Empty lists all tenants
-	// (subject to ProfileID).
+	// TenantID scopes the listing to a tenant. The provider binds it to
+	// the caller: a caller bound to a tenant is refused another tenant's
+	// with PermissionDenied.
 	TenantID string
 	// ProfileID scopes the listing to a device profile. Zero means all
 	// profiles.
@@ -186,7 +187,7 @@ func (r *ToolRegistry) registerEABTools() {
 			"properties": map[string]interface{}{
 				"tenant_id": map[string]interface{}{
 					"type":        "string",
-					"description": "Optional tenant ID filter (empty = all tenants)",
+					"description": "Optional tenant ID filter; a caller bound to a tenant is refused another tenant's",
 				},
 				"profile_id": map[string]interface{}{
 					"type":        []string{"integer", "string"},
@@ -267,7 +268,7 @@ func (r *ToolRegistry) registerEABTools() {
 			"properties": map[string]interface{}{
 				"tenant_id": map[string]interface{}{
 					"type":        "string",
-					"description": "Optional tenant ID filter (empty = all tenants)",
+					"description": "Optional tenant ID filter; a caller bound to a tenant is refused another tenant's",
 				},
 			},
 		},
@@ -473,7 +474,8 @@ func (r *ToolRegistry) executeEABCleanupExpiredCredentials(ctx context.Context, 
 	if p == nil {
 		return nil, ErrEABNotConfigured
 	}
-	// tenant_id is optional for cleanup ("" = all tenants).
+	// tenant_id is optional for cleanup; the provider binds it to the
+	// caller's tenant.
 	tenantID := getString(args, "tenant_id")
 	return p.EABCleanupExpiredCredentials(ctx, tenantID)
 }

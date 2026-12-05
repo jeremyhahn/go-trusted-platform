@@ -17,12 +17,12 @@
 | `platform_eab_create_credential` | `eab:write` | `profile_id` (required), `tenant_id` (required; a caller bound to a tenant is refused another tenant's with `PermissionDenied`), `expires_in_seconds` (negative is `InvalidArgument`), `hmac_key_length` |
 | `platform_eab_get_credential` | `eab:read` | `credential_id` (required) |
 | `platform_eab_get_credential_by_key_id` | `eab:read` | `key_id` (required) |
-| `platform_eab_list_credentials` | `eab:read` | `tenant_id`, `profile_id`, `active_only`, `status`, `page`, `page_size` — all optional; empty tenant + zero profile lists the full store (same cascade as gRPC) |
+| `platform_eab_list_credentials` | `eab:read` | `tenant_id`, `profile_id`, `active_only`, `status`, `page`, `page_size` — all optional; a caller bound to a tenant is refused another tenant's `tenant_id` with `PermissionDenied` and never lists another tenant's credentials |
 | `platform_eab_revoke_credential` | `eab:write` | `credential_id` (required), `revoker_id` |
 | `platform_eab_validate_credential` | `eab:read` | `key_id` (required), `hmac_key` (required; base64url; raw/padded, std/url variants accepted) |
 | `platform_eab_delete_credential` | `eab:delete` | `credential_id` (required) |
 | `platform_eab_mark_credential_used` | `eab:write` | `credential_id` (required) |
-| `platform_eab_cleanup_expired_credentials` | `eab:write` | `tenant_id` (optional; empty = all tenants, named = that tenant only) |
+| `platform_eab_cleanup_expired_credentials` | `eab:write` | `tenant_id` (optional; a caller bound to a tenant is refused another tenant's with `PermissionDenied` and never removes another tenant's credentials) |
 | `platform_eab_get_credential_qr_code` | `eab:read` | `credential_id` (required), `size` (negative is `InvalidArgument`) |
 | `platform_eab_get_enrollment_url` | `eab:read` | `credential_id` (required), `path` |
 
