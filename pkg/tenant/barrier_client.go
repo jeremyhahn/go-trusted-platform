@@ -126,11 +126,16 @@ func closeTenantClient(tc quicbaassdk.QRDBTenantClient) {
 	}
 }
 
-// forget drops the client bound to tenantID (after its tenant is deleted).
+// forget drops the client bound to tenantID (after its tenant is deleted)
+// and closes it, like the discard paths in clientFor.
 func (p *perTenantBarrierClient) forget(tenantID string) {
 	p.mu.Lock()
+	c, ok := p.clients[tenantID]
 	delete(p.clients, tenantID)
 	p.mu.Unlock()
+	if ok && c != nil && c.inner != nil && c.inner.c != nil {
+		closeTenantClient(c.inner.c)
+	}
 }
 
 func (p *perTenantBarrierClient) TenantBarrierInit(ctx context.Context, req *quicbaassdk.QRDBTenantBarrierInitRequest) error {

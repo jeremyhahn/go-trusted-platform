@@ -542,6 +542,30 @@ func TestManager_DeleteTenantEvictsPerTenantBarrierClient(t *testing.T) {
 	}
 }
 
+// TestPerTenantBarrierClient_ForgetClosesClient: forgetting a deleted
+// tenant closes the client bound to it, like the discard paths do.
+func TestPerTenantBarrierClient_ForgetClosesClient(t *testing.T) {
+	var closed atomic.Int32
+	bc := NewPerTenantBarrierClient(func() (quicbaassdk.QRDBTenantClient, error) {
+		return &gatedTenantClient{fakeQRDBTenants: newFakeQRDBTenants(), closed: &closed}, nil
+	})
+	if _, err := bc.TenantBarrierStatus(context.Background(), &quicbaassdk.QRDBTenantBarrierStatusRequest{TenantID: "t"}); err != nil {
+		t.Fatalf("status: %v", err)
+	}
+	if n := closed.Load(); n != 0 {
+		t.Fatalf("cached client closed %d times before forget, want 0", n)
+	}
+	p := bc.(*perTenantBarrierClient)
+	p.forget("t")
+	if n := closed.Load(); n != 1 {
+		t.Fatalf("forget closed %d clients, want 1", n)
+	}
+	p.forget("t")
+	if n := closed.Load(); n != 1 {
+		t.Fatalf("second forget closed %d clients in total, want 1", n)
+	}
+}
+
 // TestProbeTenantClientFactory_UnusableFactoryRefused covers F7: the daemon
 // advertises the barrier only when the factory yields a usable client.
 func TestProbeTenantClientFactory_UnusableFactoryRefused(t *testing.T) {
