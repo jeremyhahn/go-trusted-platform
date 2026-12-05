@@ -271,7 +271,7 @@ func TestEABParity_UnknownStatusFilterRefused(t *testing.T) {
 	f := newEABParityFixture()
 	seedEABCredential(t, f.svc, "t", eab.StatusActive)
 
-	_, err := f.mcp.EABListCredentials(context.Background(), mcp.EABListParams{Status: "bogus"})
+	_, err := f.mcp.EABListCredentials(operatorContext(), mcp.EABListParams{Status: "bogus"})
 	if status.Code(err) != codes.InvalidArgument {
 		t.Fatalf("class = %v, want InvalidArgument", status.Code(err))
 	}
@@ -455,5 +455,87 @@ func TestEABParity_TenantScopedCleanup(t *testing.T) {
 	}
 	if _, kept := viaMCP.svc.byID[otherMCP.ID]; !kept {
 		t.Error("MCP tenant-a cleanup deleted tenant-b's credential")
+	}
+}
+
+// TestEABParity_TenantBinding_Create pins that gRPC and MCP create decide the
+// same for a tenant-bound caller (and an unbound one without peer
+// credentials): the same gRPC class and the same store state.
+func TestEABParity_TenantBinding_Create(t *testing.T) {
+	cases := []struct {
+		name      string
+		caller    string
+		bound     bool
+		requested string
+	}{
+		{name: "own tenant", caller: "tenant-a", bound: true, requested: "tenant-a"},
+		{name: "another tenant", caller: "tenant-a", bound: true, requested: "tenant-b"},
+		{name: "unbound", requested: "tenant-b"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			grpcCtx, mcpCtx := context.Background(), context.Background()
+			if tc.bound {
+				grpcCtx, mcpCtx = tokenCallerContext(tc.caller), mcpCallerContext(tc.caller)
+			}
+			viaGRPC, viaMCP := newEABParityFixture(), newEABParityFixture()
+			_, grpcErr := viaGRPC.grpc.CreateCredential(grpcCtx, &platformv1.CreateEABCredentialRequest{ProfileId: 1, TenantId: tc.requested})
+			_, mcpErr := viaMCP.mcp.EABCreateCredential(mcpCtx, 1, tc.requested, 0, 0)
+			if g, m := status.Code(grpcErr), status.Code(mcpErr); g != m {
+				t.Fatalf("gRPC class = %v (err %v), MCP class = %v (err %v)", g, grpcErr, m, mcpErr)
+			}
+			if g, m := len(viaGRPC.svc.byID), len(viaMCP.svc.byID); g != m {
+				t.Fatalf("store size: gRPC %d, MCP %d", g, m)
+			}
+			if g, m := viaGRPC.svc.lastGenerate.TenantID, viaMCP.svc.lastGenerate.TenantID; g != m {
+				t.Fatalf("generated for tenant: gRPC %q, MCP %q", g, m)
+			}
+		})
+	}
+}
+
+// TestEABParity_TenantBinding_ListCleanup pins that gRPC and MCP list and
+// cleanup decide the same for a tenant-bound caller (and an unbound one
+// without peer credentials): the same gRPC class and the same store state.
+func TestEABParity_TenantBinding_ListCleanup(t *testing.T) {
+	cases := []struct {
+		name      string
+		caller    string
+		bound     bool
+		requested string
+	}{
+		{name: "own tenant", caller: "a", bound: true, requested: "a"},
+		{name: "another tenant", caller: "a", bound: true, requested: "b"},
+		{name: "unbound", requested: "b"},
+	}
+	seed := func(f eabParityFixture) {
+		seedEABCredential(t, f.svc, "a", eab.StatusExpired)
+		seedEABCredential(t, f.svc, "b", eab.StatusExpired)
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			grpcCtx, mcpCtx := context.Background(), context.Background()
+			if tc.bound {
+				grpcCtx, mcpCtx = tokenCallerContext(tc.caller), mcpCallerContext(tc.caller)
+			}
+			viaGRPC, viaMCP := newEABParityFixture(), newEABParityFixture()
+			seed(viaGRPC)
+			seed(viaMCP)
+
+			_, grpcErr := viaGRPC.grpc.ListCredentials(grpcCtx, &platformv1.ListEABCredentialsRequest{TenantId: tc.requested})
+			_, mcpErr := viaMCP.mcp.EABListCredentials(mcpCtx, mcp.EABListParams{TenantID: tc.requested})
+			if g, m := status.Code(grpcErr), status.Code(mcpErr); g != m {
+				t.Fatalf("list: gRPC class = %v (err %v), MCP class = %v (err %v)", g, grpcErr, m, mcpErr)
+			}
+
+			_, grpcErr = viaGRPC.grpc.CleanupExpiredCredentials(grpcCtx, &platformv1.CleanupExpiredEABCredentialsRequest{TenantId: tc.requested})
+			_, mcpErr = viaMCP.mcp.EABCleanupExpiredCredentials(mcpCtx, tc.requested)
+			if g, m := status.Code(grpcErr), status.Code(mcpErr); g != m {
+				t.Fatalf("cleanup: gRPC class = %v (err %v), MCP class = %v (err %v)", g, grpcErr, m, mcpErr)
+			}
+			if g, m := len(viaGRPC.svc.byID), len(viaMCP.svc.byID); g != m {
+				t.Fatalf("store size after cleanup: gRPC %d, MCP %d", g, m)
+			}
+		})
 	}
 }

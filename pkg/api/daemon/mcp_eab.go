@@ -16,6 +16,7 @@ package daemon
 import (
 	"context"
 	"encoding/base64"
+	"errors"
 	"strconv"
 	"time"
 
@@ -154,6 +155,45 @@ func (p *MCPServiceProvider) SetEABService(svc EABServicer) {
 	p.eabService = svc
 }
 
+// authorizeEABCredential applies the gRPC EAB service's tenant rule
+// (scopeEABTenant) to a fetched credential: another tenant's credential is
+// refused with codes.PermissionDenied (#2704). The system tenant is the one
+// the provider's IAM service was configured with.
+func (p *MCPServiceProvider) authorizeEABCredential(ctx context.Context, cred *eab.Credential) error {
+	if cred == nil {
+		return nil
+	}
+	if _, err := scopeEABTenant(ctx, p.eabSystemTenantID(), cred.TenantID); err != nil {
+		return ErrEABToolFailure{Class: codes.PermissionDenied, Cause: err}
+	}
+	return nil
+}
+
+// eabSystemTenantID is the system tenant the provider's IAM service was
+// configured with, or "" when IAM is not wired.
+func (p *MCPServiceProvider) eabSystemTenantID() string {
+	if p.iam != nil {
+		return p.iam.systemTenantID
+	}
+	return ""
+}
+
+// authorizeEABCredentialID applies the gRPC EAB service's per-credential
+// rule (eabCredentialOwned, as EABGRPCService.ownedCredential) before a
+// mutation by ID: another tenant's credential is refused with
+// codes.PermissionDenied and left unchanged (#2708).
+func (p *MCPServiceProvider) authorizeEABCredentialID(ctx context.Context, id uint64) error {
+	err := eabCredentialOwned(ctx, p.eabService, p.eabSystemTenantID(), id, eabServiceFailure)
+	if err == nil {
+		return nil
+	}
+	var failure ErrEABToolFailure
+	if errors.As(err, &failure) {
+		return err
+	}
+	return ErrEABToolFailure{Class: status.Code(err), Cause: err}
+}
+
 // SetEABDelivery injects the EAB delivery handler after construction.
 func (p *MCPServiceProvider) SetEABDelivery(d EABDeliveryServicer) {
 	p.eabDelivery = d
@@ -176,9 +216,13 @@ func (p *MCPServiceProvider) EABCreateCredential(
 	if err := p.requireEABService(); err != nil {
 		return nil, err
 	}
+	scoped, err := scopeEABTenant(ctx, p.eabSystemTenantID(), tenantID)
+	if err != nil {
+		return nil, ErrEABToolFailure{Class: codes.PermissionDenied, Cause: err}
+	}
 	params := eab.GenerateParams{
 		ProfileID:  profileID,
-		TenantID:   tenantID,
+		TenantID:   scoped,
 		HMACKeyLen: hmacKeyLength,
 	}
 	if expiresInSeconds > 0 {
@@ -200,9 +244,17 @@ func (p *MCPServiceProvider) EABGetCredential(ctx context.Context, credentialID 
 	if err := p.requireEABService(); err != nil {
 		return nil, err
 	}
+	// Admit the caller before the store read, so an unbound caller learns
+	// nothing about which credentials exist (#2708).
+	if err := admitEABCaller(ctx); err != nil {
+		return nil, err
+	}
 	cred, err := p.eabService.Get(ctx, credentialID)
 	if err != nil {
 		return nil, eabServiceFailure(err)
+	}
+	if err := p.authorizeEABCredential(ctx, cred); err != nil {
+		return nil, err
 	}
 	return eabCredentialJSON(cred, false), nil
 }
@@ -213,9 +265,17 @@ func (p *MCPServiceProvider) EABGetCredentialByKeyID(ctx context.Context, keyID 
 	if err := p.requireEABService(); err != nil {
 		return nil, err
 	}
+	// Admit the caller before the store read, so an unbound caller learns
+	// nothing about which credentials exist (#2708).
+	if err := admitEABCaller(ctx); err != nil {
+		return nil, err
+	}
 	cred, err := p.eabService.GetByKeyID(ctx, keyID)
 	if err != nil {
 		return nil, eabServiceFailure(err)
+	}
+	if err := p.authorizeEABCredential(ctx, cred); err != nil {
+		return nil, err
 	}
 	return eabCredentialJSON(cred, false), nil
 }
@@ -233,6 +293,10 @@ func (p *MCPServiceProvider) EABListCredentials(
 	if err := p.requireEABService(); err != nil {
 		return nil, err
 	}
+	tenantID, err := scopeEABTenant(ctx, p.eabSystemTenantID(), params.TenantID)
+	if err != nil {
+		return nil, ErrEABToolFailure{Class: codes.PermissionDenied, Cause: err}
+	}
 	filter := eabCredentialFilter{activeOnly: params.ActiveOnly}
 	if params.Status != "" {
 		statusFilter, known := eabStatusByName[params.Status]
@@ -245,7 +309,7 @@ func (p *MCPServiceProvider) EABListCredentials(
 		filter.status, filter.byStatus = statusFilter, true
 	}
 
-	creds, err := collectEABCredentials(ctx, p.eabService, params.ProfileID, params.TenantID)
+	creds, err := collectEABCredentials(ctx, p.eabService, params.ProfileID, tenantID)
 	if err != nil {
 		return nil, eabServiceFailure(err)
 	}
@@ -265,7 +329,7 @@ func (p *MCPServiceProvider) EABListCredentials(
 		out = append(out, eabCredentialJSON(c, false))
 	}
 	return map[string]interface{}{
-		"tenant_id":   params.TenantID,
+		"tenant_id":   tenantID,
 		"profile_id":  strconv.FormatUint(params.ProfileID, 10),
 		"active_only": params.ActiveOnly,
 		"status":      params.Status,
@@ -301,6 +365,9 @@ func (p *MCPServiceProvider) EABRevokeCredential(
 	revokerID uint64,
 ) (interface{}, error) {
 	if err := p.requireEABService(); err != nil {
+		return nil, err
+	}
+	if err := p.authorizeEABCredentialID(ctx, credentialID); err != nil {
 		return nil, err
 	}
 	if err := p.eabService.Revoke(ctx, credentialID); err != nil {
@@ -347,6 +414,9 @@ func (p *MCPServiceProvider) EABDeleteCredential(ctx context.Context, credential
 	if err := p.requireEABService(); err != nil {
 		return nil, err
 	}
+	if err := p.authorizeEABCredentialID(ctx, credentialID); err != nil {
+		return nil, err
+	}
 	if err := p.eabService.Delete(ctx, credentialID); err != nil {
 		return nil, eabServiceFailure(err)
 	}
@@ -360,6 +430,9 @@ func (p *MCPServiceProvider) EABDeleteCredential(ctx context.Context, credential
 // ACME enrollment.
 func (p *MCPServiceProvider) EABMarkCredentialUsed(ctx context.Context, credentialID uint64) (interface{}, error) {
 	if err := p.requireEABService(); err != nil {
+		return nil, err
+	}
+	if err := p.authorizeEABCredentialID(ctx, credentialID); err != nil {
 		return nil, err
 	}
 	if err := p.eabService.MarkUsed(ctx, credentialID); err != nil {
@@ -378,6 +451,11 @@ func (p *MCPServiceProvider) EABCleanupExpiredCredentials(ctx context.Context, t
 	if err := p.requireEABService(); err != nil {
 		return nil, err
 	}
+	scoped, err := scopeEABTenant(ctx, p.eabSystemTenantID(), tenantID)
+	if err != nil {
+		return nil, ErrEABToolFailure{Class: codes.PermissionDenied, Cause: err}
+	}
+	tenantID = scoped
 	deleted, err := cleanupExpiredEABCredentials(ctx, p.eabService, tenantID)
 	if err != nil {
 		return nil, eabServiceFailure(err)
@@ -409,9 +487,17 @@ func (p *MCPServiceProvider) EABGetCredentialQRCode(
 	if size < 0 {
 		return nil, ErrEABToolFailure{Class: codes.InvalidArgument, Cause: ErrEABInvalidQRCodeSize{Size: size}}
 	}
+	// Admit the caller before the store read, so an unbound caller learns
+	// nothing about which credentials exist (#2708).
+	if err := admitEABCaller(ctx); err != nil {
+		return nil, err
+	}
 	cred, err := p.eabService.Get(ctx, credentialID)
 	if err != nil {
 		return nil, eabServiceFailure(err)
+	}
+	if err := p.authorizeEABCredential(ctx, cred); err != nil {
+		return nil, err
 	}
 	png, err := p.eabDelivery.ToQRCodeSized(cred, size)
 	if err != nil {
@@ -438,9 +524,17 @@ func (p *MCPServiceProvider) EABGetEnrollmentURL(
 	if err := p.requireEABDelivery(); err != nil {
 		return nil, err
 	}
+	// Admit the caller before the store read, so an unbound caller learns
+	// nothing about which credentials exist (#2708).
+	if err := admitEABCaller(ctx); err != nil {
+		return nil, err
+	}
 	cred, err := p.eabService.Get(ctx, credentialID)
 	if err != nil {
 		return nil, eabServiceFailure(err)
+	}
+	if err := p.authorizeEABCredential(ctx, cred); err != nil {
+		return nil, err
 	}
 	var url string
 	if path != "" {
