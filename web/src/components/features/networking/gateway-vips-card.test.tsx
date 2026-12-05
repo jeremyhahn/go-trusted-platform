@@ -164,8 +164,8 @@ describe("GatewayVIPsCard", () => {
       port: 80,
       protocol: "tcp",
       backends: [
-          { address: "192.0.2.21", port: 8080, weight: 0 },
-          { address: "192.0.2.22", port: 8080, weight: 3 },
+        { address: "192.0.2.21", port: 8080, weight: 0 },
+        { address: "192.0.2.22", port: 8080, weight: 3 },
       ],
     });
   });

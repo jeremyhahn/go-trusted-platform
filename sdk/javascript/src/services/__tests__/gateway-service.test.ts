@@ -11,6 +11,9 @@ import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { GatewayService } from '../gateway-service.js';
 import type { ApiClient } from '../../client/api-client.js';
 
+// The LB and perf writes are never retried (gateway-service.ts NO_RETRY).
+const NO_RETRY = { retry: { enabled: false } };
+
 function createMockApiClient(): ApiClient {
   return {
     get: vi.fn().mockResolvedValue({ success: true, data: {} }),
@@ -145,7 +148,7 @@ describe('GatewayService', () => {
         protocol: 'tcp',
         algorithm: 'maglev',
         backends: [{ address: '2001:db8::21', port: 8443, weight: 2 }],
-      });
+      }, NO_RETRY);
 
       expectOnly('post');
       expect(mockClient.post).toHaveBeenCalledWith('/v1/sdn/gateway/lb/vips', {
@@ -154,7 +157,7 @@ describe('GatewayService', () => {
         protocol: 'tcp',
         algorithm: 'maglev',
         backends: [{ address: '2001:db8::21', port: 8443, weight: 2 }],
-      });
+      }, NO_RETRY);
       expect(result).toEqual({ success: true, data: mappedVIP });
     });
 
@@ -164,14 +167,14 @@ describe('GatewayService', () => {
         port: 80,
         protocol: 'udp',
         backends: [{ address: '192.0.2.21', port: 8080 }],
-      });
+      }, NO_RETRY);
 
       expect(mockClient.post).toHaveBeenCalledWith('/v1/sdn/gateway/lb/vips', {
         address: '192.0.2.10',
         port: 80,
         protocol: 'udp',
         backends: [{ address: '192.0.2.21', port: 8080 }],
-      });
+      }, NO_RETRY);
     });
 
     it('listVIPs GETs /v1/sdn/gateway/lb/vips and maps each VIP', async () => {
@@ -209,7 +212,7 @@ describe('GatewayService', () => {
       const result = await service.removeVIP(vipKey);
 
       expectOnly('delete');
-      expect(mockClient.delete).toHaveBeenCalledWith(vipPath);
+      expect(mockClient.delete).toHaveBeenCalledWith(vipPath, NO_RETRY);
       expect(result).toEqual({
         success: true,
         data: { resourceId: 'tcp/[2001:db8::10]:443', resourceType: 'lb_vip', action: 'delete', success: true },
@@ -233,7 +236,7 @@ describe('GatewayService', () => {
           { address: '2001:db8::21', port: 8443, weight: 2 },
           { address: '2001:db8::22', port: 8443 },
         ],
-      });
+      }, NO_RETRY);
       expect(result).toEqual({ success: true, data: mappedVIP });
     });
 
@@ -282,7 +285,7 @@ describe('GatewayService', () => {
         count: 1000,
         batch: true,
         bridge: 'br-int',
-      });
+      }, NO_RETRY);
       expect(result).toEqual({
         success: true,
         data: { installed: 1000, durationNs: 5000000, flowsPerSecond: 200000, batched: true, bridge: 'br-int' },
@@ -292,7 +295,7 @@ describe('GatewayService', () => {
     it('getPerfFlows leaves out an unset bridge', async () => {
       await service.getPerfFlows({ count: 10, batch: false });
 
-      expect(mockClient.post).toHaveBeenCalledWith('/v1/sdn/gateway/perf/flows', { count: 10, batch: false });
+      expect(mockClient.post).toHaveBeenCalledWith('/v1/sdn/gateway/perf/flows', { count: 10, batch: false }, NO_RETRY);
     });
 
     it('getPerfDatapath GETs /v1/sdn/gateway/perf/datapath and maps the counters', async () => {
