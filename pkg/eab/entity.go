@@ -23,13 +23,16 @@ var _ entities.KeyValueEntity = (*EABCredential)(nil)
 // EABCredential is the storage entity for EAB credentials.
 // It implements entities.KeyValueEntity for QuicBaaS storage.
 type EABCredential struct {
-	ID        uint64 `yaml:"id" json:"id"`
-	KeyID     string `yaml:"key_id" json:"key_id"`
+	ID    uint64 `yaml:"id" json:"id"`
+	KeyID string `yaml:"key_id" json:"key_id" index:"unique"`
+	// HMACKey is protected at rest by the tenant-DEK barrier only (#2416
+	// option (a)): no Secrets client is wired for EAB, and per-field
+	// encryption of this value is an upstream (go-quicbaas) ask.
 	HMACKey   []byte `yaml:"hmac_key" json:"hmac_key"`
 	ProfileID uint64 `yaml:"profile_id" json:"profile_id"`
-	TenantID  string `yaml:"tenant_id" json:"tenant_id"`
-	ExpiresAt int64  `yaml:"expires_at" json:"expires_at"`
-	Status    uint8  `yaml:"status" json:"status"`
+	TenantID  string `yaml:"tenant_id" json:"tenant_id" index:"true"`
+	ExpiresAt int64  `yaml:"expires_at" json:"expires_at" index:"true"`
+	Status    uint8  `yaml:"status" json:"status" index:"true"`
 	CreatedAt int64  `yaml:"created_at" json:"created_at"`
 	UsedAt    int64  `yaml:"used_at,omitempty" json:"used_at,omitempty"`
 
