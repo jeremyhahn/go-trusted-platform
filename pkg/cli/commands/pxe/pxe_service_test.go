@@ -24,7 +24,10 @@ import (
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 
+	"github.com/jeremyhahn/go-quicbaas/sdk/go/platformtoken"
+
 	"github.com/jeremyhahn/go-trusted-platform/pkg/api/daemon"
+	grpcapi "github.com/jeremyhahn/go-trusted-platform/pkg/api/grpc"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/cli"
 	computepxe "github.com/jeremyhahn/go-trusted-platform/pkg/compute/pxe"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/ipxe"
@@ -38,23 +41,48 @@ import (
 // pkg/compute/pxe service and its state table, as a PXEServiceClient.
 type serverClient struct {
 	platformv1.PXEServiceClient
-	srv *daemon.PXEGRPCService
+	srv    *daemon.PXEGRPCService
+	scopes []string
+}
+
+// pxeTestSystemTenant is the system tenant the in-process PXE server is
+// built with: the PXE gRPC service admits only a caller bound to it (or an
+// unbound caller with Unix peer credentials, which an in-process call has not).
+const pxeTestSystemTenant = "system-tenant"
+
+// newServerClient builds the daemon PXE gRPC service over svc, bound to the
+// system tenant, and a client whose calls carry a system-tenant caller with
+// the given scopes.
+func newServerClient(svc computepxe.Service, scopes ...string) *serverClient {
+	srv := daemon.NewPXEGRPCService(logging.DefaultLogger(), svc)
+	srv.SetSystemTenant(pxeTestSystemTenant)
+	return &serverClient{srv: srv, scopes: scopes}
+}
+
+// caller binds ctx to the system-tenant operator, as the platform-token
+// interceptor does for a real gRPC call.
+func (c *serverClient) caller(ctx context.Context) context.Context {
+	return grpcapi.ContextWithAuthorizedContext(ctx, &platformtoken.AuthorizedContext{
+		Subject:  "pxe-operator",
+		TenantID: pxeTestSystemTenant,
+		Scopes:   c.scopes,
+	})
 }
 
 func (c *serverClient) GetDevice(ctx context.Context, in *platformv1.GetPXEDeviceRequest, _ ...grpc.CallOption) (*platformv1.GetPXEDeviceResponse, error) {
-	return c.srv.GetDevice(ctx, in)
+	return c.srv.GetDevice(c.caller(ctx), in)
 }
 
 func (c *serverClient) UpdateState(ctx context.Context, in *platformv1.UpdatePXEStateRequest, _ ...grpc.CallOption) (*platformv1.UpdatePXEStateResponse, error) {
-	return c.srv.UpdateState(ctx, in)
+	return c.srv.UpdateState(c.caller(ctx), in)
 }
 
 func (c *serverClient) Authorize(ctx context.Context, in *platformv1.AuthorizePXEDeviceRequest, _ ...grpc.CallOption) (*platformv1.AuthorizePXEDeviceResponse, error) {
-	return c.srv.Authorize(ctx, in)
+	return c.srv.Authorize(c.caller(ctx), in)
 }
 
 func (c *serverClient) RegisterDevice(ctx context.Context, in *platformv1.RegisterPXEDeviceRequest, _ ...grpc.CallOption) (*platformv1.RegisterPXEDeviceResponse, error) {
-	return c.srv.RegisterDevice(ctx, in)
+	return c.srv.RegisterDevice(c.caller(ctx), in)
 }
 
 // newRealService returns an initialized PXE service and a device walked
@@ -109,7 +137,7 @@ func newRealService(t *testing.T, last computepxe.ProvisioningState) (computepxe
 
 func runReal(t *testing.T, svc computepxe.Service, args ...string) (string, error) {
 	t.Helper()
-	client := &serverClient{srv: daemon.NewPXEGRPCService(logging.DefaultLogger(), svc)}
+	client := newServerClient(svc, "pxe:read", "pxe:write")
 	flags := &cli.CommonFlags{OutputFormat: cli.OutputFormatTable, NoColor: true}
 	open := func(*cli.CommonFlags) (platformv1.PXEServiceClient, func() error, error) {
 		return client, func() error { return nil }, nil
@@ -198,7 +226,7 @@ func TestAuthorize_AuthorizingDevice_WriteOnlyCredential(t *testing.T) {
 	if err := svc.UpdateDeviceState(ctx, id, computepxe.StateAuthorizing, "test"); err != nil {
 		t.Fatalf("to authorizing: %v", err)
 	}
-	client := writeOnlyClient{&serverClient{srv: daemon.NewPXEGRPCService(logging.DefaultLogger(), svc)}}
+	client := writeOnlyClient{newServerClient(svc, "pxe:write")}
 
 	out, err := runRealWith(t, client, "authorize", id, "--target-vlan", "406")
 	if err != nil {
@@ -221,7 +249,7 @@ func TestAuthorize_AuthorizingDevice_WriteOnlyCredential(t *testing.T) {
 // pxe:read lookup and authorizes it.
 func TestAuthorize_EnrolledDevice_WriteOnlyCredential(t *testing.T) {
 	svc, id := newRealService(t, computepxe.StateEnrolled)
-	client := writeOnlyClient{&serverClient{srv: daemon.NewPXEGRPCService(logging.DefaultLogger(), svc)}}
+	client := writeOnlyClient{newServerClient(svc, "pxe:write")}
 
 	out, err := runRealWith(t, client, "authorize", id, "--target-vlan", "406")
 	if err != nil {
@@ -248,7 +276,7 @@ func TestAuthorize_NotEnrolledDevice_WriteOnlyCredentialRefuses(t *testing.T) {
 		t.Fatalf("register: %v", err)
 	}
 	id := fresh.ID
-	client := writeOnlyClient{&serverClient{srv: daemon.NewPXEGRPCService(logging.DefaultLogger(), svc)}}
+	client := writeOnlyClient{newServerClient(svc, "pxe:write")}
 
 	out, err := runRealWith(t, client, "authorize", id, "--target-vlan", "406")
 	if err == nil {
