@@ -155,11 +155,12 @@ func TestFactory_StartMigratesRecordsWrittenByOldDAO(t *testing.T) {
 	require.NoError(t, NewUserDAO(fA.storage, fA.logger).Save(ctx, other))
 	stop(fA)
 
-	// Factory B: the real store has no guarded create, so Start moves no raw
-	// record; the getters read every raw record through its facade key.
+	// Factory B: the real store has no guarded create, so no raw record is
+	// migrated and the getters return the raw-key DAOs that read them.
 	fB := start()
 	userDAO, err := fB.UserDAO()
 	require.NoError(t, err)
+	assert.IsType(t, &UserDAO{}, userDAO, "the user getter left the raw-key DAO without a migration")
 	gotUser, err := userDAO.Get(ctx, userID)
 	require.NoError(t, err, "the user written through the old raw-KV path is not visible to the qrdb facade after Start")
 	assert.Equal(t, "old@example.com", gotUser.Email)
@@ -183,17 +184,8 @@ func TestFactory_StartMigratesRecordsWrittenByOldDAO(t *testing.T) {
 	require.NoError(t, err, "the WebAuthn blob written through the old raw-KV path is not visible to the qrdb facade after Start")
 	assert.Equal(t, []byte("webauthn-bytes"), gotBlob.Bytes)
 
-	// A facade create of an id that exists under its raw key, and that no read
-	// has served yet (Get, Scan and List mark what they serve read through),
-	// is refused.
-	taker := entities.NewUser("taker@example.com")
-	taker.SetEntityID(otherID)
-	err = userDAO.Save(ctx, taker)
-	require.Error(t, err, "a facade create took the id of a raw user")
-	assert.ErrorIs(t, err, errFacadeConflict)
-	gotOther, err := userDAO.Get(ctx, otherID)
-	require.NoError(t, err)
-	assert.Equal(t, "other@example.com", gotOther.Email)
+	assert.IsType(t, &RegistrationDAO{}, regDAO)
+	assert.IsType(t, &WebAuthnDAO{}, blobDAO)
 
 	page, err := userDAO.Page(ctx, datastore.PageQuery{Page: 1, PageSize: 100})
 	require.NoError(t, err)
@@ -204,7 +196,7 @@ func TestFactory_StartMigratesRecordsWrittenByOldDAO(t *testing.T) {
 	assert.Contains(t, emails, "old@example.com", "Page does not list the raw user")
 	assert.Contains(t, emails, "other@example.com", "Page does not list the second raw user")
 
-	// An update of a record read through its raw key persists.
+	// An update through the raw-key DAO persists.
 	gotUser.Email = "new@example.com"
 	require.NoError(t, userDAO.Save(ctx, gotUser))
 	stop(fB)
@@ -294,45 +286,108 @@ func (s *sealedKVStore) Exists(ctx context.Context, key string) (bool, error) {
 // error, and the first call after unseal runs the rewrite once.
 func TestFactory_AdoptDefersRewriteUntilStoreReadable(t *testing.T) {
 	ctx := context.Background()
-	f := &Factory{storage: NewMockStorage(), logger: logging.DefaultLogger()}
-	inner := newCountingKVStore()
 
-	user := entities.NewUser("")
-	user.SetEntityID(42)
-	b, err := json.Marshal(user)
-	require.NoError(t, err)
+	seed := func(t *testing.T) (*countingKVStore, *sealedKVStore, string) {
+		t.Helper()
+		inner := newCountingKVStore()
+		user := entities.NewUser("")
+		user.SetEntityID(42)
+		b, err := json.Marshal(user)
+		require.NoError(t, err)
+		userKey := rawKVKey(t, "User", 42)
+		inner.data[userKey] = b
+		store := &sealedKVStore{countingKVStore: inner, inner: inner}
+		store.sealed.Store(true)
+		return inner, store, userKey
+	}
+
+	t.Run("unsealed before first use", func(t *testing.T) {
+		f := &Factory{storage: NewMockStorage(), logger: logging.DefaultLogger()}
+		inner, store, userKey := seed(t)
+		require.NoError(t, f.adoptQRDBStore(ctx, store))
+		_, ok := inner.data[userKey]
+		assert.True(t, ok, "raw key moved while the store was sealed")
+
+		store.sealed.Store(false)
+		userDAO, err := f.UserDAO()
+		require.NoError(t, err)
+		_, raw := userDAO.(*UserDAO)
+		assert.False(t, raw, "the getter kept the raw-key DAO after the migration completed")
+		gotUser, err := userDAO.Get(ctx, 42)
+		require.NoError(t, err)
+		assert.Equal(t, uint64(42), gotUser.EntityID())
+		if userKey != "User/42" {
+			_, ok = inner.data[userKey]
+			assert.False(t, ok, "raw key %q left after rewrite", userKey)
+		}
+		_, ok = inner.data["User/42"]
+		assert.True(t, ok, "facade key User/42 missing")
+
+		inner.mu.Lock()
+		scans := inner.scans
+		inner.mu.Unlock()
+		_, err = userDAO.Get(ctx, 42)
+		require.NoError(t, err)
+		_, err = f.RegistrationDAO()
+		require.NoError(t, err)
+		inner.mu.Lock()
+		assert.Equal(t, scans, inner.scans, "the rewrite ran again")
+		inner.mu.Unlock()
+	})
+
+	t.Run("sealed at first use", func(t *testing.T) {
+		f := &Factory{storage: NewMockStorage(), logger: logging.DefaultLogger()}
+		inner, store, userKey := seed(t)
+		require.NoError(t, f.adoptQRDBStore(ctx, store))
+
+		userDAO, err := f.UserDAO()
+		require.NoError(t, err)
+		assert.IsType(t, &UserDAO{}, userDAO, "a failed migration served the facade")
+
+		// The migration was tried once; it is not retried on a later call.
+		store.sealed.Store(false)
+		regDAO, err := f.RegistrationDAO()
+		require.NoError(t, err)
+		assert.IsType(t, &RegistrationDAO{}, regDAO)
+		_, ok := inner.data[userKey]
+		assert.True(t, ok, "the migration ran again after it failed")
+	})
+}
+
+// A store with no guarded create is never migrated: the getters return main's
+// raw-key DAOs over the factory storage, and the qrdb store is not touched.
+func TestFactory_NoGuardedCreate_KeepsRawKeyDAOs(t *testing.T) {
+	ctx := context.Background()
+	storage := NewMockStorage()
+	f := &Factory{storage: storage, logger: logging.DefaultLogger()}
+	store := newCountingKVStore()
 	userKey := rawKVKey(t, "User", 42)
-	inner.data[userKey] = b
-
-	store := &sealedKVStore{countingKVStore: inner, inner: inner}
-	store.sealed.Store(true)
-
+	store.data[userKey] = []byte(`{"id":42}`)
 	require.NoError(t, f.adoptQRDBStore(ctx, store))
-	_, ok := inner.data[userKey]
-	assert.True(t, ok, "raw key moved while the store was sealed")
+
+	user := entities.NewUser("raw@example.com")
+	user.SetEntityID(42)
+	require.NoError(t, NewUserDAO(storage, f.logger).Save(ctx, user))
 
 	userDAO, err := f.UserDAO()
 	require.NoError(t, err)
-	_, err = userDAO.Get(ctx, 42)
-	assert.ErrorIs(t, err, errSealedForTest)
-
-	store.sealed.Store(false)
-	gotUser, err := userDAO.Get(ctx, 42)
+	assert.IsType(t, &UserDAO{}, userDAO)
+	got, err := userDAO.Get(ctx, 42)
 	require.NoError(t, err)
-	assert.Equal(t, uint64(42), gotUser.EntityID())
-	if userKey != "User/42" {
-		_, ok = inner.data[userKey]
-		assert.False(t, ok, "raw key %q left after rewrite", userKey)
-	}
-	_, ok = inner.data["User/42"]
-	assert.True(t, ok, "facade key User/42 missing")
+	assert.Equal(t, "raw@example.com", got.Email)
 
-	inner.mu.Lock()
-	scans := inner.scans
-	inner.mu.Unlock()
-	_, err = userDAO.Get(ctx, 42)
+	regDAO, err := f.RegistrationDAO()
 	require.NoError(t, err)
-	inner.mu.Lock()
-	assert.Equal(t, scans, inner.scans, "the rewrite ran again")
-	inner.mu.Unlock()
+	assert.IsType(t, &RegistrationDAO{}, regDAO)
+	blobDAO, err := f.WebAuthnDAO()
+	require.NoError(t, err)
+	assert.IsType(t, &WebAuthnDAO{}, blobDAO)
+
+	store.mu.Lock()
+	defer store.mu.Unlock()
+	assert.Zero(t, store.scans, "a store with no guarded create was scanned")
+	_, ok := store.data[userKey]
+	assert.True(t, ok, "raw key moved without a guarded create")
+	_, ok = store.data["User/42"]
+	assert.False(t, ok, "a facade record was written without a migration")
 }

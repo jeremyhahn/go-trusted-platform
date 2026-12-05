@@ -160,85 +160,82 @@ func TestMigratingKVStore_TenantScopedRecordLeftInPlace(t *testing.T) {
 	assert.Equal(t, value, string(got))
 }
 
-func TestMigratingKVStore_ServesWhenRewriteFailsClosed(t *testing.T) {
+// A store with no guarded create never migrates, and its facade serves the
+// facade key only: the raw record is neither read nor moved.
+func TestMigratingKVStore_MigrateFailsClosedWithoutGuardedCreate(t *testing.T) {
 	real := startRealQRDBStore(t)
+	ctx := context.Background()
 	rawKey := entityTypeUser + ":7301"
+	facadeKey := entityTypeUser + "/7301"
 	mustPut(t, real, rawKey, `{"id":7301}`)
 
 	m := newMigratingKVStore(real, logging.DefaultLogger(), entityTypeUser)
+	assert.False(t, m.migrate(ctx), "a store with no guarded create reported the migration done")
+	assert.False(t, m.migrate(ctx))
 	exerciseMigrating(t, m, entityTypeUser+"/7302")
-	exerciseMigrating(t, m, entityTypeUser+"/7303")
 
+	exists, err := m.Exists(ctx, facadeKey)
+	require.NoError(t, err)
+	assert.False(t, exists, "a facade Exists answered from the raw key")
 	mustExist(t, real, rawKey, true)
-	mustExist(t, real, entityTypeUser+"/7301", false)
+	mustExist(t, real, facadeKey, false)
 }
 
-// readThroughBetweenDeletesKVStore forwards every call to the real store and,
-// right after the first Delete, lets a second facade over the same store read
-// the facade key through and write back what it read: a reader running
-// between the two deletes of a facade Delete.
-type readThroughBetweenDeletesKVStore struct {
-	quicbaassdk.QRDBKVStore
-	reader    *migratingKVStore
-	facadeKey string
-	once      sync.Once
-}
-
-func (s *readThroughBetweenDeletesKVStore) Delete(ctx context.Context, key string) error {
-	err := s.QRDBKVStore.Delete(ctx, key)
-	if err == nil {
-		s.once.Do(func() {
-			v, getErr := s.reader.Get(ctx, s.facadeKey)
-			if getErr == nil && v != nil {
-				_ = s.reader.Put(ctx, s.facadeKey, v)
-			}
-		})
-	}
-	return err
-}
-
-func TestMigratingKVStore_DeleteDoesNotResurrectRawRecord(t *testing.T) {
+// A facade Delete removes the facade key only; a raw record under the same id
+// is not the facade's to touch.
+func TestMigratingKVStore_DeleteTouchesFacadeKeyOnly(t *testing.T) {
 	real := startRealQRDBStore(t)
 	rawKey := entityTypeUser + ":7401"
 	facadeKey := entityTypeUser + "/7401"
 	mustPut(t, real, rawKey, `{"id":7401}`)
+	mustPut(t, real, facadeKey, `{"id":7401,"v":2}`)
 
-	racing := &readThroughBetweenDeletesKVStore{
-		QRDBKVStore: real,
-		reader:      newMigratingKVStore(real, logging.DefaultLogger(), entityTypeUser),
-		facadeKey:   facadeKey,
-	}
-	m := newMigratingKVStore(racing, logging.DefaultLogger(), entityTypeUser)
+	m := newMigratingKVStore(real, logging.DefaultLogger(), entityTypeUser)
 	require.NoError(t, m.Delete(context.Background(), facadeKey))
 
 	mustExist(t, real, facadeKey, false)
-	mustExist(t, real, rawKey, false)
+	mustExist(t, real, rawKey, true)
 }
 
-// A raw-backed record the caller got from Scan or List is an update when it is
-// saved back under its facade key, the same as one read through Get.
-func TestMigratingKVStore_UpdateAfterScanAndList(t *testing.T) {
+// Scan and List of a facade prefix return facade keys only, and a facade Put
+// writes the facade key without checking or deleting a raw key.
+func TestMigratingKVStore_ScanAndListServeFacadeKeysOnly(t *testing.T) {
 	real := startRealQRDBStore(t)
 	ctx := context.Background()
+	rawKey := entityTypeUser + ":7402"
+	facadeKey := entityTypeUser + "/7403"
+	mustPut(t, real, rawKey, `{"id":7402}`)
+	mustPut(t, real, facadeKey, `{"id":7403}`)
 
-	t.Run("scan", func(t *testing.T) {
-		rawKey, facadeKey := entityTypeUser+":7402", entityTypeUser+"/7402"
-		mustPut(t, real, rawKey, `{"id":7402}`)
-		m := newMigratingKVStore(real, logging.DefaultLogger(), entityTypeUser)
-		require.NoError(t, m.Scan(ctx, entityTypeUser+"/", func(string, []byte) error { return nil }))
-		require.NoError(t, m.Put(ctx, facadeKey, []byte(`{"id":7402,"v":2}`)))
-		mustExist(t, real, facadeKey, true)
-		mustExist(t, real, rawKey, false)
-	})
+	m := newMigratingKVStore(real, logging.DefaultLogger(), entityTypeUser)
+	var scanned []string
+	require.NoError(t, m.Scan(ctx, entityTypeUser+"/", func(k string, _ []byte) error {
+		scanned = append(scanned, k)
+		return nil
+	}))
+	assert.Equal(t, []string{facadeKey}, scanned)
+	keys, err := m.List(ctx, entityTypeUser+"/")
+	require.NoError(t, err)
+	assert.Equal(t, []string{facadeKey}, keys)
 
-	t.Run("list", func(t *testing.T) {
-		rawKey, facadeKey := entityTypeUser+":7403", entityTypeUser+"/7403"
-		mustPut(t, real, rawKey, `{"id":7403}`)
-		m := newMigratingKVStore(real, logging.DefaultLogger(), entityTypeUser)
-		_, err := m.List(ctx, entityTypeUser+"/")
-		require.NoError(t, err)
-		require.NoError(t, m.Put(ctx, facadeKey, []byte(`{"id":7403,"v":2}`)))
-		mustExist(t, real, facadeKey, true)
-		mustExist(t, real, rawKey, false)
-	})
+	require.NoError(t, m.Put(ctx, entityTypeUser+"/7402", []byte(`{"id":7402,"v":2}`)))
+	mustExist(t, real, entityTypeUser+"/7402", true)
+	mustExist(t, real, rawKey, true)
+}
+
+// A facade Get reads the facade key and nothing else: a record under its raw
+// key is never served.
+func TestMigratingKVStore_GetNeverReadsRawKey(t *testing.T) {
+	ctx := context.Background()
+	inner := newCountingKVStore()
+	inner.data[entityTypeUser+":42"] = []byte(`{"id":42}`)
+
+	m := newMigratingKVStore(inner, logging.DefaultLogger(), entityTypeUser)
+	got, err := m.Get(ctx, entityTypeUser+"/42")
+	require.NoError(t, err)
+	assert.Nil(t, got, "a facade Get served the raw record")
+
+	inner.mu.Lock()
+	defer inner.mu.Unlock()
+	assert.Equal(t, 1, inner.gets, "a facade Get read a second key")
 }
