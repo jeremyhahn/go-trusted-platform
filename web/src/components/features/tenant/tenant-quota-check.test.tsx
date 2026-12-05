@@ -66,6 +66,67 @@ describe('TenantQuotaCheck', () => {
     await waitFor(() => expect(result.textContent).toContain('Available'));
   });
 
+  it('clears the answer when an input changes (F13)', async () => {
+    stubControlPlane({
+      'GET /api/v1/capabilities': caps(),
+      'POST /api/v1/tenants/t1/quota-check': ok({ tenantId: 't1', resource: 'vms', amount: 2, available: true }),
+    });
+    renderCard();
+
+    fill('vms', '2');
+    fireEvent.click(await enabledButton('Check quota'));
+    const result = await screen.findByTestId('tenant-quota-check-result');
+    await waitFor(() => expect(result.textContent).toContain('Available'));
+
+    fireEvent.change(screen.getByLabelText('Amount'), { target: { value: '3' } });
+    expect(result.textContent).toBe('');
+  });
+
+  it('clears a refused answer when an input changes (F13)', async () => {
+    stubControlPlane({
+      'GET /api/v1/capabilities': caps(),
+      'POST /api/v1/tenants/t1/quota-check': refused(400, 'bad amount'),
+    });
+    renderCard();
+
+    fill('vms', '2');
+    fireEvent.click(await enabledButton('Check quota'));
+    await screen.findByRole('alert');
+
+    fireEvent.change(screen.getByLabelText('Amount'), { target: { value: '3' } });
+    expect(screen.queryByRole('alert')).toBeNull();
+  });
+
+  it('drops an answer that arrives after its inputs changed (F13)', async () => {
+    stubControlPlane({
+      'GET /api/v1/capabilities': caps(),
+      'POST /api/v1/tenants/t1/quota-check': ok({ tenantId: 't1', resource: 'vms', amount: 2, available: true }),
+    });
+    // Hold the check in flight until the amount has been edited.
+    const inner = globalThis.fetch;
+    let release: () => void = () => {};
+    let posted = false;
+    vi.stubGlobal('fetch', async (input: RequestInfo | URL, init?: RequestInit) => {
+      const res = await inner(input, init);
+      if ((init?.method ?? 'GET').toUpperCase() === 'POST') {
+        posted = true;
+        await new Promise<void>((r) => (release = r));
+      }
+      return res;
+    });
+    renderCard();
+
+    fill('vms', '2');
+    fireEvent.click(await enabledButton('Check quota'));
+    await waitFor(() => expect(posted).toBe(true));
+    fireEvent.change(screen.getByLabelText('Amount'), { target: { value: '3' } });
+
+    release();
+    await new Promise((r) => setTimeout(r, 20));
+    expect(screen.getByTestId('tenant-quota-check-result').textContent).toBe('');
+    await enabledButton('Check quota');
+  });
+
   it('shows an exceeded quota as the server worded it', async () => {
     stubControlPlane({
       'GET /api/v1/capabilities': caps(),
