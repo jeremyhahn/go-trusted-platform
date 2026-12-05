@@ -2057,8 +2057,8 @@ func TestService_UpdateDeviceState_VLANFailureFailsClosed(t *testing.T) {
 			vlan.fail.Store(true)
 			err = svc.UpdateDeviceState(ctx, device.ID, target, "test")
 			require.Error(t, err)
-			var provErr ErrProvisioningFailed
-			require.ErrorAs(t, err, &provErr)
+			var vlanErr ErrVLANTransitionFailed
+			require.ErrorAs(t, err, &vlanErr)
 			assert.ErrorIs(t, err, errFlowMove)
 
 			got, err := svc.GetDevice(ctx, device.ID)
