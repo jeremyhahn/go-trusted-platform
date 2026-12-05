@@ -554,13 +554,6 @@ switches:
 # as its one VTEP on the loopback address, so the /api/v1/overlay routes are
 # registered and answer 200. No tunnel or remote VTEP exists, so the tunnel
 # and MAC lists are empty and tunnel stats answer "tunnel not found".
-#
-# GATEWAY DATAPATH: an in-memory datapath served by the harness (#2052).
-# global-setup starts bin/e2e-datapath (test/e2e/datapath) on the run
-# directory's socket and fills __E2E_DATAPATH_SOCKET__ in. platformd reaches
-# its load balancer, NAT64 and perf verbs there, so the VIP row's writes have a
-# backend, as tpm.simulator and the in-memory quicbaas stand in for theirs.
-# The SDN controller itself stays off.
 
 sdn:
   enabled: false
@@ -568,8 +561,6 @@ sdn:
     enabled: true
     vtep-address: 127.0.0.1
     underlay-interface: lo
-  gateway:
-    datapath-socket: __E2E_DATAPATH_SOCKET__
 
 # =============================================================================
 # VTPM (bundles in the run directory)
