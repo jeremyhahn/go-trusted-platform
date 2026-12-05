@@ -128,6 +128,12 @@ describe('PXEDeviceClient', () => {
     fireEvent.change(screen.getByLabelText('Reason'), { target: { value: 'operator stop' } });
     fireEvent.click(screen.getByRole('button', { name: 'Set state' }));
 
+    // The write waits for the confirm step.
+    const confirm = await screen.findByTestId('pxe-device-confirm');
+    expect(confirm.textContent).toContain('FAILED');
+    expect(count(sent, STATE_PATH)).toBe(0);
+    fireEvent.click(within(confirm).getByRole('button', { name: 'Confirm' }));
+
     await screen.findByText(/State updated/);
     const put = sent.find((r) => `${r.method} ${r.path}` === STATE_PATH);
     expect(put?.body).toEqual({ state: 'PROVISIONING_STATE_FAILED', reason: 'operator stop' });
@@ -144,6 +150,12 @@ describe('PXEDeviceClient', () => {
     expect(button.disabled).toBe(false);
     fireEvent.click(button);
 
+    // The write waits for the confirm step.
+    const confirm = await screen.findByTestId('pxe-device-confirm');
+    expect(confirm.textContent).toContain('ab12cd');
+    expect(count(sent, ENROLLED_PATH)).toBe(0);
+    fireEvent.click(within(confirm).getByRole('button', { name: 'Confirm' }));
+
     await screen.findByText(/Device enrolled/);
     const post = sent.find((r) => `${r.method} ${r.path}` === ENROLLED_PATH);
     expect(post?.body).toEqual({ certificateSerial: 'ab12cd' });
@@ -159,10 +171,39 @@ describe('PXEDeviceClient', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Start PXE service' }));
     await screen.findByText(/PXE service started/);
     fireEvent.click(screen.getByRole('button', { name: 'Stop PXE service' }));
+
+    // Stop waits for the confirm step.
+    const confirm = await screen.findByTestId('pxe-device-confirm');
+    expect(count(sent, 'POST /api/v1/pxe/stop')).toBe(0);
+    fireEvent.click(within(confirm).getByRole('button', { name: 'Confirm' }));
     await screen.findByText(/PXE service stopped/);
 
     expect(count(sent, 'POST /api/v1/pxe/start')).toBe(1);
     expect(count(sent, 'POST /api/v1/pxe/stop')).toBe(1);
+  });
+
+  it('sends nothing when a confirm step is cancelled', async () => {
+    const sent = stub({
+      'POST /api/v1/pxe/stop': ok({ status: { success: true } }),
+      [STATE_PATH]: ok({ status: { success: true } }),
+      [ENROLLED_PATH]: ok({ status: { success: true } }),
+    });
+    await renderPage();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Stop PXE service' }));
+    fireEvent.click(within(await screen.findByTestId('pxe-device-confirm')).getByRole('button', { name: 'Cancel' }));
+    expect(screen.queryByTestId('pxe-device-confirm')).toBeNull();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Set state' }));
+    fireEvent.click(within(await screen.findByTestId('pxe-device-confirm')).getByRole('button', { name: 'Cancel' }));
+
+    fireEvent.change(screen.getByLabelText('Certificate serial'), { target: { value: 'ab12cd' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Mark enrolled' }));
+    fireEvent.click(within(await screen.findByTestId('pxe-device-confirm')).getByRole('button', { name: 'Cancel' }));
+
+    expect(count(sent, 'POST /api/v1/pxe/stop')).toBe(0);
+    expect(count(sent, STATE_PATH)).toBe(0);
+    expect(count(sent, ENROLLED_PATH)).toBe(0);
   });
 
   it('toasts a refused state change', async () => {
@@ -171,6 +212,7 @@ describe('PXEDeviceClient', () => {
 
     fireEvent.change(screen.getByLabelText('State'), { target: { value: 'ENROLLED' } });
     fireEvent.click(screen.getByRole('button', { name: 'Set state' }));
+    fireEvent.click(within(await screen.findByTestId('pxe-device-confirm')).getByRole('button', { name: 'Confirm' }));
 
     const toast = await screen.findByText(/pxe: transition INSTALLING -> ENROLLED not allowed/);
     expect(toast.getAttribute('data-variant')).toBe('destructive');
