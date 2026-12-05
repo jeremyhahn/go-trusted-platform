@@ -49,7 +49,43 @@ interface KeyVersionsWire {
 // The key GET's version is the KMS's current version (versions start at 1,
 // each rotation adds one). GET /versions stops at the KMS page size (100 on
 // the pinned KMS) and carries no cursor, so it never decides the count (#2171 Codex).
-type KeyDetailView = KeyDetail & { currentVersion: number; versionsListed: number | null };
+// The key statuses the server reports (pkg/webservice/v1/rest/kms
+// parseKeyStatus), as the page names them. A compromised, deleted or
+// pending-deletion key is never shown as active, and a status the page does
+// not know stays "unknown" instead of defaulting to active.
+export type KeyStatusView =
+  | 'active'
+  | 'disabled'
+  | 'pending_deletion'
+  | 'compromised'
+  | 'deleted'
+  | 'rotating'
+  | 'unknown';
+
+export function keyStatusFromWire(raw: unknown): KeyStatusView {
+  switch (String(raw ?? '').trim().toUpperCase()) {
+    case 'ENABLED':
+      return 'active';
+    case 'DISABLED':
+      return 'disabled';
+    case 'PENDING_DELETION':
+      return 'pending_deletion';
+    case 'COMPROMISED':
+      return 'compromised';
+    case 'DELETED':
+      return 'deleted';
+    case 'ROTATING':
+      return 'rotating';
+    default:
+      return 'unknown';
+  }
+}
+
+type KeyDetailView = Omit<KeyDetail, 'status'> & {
+  status: KeyStatusView;
+  currentVersion: number;
+  versionsListed: number | null;
+};
 import { ArrowLeft, Loader2, AlertCircle, RefreshCw, Ban } from "lucide-react";
 
 /**
@@ -142,7 +178,7 @@ export default function KeyDetailPage({ params }: { params: Promise<{ id: string
       name: metadata.name || key.name || keyId,
       algorithm: algorithm as KeyDetail["algorithm"],
       type: algorithm.includes('AES') || algorithm.includes('HMAC') ? 'symmetric' as const : 'asymmetric' as const,
-      status: (status === 'ENABLED' ? 'active' : status === 'DISABLED' ? 'disabled' : 'active') as 'active' | 'disabled' | 'pending_deletion',
+      status: keyStatusFromWire(status),
       createdAt: toIso(createdRaw),
       rotationCount: currentVersion > 0 ? currentVersion - 1 : Array.isArray(served) ? Math.max(versions.length - 1, 0) : 0,
       versions,

@@ -3,7 +3,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-libra
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { ok, refused, stubControlPlane, withControlPlane, type Answer } from '@/test/control-plane-fetch';
-import KeyDetailPage from './key-detail-client';
+import KeyDetailPage, { keyStatusFromWire } from './key-detail-client';
 
 // #2057: the key detail page enables and disables the key and each of its
 // versions through PUT /kms/keys/{name}/status (UpdateKeyStatus), not
@@ -230,5 +230,35 @@ describe('KeyDetailPage key status (#2057)', () => {
     await waitFor(() => expect(toasts()).toContain(text));
     const toast = screen.queryAllByTestId('toast').find((t) => t.textContent === text);
     expect(toast?.getAttribute('data-variant')).toBe('destructive');
+  });
+
+  // Round 20 F8: a compromised or pending-deletion key was shown as active,
+  // with the Disable control of a usable key.
+  it.each([
+    ['COMPROMISED', 'compromised'],
+    ['PENDING_DELETION', 'Pending Deletion'],
+    ['DELETED', 'deleted'],
+    ['SOMETHING_NEW', 'unknown'],
+  ])('never shows a %s key as active', async (served, label) => {
+    stubControlPlane(routes(STATUS_OK, served));
+    await renderPage();
+
+    expect(await screen.findByText(label)).toBeTruthy();
+    expect(screen.queryByText('active')).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Disable' })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Enable' })).toBeNull();
+  });
+});
+
+describe('keyStatusFromWire', () => {
+  it('maps every server key status and refuses to default to active', () => {
+    expect(keyStatusFromWire('ENABLED')).toBe('active');
+    expect(keyStatusFromWire('disabled')).toBe('disabled');
+    expect(keyStatusFromWire('PENDING_DELETION')).toBe('pending_deletion');
+    expect(keyStatusFromWire('COMPROMISED')).toBe('compromised');
+    expect(keyStatusFromWire('DELETED')).toBe('deleted');
+    expect(keyStatusFromWire('ROTATING')).toBe('rotating');
+    expect(keyStatusFromWire('')).toBe('unknown');
+    expect(keyStatusFromWire(undefined)).toBe('unknown');
   });
 });
