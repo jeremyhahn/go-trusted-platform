@@ -21,13 +21,15 @@ package pxe
 import (
 	"bytes"
 	"context"
-	"errors"
+	"encoding/json"
 	"fmt"
 	"os"
 	"os/exec"
+	"strconv"
 	"strings"
 	"time"
 
+	platformv1 "github.com/jeremyhahn/go-trusted-platform/sdk/go/gen"
 	"github.com/jeremyhahn/go-trusted-platform/test/integration/helpers"
 )
 
@@ -58,26 +60,31 @@ func (e ErrCLIBinaryNotFound) Error() string {
 	return fmt.Sprintf("platformctl binary not found at path: %s", e.Path)
 }
 
-// ErrCLIPXENotImplemented is returned by every PXE verb of this adapter.
-//
-// docs/daemon/cli.md §3.2 documents that there is no `pxe` top-level group:
-// the PXE device lifecycle is API-only. Each verb still runs
-// `platformctl pxe ...` through the real binary, and this error carries the
-// command line and the binary's `unknown command "pxe"` refusal, which
-// testPXECLI in pxe_test.go asserts. When a `platformctl pxe` group is added
-// to the CLI, the verbs answer, pxeVerb fails, and the adapter must drive the
-// group (docs/provisioning/engineering.md §7 records the hole and its flip).
-type ErrCLIPXENotImplemented struct {
-	Method string
-	// Command and Output are the platformctl invocation and its refusal.
+// ErrCLIDecode is returned when platformctl's JSON reply does not decode.
+type ErrCLIDecode struct {
 	Command string
 	Output  string
+	Err     error
 }
 
-func (e ErrCLIPXENotImplemented) Error() string {
-	return fmt.Sprintf(
-		"platformctl has no pxe command group (docs/daemon/cli.md §3.2; the PXE device lifecycle is API-only), so CLI %s is refused",
-		e.Method)
+func (e ErrCLIDecode) Error() string {
+	return fmt.Sprintf("decode platformctl %s reply: %v (output %q)", e.Command, e.Err, e.Output)
+}
+
+func (e ErrCLIDecode) Unwrap() error { return e.Err }
+
+// runJSON runs `platformctl --output json pxe <args>` and decodes the reply.
+// The CLI prints the gRPC reply with encoding/json, so it decodes back into
+// the same platformv1 type.
+func (c *CLIAdapter) runJSON(ctx context.Context, reply any, args ...string) error {
+	out, err := c.runCommand(ctx, append([]string{"pxe"}, args...)...)
+	if err != nil {
+		return err
+	}
+	if err := json.Unmarshal(out, reply); err != nil {
+		return ErrCLIDecode{Command: strings.Join(args, " "), Output: string(out), Err: err}
+	}
+	return nil
 }
 
 // =============================================================================
@@ -191,88 +198,239 @@ func (c *CLIAdapter) runCommand(ctx context.Context, args ...string) ([]byte, er
 }
 
 // =============================================================================
-// PXE Commands
+// Device Management Commands
 //
-// docs/daemon/cli.md §3.2: there is no `pxe` top-level group, the PXE
-// device lifecycle is API-only. Every method below runs `platformctl pxe ...`
-// through the real binary and returns ErrCLIPXENotImplemented carrying the
-// binary's own `unknown command "pxe"` refusal; it never fakes a success.
+// Every verb drives `platformctl pxe` (docs/provisioning/cli.md §5) and
+// decodes the gRPC reply the CLI prints as JSON.
 // =============================================================================
 
-// pxeVerb runs `platformctl pxe <args>` and maps the binary's refusal of the
-// missing group to ErrCLIPXENotImplemented. A success is an error: the CLI
-// grew a pxe group and this adapter must drive it.
-func (c *CLIAdapter) pxeVerb(ctx context.Context, method string, args ...string) error {
-	out, err := c.runCommand(ctx, append([]string{"pxe"}, args...)...)
-	if err == nil {
-		return fmt.Errorf("platformctl pxe %s answered (%s): the CLI has a pxe group now, drive it in CLIAdapter.%s",
-			strings.Join(args, " "), strings.TrimSpace(string(out)), method)
-	}
-	var failed ErrCLICommandFailed
-	if errors.As(err, &failed) && strings.Contains(failed.Output, `unknown command "pxe"`) {
-		return ErrCLIPXENotImplemented{Method: method, Command: failed.Command, Output: failed.Output}
-	}
-	return err
-}
-
-// RegisterDevice runs `platformctl pxe device register`, which is refused.
+// RegisterDevice runs `platformctl pxe register --mac <mac> [--port <id>]`.
 func (c *CLIAdapter) RegisterDevice(ctx context.Context, opts RegisterDeviceOptions) (*RegisterDeviceResult, error) {
-	return nil, c.pxeVerb(ctx, "RegisterDevice", "device", "register", "--mac", opts.MACAddress)
+	args := []string{"register", "--mac", opts.MACAddress}
+	if opts.PortID != "" {
+		args = append(args, "--port", opts.PortID)
+	}
+	var reply platformv1.RegisterPXEDeviceResponse
+	if err := c.runJSON(ctx, &reply, args...); err != nil {
+		return nil, err
+	}
+	d := reply.GetDevice()
+	return &RegisterDeviceResult{
+		ID:          d.GetId(),
+		MACAddress:  d.GetMacAddress(),
+		PortID:      d.GetPortId(),
+		State:       stateName(d.GetState()),
+		StateReason: d.GetStateReason(),
+		CurrentVLAN: uint16(d.GetCurrentVlan()),
+		CreatedAt:   timeOf(d.GetCreatedAt()),
+	}, nil
 }
 
-// GetDevice runs `platformctl pxe device get`, which is refused.
+// GetDevice runs `platformctl pxe get <device-id>`.
 func (c *CLIAdapter) GetDevice(ctx context.Context, deviceID string) (*GetDeviceResult, error) {
-	return nil, c.pxeVerb(ctx, "GetDevice", "device", "get", deviceID)
+	var reply platformv1.GetPXEDeviceResponse
+	if err := c.runJSON(ctx, &reply, "get", deviceID); err != nil {
+		return nil, err
+	}
+	return deviceResult(reply.GetDevice()), nil
 }
 
-// GetDeviceByMAC runs `platformctl pxe device get --mac`, which is refused.
-func (c *CLIAdapter) GetDeviceByMAC(ctx context.Context, mac string) (*GetDeviceResult, error) {
-	return nil, c.pxeVerb(ctx, "GetDeviceByMAC", "device", "get", "--mac", mac)
+// GetDeviceByMAC runs `platformctl pxe get-by-mac <mac>`.
+func (c *CLIAdapter) GetDeviceByMAC(ctx context.Context, macAddress string) (*GetDeviceResult, error) {
+	var reply platformv1.GetPXEDeviceByMACResponse
+	if err := c.runJSON(ctx, &reply, "get-by-mac", macAddress); err != nil {
+		return nil, err
+	}
+	return deviceResult(reply.GetDevice()), nil
 }
 
-// ListDevices runs `platformctl pxe device list`, which is refused.
-func (c *CLIAdapter) ListDevices(ctx context.Context, _ ListDevicesOptions) (*ListDevicesResult, error) {
-	return nil, c.pxeVerb(ctx, "ListDevices", "device", "list")
+// ListDevices runs `platformctl pxe list` with the options as flags; a zero
+// option is left off, as the API treats it as "no filter".
+func (c *CLIAdapter) ListDevices(ctx context.Context, opts ListDevicesOptions) (*ListDevicesResult, error) {
+	args := []string{"list"}
+	if opts.State != "" {
+		args = append(args, "--state", opts.State)
+	}
+	if opts.MACAddress != "" {
+		args = append(args, "--mac", opts.MACAddress)
+	}
+	if opts.VLAN != 0 {
+		args = append(args, "--vlan", strconv.Itoa(int(opts.VLAN)))
+	}
+	if opts.Limit != 0 {
+		args = append(args, "--limit", strconv.Itoa(int(opts.Limit)))
+	}
+	if opts.Offset != 0 {
+		args = append(args, "--offset", strconv.Itoa(int(opts.Offset)))
+	}
+	var reply platformv1.ListPXEDevicesResponse
+	if err := c.runJSON(ctx, &reply, args...); err != nil {
+		return nil, err
+	}
+	result := &ListDevicesResult{TotalCount: reply.GetTotalCount()}
+	for _, d := range reply.GetDevices() {
+		result.Devices = append(result.Devices, DeviceSummary{
+			ID:          d.GetId(),
+			MACAddress:  d.GetMacAddress(),
+			PortID:      d.GetPortId(),
+			State:       stateName(d.GetState()),
+			CurrentVLAN: uint16(d.GetCurrentVlan()),
+			CreatedAt:   timeOf(d.GetCreatedAt()),
+			UpdatedAt:   timeOf(d.GetUpdatedAt()),
+		})
+	}
+	return result, nil
 }
 
-// RemoveDevice runs `platformctl pxe device remove`, which is refused.
+// RemoveDevice runs `platformctl pxe remove <device-id>`. The CLI exits
+// non-zero on a failed call, so a reply is a removal unless its status
+// says otherwise.
 func (c *CLIAdapter) RemoveDevice(ctx context.Context, deviceID string) (*RemoveDeviceResult, error) {
-	return nil, c.pxeVerb(ctx, "RemoveDevice", "device", "remove", deviceID)
+	var reply platformv1.RemovePXEDeviceResponse
+	if err := c.runJSON(ctx, &reply, "remove", deviceID); err != nil {
+		return nil, err
+	}
+	status := reply.GetStatus()
+	return &RemoveDeviceResult{ID: deviceID, Removed: status == nil || status.GetSuccess()}, nil
 }
 
-// UpdateDeviceState runs `platformctl pxe state update`, which is refused.
+// =============================================================================
+// State Management Commands
+// =============================================================================
+
+// UpdateDeviceState runs `platformctl pxe set-state <device-id> --state
+// <state> --reason <reason>`. The reply carries only the device after the
+// change, so FromState is left empty.
 func (c *CLIAdapter) UpdateDeviceState(ctx context.Context, opts UpdateStateOptions) (*UpdateStateResult, error) {
-	return nil, c.pxeVerb(ctx, "UpdateDeviceState", "state", "update", opts.DeviceID, string(opts.State))
+	// The set-state reply carries only the new state, so the device is read
+	// first for FromState, as the SDK adapter does.
+	before, err := c.GetDevice(ctx, opts.DeviceID)
+	if err != nil {
+		return nil, err
+	}
+	var reply platformv1.UpdatePXEStateResponse
+	if err := c.runJSON(ctx, &reply, "set-state", opts.DeviceID,
+		"--state", opts.State, "--reason", opts.Reason); err != nil {
+		return nil, err
+	}
+	d := reply.GetDevice()
+	return &UpdateStateResult{
+		ID:        d.GetId(),
+		FromState: before.State,
+		ToState:   stateName(d.GetState()),
+		Reason:    d.GetStateReason(),
+		UpdatedAt: timeOf(d.GetUpdatedAt()),
+	}, nil
 }
 
-// SetDeviceEnrolled runs `platformctl pxe state enrolled`, which is refused.
+// SetDeviceEnrolled runs `platformctl pxe set-enrolled <device-id>
+// --certificate-serial <serial>`.
 func (c *CLIAdapter) SetDeviceEnrolled(ctx context.Context, deviceID, certSerial string) (*SetEnrolledResult, error) {
-	return nil, c.pxeVerb(ctx, "SetDeviceEnrolled", "state", "enrolled", deviceID, certSerial)
+	var reply platformv1.SetPXEDeviceEnrolledResponse
+	if err := c.runJSON(ctx, &reply, "set-enrolled", deviceID, "--certificate-serial", certSerial); err != nil {
+		return nil, err
+	}
+	d := reply.GetDevice()
+	return &SetEnrolledResult{
+		ID:                d.GetId(),
+		State:             stateName(d.GetState()),
+		CertificateSerial: d.GetCertificateSerial(),
+		UpdatedAt:         timeOf(d.GetUpdatedAt()),
+	}, nil
 }
 
-// AuthorizeDevice runs `platformctl pxe device authorize`, which is refused.
-func (c *CLIAdapter) AuthorizeDevice(ctx context.Context, deviceID string, vlan uint16) (*AuthorizeResult, error) {
-	return nil, c.pxeVerb(ctx, "AuthorizeDevice", "device", "authorize", deviceID, "--vlan", fmt.Sprint(vlan))
+// AuthorizeDevice runs `platformctl pxe authorize <device-id> --target-vlan`.
+func (c *CLIAdapter) AuthorizeDevice(ctx context.Context, deviceID string, targetVLAN uint16) (*AuthorizeResult, error) {
+	var reply platformv1.AuthorizePXEDeviceResponse
+	if err := c.runJSON(ctx, &reply, "authorize", deviceID,
+		"--target-vlan", strconv.Itoa(int(targetVLAN))); err != nil {
+		return nil, err
+	}
+	d := reply.GetDevice()
+	return &AuthorizeResult{
+		ID:         d.GetId(),
+		State:      stateName(d.GetState()),
+		TargetVLAN: uint16(d.GetTargetVlan()),
+		UpdatedAt:  timeOf(d.GetUpdatedAt()),
+	}, nil
 }
 
-// QuarantineDevice runs `platformctl pxe device quarantine`, which is refused.
+// QuarantineDevice runs `platformctl pxe quarantine <device-id> --reason`.
 func (c *CLIAdapter) QuarantineDevice(ctx context.Context, deviceID, reason string) (*QuarantineResult, error) {
-	return nil, c.pxeVerb(ctx, "QuarantineDevice", "device", "quarantine", deviceID, "--reason", reason)
+	var reply platformv1.QuarantinePXEDeviceResponse
+	if err := c.runJSON(ctx, &reply, "quarantine", deviceID, "--reason", reason); err != nil {
+		return nil, err
+	}
+	d := reply.GetDevice()
+	return &QuarantineResult{
+		ID:          d.GetId(),
+		State:       stateName(d.GetState()),
+		Reason:      d.GetStateReason(),
+		CurrentVLAN: uint16(d.GetCurrentVlan()),
+		UpdatedAt:   timeOf(d.GetUpdatedAt()),
+	}, nil
 }
 
-// RetryDevice runs `platformctl pxe device retry`, which is refused.
+// RetryDevice runs `platformctl pxe retry <device-id>`.
 func (c *CLIAdapter) RetryDevice(ctx context.Context, deviceID string) (*RetryResult, error) {
-	return nil, c.pxeVerb(ctx, "RetryDevice", "device", "retry", deviceID)
+	var reply platformv1.RetryPXEDeviceResponse
+	if err := c.runJSON(ctx, &reply, "retry", deviceID); err != nil {
+		return nil, err
+	}
+	d := reply.GetDevice()
+	return &RetryResult{
+		ID:         d.GetId(),
+		State:      stateName(d.GetState()),
+		RetryCount: int(d.GetRetryCount()),
+		UpdatedAt:  timeOf(d.GetUpdatedAt()),
+	}, nil
 }
 
-// GetEvents runs `platformctl pxe device events`, which is refused.
+// =============================================================================
+// Event Commands
+// =============================================================================
+
+// GetEvents runs `platformctl pxe events <device-id>`.
 func (c *CLIAdapter) GetEvents(ctx context.Context, deviceID string) (*GetEventsResult, error) {
-	return nil, c.pxeVerb(ctx, "GetEvents", "device", "events", deviceID)
+	var reply platformv1.GetPXEEventsResponse
+	if err := c.runJSON(ctx, &reply, "events", deviceID); err != nil {
+		return nil, err
+	}
+	result := &GetEventsResult{DeviceID: deviceID}
+	for _, e := range reply.GetEvents() {
+		result.Events = append(result.Events, ProvisioningEventInfo{
+			ID:        e.GetId(),
+			DeviceID:  e.GetDeviceId(),
+			EventType: strings.ToLower(strings.TrimPrefix(e.GetEventType().String(), eventTypePrefix)),
+			FromState: stateName(e.GetFromState()),
+			ToState:   stateName(e.GetToState()),
+			Details:   e.GetDetails(),
+			Error:     e.GetError(),
+			Timestamp: timeOf(e.GetTimestamp()),
+		})
+	}
+	return result, nil
 }
 
-// GetStatus runs `platformctl pxe status`, which is refused.
+// =============================================================================
+// Service Status Commands
+// =============================================================================
+
+// GetStatus runs `platformctl pxe status`.
 func (c *CLIAdapter) GetStatus(ctx context.Context) (*GetStatusResult, error) {
-	return nil, c.pxeVerb(ctx, "GetStatus", "status")
+	var reply platformv1.GetPXEStatusResponse
+	if err := c.runJSON(ctx, &reply, "status"); err != nil {
+		return nil, err
+	}
+	s := reply.GetStatus()
+	return &GetStatusResult{
+		Running:          s.GetRunning(),
+		DeviceCount:      int(s.GetDeviceCount()),
+		StartTime:        timeOf(s.GetStartTime()),
+		IPXEServerAddr:   s.GetIpxeServerAddr(),
+		QuarantineVLAN:   uint16(s.GetQuarantineVlan()),
+		ProvisioningVLAN: uint16(s.GetProvisioningVlan()),
+	}, nil
 }
 
 // Ensure CLIAdapter implements PXECommands interface.

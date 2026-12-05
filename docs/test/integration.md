@@ -956,19 +956,23 @@ the build. The `image` job names the `integration` stage (`IT_WARM_CACHE=0`);
 `integration-image`, the legs and `soak` name `integration-legs`. A job that
 finds its tag on the daemon reuses it and builds nothing, and every job and run
 of one tree on a runner shares the tag, so no job removes it. The three jobs
-build on the project's own `docker-container` BuildKit builder,
-`go-trusted-platform-ci-slice` (`BUILDX_BUILDER`, which `make docker-build`
-honours; empty uses the daemon's builder), so the build cache is this project's
-alone. The builder is created with `cgroup-parent=ci.slice`, so its BuildKit
-container runs under the runner host's `ci.slice` cgroup, and with
-`default-load=true` and `network=host`. A docker-container builder cannot see
-the daemon's local images, so only builds whose `FROM` images are in a registry
-use it (the devcontainer stages: `GO_IMAGE` and the file's own stages). The
-build cache:
-each job prunes it to `BUILDKIT_KEEP_STORAGE` (40 GB) before its build and at
-teardown, never with a global `docker builder prune` (ruling 108). A cancelled
-run whose teardown did not run leaves its lease; its cache is trimmed by the
-next job.
+build on a `docker-container` BuildKit builder of their own
+(`BUILDX_BUILDER`, which `make docker-build` honours; empty uses the daemon's
+builder). Each job names its builder
+`go-trusted-platform-ci-<run>-<attempt>-<job>-<leg>`, so no two jobs, runs or
+matrix legs share one, and its build cache is that job's alone. The builder is
+created with its BuildKit image pinned by digest
+(`image=moby/buildkit:v0.35.1@sha256:baf6138eb8c37644800c7c913fba051e840ebb9ba13eaf92d92ef9a1712d0b4c`), with
+`cgroup-parent=ci.slice`, so its BuildKit container runs under the runner
+host's `ci.slice` cgroup, and with `default-load=true` and `network=host`. A
+docker-container builder cannot see the daemon's local images, so only builds
+whose `FROM` images are in a registry use it (the devcontainer stages:
+`GO_IMAGE` and the file's own stages). The job's `if: always()` teardown runs
+`docker buildx rm` on it, which removes the builder and its cache even when a
+step failed; nothing runs a global `docker builder prune` (ruling 108). A
+cancelled run whose teardown did not run leaves its lease and its builder.
+`pkg/arch/cibuildkit_test.go` checks the pin, the per-job name and the
+teardown in `ci.yml` and `scans.yml` (DS-11377).
 
 Every job that starts containers first runs `scripts/reap-stale-ci-stacks.sh
 go-trusted-platform-ci-`, the ci-template's reaper v5 plus one repo-specific

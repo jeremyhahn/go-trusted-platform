@@ -17,6 +17,7 @@ import (
 	"context"
 	"maps"
 	"net"
+	"sort"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -51,6 +52,7 @@ type deviceEntry struct {
 type StateManager struct {
 	devices    sync.Map       // map[string]*deviceEntry (by device ID)
 	byMAC      sync.Map       // map[string]string (MAC address string -> device ID)
+	byPort     sync.Map       // map[string]string (switch port ID -> device ID)
 	handlers   []EventHandler // Registered event handlers
 	handlersMu sync.RWMutex   // Protects handlers slice
 
@@ -140,11 +142,21 @@ func (sm *StateManager) Register(device *DeviceInfo) error {
 	if err := sm.registered(device.ID, macKey); err != nil {
 		return err
 	}
+	// A switch port is owned by one device record: policy is applied per
+	// port, so a second record on it would change the first one's network.
+	if device.PortID != "" {
+		if holder, loaded := sm.byPort.Load(device.PortID); loaded {
+			return ErrPortInUse{PortID: device.PortID, DeviceID: holder.(string)}
+		}
+	}
 	if err := sm.persist(device.ID, device); err != nil {
 		return err
 	}
 	sm.devices.Store(device.ID, entry)
 	sm.byMAC.Store(macKey, device.ID)
+	if device.PortID != "" {
+		sm.byPort.Store(device.PortID, device.ID)
+	}
 	return nil
 }
 
@@ -180,6 +192,18 @@ func (sm *StateManager) commit(deviceID string, prev, next *deviceEntry) (ok boo
 	return sm.devices.CompareAndSwap(deviceID, prev, next), nil
 }
 
+// DeviceIDByPort returns the ID of the device that holds portID.
+func (sm *StateManager) DeviceIDByPort(portID string) (string, bool) {
+	if portID == "" {
+		return "", false
+	}
+	id, ok := sm.byPort.Load(portID)
+	if !ok {
+		return "", false
+	}
+	return id.(string), true
+}
+
 // Unregister removes a device from the state manager.
 // Returns an error if the device is not found.
 func (sm *StateManager) Unregister(deviceID string) error {
@@ -206,6 +230,10 @@ func (sm *StateManager) Unregister(deviceID string) error {
 	// Remove from both maps
 	sm.devices.Delete(deviceID)
 	sm.byMAC.Delete(macKey)
+	if entry.device.PortID != "" {
+		sm.byPort.CompareAndDelete(entry.device.PortID, deviceID)
+	}
+
 	return nil
 }
 
@@ -245,56 +273,50 @@ func (sm *StateManager) GetByMAC(mac net.HardwareAddr) (*DeviceInfo, error) {
 // List returns devices matching the provided filter.
 // If filter is nil, all devices are returned.
 func (sm *StateManager) List(filter *DeviceFilter) []*DeviceInfo {
-	var results []*DeviceInfo
-	offset := 0
-	count := 0
-
+	// sync.Map.Range has no stable order between calls, so the matching
+	// devices are collected and sorted by ID before the page bounds are
+	// applied: adjacent pages of an unchanged inventory cover each device
+	// exactly once.
+	var matched []*DeviceInfo
 	sm.devices.Range(func(key, value interface{}) bool {
-		entry := value.(*deviceEntry)
-		device := entry.device
-
-		// Apply filter if provided
-		if filter != nil {
-			if !filter.Matches(device) {
-				return true // Continue iteration
-			}
-
-			// Handle offset
-			if filter.Offset > 0 && offset < filter.Offset {
-				offset++
-				return true
-			}
-
-			// Handle limit
-			if filter.Limit > 0 && count >= filter.Limit {
-				return false // Stop iteration
-			}
+		device := value.(*deviceEntry).device
+		if filter != nil && !filter.Matches(device) {
+			return true
 		}
-
-		results = append(results, copyDeviceInfo(device))
-		count++
+		matched = append(matched, device)
 		return true
 	})
+	sort.Slice(matched, func(i, j int) bool { return matched[i].ID < matched[j].ID })
 
+	if filter != nil && filter.Offset > 0 {
+		if filter.Offset >= len(matched) {
+			matched = nil
+		} else {
+			matched = matched[filter.Offset:]
+		}
+	}
+	if filter != nil && filter.Limit > 0 && len(matched) > filter.Limit {
+		matched = matched[:filter.Limit]
+	}
+
+	var results []*DeviceInfo
+	for _, device := range matched {
+		results = append(results, copyDeviceInfo(device))
+	}
 	return results
 }
 
 // Transition changes a device's state and emits an event.
 // Returns an error if the device is not found or the transition is invalid.
 func (sm *StateManager) Transition(deviceID string, newState ProvisioningState, reason string) error {
-	return sm.transition(deviceID, newState, reason, nil)
+	return sm.transitionWithVLAN(deviceID, newState, reason, nil)
 }
 
-// TransitionWithVLAN moves the device to newState and records vlan as its
-// current VLAN in the same swap, so the state, the VLAN and the transition
-// event are one update (#1694).
-func (sm *StateManager) TransitionWithVLAN(deviceID string, newState ProvisioningState, reason string, vlan uint16) error {
-	return sm.transition(deviceID, newState, reason, func(d *DeviceInfo) {
-		d.CurrentVLAN = vlan
-	})
-}
-
-func (sm *StateManager) transition(deviceID string, newState ProvisioningState, reason string, mutate func(*DeviceInfo)) error {
+// transitionWithVLAN is Transition that, when vlan is set, records it as the
+// device's CurrentVLAN in the same compare-and-swap as the state change, so
+// the VLAN the switch now enforces is committed only when the transition is.
+// It changes nothing else on the device.
+func (sm *StateManager) transitionWithVLAN(deviceID string, newState ProvisioningState, reason string, vlan *uint16) error {
 	if deviceID == "" {
 		return ErrDeviceNotFound{DeviceID: deviceID}
 	}
@@ -337,12 +359,13 @@ func (sm *StateManager) transition(deviceID string, newState ProvisioningState, 
 		updatedDevice.StateReason = reason
 		updatedDevice.UpdatedAt = now
 		updatedDevice.StateChangedAt = now
-		if mutate != nil {
-			mutate(updatedDevice)
+		if vlan != nil {
+			updatedDevice.CurrentVLAN = *vlan
 		}
 
-		// The transition event is stored on the device with the swap, so
-		// GetEvents lists it (#1694); it is emitted only once the swap wins.
+		// Record the transition on the device in the same swap as the
+		// state change, so GetEvents shows it. Built on every attempt:
+		// currentState can change between CAS retries.
 		event := sm.createTransitionEvent(deviceID, currentState, newState, reason)
 		updatedDevice.Events = append(updatedDevice.Events, event)
 
@@ -469,10 +492,28 @@ func (sm *StateManager) emitEvent(event *ProvisioningEvent) {
 	copy(handlers, sm.handlers)
 	sm.handlersMu.RUnlock()
 
+	// Each handler gets its own deep copy: event is the record stored in the
+	// device's history, and a handler annotating its copy must not change
+	// what GetEvents returns or race with a reader of the history.
 	ctx := context.Background()
 	for _, handler := range handlers {
-		go handler.OnEvent(ctx, event)
+		go handler.OnEvent(ctx, copyEvent(event))
 	}
+}
+
+// copyEvent returns a deep copy of event, Details included.
+func copyEvent(event *ProvisioningEvent) *ProvisioningEvent {
+	if event == nil {
+		return nil
+	}
+	eventCopy := *event
+	if event.Details != nil {
+		eventCopy.Details = make(map[string]string, len(event.Details))
+		for k, v := range event.Details {
+			eventCopy.Details[k] = v
+		}
+	}
+	return &eventCopy
 }
 
 // Count returns the total number of devices being tracked.
@@ -501,6 +542,11 @@ func (sm *StateManager) CountByState(state ProvisioningState) int {
 // createTransitionEvent creates a ProvisioningEvent for a state transition.
 func (sm *StateManager) createTransitionEvent(deviceID string, fromState, toState ProvisioningState, reason string) *ProvisioningEvent {
 	eventType := stateToEventType(toState)
+	// Registration records the one discovery (from unknown); a device that
+	// re-enters discovered from a known state is being retried.
+	if toState == StateDiscovered && fromState != StateUnknown && fromState != "" {
+		eventType = EventRetry
+	}
 
 	event := &ProvisioningEvent{
 		ID:        uuid.New().String(),
@@ -584,16 +630,7 @@ func copyDeviceInfo(src *DeviceInfo) *DeviceInfo {
 	if len(src.Events) > 0 {
 		dst.Events = make([]*ProvisioningEvent, len(src.Events))
 		for i, event := range src.Events {
-			if event != nil {
-				eventCopy := *event
-				if event.Details != nil {
-					eventCopy.Details = make(map[string]string, len(event.Details))
-					for k, v := range event.Details {
-						eventCopy.Details[k] = v
-					}
-				}
-				dst.Events[i] = &eventCopy
-			}
+			dst.Events[i] = copyEvent(event)
 		}
 	}
 

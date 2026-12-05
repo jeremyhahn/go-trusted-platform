@@ -317,9 +317,6 @@ func (s *rmcpSession) Open(ctx context.Context) error {
 	s.logger.Debug("bmc: keys derived",
 		"sik_len", len(s.sik), "k1_len", len(s.k1), "k2_len", len(s.k2),
 		"auth_algo", s.authAlgo, "integrity_algo", s.integrityAlgo,
-		"sik_hex", fmt.Sprintf("%x", s.sik),
-		"k1_hex", fmt.Sprintf("%x", s.k1),
-		"k2_hex", fmt.Sprintf("%x", s.k2),
 		"kg_used", len(s.kg) > 0)
 
 	// Step 5-6: RAKP Message 3/4
@@ -348,9 +345,12 @@ func (s *rmcpSession) Close() error {
 		return nil
 	}
 	// Best-effort close session command. Ignore errors since we're closing.
+	// The closed flag is already set, so it goes through send, which does
+	// not check it: Send would refuse it and the BMC would keep the
+	// session slot until it timed out.
 	closeData := make([]byte, 4)
 	binary.LittleEndian.PutUint32(closeData, s.bmcSessionID)
-	_, _ = s.Send(netFnApp, cmdCloseSession, closeData)
+	_, _ = s.send(netFnApp, cmdCloseSession, closeData)
 	return s.conn.Close()
 }
 
@@ -360,6 +360,11 @@ func (s *rmcpSession) Send(netfn, cmd byte, data []byte) ([]byte, error) {
 	if s.closed.Load() {
 		return nil, ErrSessionClosed{}
 	}
+	return s.send(netfn, cmd, data)
+}
+
+// send is Send without the closed check, for Close's own Close Session.
+func (s *rmcpSession) send(netfn, cmd byte, data []byte) ([]byte, error) {
 	s.exchangeMu.Lock()
 	defer s.exchangeMu.Unlock()
 
