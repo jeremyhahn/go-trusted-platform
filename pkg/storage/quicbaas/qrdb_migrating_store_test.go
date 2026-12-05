@@ -151,8 +151,13 @@ func TestMigratingKVStore_TenantScopedRecordLeftInPlace(t *testing.T) {
 	m := newMigratingKVStore(real, logging.DefaultLogger(), entityTypeUser)
 	exerciseMigrating(t, m, entityTypeUser+"/7203")
 
-	mustExist(t, real, rawKey, false)
+	// The real store has no guarded create, so the rewrite never runs: the
+	// raw duplicate stays, shadowed by its facade record.
+	mustExist(t, real, rawKey, true)
 	mustExist(t, real, tenantKey, true)
+	got, err := m.Get(context.Background(), facadeKey)
+	require.NoError(t, err)
+	assert.Equal(t, value, string(got))
 }
 
 func TestMigratingKVStore_ServesWhenRewriteFailsClosed(t *testing.T) {
