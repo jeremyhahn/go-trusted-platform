@@ -47,6 +47,10 @@ export function ManifestActionsCard({
   const [selectedId, setSelectedId] = React.useState("");
   const [nonce, setNonce] = React.useState("");
   const [verdict, setVerdict] = React.useState<ManifestVerificationResult | undefined>();
+  // The control plane reports nonceValid true when no expected nonce was
+  // sent (pkg/attestation/service VerifyManifest): only a verdict for a sent
+  // nonce has checked one.
+  const [nonceChecked, setNonceChecked] = React.useState(false);
   const [confirmOpen, setConfirmOpen] = React.useState(false);
   const [busy, setBusy] = React.useState(false);
   // Bumped whenever the inputs change, so a reply for superseded inputs is dropped.
@@ -77,6 +81,7 @@ export function ManifestActionsCard({
         });
         return;
       }
+      setNonceChecked(n !== "");
       setVerdict(res.data.result);
     } finally {
       setBusy(false);
@@ -168,8 +173,15 @@ export function ManifestActionsCard({
                 signature and accepts the host with no expected PCRs: both are
                 placeholders, so neither is shown as a pass. */}
             <p title="The control plane does not verify manifest signatures yet">Signature valid: not checked</p>
-            <p>Merkle root valid: {yesNo(verdict.merkleRootValid)}</p>
-            <p>Nonce valid: {yesNo(verdict.nonceValid)}</p>
+            {/* merkleRootValid only says a root is present: the control plane
+                does not recompute it. nonceValid is true when no nonce was
+                expected. Neither is shown as a pass it did not perform. */}
+            <p title="The control plane does not recompute the Merkle root yet">Merkle root valid: not checked</p>
+            {nonceChecked ? (
+              <p>Nonce valid: {yesNo(verdict.nonceValid)}</p>
+            ) : (
+              <p title="No expected nonce was sent">Nonce valid: not checked</p>
+            )}
             <p>Timestamp valid: {yesNo(verdict.timestampValid)}</p>
             <p title="The control plane accepts the host with no expected PCRs">Host attestation valid: not checked</p>
             {verdict.errors && verdict.errors.length > 0 ? (

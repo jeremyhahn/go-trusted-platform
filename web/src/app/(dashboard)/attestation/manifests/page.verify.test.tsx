@@ -88,6 +88,8 @@ describe('ManifestsPage verify and delete', () => {
     const verdict = await screen.findByTestId('manifest-verdict');
     expect(verdict.textContent).toContain('VERIFIED');
     expect(verdict.textContent).toContain('No errors');
+    // A sent nonce is checked, so its verdict is shown.
+    expect(verdict.textContent).toContain('Nonce valid: Yes');
     const verifies = sent.filter((r) => r.path === '/api/v1/attestation/manifests/verify');
     expect(verifies).toHaveLength(1);
     expect(verifies[0].body).toEqual({ manifest: M2, expectedNonce: 'bg==' });
@@ -109,6 +111,12 @@ describe('ManifestsPage verify and delete', () => {
     expect(verdict.textContent).toContain('Host attestation valid: not checked');
     expect(verdict.textContent).not.toContain('Signature valid: Yes');
     expect(verdict.textContent).not.toContain('Host attestation valid: Yes');
+    // Round 20 F5: the control plane only checks a Merkle root is present,
+    // and reports nonceValid true when no nonce was expected.
+    expect(verdict.textContent).toContain('Merkle root valid: not checked');
+    expect(verdict.textContent).toContain('Nonce valid: not checked');
+    expect(verdict.textContent).not.toContain('Merkle root valid: Yes');
+    expect(verdict.textContent).not.toContain('Nonce valid: Yes');
     const verifies = sent.filter((r) => r.path === '/api/v1/attestation/manifests/verify');
     expect(verifies).toHaveLength(1);
     expect(verifies[0].body).not.toHaveProperty('publicKeyPem');
@@ -142,7 +150,7 @@ describe('ManifestsPage verify and delete', () => {
     const card = await screen.findByTestId('manifest-actions');
 
     fireEvent.click(await within(card).findByRole('button', { name: 'Verify manifest' }));
-    expect((await screen.findByTestId('manifest-verdict')).textContent).toContain('Nonce valid: Yes');
+    expect((await screen.findByTestId('manifest-verdict')).textContent).toContain('Status: ');
 
     r[MANIFEST_VERIFY] = refused(400, 'nonce mismatch');
     fireEvent.click(within(card).getByRole('button', { name: 'Verify manifest' }));
