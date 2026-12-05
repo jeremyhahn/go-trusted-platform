@@ -296,8 +296,9 @@ jobs:
       # swtpm cannot create its sockets inside a qemu-user emulated container.
       # mtools: `platformctl diskimage inspect` reads the FAT boot and ESP
       # partitions with mdir, which ubuntu-latest does not ship.
-      - name: Install swtpm and mtools
-        run: sudo apt-get update && sudo apt-get install -y swtpm mtools
+      # swtpm-tools: swtpm_setup and swtpm_localca, which the userspace suite calls to create the host TPM with an EK certificate.
+      - name: Install swtpm, swtpm-tools and mtools
+        run: sudo apt-get update && sudo apt-get install -y swtpm swtpm-tools mtools
 
       # Alpine's aarch64 kernels have no memory-mapped TIS TPM driver, so the
       # QEMU stand-in boots a platform-built kernel; cached by its inputs'

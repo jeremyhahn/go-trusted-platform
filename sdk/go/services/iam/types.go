@@ -32,13 +32,16 @@ type User struct {
 
 // Group represents an IAM group.
 type Group struct {
-	ID          string     `json:"id" yaml:"id"`
-	TenantID    string     `json:"tenant_id" yaml:"tenant_id"`
-	Name        string     `json:"name,omitempty" yaml:"name,omitempty"`
-	Description string     `json:"description,omitempty" yaml:"description,omitempty"`
-	Members     []string   `json:"members,omitempty" yaml:"members,omitempty"`
-	CreatedAt   time.Time  `json:"created_at" yaml:"created_at"`
-	UpdatedAt   *time.Time `json:"updated_at,omitempty" yaml:"updated_at,omitempty"`
+	ID          string   `json:"id" yaml:"id"`
+	TenantID    string   `json:"tenant_id" yaml:"tenant_id"`
+	Name        string   `json:"name,omitempty" yaml:"name,omitempty"`
+	Description string   `json:"description,omitempty" yaml:"description,omitempty"`
+	Members     []string `json:"members,omitempty" yaml:"members,omitempty"`
+	// MembersUnavailable says why Members is not the group's member list
+	// (the lookup failed, or a listing looked up none); empty when it is.
+	MembersUnavailable string     `json:"members_unavailable,omitempty" yaml:"members_unavailable,omitempty"`
+	CreatedAt          time.Time  `json:"created_at" yaml:"created_at"`
+	UpdatedAt          *time.Time `json:"updated_at,omitempty" yaml:"updated_at,omitempty"`
 }
 
 // Role represents an IAM role.
