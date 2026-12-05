@@ -98,9 +98,10 @@ func (r *Router) RegisterRoutes(parent *mux.Router) {
 
 // route sets Cache-Control: no-store before anything answers, the scope
 // check included, then runs handler behind the scope check, which refuses
-// every request when no scope authorizer is set. It also puts the request's
-// TLS state into the context, where the embedded ceremony service reads the
-// client certificate that authenticates a share claim.
+// every request when no scope authorizer is set. It passes no TLS state to
+// the embedded ceremony service: go-quicbaas sdk/go has no re-export of
+// go-qrdb auth.WithTLSState, and the layer guard refuses a go-qrdb import
+// here (upstream gap).
 func (r *Router) route(scope string, handler http.HandlerFunc) http.Handler {
 	scoped := r.requireScope(scope, handler)
 	return http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
