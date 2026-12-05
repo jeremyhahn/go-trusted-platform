@@ -23,6 +23,9 @@ import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert';
 import { isServiceNotConfigured } from 'trusted-platform-sdk';
 import { useGateway, useApi, useToast, useReportedGateways } from '@/hooks';
 import { GatewaySnapshotDetail } from '@/components/features/networking/gateway-snapshot-detail';
+import { GatewayModeCard } from '@/components/features/networking/gateway-mode-card';
+import { maskToModes } from '@/hooks/use-gateway-mode';
+import { GatewaySnapshotsCard } from '@/components/features/networking/gateway-snapshots-card';
 import { Gated } from '@/components/features/capabilities/gated';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
@@ -166,13 +169,34 @@ export default function APIGatewayPage() {
 
   const isLoading = statusLoading || bgpStatusLoading || prefixesLoading || ipamPoolsLoading;
   // The gateway service can be deployed without a backing controller
-  // (gatewayd not running). When all four endpoints return the typed
-  // 503 "gateway not configured" we want to render the empty page
-  // shell, not block on it forever. Treat that specific error as an
-  // empty state so the user sees the page and can navigate away.
-  const allUnavailable = [statusError, bgpStatusError, prefixesError, ipamPoolsError]
-    .every((e) => isServiceNotConfigured(e));
-  const localError = allUnavailable ? undefined : (statusError || bgpStatusError || prefixesError || ipamPoolsError);
+  // (gatewayd not running). The status endpoint's typed 503 "gateway
+  // not configured" decides that without waiting on the other three
+  // reads: the SDK retries a 503 for several seconds, and the local cards
+  // (mode, BGP announce, IPAM) must not render for a service that is
+  // absent. A server that still answers one of the other local reads
+  // (platformd serves IPAM without gatewayd) is not absent: the page then
+  // shows the cards with what each read answered.
+  const otherLocalAnswered = (
+    [
+      [bgpStatusData, bgpStatusError],
+      [prefixesData, prefixesError],
+      [ipamPoolsData, ipamPoolsError],
+    ] as const
+  ).some(([data, error]) => data != null || (error != null && !isServiceNotConfigured(error)));
+  const allUnavailable = isServiceNotConfigured(statusError) && !otherLocalAnswered;
+  // Until the first status answer arrives the page cannot tell an absent
+  // gatewayd from a running one, so it shows no local controls yet.
+  const statusPending = statusLoading && !statusData && !statusError;
+  // A not-configured status next to an answered local read: gatewayd is
+  // absent but platformd still serves some cards. The page says gatewayd is
+  // absent above those cards, and a not-configured read is that notice, not
+  // an error.
+  const gatewaydAbsent = isServiceNotConfigured(statusError);
+  const localError = allUnavailable
+    ? undefined
+    : [statusError, bgpStatusError, prefixesError, ipamPoolsError].find(
+        (e) => e != null && !(gatewaydAbsent && isServiceNotConfigured(e)),
+      );
 
   const status = statusData?.status || null;
   const bgpStatus = bgpStatusData?.status || null;
@@ -454,7 +478,14 @@ export default function APIGatewayPage() {
 
       {selectedGateway && <GatewaySnapshotDetail snapshot={selectedGateway} />}
 
-      {allUnavailable ? (
+      <GatewaySnapshotsCard />
+
+      {statusPending ? (
+        <p data-testid="gateway-local-loading" className="text-sm text-muted-foreground py-4">
+          <Loader2 className="inline-block h-4 w-4 animate-spin mr-2" />
+          Loading the local gateway service…
+        </p>
+      ) : allUnavailable ? (
         <Card>
           <CardContent className="py-6">
             <p className="text-sm text-muted-foreground">
@@ -467,6 +498,13 @@ export default function APIGatewayPage() {
         </Card>
       ) : (
         <>
+          {gatewaydAbsent && (
+            <p data-testid="gatewayd-absent-partial" className="text-sm text-muted-foreground">
+              This node does not run gatewayd, so it has no local gateway
+              status or BGP. The cards below show what platformd still
+              answers for this node.
+            </p>
+          )}
           {localError && (
             <Alert variant="destructive">
               <AlertCircle className="h-4 w-4" />
@@ -510,6 +548,11 @@ export default function APIGatewayPage() {
             <div className="text-3xl font-bold mt-2">{ipamPools.length}</div>
           </div>
         </div>
+
+        {typeof status?.modes === 'number' && (
+          // The key re-seeds the checkboxes when a refresh reports other modes.
+          <GatewayModeCard key={status.modes} initialModes={maskToModes(status.modes)} />
+        )}
 
         <div className="grid gap-6 md:grid-cols-2">
           <Card>

@@ -271,24 +271,24 @@ Issue #1666, slice 1 of the UI epic #1665. One row per gRPC operation (`Service.
 | Operation | REST | Web page | platformctl | Playwright spec | Status |
 |---|---|---|---|---|---|
 | `GatewayService.GetGatewayStatus` | - | `(dashboard)/networking/gateway/page.tsx` | - | `networking.spec.ts` | covered |
-| `GatewayService.SetGatewayMode` | - | - | - | - | missing |
-| `GatewayService.GetGatewaySnapshot` | - | - | - | - | missing |
-| `GatewayService.ListGatewaySnapshots` | - | - | - | - | missing |
-| `GatewayService.GetGatewayAdmittedVTEP` | - | - | - | - | missing |
-| `GatewayService.ListGatewayAdmittedVTEPs` | - | - | - | - | missing |
+| `GatewayService.SetGatewayMode` | `POST /mode` | `(dashboard)/networking/gateway/page.tsx` | - | `real-server/gateway-snapshots.spec.ts` | covered |
+| `GatewayService.GetGatewaySnapshot` | `GET /state/{id}` | `(dashboard)/networking/gateway/page.tsx` | - | `real-server/gateway-snapshots.spec.ts` | covered |
+| `GatewayService.ListGatewaySnapshots` | `GET /state` | `(dashboard)/networking/gateway/page.tsx` | - | `real-server/gateway-snapshots.spec.ts` | covered |
+| `GatewayService.GetGatewayAdmittedVTEP` | `GET /state/{id}/admitted-vteps/{vtep}` | `(dashboard)/networking/gateway/page.tsx` | - | `real-server/gateway-admitted-vteps.spec.ts` | covered |
+| `GatewayService.ListGatewayAdmittedVTEPs` | `GET /state/{id}/admitted-vteps` | `(dashboard)/networking/gateway/page.tsx` | - | `real-server/gateway-admitted-vteps.spec.ts` | covered |
 | `GatewayService.GetBGPStatus` | `GET /bgp/status` | `(dashboard)/networking/gateway/page.tsx` | - | `networking.spec.ts` | covered |
-| `GatewayService.ListBGPPeers` | `GET /bgp/peers` | `(dashboard)/networking/gateway/page.tsx` | - | `real-server/gateway.spec.ts` | gated-off: BGP speaker not wired into platformd (docs/gateway/api.md §3) |
-| `GatewayService.AnnouncePrefix` | `POST /bgp/prefixes` | `(dashboard)/networking/gateway/page.tsx` | - | `real-server/gateway.spec.ts` | gated-off: BGP speaker not wired into platformd (docs/gateway/api.md §3) |
-| `GatewayService.WithdrawPrefix` | `DELETE /bgp/prefixes` | `(dashboard)/networking/gateway/page.tsx` | - | `real-server/gateway.spec.ts` | gated-off: BGP speaker not wired into platformd (docs/gateway/api.md §3) |
+| `GatewayService.ListBGPPeers` | `GET /bgp/peers` | `(dashboard)/networking/gateway/page.tsx` | - | `real-server/gateway-snapshots.spec.ts` | covered |
+| `GatewayService.AnnouncePrefix` | `POST /bgp/prefixes` | `(dashboard)/networking/gateway/page.tsx` | - | `real-server/gateway-snapshots.spec.ts` | covered |
+| `GatewayService.WithdrawPrefix` | `DELETE /bgp/prefixes` | `(dashboard)/networking/gateway/page.tsx` | - | `real-server/gateway-snapshots.spec.ts` | covered |
 | `GatewayService.ListAnnouncedPrefixes` | `GET /bgp/prefixes` | `(dashboard)/networking/gateway/page.tsx` | - | `networking.spec.ts` | covered |
-| `GatewayService.CreateIPAMPool` | - | `(dashboard)/networking/gateway/page.tsx` (read-only) | - | - | partial |
-| `GatewayService.GetIPAMPool` | - | - | - | - | missing |
-| `GatewayService.UpdateIPAMPool` | - | `(dashboard)/networking/gateway/page.tsx` (read-only) | - | - | partial |
-| `GatewayService.DeleteIPAMPool` | - | `(dashboard)/networking/gateway/page.tsx` (read-only) | - | - | partial |
+| `GatewayService.CreateIPAMPool` | `POST /sdn/gateway/ipam/pools` | `(dashboard)/networking/ipam/page.tsx` | - | `real-server/ipam-pools.spec.ts` | covered |
+| `GatewayService.GetIPAMPool` | `GET /sdn/gateway/ipam/pools/{id}` | `(dashboard)/networking/ipam/page.tsx` | - | `real-server/ipam-pools.spec.ts` | covered |
+| `GatewayService.UpdateIPAMPool` | `PUT /sdn/gateway/ipam/pools/{id}` | `(dashboard)/networking/ipam/page.tsx` | - | `real-server/ipam-pools.spec.ts` | covered |
+| `GatewayService.DeleteIPAMPool` | `DELETE /sdn/gateway/ipam/pools/{id}` | `(dashboard)/networking/ipam/page.tsx` | - | `real-server/ipam-pools.spec.ts` | covered |
 | `GatewayService.ListIPAMPools` | `GET /ipam/pools` | `(dashboard)/networking/gateway/page.tsx` | - | `networking.spec.ts` | covered |
-| `GatewayService.AllocateIP` | `POST /ipam/allocations` | `(dashboard)/networking/gateway/page.tsx` | - | `real-server/gateway.spec.ts` | covered |
-| `GatewayService.ReleaseIP` | `DELETE /ipam/allocations` | `(dashboard)/networking/gateway/page.tsx` | - | `real-server/gateway.spec.ts` | covered |
-| `GatewayService.ListAllocations` | `GET /ipam/allocations` | `(dashboard)/networking/gateway/page.tsx` | - | `real-server/gateway.spec.ts` | covered |
+| `GatewayService.AllocateIP` | `POST /ipam/allocations` | `(dashboard)/networking/gateway/ipam/page.tsx` | - | `real-server/gateway.spec.ts` | covered |
+| `GatewayService.ReleaseIP` | `DELETE /ipam/allocations` | `(dashboard)/networking/gateway/ipam/page.tsx` | - | `real-server/gateway.spec.ts` | covered |
+| `GatewayService.ListAllocations` | `GET /ipam/allocations` | `(dashboard)/networking/gateway/ipam/page.tsx` | - | `real-server/gateway.spec.ts` | covered |
 | `GatewayService.AddVIP` | - | - | - | - | missing |
 | `GatewayService.RemoveVIP` | - | - | - | - | missing |
 | `GatewayService.GetVIP` | - | - | - | - | missing |
@@ -360,7 +360,7 @@ Issue #1666, slice 1 of the UI epic #1665. One row per gRPC operation (`Service.
 | `IDevIDService.DeleteIAK` | `DELETE /iak` | `(dashboard)/devices/idevid/iak/page.tsx` | - | `real-server/idevid-iak.spec.ts` | covered |
 | `IDevIDService.CreateIDevIDCSR` | `POST /csr` | `(dashboard)/devices/idevid/page.tsx` | - | `devices.spec.ts` | covered |
 | `IDevIDService.CreateIAKCSR` | `POST /iak/csr` | `(dashboard)/devices/idevid/iak/page.tsx` | - | `real-server/idevid-iak.spec.ts` | covered |
-| `IDevIDService.CreateLDevID` | `POST /ldevid` | - | - | - | missing |
+| `IDevIDService.CreateLDevID` | `POST /ldevid` | `(dashboard)/tpm/status/page.tsx` | - | `real-server/tpm-idevid.spec.ts` | covered |
 | `IDevIDService.InstallIDevIDCertificate` | `POST /certificate` | `(dashboard)/devices/idevid/identity/page.tsx` | - | `real-server/idevid-identity.spec.ts` | covered |
 | `IDevIDService.InstallIAKCertificate` | `POST /iak/certificate` | `(dashboard)/devices/idevid/iak/page.tsx` | - | `real-server/idevid-iak.spec.ts` | covered |
 | `IDevIDService.GetIDevIDCertificate` | `GET /certificate` | `(dashboard)/devices/idevid/[id]/page.tsx`<br>`(dashboard)/devices/idevid/page.tsx`<br>`(dashboard)/tpm/keys/page.tsx` | - | `devices.spec.ts`<br>`tpm-attestation.spec.ts` | covered |
@@ -388,28 +388,28 @@ Issue #1666, slice 1 of the UI epic #1665. One row per gRPC operation (`Service.
 | Operation | REST | Web page | platformctl | Playwright spec | Status |
 |---|---|---|---|---|---|
 | `KeyManagementService.GenerateKey` | `POST /keys` | `(dashboard)/kms/page.tsx` | - | `kms.spec.ts` | covered |
-| `KeyManagementService.ImportKey` | `POST /keys/import` | `(dashboard)/kms/[id]/page.tsx`<br>`(dashboard)/kms/page.tsx` (read-only) | - | - | partial |
+| `KeyManagementService.ImportKey` | `POST /keys/import` | `(dashboard)/kms/page.tsx` | - | `real-server/kms.spec.ts` | covered |
 | `KeyManagementService.GetKey` | `GET /keys/{name}` | `(dashboard)/kms/[id]/page.tsx` | - | `kms.spec.ts` | covered |
 | `KeyManagementService.ListKeys` | `GET /keys` | `(dashboard)/kms/page.tsx` | - | `kms.spec.ts` | covered |
 | `KeyManagementService.DeleteKey` | `DELETE /keys/{name}` | `(dashboard)/kms/[id]/page.tsx`<br>`(dashboard)/kms/page.tsx` | - | `kms.spec.ts` | covered |
 | `KeyManagementService.RotateKey` | `POST /keys/{name}/rotate` | `(dashboard)/kms/page.tsx` | - | `kms.spec.ts` | covered |
-| `KeyManagementService.UpdateKeyStatus` | `PUT /keys/{name}/status` | - | - | - | missing |
+| `KeyManagementService.UpdateKeyStatus` | `PUT /keys/{name}/status` | `(dashboard)/kms/page.tsx`<br>`(dashboard)/kms/[id]/page.tsx` | - | `real-server/kms.spec.ts`<br>`real-server/kms-key-detail.spec.ts` | covered |
 | `KeyManagementService.ExportKey` | - | `(dashboard)/kms/page.tsx` | - | `kms.spec.ts` | covered |
-| `KeyManagementService.GetKeyVersions` | `GET /keys/{name}` | - | - | - | missing |
+| `KeyManagementService.GetKeyVersions` | `GET /keys/{name}/versions` | `(dashboard)/kms/[id]/page.tsx` | - | `real-server/kms-key-detail.spec.ts` | covered |
 | `KeyManagementService.Encrypt` | `POST /encrypt/{name}` | `(dashboard)/kms/[id]/page.tsx` | - | `kms.spec.ts` | covered |
 | `KeyManagementService.Decrypt` | `POST /decrypt/{name}` | `(dashboard)/kms/[id]/page.tsx` | - | `kms.spec.ts` | covered |
-| `KeyManagementService.BatchEncrypt` | `POST /encrypt/{name}` | - | - | - | missing |
-| `KeyManagementService.BatchDecrypt` | `POST /decrypt/{name}` | - | - | - | missing |
-| `KeyManagementService.Rewrap` | - | - | - | - | missing |
+| `KeyManagementService.BatchEncrypt` | `POST /batch-encrypt` | `(dashboard)/kms/page.tsx` | - | `real-server/kms.spec.ts` | covered |
+| `KeyManagementService.BatchDecrypt` | `POST /batch-decrypt` | `(dashboard)/kms/page.tsx` | - | `real-server/kms.spec.ts` | covered |
+| `KeyManagementService.Rewrap` | `POST /rewrap` | `(dashboard)/kms/page.tsx` | - | `real-server/kms.spec.ts` | covered |
 | `KeyManagementService.Sign` | `POST /sign/{name}` | `(dashboard)/kms/[id]/page.tsx` | - | `kms.spec.ts` | covered |
 | `KeyManagementService.Verify` | `POST /verify/{name}` | `(dashboard)/kms/[id]/page.tsx` | - | `kms.spec.ts` | covered |
-| `KeyManagementService.Hash` | `POST /hash` | - | - | - | missing |
-| `KeyManagementService.HMAC` | `POST /hmac/{name}` | - | - | - | missing |
-| `KeyManagementService.VerifyHMAC` | `POST /hmac/{name}/verify` | - | - | - | missing |
-| `KeyManagementService.GenerateRandom` | `POST /random` | - | - | - | missing |
-| `KeyManagementService.GenerateDataKey` | `POST /data-keys` | - | - | - | missing |
-| `KeyManagementService.GenerateWrappedDataKey` | `POST /data-keys/wrapped` | - | - | - | missing |
-| `KeyManagementService.BackendStatus` | `GET /backend/status` | - | - | - | missing |
+| `KeyManagementService.Hash` | `POST /hash` | `(dashboard)/kms/page.tsx` | - | `real-server/kms.spec.ts` | covered |
+| `KeyManagementService.HMAC` | `POST /hmac/{name}` | `(dashboard)/kms/page.tsx` | - | `real-server/kms.spec.ts` | covered |
+| `KeyManagementService.VerifyHMAC` | `POST /hmac/{name}/verify` | `(dashboard)/kms/page.tsx` | - | `real-server/kms.spec.ts` | covered |
+| `KeyManagementService.GenerateRandom` | `POST /random` | `(dashboard)/kms/page.tsx` | - | `real-server/kms.spec.ts` | covered |
+| `KeyManagementService.GenerateDataKey` | `POST /data-keys` | `(dashboard)/kms/data-keys/page.tsx` | - | `real-server/kms.spec.ts` | covered |
+| `KeyManagementService.GenerateWrappedDataKey` | `POST /data-keys/wrapped` | `(dashboard)/kms/data-keys/page.tsx` | - | `real-server/kms.spec.ts` | covered |
+| `KeyManagementService.BackendStatus` | `GET /backend/status` | `(dashboard)/kms/page.tsx` | - | `real-server/kms.spec.ts` | covered |
 
 ## LUKSService (`luks.proto`)
 
@@ -539,20 +539,20 @@ Issue #1666, slice 1 of the UI epic #1665. One row per gRPC operation (`Service.
 | Operation | REST | Web page | platformctl | Playwright spec | Status |
 |---|---|---|---|---|---|
 | `PXEService.RegisterDevice` | - | `(dashboard)/networking/pxe/page.tsx` | - | `networking.spec.ts` | covered |
-| `PXEService.GetDevice` | - | - | - | - | missing |
-| `PXEService.GetDeviceByMAC` | - | - | - | - | missing |
+| `PXEService.GetDevice` | `GET /devices/{id}` | `(dashboard)/networking/pxe/devices/[mac]/page.tsx` | - | `pxe.spec.ts` | covered |
+| `PXEService.GetDeviceByMAC` | `GET /devices/mac/{mac}` | `(dashboard)/networking/pxe/devices/[mac]/page.tsx` | - | `pxe.spec.ts` | covered |
 | `PXEService.ListDevices` | - | `(dashboard)/networking/pxe/page.tsx` | - | `networking.spec.ts` | covered |
-| `PXEService.RemoveDevice` | - | `(dashboard)/networking/pxe/page.tsx` (read-only) | - | - | partial |
-| `PXEService.UpdateState` | - | - | - | - | missing |
-| `PXEService.SetDeviceEnrolled` | - | - | - | - | missing |
-| `PXEService.Authorize` | - | - | - | - | missing |
-| `PXEService.Quarantine` | - | - | - | - | missing |
-| `PXEService.Retry` | - | - | - | - | missing |
-| `PXEService.GetEvents` | - | - | - | - | missing |
+| `PXEService.RemoveDevice` | `DELETE /devices/{id}` | `(dashboard)/networking/pxe/page.tsx` | - | `pxe.spec.ts` | covered |
+| `PXEService.UpdateState` | `PUT /devices/{id}/state` | `(dashboard)/networking/pxe/devices/[mac]/page.tsx` | - | `pxe.spec.ts` | covered |
+| `PXEService.SetDeviceEnrolled` | `POST /devices/{id}/enrolled` | `(dashboard)/networking/pxe/devices/[mac]/page.tsx` | - | `pxe.spec.ts` | covered |
+| `PXEService.Authorize` | `POST /devices/{id}/authorize` | `(dashboard)/networking/pxe/page.tsx` | - | `pxe.spec.ts` | covered |
+| `PXEService.Quarantine` | `POST /devices/{id}/quarantine` | `(dashboard)/networking/pxe/page.tsx` | - | `pxe.spec.ts` | covered |
+| `PXEService.Retry` | `POST /devices/{id}/retry` | `(dashboard)/networking/pxe/page.tsx` | - | `pxe.spec.ts` | covered |
+| `PXEService.GetEvents` | `GET /devices/{id}/events` | `(dashboard)/networking/pxe/devices/[mac]/page.tsx` | - | `pxe.spec.ts` | covered |
 | `PXEService.GetStatus` | - | `(dashboard)/networking/pxe/page.tsx` | - | `networking.spec.ts` | covered |
-| `PXEService.StartService` | - | - | - | - | missing |
-| `PXEService.StopService` | - | - | - | - | missing |
-| `PXEService.WebhookComplete` | `POST /webhook/complete` | - | - | - | missing |
+| `PXEService.StartService` | `POST /start` | `(dashboard)/networking/pxe/devices/[mac]/page.tsx` | - | `pxe.spec.ts` | covered |
+| `PXEService.StopService` | `POST /stop` | `(dashboard)/networking/pxe/devices/[mac]/page.tsx` | - | `pxe.spec.ts` | covered |
+| `PXEService.WebhookComplete` | `POST /webhook/complete` | - | - | - | not-UI: installer callback, no operator session |
 
 ## RegistryService (`registry.proto`)
 
@@ -560,10 +560,10 @@ Issue #1666, slice 1 of the UI epic #1665. One row per gRPC operation (`Service.
 |---|---|---|---|---|---|
 | `RegistryService.Push` | `POST /` | - | - | - | not-UI: streaming plumbing |
 | `RegistryService.Pull` | - | - | - | - | not-UI: streaming plumbing |
-| `RegistryService.List` | `GET /compute/images`; tags `GET /v2/{name:.+}/tags/list` | `/compute/registry` | - | `registry-seeded.spec.ts` | covered |
-| `RegistryService.Inspect` | `GET /compute/images/{repository:.+}` | `/compute/registry` | - | `registry-seeded.spec.ts` | covered |
-| `RegistryService.Delete` | `DELETE /v2/{name:.+}/manifests/{reference}` | `/compute/registry` | - | `registry-seeded.spec.ts` | covered |
-| `RegistryService.Status` | `GET /compute/images/status` | `/compute/registry` | - | `registry-seeded.spec.ts` | covered |
+| `RegistryService.List` | `GET /{name:.+}/tags/list` | `(dashboard)/compute/registry/page.tsx` | - | `registry.spec.ts` | covered |
+| `RegistryService.Inspect` | `GET /compute/images/{repository:.+}` | `(dashboard)/compute/registry/page.tsx` | - | `registry-seeded.spec.ts` | covered |
+| `RegistryService.Delete` | `DELETE /{name:.+}/manifests/{reference}` | `(dashboard)/compute/registry/page.tsx` | - | `registry-seeded.spec.ts` | covered |
+| `RegistryService.Status` | `GET /status` | `(dashboard)/compute/registry/page.tsx` | - | `registry.spec.ts` | covered |
 
 ## SchedulerService (`scheduler.proto`)
 
@@ -597,14 +597,14 @@ Issue #1666, slice 1 of the UI epic #1665. One row per gRPC operation (`Service.
 | `SDNService.AddFlow` | `POST /flows` | `(dashboard)/networking/flows/page.tsx` | - | `networking.spec.ts` | covered |
 | `SDNService.DeleteFlow` | `DELETE /flows` | `(dashboard)/networking/flows/page.tsx` | - | `networking.spec.ts` | covered |
 | `SDNService.ListFlows` | `GET /flows` | `(dashboard)/networking/flows/page.tsx`<br>`(dashboard)/networking/sdn/page.tsx` | - | `networking.spec.ts` | covered |
-| `SDNService.FlushFlows` | - | - | - | - | missing |
+| `SDNService.FlushFlows` | `POST /bridges/{name}/flows/flush` | `(dashboard)/networking/flows/page.tsx` | - | `real-server/sdn-flows.spec.ts` | covered |
 | `SDNService.CreateVLAN` | `POST /vlans` | `(dashboard)/networking/vlans/page.tsx` | - | `networking.spec.ts` | covered |
 | `SDNService.DeleteVLAN` | - | `(dashboard)/networking/vlans/page.tsx` | - | `networking.spec.ts` | covered |
 | `SDNService.ListVLANs` | `GET /vlans` | `(dashboard)/networking/vlans/page.tsx` | - | `networking.spec.ts` | covered |
 | `SDNService.AuthenticatePort` | `POST /bridges/{name}/ports/{port}/auth` | `(dashboard)/networking/ports/page.tsx` | - | `real-server/sdn-port-actions.spec.ts` | covered |
 | `SDNService.RevokePortAuth` | `DELETE /bridges/{name}/ports/{port}/auth` | `(dashboard)/networking/ports/page.tsx` | - | `real-server/sdn-port-actions.spec.ts` | covered |
 | `SDNService.GetPortStats` | `GET /bridges/{name}/ports/{port}/stats` | `(dashboard)/networking/ports/page.tsx` | - | `real-server/sdn-bridges.spec.ts` | covered |
-| `SDNService.GetFlowStats` | - | - | - | - | missing |
+| `SDNService.GetFlowStats` | `GET /bridges/{name}/flows/{flow}/stats` | `(dashboard)/networking/flows/page.tsx` | - | `real-server/sdn-flows.spec.ts` | covered |
 | `SDNService.ApplyPolicy` | `POST /policies` | - | - | - | missing |
 | `SDNService.CreatePolicy` | `POST /policies/create` | `(dashboard)/networking/policies/page.tsx` | - | `real-server/sdn-policies.spec.ts` | covered |
 | `SDNService.GetPolicy` | `GET /policies/{id}` | `(dashboard)/networking/policies/page.tsx` | - | `real-server/sdn-policies.spec.ts` | covered |
@@ -655,26 +655,26 @@ Issue #1666, slice 1 of the UI epic #1665. One row per gRPC operation (`Service.
 | Operation | REST | Web page | platformctl | Playwright spec | Status |
 |---|---|---|---|---|---|
 | `TPMService.Info` | `GET /info` | `(dashboard)/tpm/lockout/page.tsx`<br>`(dashboard)/tpm/nvram/page.tsx`<br>`(dashboard)/tpm/status/page.tsx` | - | `tpm-attestation.spec.ts` | covered |
-| `TPMService.Provision` | `POST /provision` | `(dashboard)/tpm/admin/page.tsx` | - | `real-server/tpm-admin.spec.ts` | covered |
-| `TPMService.Clear` | `POST /clear` | `(dashboard)/tpm/admin/page.tsx` | - | `real-server/tpm-admin.spec.ts` | covered |
-| `TPMService.GetCapabilities` | `GET /capabilities` | `(dashboard)/tpm/admin/page.tsx` | - | `real-server/tpm-admin.spec.ts` | covered |
-| `TPMService.GetPlatformAttributes` | `GET /platform` | `(dashboard)/tpm/admin/page.tsx` | - | `real-server/tpm-admin.spec.ts` | covered |
-| `TPMService.CreateEK` | `POST /ek` | `(dashboard)/tpm/keys/page.tsx`<br>`(dashboard)/tpm/status/page.tsx` (read-only) | - | - | partial |
+| `TPMService.Provision` | `POST /provision` | `(dashboard)/tpm/provision/page.tsx` | - | `real-server/tpm-provision-quote.spec.ts` | covered |
+| `TPMService.Clear` | `POST /clear` | `(dashboard)/tpm/provision/page.tsx` | - | `real-server/tpm-provision-quote.spec.ts` | covered |
+| `TPMService.GetCapabilities` | `GET /capabilities` | `(dashboard)/tpm/provision/page.tsx` | - | `real-server/tpm-provision-quote.spec.ts` | covered |
+| `TPMService.GetPlatformAttributes` | `GET /platform` | `(dashboard)/tpm/provision/page.tsx` | - | `real-server/tpm-provision-quote.spec.ts` | covered |
+| `TPMService.CreateEK` | `POST /ek` | `(dashboard)/tpm/keys/page.tsx`<br>`(dashboard)/tpm/status/page.tsx` (read-only) | - | `real-server/tpm-keys.spec.ts` | covered |
 | `TPMService.GetEK` | `GET /ek` | `(dashboard)/tpm/keys/page.tsx`<br>`(dashboard)/tpm/status/page.tsx` | - | `tpm-attestation.spec.ts` | covered |
 | `TPMService.GetEKCertificate` | `GET /ek/certificate` | `(dashboard)/tpm/keys/page.tsx` | - | `tpm-attestation.spec.ts` | covered |
-| `TPMService.ImportEKCertificate` | `POST /ek/certificate` | `(dashboard)/tpm/keys/page.tsx` (read-only) | - | - | partial |
-| `TPMService.DeleteEK` | `DELETE /ek` | `(dashboard)/tpm/keys/page.tsx`<br>`(dashboard)/tpm/status/page.tsx` (read-only) | - | - | partial |
-| `TPMService.CreateSRK` | `POST /srk` | `(dashboard)/tpm/keys/page.tsx`<br>`(dashboard)/tpm/status/page.tsx` (read-only) | - | - | partial |
+| `TPMService.ImportEKCertificate` | `POST /ek/certificate` | `(dashboard)/tpm/keys/page.tsx` | - | `real-server/tpm-keys.spec.ts` | covered |
+| `TPMService.DeleteEK` | `DELETE /ek` | `(dashboard)/tpm/keys/page.tsx`<br>`(dashboard)/tpm/status/page.tsx` (read-only) | - | `real-server/tpm-keys.spec.ts` | covered |
+| `TPMService.CreateSRK` | `POST /srk` | `(dashboard)/tpm/keys/page.tsx`<br>`(dashboard)/tpm/status/page.tsx` (read-only) | - | `real-server/tpm-keys.spec.ts` | covered |
 | `TPMService.GetSRK` | `GET /srk` | `(dashboard)/tpm/keys/page.tsx`<br>`(dashboard)/tpm/status/page.tsx` | - | `tpm-attestation.spec.ts` | covered |
-| `TPMService.DeleteSRK` | `DELETE /srk` | `(dashboard)/tpm/keys/page.tsx`<br>`(dashboard)/tpm/status/page.tsx` (read-only) | - | - | partial |
-| `TPMService.CreateAK` | `POST /ak` | `(dashboard)/tpm/admin/page.tsx` | - | `real-server/tpm-admin.spec.ts` | covered |
-| `TPMService.GetAK` | `GET /ak` | `(dashboard)/tpm/credential/page.tsx` | - | `real-server/tpm-ops.spec.ts` | covered |
-| `TPMService.DeleteAK` | `DELETE /ak` | `(dashboard)/tpm/admin/page.tsx` | - | `real-server/tpm-admin.spec.ts` | covered |
+| `TPMService.DeleteSRK` | `DELETE /srk` | `(dashboard)/tpm/keys/page.tsx`<br>`(dashboard)/tpm/status/page.tsx` (read-only) | - | `real-server/tpm-keys.spec.ts` | covered |
+| `TPMService.CreateAK` | `POST /ak` | `(dashboard)/tpm/quote/page.tsx` | - | `real-server/tpm-provision-quote.spec.ts` | covered |
+| `TPMService.GetAK` | `GET /ak` | `(dashboard)/tpm/credential/page.tsx`<br>`(dashboard)/tpm/quote/page.tsx` | - | `real-server/tpm-ops.spec.ts`<br>`real-server/tpm-provision-quote.spec.ts` | covered |
+| `TPMService.DeleteAK` | `DELETE /ak` | `(dashboard)/tpm/keys/page.tsx` | - | `real-server/tpm-keys.spec.ts` | covered |
 | `TPMService.Seal` | `POST /seal` | `(dashboard)/tpm/seal/page.tsx` | - | `tpm-attestation.spec.ts` | covered |
 | `TPMService.Unseal` | `POST /unseal` | `(dashboard)/tpm/seal/page.tsx` | - | `tpm-attestation.spec.ts` | covered |
-| `TPMService.Quote` | `POST /quote` | `(dashboard)/tpm/quote/page.tsx` | - | - | partial |
-| `TPMService.VerifyQuote` | `POST /quote/verify` | `(dashboard)/tpm/quote/page.tsx` | - | - | partial |
-| `TPMService.Certify` | `POST /certify` | - | - | - | missing |
+| `TPMService.Quote` | `POST /quote` | `(dashboard)/tpm/quote/page.tsx` | - | `real-server/tpm-provision-quote.spec.ts` | covered |
+| `TPMService.VerifyQuote` | `POST /quote/verify` | `(dashboard)/tpm/quote/page.tsx` | - | `real-server/tpm-provision-quote.spec.ts` | covered |
+| `TPMService.Certify` | `POST /certify` | `(dashboard)/tpm/keys/page.tsx` | - | `real-server/tpm-keys.spec.ts` | covered |
 | `TPMService.GetEventLog` | `GET /eventlog` | `(dashboard)/tpm/eventlog/page.tsx` | - | `real-server/tpm-ops.spec.ts` | covered |
 | `TPMService.GetPCRs` | `GET /pcrs` | `(dashboard)/tpm/pcrs/page.tsx` | - | `tpm-attestation.spec.ts` | covered |
 | `TPMService.ExtendPCR` | `POST /pcrs/extend` | `(dashboard)/tpm/pcrs/page.tsx` | - | `real-server/tpm-ops.spec.ts` | covered |
@@ -744,11 +744,11 @@ Issue #1666, slice 1 of the UI epic #1665. One row per gRPC operation (`Service.
 | DeviceService | 32 | 21 | 5 | 3 | 3 | 0 |
 | EABService | 11 | 11 | 0 | 0 | 0 | 0 |
 | FIDO2Service | 5 | 0 | 0 | 0 | 5 | 0 |
-| GatewayService | 29 | 7 | 6 | 16 | 0 | 0 |
+| GatewayService | 29 | 19 | 0 | 10 | 0 | 0 |
 | PlatformIAMService | 41 | 23 | 8 | 7 | 0 | 3 |
-| IDevIDService | 20 | 19 | 0 | 1 | 0 | 0 |
+| IDevIDService | 20 | 20 | 0 | 0 | 0 | 0 |
 | InvitationService | 7 | 4 | 0 | 3 | 0 | 0 |
-| KeyManagementService | 23 | 10 | 1 | 12 | 0 | 0 |
+| KeyManagementService | 23 | 23 | 0 | 0 | 0 | 0 |
 | LUKSService | 10 | 0 | 0 | 0 | 10 | 0 |
 | MessagingService | 8 | 0 | 0 | 0 | 0 | 8 |
 | NTPService | 3 | 3 | 0 | 0 | 0 | 0 |
@@ -758,16 +758,16 @@ Issue #1666, slice 1 of the UI epic #1665. One row per gRPC operation (`Service.
 | DNSService | 13 | 12 | 1 | 0 | 0 | 0 |
 | ProvisioningGateway | 4 | 0 | 0 | 0 | 4 | 0 |
 | ProxyService | 14 | 14 | 0 | 0 | 0 | 0 |
-| PXEService | 15 | 3 | 1 | 11 | 0 | 0 |
+| PXEService | 15 | 14 | 0 | 0 | 1 | 0 |
 | RegistryService | 6 | 4 | 0 | 0 | 2 | 0 |
 | SchedulerService | 11 | 0 | 0 | 0 | 0 | 11 |
-| SDNService | 30 | 26 | 0 | 3 | 1 | 0 |
+| SDNService | 30 | 28 | 0 | 1 | 1 | 0 |
 | SwitchService | 5 | 5 | 0 | 0 | 0 | 0 |
 | TenantService | 19 | 4 | 4 | 11 | 0 | 0 |
-| TPMService | 31 | 23 | 7 | 1 | 0 | 0 |
+| TPMService | 31 | 31 | 0 | 0 | 0 | 0 |
 | VPNService | 8 | 8 | 0 | 0 | 0 | 0 |
 | VTPMService | 23 | 13 | 9 | 0 | 1 | 0 |
-| **Total** | **530** | **307** | **42** | **94** | **53** | **34** |
+| **Total** | **530** | **354** | **27** | **61** | **54** | **34** |
 
 ## Proposed slices
 
@@ -786,24 +786,24 @@ Each slice builds the missing pages and the missing specs for at most 15 operati
 11. **DeviceService (1/2): Device, DeviceBySerial, Profile, ProfileByMACAddress, ProfileBySerial, MatchingProfile…**: 14 operations, now covered or not-UI (#2048): UpdateDevice, CountDevices and FindDeviceBySerial by `real-server/devices.spec.ts`; AttestDevice and RecordAttestationCertificate by `real-server/device-attestation.spec.ts`; ActivateDevice by `real-server/device-activate.spec.ts`; UpdateProfile, CountProfiles, FindProfileByMACAddress, FindProfileBySerial and FindMatchingProfile by `real-server/device-profiles.spec.ts`; GetProfile, BootCertificate and BootDelivery are not-UI machine-facing routes. FindConfigForDevice, AssignProfileToDevice and UnassignProfileFromDevice stay with slice 12.
 12. **DeviceService (2/2): Template, ProfileFromTemplate, ConfigForDevice, ProfileToDevice, ProfileFromDevice**: 8 operations (3 missing, 5 partial): CreateTemplate, GetTemplate, UpdateTemplate, DeleteTemplate, CreateProfileFromTemplate, FindConfigForDevice, AssignProfileToDevice, UnassignProfileFromDevice.
 13. **EABService: Credential, CredentialByKeyID, CredentialQRCode, EnrollmentURL, CredentialUsed, ExpiredCredential**: 0 operations left: #2050 slice 1 covered CreateCredential, GetCredential, ListCredentials, RevokeCredential and DeleteCredential, slice 2 covered GetCredentialByKeyID, ValidateCredential, GetCredentialQRCode and GetEnrollmentURL (`(dashboard)/ca/eab/page.tsx`, `real-server/eab.spec.ts`), and slice 3 covered MarkCredentialUsed and CleanupExpiredCredentials (`(dashboard)/ca/eab/page.tsx`, `real-server/eab.spec.ts`).
-14. **GatewayService (1/2): GatewayMode, GatewaySnapshot, GatewayAdmittedVTEP, BGPPeer, Prefix, IPAMPool…**: 15 operations (12 missing, 3 partial): SetGatewayMode, GetGatewaySnapshot, ListGatewaySnapshots, GetGatewayAdmittedVTEP, ListGatewayAdmittedVTEPs, ListBGPPeers, AnnouncePrefix, WithdrawPrefix, CreateIPAMPool, GetIPAMPool, UpdateIPAMPool, DeleteIPAMPool, AllocateIP, ReleaseIP, ListAllocations.
+14. **GatewayService (1/2): GatewayMode, GatewaySnapshot, GatewayAdmittedVTEP, BGPPeer, Prefix, IPAMPool…**: 15 operations, all covered: SetGatewayMode, GetGatewaySnapshot, ListGatewaySnapshots, GetGatewayAdmittedVTEP, ListGatewayAdmittedVTEPs, ListBGPPeers, AnnouncePrefix, WithdrawPrefix, CreateIPAMPool, GetIPAMPool, UpdateIPAMPool, DeleteIPAMPool, AllocateIP, ReleaseIP, ListAllocations; (dashboard)/networking/gateway/page.tsx and (dashboard)/networking/ipam/page.tsx perform them and their real-server specs drive them (done)
 15. **GatewayService (2/2): VIP, VIPBackend, LBStatus, NAT64Status, PerfFlow, PerfDatapath…**: 10 operations (10 missing, 0 partial): AddVIP, RemoveVIP, GetVIP, ListVIPs, SetVIPBackends, GetLBStatus, GetNAT64Status, GetPerfFlows, GetPerfDatapath, GetPerfConntrack.
 16. **PlatformIAMService (1/2): Group, GroupMember, Permission, Token, Tenant**: 8 operations (5 missing, 3 partial): CreateGroup, GetGroup, UpdateGroup, CreateToken, RevokeToken, VerifyToken, GetTenant, UpdateTenant. Reclassified by #2053 (6 operations): CreateTenant, ListTenants and DeleteTenant are covered by (dashboard)/iam/tenants/page.tsx; AddGroupMember, RemoveGroupMember and CheckPermission have their controls in (dashboard)/iam/groups/[id]/group-detail-client.tsx and (dashboard)/iam/permissions/page.tsx but are blocked: integration on the embedded backend; all six are visited by real-server/iam-groups-members.spec.ts.
 17. **PlatformIAMService (2/2): Policy, App**: 7 operations (2 missing, 5 partial): CreatePolicy, GetPolicy, UpdatePolicy, ValidatePolicy, TestPolicy, GetApp, UpdateApp.
-18. **IDevIDService: IDevID, IAK, IAKCSR, LDevID, IDevIDCertificate, IAKCertificate…**: 1 operation left (1 missing): CreateLDevID (no SDK method yet). Covered by #2055: GenerateIAK, HasIAK, DeleteIAK, CreateIAKCSR, InstallIAKCertificate, DeleteIAKCertificate (`devices/idevid/iak`); HasIDevID, InstallIDevIDCertificate, GetDeviceAttributes, FlushTransientContexts, ActivateCredential (`devices/idevid/identity`).
+18. **IDevIDService: IDevID, IAK, IAKCSR, LDevID, IDevIDCertificate, IAKCertificate…**: done. CreateLDevID on `tpm/status` (`real-server/tpm-idevid.spec.ts`). Covered by #2055: GenerateIAK, HasIAK, DeleteIAK, CreateIAKCSR, InstallIAKCertificate, DeleteIAKCertificate (`devices/idevid/iak`); HasIDevID, InstallIDevIDCertificate, GetDeviceAttributes, FlushTransientContexts, ActivateCredential (`devices/idevid/identity`).
 19. **InvitationService: Invitation, InvitationByToken, AcceptInvitation**: 3 operations (3 missing, 0 partial): GetInvitation, GetInvitationByToken, AcceptInvitation.
-20. **KeyManagementService: Key, KeyStatus, KeyVersion, Encrypt, Decrypt, Rewrap…**: 13 operations (12 missing, 1 partial): ImportKey, UpdateKeyStatus, GetKeyVersions, BatchEncrypt, BatchDecrypt, Rewrap, Hash, HMAC, VerifyHMAC, GenerateRandom, GenerateDataKey, GenerateWrappedDataKey, BackendStatus.
+20. **KeyManagementService: Key, KeyStatus, KeyVersion, Encrypt, Decrypt, Rewrap…**: 13 operations (12 missing, 1 partial): ImportKey, UpdateKeyStatus, GetKeyVersions, BatchEncrypt, BatchDecrypt, Rewrap, Hash, HMAC, VerifyHMAC, GenerateRandom, GenerateDataKey, GenerateWrappedDataKey, BackendStatus. (done)
 21. **NTPService: Status, Source, Step**: 3 operations (3 missing, 0 partial): GetStatus, ListSources, Step.
 22. **OverlayService: VTEP, VNI, Tunnel, TunnelStat, RemoteMAC, MAC…**: 8 operations (7 missing, 1 partial): ListVTEPs, GetVTEP, DeleteVNI, ListTunnels, GetTunnelStats, ListRemoteMACs, ForgetMAC, GetOverlayStatus.
-23. **DNSService: Zone, Record, DNSSECStatus, Resolve, Register**: 10 operations (5 missing, 5 partial): GetZone, UpdateZone, SignZone, AddRecord, DeleteRecord, UpdateRecord, ListRecords, GetDNSSECStatus, Resolve, Register.
+23. **DNSService: Zone, Record, DNSSECStatus, Resolve, Register**: 10 operations (5 missing, 5 partial): GetZone, UpdateZone, SignZone, AddRecord, DeleteRecord, UpdateRecord, ListRecords, GetDNSSECStatus, Resolve, Register. (done: real-server/dns.spec.ts)
 24. **ProxyService: Route, Pool, ProxyConfig, ProxyStatus, ZoneMatrix**: 0 operations left: all 14 operations of #2061 are covered (CreateRoute, GetRoute, UpdateRoute, DeleteRoute, ListRoutes, GetProxyStatus and ReloadProxyConfig by (dashboard)/networking/proxy/page.tsx, visited by real-server/proxy-routes.spec.ts; CreatePool, GetPool, UpdatePool, DeletePool, ListPools, GetProxyConfig and GetZoneMatrix by (dashboard)/networking/proxy/pools/page.tsx, visited by real-server/proxy-pools.spec.ts) through the SDK ProxyService.
 25. **PXEService: Device, DeviceByMAC, State, DeviceEnrolled, Authorize, Quarantine…**: 12 operations (11 missing, 1 partial): GetDevice, RemoveDevice, GetDeviceByMAC, UpdateState, SetDeviceEnrolled, Authorize, Quarantine, Retry, GetEvents, StartService, StopService, WebhookComplete.
 26. **RegistryService: List, Inspect, Delete, Status**: 0 operations left: all 4 operations are covered on `/compute/registry` (List through the Images card and the tags list, Inspect, Delete behind the confirm and the read-only check, Status), checked by `real-server/registry-seeded.spec.ts`; Push and Pull are not-UI (streaming plumbing).
-27. **SDNService (1/2): Bridge, Port, PortState, Flow, PortAuth, PortStat…**: 3 operations left (3 missing): FlushFlows, GetFlowStats, ApplyPolicy. FlushFlows and GetFlowStats have no REST route: a bridge-wide flush and per-flow counters need a service/API row with their authorization and failure contracts first. The policies page creates through CreatePolicy, which refuses a taken ID instead of replacing that policy; the bridge, port, flow and policy reads and writes of #2043 are covered.
+27. **SDNService (1/2): Bridge, Port, PortState, Flow, PortAuth, PortStat…**: 1 operation left (1 missing): ApplyPolicy. FlushFlows (`POST /bridges/{name}/flows/flush`) and GetFlowStats (`GET /bridges/{name}/flows/{flow}/stats`) are performed by (dashboard)/networking/flows/page.tsx and covered by real-server/sdn-flows.spec.ts. The policies page creates through CreatePolicy, which refuses a taken ID instead of replacing that policy; the bridge, port, flow and policy reads and writes of #2043 are covered.
 28. **SDNService (2/2): NetworkZone**: 0 operations left: CreateNetworkZone, UpdateNetworkZone, DeleteNetworkZone and ListNetworkZones are performed by `(dashboard)/networking/zones/page.tsx` and visited by `real-server/networking-zones.spec.ts` (#2065).
 29. **SwitchService: Port, PortStatus, PortVLAN**: 5 operations (5 missing, 0 partial): ListPorts, EnablePort, DisablePort, GetPortStatus, SetPortVLAN.
 30. **TenantService: Tenant, TenantByName, Quota, Sync, TenantDEK, TenantDEKStatus…**: 15 operations (11 missing, 4 partial): ListTenants, CreateTenant, UpdateTenant, DeleteTenant, SuspendTenant, ResumeTenant, GetTenantByName, UpdateQuotas, CheckQuota, Sync, RotateTenantDEK, GetTenantDEKStatus, InitTenantBarrier, UnsealTenantBarrier, SealTenantBarrier.
-31. **TPMService (1/2): Provision, Clear, Capability, PlatformAttribute, EK, EKCertificate…**: 15 operations (8 missing, 7 partial): Provision, Clear, GetCapabilities, GetPlatformAttributes, CreateEK, DeleteEK, ImportEKCertificate, CreateSRK, DeleteSRK, CreateAK, GetAK, DeleteAK, Quote, VerifyQuote, Certify.
+31. **TPMService (1/2): Provision, Clear, Capability, PlatformAttribute, EK, EKCertificate…**: 15 operations (8 missing, 7 partial): Provision, Clear, GetCapabilities, GetPlatformAttributes, CreateEK, DeleteEK, ImportEKCertificate, CreateSRK, DeleteSRK, CreateAK, GetAK, DeleteAK, Quote, VerifyQuote, Certify. (done)
 32. **TPMService (2/2): EventLog, PCR, Credential, Random**: covered (#2069): the 5 operations GetEventLog, ExtendPCR, MakeCredential, ActivateCredential and GetRandom, plus GetAK (its AK name fills the credential page), each through the SDK with a capability-gated control and `real-server/tpm-ops.spec.ts`.
 33. **VPNService: Peer, Status, PosturePolicy**: 8 operations (0 missing, 8 partial): EnrolPeer, ListPeers, RevokePeer, GetStatus, GetPosturePolicy, SetPosturePolicy, DeletePosturePolicy, ListPosturePolicies.
 34. **VTPMService (1/2): Bundle, Template, BundlePath, TPMSocketPath, NVRAMPath**: 1 operation left (0 missing, 1 partial): ImportBundle. (done: GetBundle, ValidateBundle, CreateTemplate, GetTemplate, DeleteTemplate, ListTemplates, CloneTemplate, GetBundlePath, GetTPMSocketPath, GetNVRAMPath)

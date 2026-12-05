@@ -10,6 +10,7 @@ import { Badge } from '@/components/ui/badge';
 import { DNSRecordTable } from '@/components/features/networking/dns-record-table';
 import { DNSRecordForm } from '@/components/features/networking/dns-record-form';
 import { useDNS, useApi, useToast } from '@/hooks';
+import { DNSZoneEditDialog } from '@/components/features/networking/dns-zone-edit-dialog';
 import type { DNSZoneDetail, DNSRecord } from '@/types/infrastructure';
 import type {
   GetDNSSECStatusResponse,
@@ -163,6 +164,7 @@ export default function DNSZoneDetailPage() {
             <Upload className="mr-2 h-4 w-4" />
             Import
           </Button>
+          <DNSZoneEditDialog zoneName={zoneName} ttl={zone.ttl} onSaved={() => void fetchZone()} />
           <Gated op={ADD_RECORD_OP}>
             <Button onClick={() => setFormOpen(true)}>
               <Plus className="mr-2 h-4 w-4" />

@@ -59,6 +59,15 @@ import type {
   DeletePolicyResponse,
   PolicyConfig,
 } from '../types/sdn-policies.js';
+import type {
+  ListSDNIPAMAllocationsRequest,
+  ListSDNIPAMAllocationsResponse,
+  ListSDNIPAMPoolsRequest,
+  ListSDNIPAMPoolsResponse,
+  SDNIPAMActionResponse,
+  SDNIPAMPool,
+  SDNIPAMPoolRequest,
+} from '../types/sdn-ipam.js';
 import { unenforcedPolicyMatchField } from '../types/sdn-policies.js';
 
 /**
@@ -351,7 +360,10 @@ export class SDNService extends BaseService {
   async flushFlows(request: FlushFlowsRequest): Promise<ApiResponse<FlushFlowsResponse>> {
     return this.client.post<FlushFlowsResponse>(
       this.buildUrl(`/bridges/${this.encodePathSegment(request.bridgeId)}/flows/flush`),
-      { table: request.table }
+      { table: request.table },
+      // A flush is not idempotent: a retry after a lost response would
+      // delete flows installed after the first flush.
+      { retry: { enabled: false } }
     );
   }
 
@@ -512,5 +524,57 @@ export class SDNService extends BaseService {
   ): Promise<ApiResponse<DeletePolicyResponse>> {
     const url = this.buildUrl(`/policies/${this.encodePathSegment(id)}`);
     return this.client.delete<DeletePolicyResponse>(options?.exactId ? `${url}?match=id` : url);
+  }
+
+  // ========================================================================
+  // Gateway IPAM pools (/sdn/gateway/ipam/pools)
+  // ========================================================================
+
+  /** Create a gateway IPAM pool. */
+  async createIPAMPool(request: SDNIPAMPoolRequest): Promise<ApiResponse<SDNIPAMPool>> {
+    return this.client.post<SDNIPAMPool>(this.buildUrl('/gateway/ipam/pools'), request);
+  }
+
+  /** List the gateway IPAM pools, optionally of one zone. */
+  async listIPAMPools(
+    request: ListSDNIPAMPoolsRequest = {}
+  ): Promise<ApiResponse<ListSDNIPAMPoolsResponse>> {
+    return this.client.get<ListSDNIPAMPoolsResponse>(
+      this.buildUrl('/gateway/ipam/pools', { filters: { zone: request.zone } })
+    );
+  }
+
+  /** Get one gateway IPAM pool. */
+  async getIPAMPool(id: string): Promise<ApiResponse<SDNIPAMPool>> {
+    return this.client.get<SDNIPAMPool>(
+      this.buildUrl(`/gateway/ipam/pools/${this.encodePathSegment(id)}`)
+    );
+  }
+
+  /** Update a gateway IPAM pool. */
+  async updateIPAMPool(
+    id: string,
+    request: SDNIPAMPoolRequest
+  ): Promise<ApiResponse<SDNIPAMPool>> {
+    return this.client.put<SDNIPAMPool>(
+      this.buildUrl(`/gateway/ipam/pools/${this.encodePathSegment(id)}`),
+      request
+    );
+  }
+
+  /** Delete a gateway IPAM pool. */
+  async deleteIPAMPool(id: string): Promise<ApiResponse<SDNIPAMActionResponse>> {
+    return this.client.delete<SDNIPAMActionResponse>(
+      this.buildUrl(`/gateway/ipam/pools/${this.encodePathSegment(id)}`)
+    );
+  }
+
+  /** List the gateway IPAM allocations, optionally of one pool. */
+  async listIPAMAllocations(
+    request: ListSDNIPAMAllocationsRequest = {}
+  ): Promise<ApiResponse<ListSDNIPAMAllocationsResponse>> {
+    return this.client.get<ListSDNIPAMAllocationsResponse>(
+      this.buildUrl('/gateway/ipam/allocations', { filters: { pool_id: request.poolId } })
+    );
   }
 }

@@ -16,11 +16,13 @@ import {
   TableHeader,
   TableRow,
 } from "@/components/ui/table";
-import { useAttestation } from "@/hooks";
+import { useApi, useAttestation } from "@/hooks";
 import { useCapabilities } from "@/hooks/use-capabilities";
 import { Gated } from "@/components/features/capabilities/gated";
+import { CallerPolicyDetails } from "@/components/features/attestation/caller-policy-details";
 
 const OP = "GET /api/v1/attestation/verdicts";
+const CALLERS_OP = "GET /api/v1/attestation/callers";
 
 // baselineLabel names the provenance of the baseline a verdict was judged
 // against, so a TOFU pass never looks identical to a signed-manifest pass
@@ -48,6 +50,12 @@ export default function DeviceVerdictsPage() {
   const { loading: capsLoading, capability } = useCapabilities();
   const cap = capability(OP);
   const enabled = !capsLoading && cap.enabled;
+  // The caller policy decides which machine callers may report the verdicts
+  // listed below, so the page reads it beside them when the server offers it.
+  const callersCap = capability(CALLERS_OP);
+  const callers = useApi(() => attestation.describeCallers(), [attestation], {
+    enabled: !capsLoading && callersCap.enabled,
+  });
 
   const [verdicts, setVerdicts] = useState<DeviceVerdictEvent[]>([]);
   const [cursor, setCursor] = useState<string | undefined>(undefined);
@@ -123,6 +131,34 @@ export default function DeviceVerdictsPage() {
         </Gated>
       </PageHeader>
 
+      {!capsLoading && !callersCap.enabled ? (
+        <Card data-testid="caller-policy-not-enabled">
+          <CardHeader>
+            <CardTitle>The caller policy is not offered by this server</CardTitle>
+          </CardHeader>
+          <CardContent>
+            <p className="text-sm text-muted-foreground">{callersCap.reason}</p>
+          </CardContent>
+        </Card>
+      ) : (
+        <Card data-testid="caller-policy">
+          <CardHeader>
+            <CardTitle>Caller policy</CardTitle>
+          </CardHeader>
+          <CardContent>
+            {callers.error ? (
+              <p role="alert" className="text-sm text-destructive">
+                {callers.error.message}
+              </p>
+            ) : callers.data ? (
+              <CallerPolicyDetails policy={callers.data} />
+            ) : (
+              <p className="text-sm text-muted-foreground">Loading the caller policy…</p>
+            )}
+          </CardContent>
+        </Card>
+      )}
+
       {!capsLoading && !cap.enabled ? (
         <Card data-testid="verdicts-not-enabled">
           <CardHeader>
@@ -193,7 +229,7 @@ export default function DeviceVerdictsPage() {
             </Link>
           </p>
         )}
-        <Card>
+        <Card data-testid="device-verdicts">
           <CardContent className="pt-6">
             <Table data-testid="verdicts-table">
               <TableHeader>
@@ -211,7 +247,7 @@ export default function DeviceVerdictsPage() {
                 {verdicts.length === 0 ? (
                   <TableRow>
                     <TableCell colSpan={7} className="text-center text-muted-foreground">
-                      No verdicts yet
+                      No verdicts yet.
                     </TableCell>
                   </TableRow>
                 ) : (

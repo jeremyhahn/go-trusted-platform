@@ -61,6 +61,7 @@ export {
   type RegistryComponentHealth,
   type RegistryImageSummary,
   type RegistryImageList,
+  type ListImagesRequest,
   type ListImagesOptions,
   type RegistryArtifact,
   type RegistryArtifactSignature,

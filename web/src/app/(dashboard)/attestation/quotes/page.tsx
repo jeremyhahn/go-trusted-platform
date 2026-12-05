@@ -319,7 +319,11 @@ export default function QuotesPage() {
         </Button>
       </div>
 
-      <AttestationQuoteCard />
+      {/* One quote card: it gets and verifies quotes (E2E attestation-quotes.spec.ts). */}
+      {/* Get and verify quote: one card, one control each (attestation-quotes.spec.ts). */}
+      <div data-testid="quote-verify">
+        <AttestationQuoteCard />
+      </div>
 
       {listOff ? (
         <Card data-testid="attestation-quotes-not-enabled">

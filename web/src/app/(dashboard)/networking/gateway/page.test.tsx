@@ -47,6 +47,20 @@ vi.mock("@/components/features/networking/gateway-snapshot-detail", () => ({
     <div data-testid="snapshot-detail">{snapshot.gateway_id}</div>
   ),
 }));
+vi.mock("@/components/features/networking/gateway-mode-card", () => ({
+  GatewayModeCard: ({ initialModes = [] }: { initialModes?: string[] }) => (
+    <div data-testid="gateway-mode-card">{initialModes.join(",")}</div>
+  ),
+}));
+// The page renders main's inline BGP UI, not these cards (their own tests
+// cover them); the mocks keep an accidental mount from reaching the SDK.
+vi.mock("@/components/features/networking/bgp-peers-card", () => ({ BGPPeersCard: () => null }));
+vi.mock("@/components/features/networking/bgp-prefixes-card", () => ({
+  BGPPrefixesCard: () => <button type="button">Announce</button>,
+}));
+vi.mock("@/components/features/networking/gateway-snapshots-card", () => ({
+  GatewaySnapshotsCard: () => <div data-testid="gateway-snapshots-card-stub" />,
+}));
 
 import APIGatewayPage from "./page";
 
@@ -248,5 +262,91 @@ describe("APIGatewayPage", () => {
       expect(gateway.listAnnouncedPrefixes).toHaveBeenCalledTimes(2);
       expect(gateway.listIPAMPools).toHaveBeenCalledTimes(2);
     });
+  });
+
+  it("mounts the gateway modes card seeded with the modes the local gateway runs", async () => {
+    allOk();
+    gateway.getStatus.mockResolvedValue({ data: { status: { healthy: true, uptimeSeconds: 7300, modes: 5 } } });
+    render(<APIGatewayPage />);
+
+    expect((await screen.findByTestId("gateway-mode-card")).textContent).toBe("OVERLAY,TRANSIT");
+  });
+
+  it("shows no modes card until the local gateway reports its modes", async () => {
+    allOk();
+    render(<APIGatewayPage />);
+
+    expect(await screen.findByText("198.51.100.0/24")).toBeTruthy();
+    expect(screen.queryByTestId("gateway-mode-card")).toBeNull();
+  });
+
+  it("shows no modes card when the local gateway is not configured", async () => {
+    gateway.getStatus.mockResolvedValue(notConfigured);
+    gateway.getBGPStatus.mockResolvedValue(notConfigured);
+    gateway.listAnnouncedPrefixes.mockResolvedValue(notConfigured);
+    gateway.listIPAMPools.mockResolvedValue(notConfigured);
+    render(<APIGatewayPage />);
+
+    expect(await screen.findByText(/This node does not run gatewayd/)).toBeTruthy();
+    expect(screen.queryByTestId("gateway-mode-card")).toBeNull();
+  });
+
+  // The real server serves IPAM from platformd without gatewayd: a status
+  // 503 next to an answered pools read is not an absent gateway service, so
+  // the BGP and IPAM cards stay (real-server/gateway.spec.ts).
+  it("keeps the local cards when the status is not configured but the pools read answers", async () => {
+    gateway.getStatus.mockResolvedValue(notConfigured);
+    gateway.getBGPStatus.mockResolvedValue(notConfigured);
+    gateway.listAnnouncedPrefixes.mockResolvedValue(notConfigured);
+    gateway.listIPAMPools.mockResolvedValue({ data: { pools: [{ id: "pool-a", cidr: "192.0.2.0/25", available: 200 }] } });
+    render(<APIGatewayPage />);
+
+    expect(await screen.findByText("192.0.2.0/25")).toBeTruthy();
+    // The status still says gatewayd is absent (real-server/gateway-ipam.spec.ts),
+    // as a notice above the cards, not as a load error.
+    expect(screen.getByTestId("gatewayd-absent-partial").textContent).toMatch(/This node does not run gatewayd/);
+    expect(screen.queryByText("Error loading local gateway service")).toBeNull();
+  });
+
+  // Real-server E2E items 3/4: the SDK retries a 503 for several seconds, so
+  // the status answer decides alone; the other three may still be in flight.
+  it("shows the gatewayd-absent state from a not-configured status alone", async () => {
+    gateway.getStatus.mockResolvedValue(notConfigured);
+    gateway.getBGPStatus.mockReturnValue(new Promise(() => {}));
+    gateway.listAnnouncedPrefixes.mockReturnValue(new Promise(() => {}));
+    gateway.listIPAMPools.mockReturnValue(new Promise(() => {}));
+    render(<APIGatewayPage />);
+
+    expect(await screen.findByText(/This node does not run gatewayd/)).toBeTruthy();
+    expect(screen.queryByTestId("gateway-mode-card")).toBeNull();
+    expect(screen.queryByRole("button", { name: "Announce" })).toBeNull();
+    expect(screen.queryByText("BGP Peers")).toBeNull();
+  });
+
+  it("shows no local controls while the first status read is in flight", async () => {
+    gateway.getStatus.mockReturnValue(new Promise(() => {}));
+    gateway.getBGPStatus.mockResolvedValue(notConfigured);
+    gateway.listAnnouncedPrefixes.mockResolvedValue(notConfigured);
+    gateway.listIPAMPools.mockResolvedValue(notConfigured);
+    render(<APIGatewayPage />);
+
+    expect(await screen.findByTestId("gateway-local-loading")).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Announce" })).toBeNull();
+    expect(screen.queryByText(/This node does not run gatewayd/)).toBeNull();
+  });
+
+  it("mounts the gateway snapshots card", async () => {
+    allOk();
+    render(<APIGatewayPage />);
+    expect(await screen.findByTestId("gateway-snapshots-card-stub")).toBeTruthy();
+
+    cleanup();
+    gateway.getStatus.mockResolvedValue(notConfigured);
+    gateway.getBGPStatus.mockResolvedValue(notConfigured);
+    gateway.listAnnouncedPrefixes.mockResolvedValue(notConfigured);
+    gateway.listIPAMPools.mockResolvedValue(notConfigured);
+    render(<APIGatewayPage />);
+    expect(await screen.findByText(/This node does not run gatewayd/)).toBeTruthy();
+    expect(screen.getByTestId("gateway-snapshots-card-stub")).toBeTruthy();
   });
 });

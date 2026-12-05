@@ -63,7 +63,6 @@ import {
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert';
 import { useToast, useDeviceTemplates } from '@/hooks';
 import { useCapabilities } from '@/hooks/use-capabilities';
-import { Gated } from '@/components/features/capabilities/gated';
 import type { DeviceRole, DeviceTemplate } from 'trusted-platform-sdk';
 import {
   ASSIGNABLE_DEVICE_ROLES,
@@ -71,6 +70,9 @@ import {
   deviceRoleLabel,
   toDeviceRole,
 } from '@/lib/device-role';
+import { Gated } from '@/components/features/capabilities/gated';
+
+const CREATE_TEMPLATE_OP = 'POST /api/v1/device/templates';
 
 // ============================================================================
 // Types
@@ -169,9 +171,10 @@ export default function DeviceTemplatesPage() {
     router.push(`/devices/templates/${template.id}`);
   };
 
+  // The detail page carries the Edit template dialog.
   const handleEditTemplate = (template: DeviceTemplate) => {
     if (!updateCap.enabled) return;
-    router.push(`/devices/templates/${template.id}/edit`);
+    router.push(`/devices/templates/${template.id}`);
   };
 
   const handleDuplicateTemplate = async (template: DeviceTemplate) => {
@@ -290,7 +293,7 @@ export default function DeviceTemplatesPage() {
             </Button>
           </Gated>
           <Dialog open={isCreateDialogOpen} onOpenChange={setIsCreateDialogOpen}>
-            <Gated op="POST /api/v1/device/templates">
+            <Gated op={CREATE_TEMPLATE_OP}>
               <DialogTrigger asChild>
                 <Button>
                   <Plus className="mr-2 h-4 w-4" />

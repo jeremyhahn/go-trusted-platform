@@ -1,6 +1,7 @@
 /**
  * Container registry service: tag listing and manifest deletion over the
- * OCI distribution surface (/v2), and the registry status endpoint.
+ * OCI distribution surface (/v2), image inspection by tag, the image list
+ * and the registry status endpoint.
  */
 
 import type { ApiClient } from '../client/api-client.js';
@@ -34,13 +35,10 @@ export interface RegistryStatus {
   Timestamp?: string;
 }
 
-/** Response of GET /v2/{name}/tags/list. */
-export interface RegistryTagList {
-  name: string;
-  tags: string[];
-}
-
-/** One image of GET /v1/compute/images (snake_case, as the REST handler writes it). */
+/**
+ * One image in the image list. The keys are the snake_case json tags of the
+ * Go ImageSummary.
+ */
 export interface RegistryImageSummary {
   repository: string;
   tag: string;
@@ -48,23 +46,109 @@ export interface RegistryImageSummary {
   media_type?: string;
   size: number;
   layers: number;
-  annotations?: Record<string, string> | null;
+  annotations?: Record<string, string>;
   created_at?: string;
   updated_at?: string;
 }
 
-/** Response of GET /v1/compute/images. */
+/**
+ * Response of GET /v1/compute/images. The keys are the snake_case json tags
+ * of the Go ListImagesResponse.
+ */
 export interface RegistryImageList {
   images: RegistryImageSummary[];
   total: number;
 }
 
-/** Query of GET /v1/compute/images; the server defaults limit to 200. */
-export interface ListImagesOptions {
+/**
+ * Query of GET /v1/compute/images. The keys are the snake_case query
+ * parameters the Go handler reads before it answers with ImageSummary
+ * entries in a ListImagesResponse.
+ */
+export interface ListImagesRequest {
+  /** Only images of this repository. */
   repository?: string;
+  /** Page size; the server defaults to 200. */
   limit?: number;
+  /** Number of images to skip. */
   offset?: number;
 }
+
+/** Response of GET /v2/{name}/tags/list. */
+export interface RegistryTagList {
+  name: string;
+  tags: string[];
+}
+
+/*
+ * Image detail types of GET /v1/compute/images/{repository}:{tag}. They are
+ * the daemon's Go structs, which carry no json tags, so the keys are
+ * capitalized; int64 values arrive as numbers and times as RFC 3339 strings.
+ */
+
+/** One layer of an image manifest. */
+export interface RegistryImageLayer {
+  Digest?: string;
+  Size?: number;
+  MediaType?: string;
+  Annotations?: Record<string, string>;
+}
+
+/** The manifest of an image. */
+export interface RegistryImageManifest {
+  Digest?: string;
+  MediaType?: string;
+  Size?: number;
+  ConfigDigest?: string;
+  Layers?: RegistryImageLayer[] | null;
+  Annotations?: Record<string, string>;
+}
+
+/** The artifact a tag points at. */
+export interface RegistryImageArtifact {
+  ID?: string;
+  Repository?: string;
+  Tag?: string;
+  Digest?: string;
+  Size?: number;
+  Manifest?: RegistryImageManifest | null;
+  Labels?: Record<string, string>;
+  OS?: string;
+  Architecture?: string;
+  Author?: string;
+  CreatedAt?: string;
+  PushedAt?: string;
+  PullCount?: number;
+}
+
+/** A signature over an image. */
+export interface RegistryImageSignature {
+  KeyID?: string;
+  Algorithm?: string;
+  Signer?: string;
+  SignedAt?: string;
+}
+
+/** The vulnerability scan result of an image. */
+export interface RegistryImageScan {
+  Scanner?: string;
+  ScannedAt?: string;
+  LowCount?: number;
+  MediumCount?: number;
+  HighCount?: number;
+  CriticalCount?: number;
+}
+
+/** Response of GET /v1/compute/images/{repository}:{tag}. */
+export interface RegistryImageDetail {
+  Artifact?: RegistryImageArtifact | null;
+  Signatures?: RegistryImageSignature[] | null;
+  ScanResult?: RegistryImageScan | null;
+  Tags?: string[] | null;
+}
+
+/** Query of GET /v1/compute/images (main's name for ListImagesRequest). */
+export type ListImagesOptions = ListImagesRequest;
 
 /** The artifact inside an inspect response (the Go struct, no json tags). */
 export interface RegistryArtifact {
@@ -158,6 +242,20 @@ export class RegistryService extends BaseService {
   }
 
   /**
+   * Inspect an image by tag: its manifest, signatures, scan result and tags.
+   * Route: GET /api/v1/compute/images/{repository}:{tag} (the server takes the
+   * last colon as the tag separator). Digest references are not supported here.
+   *
+   * @param name - Repository name
+   * @param tag - Tag
+   */
+  async inspect(name: string, tag: string): Promise<ApiResponse<RegistryImageDetail>> {
+    return this.client.get<RegistryImageDetail>(
+      this.buildUrl(`/${this.encodeRepository(name)}:${this.encodePathSegment(tag)}`)
+    );
+  }
+
+  /**
    * Get the registry status.
    */
   async getStatus(): Promise<ApiResponse<RegistryStatus>> {
@@ -165,22 +263,28 @@ export class RegistryService extends BaseService {
   }
 
   /**
-   * List the stored images, optionally of one repository.
+   * List the images in the registry (RegistryService.List), through
+   * `GET /api/v1/compute/images`. The server's default limit is 200.
    *
-   * @param options - repository, limit and offset query keys
+   * An empty repository and a negative or non-finite limit or offset are
+   * left out of the query; a fractional limit or offset is floored.
+   *
+   * @param request - Optional repository filter and paging
    */
-  async listImages(options: ListImagesOptions = {}): Promise<ApiResponse<RegistryImageList>> {
-    const filters: Record<string, string | number> = {};
-    if (options.repository) {
-      filters.repository = options.repository;
+  async listImages(request?: ListImagesRequest): Promise<ApiResponse<RegistryImageList>> {
+    const params = new URLSearchParams();
+    if (typeof request?.repository === 'string' && request.repository !== '') {
+      params.set('repository', request.repository);
     }
-    if (options.limit !== undefined) {
-      filters.limit = options.limit;
+    for (const key of ['limit', 'offset'] as const) {
+      const n = request?.[key];
+      if (typeof n === 'number' && Number.isFinite(n) && n >= 0) {
+        params.set(key, String(Math.floor(n)));
+      }
     }
-    if (options.offset !== undefined) {
-      filters.offset = options.offset;
-    }
-    return this.client.get<RegistryImageList>(this.buildUrl('', { filters }));
+    const query = params.toString();
+    const url = this.buildUrl();
+    return this.client.get<RegistryImageList>(query ? `${url}?${query}` : url);
   }
 
   /**

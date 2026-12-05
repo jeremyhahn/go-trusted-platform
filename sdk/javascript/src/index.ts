@@ -103,6 +103,7 @@ export {
   type RegistryComponentHealth,
   type RegistryImageSummary,
   type RegistryImageList,
+  type ListImagesRequest,
   type ListImagesOptions,
   type RegistryArtifact,
   type RegistryArtifactSignature,
@@ -300,6 +301,7 @@ export type {
   AttestationQuoteConfig,
   AttestationPCRValue,
   AttestationPCRValueWire,
+  VMAttestationWire,
   HostAttestation,
   VMAttestation,
   ContainerAttestation,
@@ -501,6 +503,8 @@ export type {
   TPMMakeCredentialResponse,
   TPMActivateCredentialRequest,
   TPMActivateCredentialResponse,
+  TPMCertifyRequest,
+  TPMCertifyResponse,
 } from './types/tpm.js';
 
 // Device values: the server's network phase selector defaults and their resolver
@@ -641,6 +645,15 @@ export type {
   GenerateDataKeyResponse,
   GenerateWrappedDataKeyResponse,
   BackendStatusResponse,
+  RewrapRequest,
+  RewrapResponse,
+  BatchEncryptItem,
+  BatchEncryptRequest,
+  BatchDecryptItem,
+  BatchDecryptRequest,
+  BatchItemResult,
+  BatchResponse,
+  GetKeyMetadataResponse,
 } from './types/kms.js';
 
 // Compute types
@@ -872,6 +885,9 @@ export type {
   GatewaySnapshotNATUplink,
   GatewaySnapshotPipeline,
   ListGatewayStateResponse,
+  GatewayAdmittedVTEP,
+  GatewayOverlay,
+  ListGatewayAdmittedVTEPsResponse,
 } from './types/gateway.js';
 
 // SDN types
@@ -952,6 +968,16 @@ export type {
   ListNetworkZonesResponse,
   DeleteNetworkZoneResponse,
 } from './types/sdn.js';
+export type {
+  SDNIPAMPool,
+  SDNIPAMPoolRequest,
+  ListSDNIPAMPoolsRequest,
+  ListSDNIPAMPoolsResponse,
+  SDNIPAMActionResponse,
+  SDNIPAMAllocation,
+  ListSDNIPAMAllocationsRequest,
+  ListSDNIPAMAllocationsResponse,
+} from './types/sdn-ipam.js';
 
 // PXE types
 export type {

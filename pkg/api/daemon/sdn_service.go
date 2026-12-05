@@ -733,6 +733,19 @@ func (s *SDNService) policyOwningCookie(bridgeName string, cookie uint64) (strin
 
 // policyOwningBridge returns the ID of a recorded policy with a flow on
 // bridgeName. The caller holds policyMu so no apply publishes meanwhile.
+func (s *SDNService) policyOwningBridge(bridgeName string) (string, bool) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	for id, p := range s.policies {
+		for _, flow := range s.recordFlows(*p) {
+			if flow.bridge == bridgeName {
+				return id, true
+			}
+		}
+	}
+	return "", false
+}
+
 // ListFlows lists flows on a bridge
 func (s *SDNService) ListFlows(ctx context.Context, req *platformv1.ListFlowsRequest) (*platformv1.ListFlowsResponse, error) {
 	if req.GetBridgeId() == "" {
@@ -773,14 +786,38 @@ func (s *SDNService) FlushFlows(ctx context.Context, req *platformv1.FlushFlowsR
 		return nil, status.Error(codes.NotFound, "bridge not found")
 	}
 
+	// The OVS client has no table-scoped delete: refuse rather than flush
+	// every table when the caller asked for one.
+	if req.GetTable() != platformv1.FlowTable_FLOW_TABLE_UNSPECIFIED {
+		return nil, status.Error(codes.InvalidArgument, "flushing one table is not supported; omit table to flush every flow of the bridge")
+	}
+
+	// A flush removes every flow of the bridge, an ACTIVE policy's too,
+	// which would leave it unenforced (#1955). Serialize with ApplyPolicy
+	// and DeletePolicy, and refuse while a policy has flows here.
+	s.policyMu.Lock()
+	defer s.policyMu.Unlock()
+	if policyID, owned := s.policyOwningBridge(bridgeName); owned {
+		return nil, status.Errorf(codes.FailedPrecondition, "bridge %s carries flows of policy %s: remove it with DeletePolicy", bridgeName, policyID)
+	}
+
 	client := s.getOVSClient()
 
-	// Get current flow count before deletion (without holding the lock)
+	// Get current flow count before deletion
 	flows, err := client.ListFlows(ctx, bridgeName)
 	if err != nil {
 		return nil, status.Error(codes.Internal, fmt.Sprintf("failed to list flows: %v", err))
 	}
 	deletedCount := uint32(len(flows))
+
+	// s.policies is empty after a daemon restart, so the check above alone
+	// would let a flush remove a live policy's flows: refuse on the policy
+	// cookie the flows themselves carry (F3).
+	for _, f := range flows {
+		if c, ok := parseFlowCookie(f.Cookie); ok && c&(0xFFFF<<48) == policyFlowCookieOwner {
+			return nil, status.Errorf(codes.FailedPrecondition, "bridge %s carries flows a policy still owns (cookie %s): remove it with DeletePolicy", bridgeName, f.Cookie)
+		}
+	}
 
 	// Delete all flows via OVS
 	if err := client.DeleteAllFlows(ctx, bridgeName); err != nil {

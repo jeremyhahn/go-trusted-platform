@@ -1507,6 +1507,8 @@ var networkProbes = []struct {
 	path   string
 }{
 	{"sdn add flow", http.MethodPost, "/api/v1/sdn/bridges/br0/flows"},
+	{"sdn flush flows", http.MethodPost, "/api/v1/sdn/bridges/br0/flows/flush"},
+	{"sdn flow stats", http.MethodGet, "/api/v1/sdn/bridges/br0/flows/f1/stats"},
 	{"sdn delete bridge", http.MethodDelete, "/api/v1/sdn/bridges/br0"},
 	{"sdn delete port", http.MethodDelete, "/api/v1/sdn/bridges/br0/ports/p1"},
 	{"sdn add port", http.MethodPost, "/api/v1/sdn/bridges/br0/ports"},
@@ -1549,6 +1551,8 @@ func TestNetworkRoutes_AreRegisteredAndGated(t *testing.T) {
 		"DELETE /api/v1/sdn/vlans/{vlan_id}",
 		"POST /api/v1/sdn/bridges/{name}/ports/{port}/auth",
 		"DELETE /api/v1/sdn/bridges/{name}/ports/{port}/auth",
+		"POST /api/v1/sdn/bridges/{name}/flows/flush",
+		"GET /api/v1/sdn/bridges/{name}/flows/{flow}/stats",
 		"POST /api/v1/switches/{switch}/ports/{port}/vlan",
 		"POST /api/v1/pxe/devices/{id}/authorize",
 		"POST /api/v1/overlay/vnis",
@@ -1586,6 +1590,8 @@ func TestGatewayOperatorRoutes_AreRegisteredAndGated(t *testing.T) {
 		"POST /api/v1/gateway/ipam/allocations",
 		"GET /api/v1/gateway/state",
 		"DELETE /api/v1/gateway/state/{id}",
+		"GET /api/v1/gateway/state/{id}/admitted-vteps",
+		"GET /api/v1/gateway/state/{id}/admitted-vteps/{vtep}",
 	} {
 		require.True(t, registered[want],
 			"%s did not register; the gate assertion below would be vacuous", want)
@@ -1598,6 +1604,8 @@ func TestGatewayOperatorRoutes_AreRegisteredAndGated(t *testing.T) {
 		{"set gateway mode", http.MethodPost, "/api/v1/gateway/mode"},
 		{"fleet state list", http.MethodGet, "/api/v1/gateway/state"},
 		{"clear gateway record", http.MethodDelete, "/api/v1/gateway/state/g1"},
+		{"admitted vteps list", http.MethodGet, "/api/v1/gateway/state/g1/admitted-vteps"},
+		{"admitted vtep get", http.MethodGet, "/api/v1/gateway/state/g1/admitted-vteps/192.0.2.10"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			assert.Equal(t, http.StatusUnauthorized, probe(router, tc.method, tc.path))

@@ -24,6 +24,7 @@ import { Separator } from "@/components/ui/separator";
 import { useAuth } from "@/contexts/AuthContext";
 import { useTenant, useIAM, useApi, useToast } from "@/hooks";
 import type { Tenant, TenantSettings } from "@/types/tenant";
+import { TenantDirectoryCard } from "@/components/features/tenant/tenant-directory-card";
 import type { Invitation } from "trusted-platform-sdk";
 import { InitialAdminInvitationForm } from "@/components/features/tenant/initial-admin-invitation-form";
 
@@ -435,6 +436,8 @@ export default function TenantPage() {
               </div>
             </CardContent>
           </Card>
+
+          <TenantDirectoryCard />
         </>
       )}
     </div>

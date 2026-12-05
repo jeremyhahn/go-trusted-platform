@@ -81,7 +81,20 @@ export function DNSRecordTable({
     }
   );
 
+  // Delete and update identify an SRV record by type and name only, so the
+  // server would remove the first SRV record with that owner name.
+  const sharedSrvOwners = new Set<string>();
+  const seenSrvOwners = new Set<string>();
+  for (const r of records) {
+    if (r.type !== 'SRV') continue;
+    if (seenSrvOwners.has(r.name)) sharedSrvOwners.add(r.name);
+    seenSrvOwners.add(r.name);
+  }
+  const isAmbiguous = (record: DNSRecord) =>
+    record.type === 'SRV' && sharedSrvOwners.has(record.name);
+
   const handleDelete = (record: DNSRecord) => {
+    if (isAmbiguous(record)) return;
     if (!window.confirm(`Delete ${record.type} record ${record.name}?`)) {
       return;
     }
@@ -109,7 +122,9 @@ export function DNSRecordTable({
               </TableCell>
             </TableRow>
           ) : (
-            records.map((record) => (
+            records.map((record) => {
+              const ambiguous = isAmbiguous(record);
+              return (
               <TableRow key={record.id}>
                 <TableCell className="font-medium font-mono">{record.name}</TableCell>
                 <TableCell>
@@ -128,12 +143,22 @@ export function DNSRecordTable({
                       <Button
                         variant="ghost"
                         size="icon"
-                        aria-label={`Actions for ${record.name}`}
-                        disabled={deleteMutation.isLoading}
+                        aria-label={
+                          ambiguous
+                            ? `No actions for SRV record ${record.name} ${record.value}`
+                            : `Actions for ${record.name}`
+                        }
+                        disabled={deleteMutation.isLoading || ambiguous}
+                        title={
+                          ambiguous
+                            ? 'These SRV records share an owner name; edit or delete them from the CLI until the API can tell them apart'
+                            : undefined
+                        }
                       >
                         <MoreHorizontal className="h-4 w-4" />
                       </Button>
                     </DropdownMenuTrigger>
+                    {/* Edit and Delete are gated on the server's PUT and DELETE record capabilities (#2060). */}
                     <DropdownMenuContent align="end">
                       <DropdownMenuLabel>Actions</DropdownMenuLabel>
                       <DropdownMenuSeparator />
@@ -158,7 +183,8 @@ export function DNSRecordTable({
                   </DropdownMenu>
                 </TableCell>
               </TableRow>
-            ))
+              );
+            })
           )}
         </TableBody>
       </Table>

@@ -17,7 +17,9 @@ import {
   TableRow,
 } from "@/components/ui/table";
 import { KeyOperations } from "@/components/features/kms/key-operations";
+import { Gated } from "@/components/features/capabilities/gated";
 import { useKMS, useApi, useMutation, useToast } from "@/hooks";
+import { base64ToText, textToBase64 } from "@/hooks/use-vtpm-runtime";
 import type { KeyDetail } from "@/types/security";
 
 // Key as the KMS REST endpoint emits it: camelCase or snake_case names,
@@ -38,6 +40,52 @@ interface KeyResponseWire extends KeyWire {
   key?: KeyWire;
   metadata?: KeyWire;
 }
+
+// Key versions as GET /kms/keys/{name}/versions emits them
+// (rest/kms ListKeyVersionsResponse); the SDK's declared type differs (#445).
+interface KeyVersionsWire {
+  versions?: Array<{ version?: number; status?: string; created_at?: string }>;
+}
+// The key GET's version is the KMS's current version (versions start at 1,
+// each rotation adds one). GET /versions stops at the KMS page size (100 on
+// the pinned KMS) and carries no cursor, so it never decides the count (#2171 Codex).
+// The key statuses the server reports (pkg/webservice/v1/rest/kms
+// parseKeyStatus), as the page names them. A compromised, deleted or
+// pending-deletion key is never shown as active, and a status the page does
+// not know stays "unknown" instead of defaulting to active.
+export type KeyStatusView =
+  | 'active'
+  | 'disabled'
+  | 'pending_deletion'
+  | 'compromised'
+  | 'deleted'
+  | 'rotating'
+  | 'unknown';
+
+export function keyStatusFromWire(raw: unknown): KeyStatusView {
+  switch (String(raw ?? '').trim().toUpperCase()) {
+    case 'ENABLED':
+      return 'active';
+    case 'DISABLED':
+      return 'disabled';
+    case 'PENDING_DELETION':
+      return 'pending_deletion';
+    case 'COMPROMISED':
+      return 'compromised';
+    case 'DELETED':
+      return 'deleted';
+    case 'ROTATING':
+      return 'rotating';
+    default:
+      return 'unknown';
+  }
+}
+
+type KeyDetailView = Omit<KeyDetail, 'status'> & {
+  status: KeyStatusView;
+  currentVersion: number;
+  versionsListed: number | null;
+};
 import { ArrowLeft, Loader2, AlertCircle, RefreshCw, Ban } from "lucide-react";
 
 /**
@@ -63,11 +111,23 @@ export default function KeyDetailPage({ params }: { params: Promise<{ id: string
     [id]
   );
 
+  const { data: versionsResponse, error: versionsError, refetch: refetchVersions } = useApi(
+    () => kms.getKeyVersions({ keyId: id }),
+    [id]
+  );
+
+  // GET /kms/keys/{name}/metadata carries the whole key's status (GetKey's
+  // KeyInfoResponse has none, #2057).
+  const { data: metadataResponse, refetch: refetchMetadata } = useApi(
+    () => kms.getKeyMetadata(id),
+    [id]
+  );
+
   // Transform server response to UI KeyDetail. The platform KMS REST
   // handler returns the key record directly (snake_case) so the older
   // {key, metadata} envelope expected here was always missing. Read
   // both shapes and tolerate ISO-string timestamps.
-  const keyDetail = React.useMemo<KeyDetail | null>(() => {
+  const keyDetail = React.useMemo<KeyDetailView | null>(() => {
     if (!response) return null;
 
     // Reads the REST wire shape, which differs from the SDK/proto declaration — #445; typed once that contract is decided.
@@ -84,40 +144,74 @@ export default function KeyDetailPage({ params }: { params: Promise<{ id: string
       return s;
     };
     const createdRaw = metadata.createdAt ?? metadata.created_at ?? key.createdAt ?? key.created_at;
-    const status: string = String(key.status ?? metadata.status ?? '').toUpperCase();
+    const served = (versionsResponse as unknown as KeyVersionsWire | null | undefined)?.versions;
+    const currentVersion = Number(metadata.version ?? key.version ?? 0);
+    // GetKey (KeyInfoResponse) carries no status: the key's status comes from
+    // its metadata (GET /kms/keys/{name}/metadata). When that read fails or
+    // has no status, take the status of the served current version, else of
+    // the highest served version.
+    const metaStatus = (metadataResponse as unknown as { status?: string } | null | undefined)?.status;
+    const servedStatus = (() => {
+      if (!Array.isArray(served) || served.length === 0) return undefined;
+      const current = served.find((v) => (v.version ?? 0) === currentVersion);
+      if (current) return current.status;
+      return served.reduce((a, b) => ((b.version ?? 0) > (a.version ?? 0) ? b : a)).status;
+    })();
+    const status: string = String(metaStatus ?? key.status ?? metadata.status ?? servedStatus ?? '').toUpperCase();
+    const versions: KeyDetail["versions"] = Array.isArray(served)
+      ? served
+          .map((v) => ({
+            version: v.version ?? 0,
+            createdAt: toIso(v.created_at),
+            status: String(v.status ?? '').toUpperCase() === 'ENABLED' ? 'active' as const : 'inactive' as const,
+          }))
+          .sort((a, b) => b.version - a.version)
+      : [
+          {
+            version: currentVersion || 1,
+            createdAt: toIso(createdRaw),
+            status: status === 'ENABLED' ? 'active' as const : 'inactive' as const,
+          }
+        ];
     return {
       id: keyId,
       name: metadata.name || key.name || keyId,
       algorithm: algorithm as KeyDetail["algorithm"],
       type: algorithm.includes('AES') || algorithm.includes('HMAC') ? 'symmetric' as const : 'asymmetric' as const,
-      status: (status === 'ENABLED' ? 'active' : status === 'DISABLED' ? 'disabled' : 'active') as 'active' | 'disabled' | 'pending_deletion',
+      status: keyStatusFromWire(status),
       createdAt: toIso(createdRaw),
-      rotationCount: 0,
-      versions: [
-        {
-          version: metadata.version ?? key.version ?? 1,
-          createdAt: toIso(createdRaw),
-          status: status === 'ENABLED' ? 'active' as const : 'inactive' as const,
-        }
-      ],
+      rotationCount: currentVersion > 0 ? currentVersion - 1 : Array.isArray(served) ? Math.max(versions.length - 1, 0) : 0,
+      versions,
+      currentVersion,
+      versionsListed: Array.isArray(served) ? served.length : null,
       usageHistory: [],
       metadata: metadata.tags || {},
     };
-  }, [response]);
+  }, [response, versionsResponse, metadataResponse]);
 
-  const deleteMutation = useMutation(
-    (keyId: string) => kms.deleteKey({ keyId }),
+  // Enable or disable the key, or one of its versions, through UpdateKeyStatus
+  // (PUT /kms/keys/{name}/status, #2057).
+  const statusMutation = useMutation(
+    (req: { status: 'ENABLED' | 'DISABLED'; version?: number }) =>
+      kms.updateKeyStatus({ keyId: id, ...req }),
     {
-      onSuccess: () => {
+      onSuccess: (_data, req) => {
+        const word = req.status === 'DISABLED' ? "disabled" : "enabled";
+        const name = keyDetail?.name ?? id;
         toast({
-          title: "Success",
-          description: "Key disabled successfully",
+          title: "Key status updated",
+          description:
+            req.version !== undefined
+              ? `Version ${req.version} of key "${name}" is now ${word}`
+              : `Key "${name}" is now ${word}`,
         });
         refetch();
+        refetchVersions();
+        refetchMetadata();
       },
       onError: (error) => {
         toast({
-          title: "Error",
+          title: "Key status change refused",
           description: error.message,
           variant: "destructive",
         });
@@ -141,27 +235,45 @@ export default function KeyDetailPage({ params }: { params: Promise<{ id: string
       return;
     }
 
-    deleteMutation.mutate(id);
+    statusMutation.mutate({ status: 'DISABLED' });
   };
 
-  const handleEncrypt = async (plaintext: string): Promise<string> => {
-    try {
-      const result = await kms.encrypt({ keyId: id, plaintext });
-      return result.data?.ciphertext || "";
-    } catch (err) {
-      const error = err as Error;
-      throw new Error(error.message);
+  const handleEnable = async () => {
+    if (!keyDetail || !confirm(`Enable key "${keyDetail.name}"?`)) {
+      return;
     }
+
+    statusMutation.mutate({ status: 'ENABLED' });
+  };
+
+  const handleVersionStatus = async (version: number, status: 'ENABLED' | 'DISABLED') => {
+    if (
+      !keyDetail ||
+      !confirm(`${status === 'DISABLED' ? 'Disable' : 'Enable'} version ${version} of key "${keyDetail.name}"?`)
+    ) {
+      return;
+    }
+
+    statusMutation.mutate({ status, version });
+  };
+
+  // The KMS plaintext field is proto bytes: the JSON gateway base64-decodes
+  // it, so UTF-8 text goes as base64 and the decrypted bytes come back as
+  // base64. A refusal arrives as a { success: false, error } envelope.
+  const handleEncrypt = async (plaintext: string): Promise<string> => {
+    const result = await kms.encrypt({ keyId: id, plaintext: textToBase64(plaintext) });
+    if (!result.success) {
+      throw new Error(result.error?.message ?? "Encrypt failed");
+    }
+    return result.data?.ciphertext ?? "";
   };
 
   const handleDecrypt = async (ciphertext: string): Promise<string> => {
-    try {
-      const result = await kms.decrypt({ keyId: id, ciphertext });
-      return result.data?.plaintext || "";
-    } catch (err) {
-      const error = err as Error;
-      throw new Error(error.message);
+    const result = await kms.decrypt({ keyId: id, ciphertext });
+    if (!result.success) {
+      throw new Error(result.error?.message ?? "Decrypt failed");
     }
+    return base64ToText(result.data?.plaintext ?? "");
   };
 
   const handleSign = async (data: string): Promise<string> => {
@@ -236,15 +348,26 @@ export default function KeyDetailPage({ params }: { params: Promise<{ id: string
         <div className="flex gap-2">
           {keyDetail.status === "active" && (
             <>
-              <Button variant="outline" size="sm" onClick={handleRotate}>
-                <RefreshCw className="mr-2 h-4 w-4" />
-                Rotate
-              </Button>
-              <Button variant="outline" size="sm" onClick={handleDisable}>
-                <Ban className="mr-2 h-4 w-4" />
-                Disable
-              </Button>
+              <Gated op="POST /api/v1/kms/keys/{name}/rotate">
+                <Button variant="outline" size="sm" onClick={handleRotate}>
+                  <RefreshCw className="mr-2 h-4 w-4" />
+                  Rotate
+                </Button>
+              </Gated>
+              <Gated op="PUT /api/v1/kms/keys/{name}/status">
+                <Button variant="outline" size="sm" onClick={handleDisable}>
+                  <Ban className="mr-2 h-4 w-4" />
+                  Disable
+                </Button>
+              </Gated>
             </>
+          )}
+          {keyDetail.status === "disabled" && (
+            <Gated op="PUT /api/v1/kms/keys/{name}/status">
+              <Button variant="outline" size="sm" onClick={handleEnable} disabled={statusMutation.isLoading}>
+                Enable
+              </Button>
+            </Gated>
           )}
         </div>
       </div>
@@ -320,13 +443,17 @@ export default function KeyDetailPage({ params }: { params: Promise<{ id: string
       </Card>
 
       {/* Key Versions */}
-      {keyDetail.versions.length > 0 && (
+      {(versionsError || keyDetail.versions.length > 0) && (
         <Card>
           <CardHeader>
             <CardTitle>Key Versions</CardTitle>
             <CardDescription>History of key rotations</CardDescription>
           </CardHeader>
           <CardContent>
+            {versionsError ? (
+              <p className="text-sm text-destructive">Key versions could not be read: {versionsError.message}</p>
+            ) : (
+            <>
             <div className="rounded-md border">
               <Table>
                 <TableHeader>
@@ -334,6 +461,7 @@ export default function KeyDetailPage({ params }: { params: Promise<{ id: string
                     <TableHead>Version</TableHead>
                     <TableHead>Created At</TableHead>
                     <TableHead>Status</TableHead>
+                    <TableHead>Actions</TableHead>
                   </TableRow>
                 </TableHeader>
                 <TableBody>
@@ -350,11 +478,33 @@ export default function KeyDetailPage({ params }: { params: Promise<{ id: string
                           {version.status}
                         </Badge>
                       </TableCell>
+                      <TableCell>
+                        <Gated op="PUT /api/v1/kms/keys/{name}/status">
+                        <Button
+                          variant="outline"
+                          size="sm"
+                          aria-label={`${version.status === "active" ? "Disable" : "Enable"} version ${version.version}`}
+                          disabled={statusMutation.isLoading}
+                          onClick={() =>
+                            handleVersionStatus(version.version, version.status === "active" ? 'DISABLED' : 'ENABLED')
+                          }
+                        >
+                          {version.status === "active" ? "Disable" : "Enable"}
+                        </Button>
+                        </Gated>
+                      </TableCell>
                     </TableRow>
                   ))}
                 </TableBody>
               </Table>
             </div>
+            {keyDetail.versionsListed !== null && keyDetail.currentVersion > keyDetail.versionsListed && (
+              <p className="mt-2 text-sm text-muted-foreground" data-testid="key-versions-partial">
+                {`The KMS listed ${keyDetail.versionsListed} of ${keyDetail.currentVersion} versions.`}
+              </p>
+            )}
+            </>
+            )}
           </CardContent>
         </Card>
       )}

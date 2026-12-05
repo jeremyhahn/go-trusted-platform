@@ -195,3 +195,47 @@ describe('DeviceVerdictsPage', () => {
     expect(screen.getByTestId('verdict-unknown').textContent).toContain('Baseline unknown');
   });
 });
+
+// attestation.spec.ts (real server): the verdicts page reads the caller
+// policy (GET /api/v1/attestation/callers) beside the verdicts and shows it
+// in the caller-policy card; the verdict list sits in the device-verdicts
+// card and says "No verdicts yet." when the server answers none.
+describe('DeviceVerdictsPage caller policy', () => {
+  const CALLERS = 'GET /api/v1/attestation/callers';
+
+  function bothCaps(): Answer {
+    const capabilities = [
+      { op: OP, kind: 'route', enabled: true },
+      { op: CALLERS, kind: 'route', enabled: true },
+    ];
+    return ok({ capabilities, total: capabilities.length, enabled: capabilities.length });
+  }
+
+  it('loads the caller policy and the verdicts on mount and shows both cards', async () => {
+    const sent = stubControlPlane({
+      'GET /api/v1/capabilities': bothCaps(),
+      [CALLERS]: ok({ strategy: 'allowlist', identities: [], list_valid: true, anchors_configured: false, attested_peers_available: false, admits_nobody: false }),
+      [OP]: ok({ cursor: 'c1', verdicts: [] }),
+    });
+    render(withControlPlane(<DeviceVerdictsPage />));
+
+    const policy = await screen.findByTestId('caller-policy');
+    await waitFor(() => expect(policy.textContent).toContain('allowlist'));
+    const card = screen.getByTestId('device-verdicts');
+    await waitFor(() => expect(card.textContent).toContain('No verdicts yet.'));
+    expect(count(sent, 'GET', '/api/v1/attestation/callers')).toBe(1);
+    expect(count(sent, 'GET', '/api/v1/attestation/verdicts')).toBe(1);
+  });
+
+  it('sends no caller policy read when the server does not offer it', async () => {
+    const sent = stubControlPlane({
+      'GET /api/v1/capabilities': caps(),
+      [OP]: ok({ cursor: 'c1', verdicts: [] }),
+    });
+    render(withControlPlane(<DeviceVerdictsPage />));
+
+    expect(await screen.findByTestId('caller-policy-not-enabled')).toBeTruthy();
+    expect(screen.queryByTestId('caller-policy')).toBeNull();
+    expect(count(sent, 'GET', '/api/v1/attestation/callers')).toBe(0);
+  });
+});
